@@ -1,0 +1,777 @@
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import { useTranslation } from 'react-i18next';
+import { AlertCircle, Bell, CheckCircle2, Clock, LogOut, Shield } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { CurrencySelector } from '../components/ui/CurrencySelector';
+import { TimezoneSelector } from '../components/ui/TimezoneSelector';
+import { formatLiveTimezoneClock } from '../lib/format';
+import { updateBusinessWorkspace, upsertUserProfile } from '../services/firestoreService';
+import {
+  DATE_FORMATS,
+  DEFAULT_BUSINESS_NOTIFICATIONS,
+  GLOBAL_COUNTRIES,
+  LANGUAGE_OPTIONS,
+  NUMBER_FORMATS,
+  type BusinessNotifications,
+  type DateFormatOption,
+  type NumberFormatLocale,
+  type SupportedCurrency,
+  type SupportedLanguage,
+} from '../types/domain';
+
+const profileSchema = z.object({
+  displayName: z.string().trim().min(2).max(100),
+  phone: z.string().max(40).optional(),
+  language: z.enum(['en', 'sw', 'fr', 'ar', 'es', 'pt', 'de', 'zh', 'hi', 'it']),
+});
+
+const businessSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  industry: z.string().trim().min(2).max(80),
+  country: z.string().trim().min(2).max(80),
+  currency: z.enum([
+    'USD',
+    'KES',
+    'TZS',
+    'UGX',
+    'EUR',
+    'GBP',
+    'NGN',
+    'ZAR',
+    'JPY',
+    'CNY',
+    'INR',
+    'BRL',
+    'AED',
+    'SAR',
+    'CAD',
+    'AUD',
+    'CHF',
+    'MXN',
+  ]),
+  language: z.enum(['en', 'sw', 'fr', 'ar', 'es', 'pt', 'de', 'zh', 'hi', 'it']),
+  timezone: z.string().trim().min(2).max(64),
+  dateFormat: z.enum(['YYYY-MM-DD', 'DD/MM/YYYY', 'MM/DD/YYYY', 'DD MMM YYYY']),
+  numberFormat: z.enum(['en-US', 'de-DE', 'fr-FR', 'en-IN', 'ar-EG']),
+  taxRate: z.number().min(0).max(100),
+  lowStockThreshold: z.number().int().min(0).max(100000),
+});
+
+type SettingsSection =
+  | 'all'
+  | 'business'
+  | 'currency'
+  | 'timezone'
+  | 'language'
+  | 'notifications'
+  | 'account';
+
+export function ProfileSettingsPage() {
+  const { t } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    user,
+    profile,
+    privateInfo,
+    activeBusiness,
+    language,
+    changeLanguage,
+    updateActiveBusinessSettings,
+    logout,
+  } = useAuth();
+
+  const [profileSaved, setProfileSaved] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [bizSaved, setBizSaved] = useState(false);
+  const [bizError, setBizError] = useState<string | null>(null);
+  const [instantMsg, setInstantMsg] = useState<string | null>(null);
+  const [notifSaved, setNotifSaved] = useState(false);
+  const [notifError, setNotifError] = useState<string | null>(null);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [bizBusy, setBizBusy] = useState(false);
+  const [notifBusy, setNotifBusy] = useState(false);
+
+  const sectionParam = (searchParams.get('section') as SettingsSection) || 'all';
+
+  const profileForm = useForm<z.infer<typeof profileSchema>>({
+    resolver: zodResolver(profileSchema),
+    defaultValues: {
+      displayName: profile?.displayName || user?.displayName || '',
+      phone: privateInfo?.phone || '',
+      language,
+    },
+  });
+
+  const bizForm = useForm<z.infer<typeof businessSchema>>({
+    resolver: zodResolver(businessSchema),
+    defaultValues: {
+      name: activeBusiness?.name || '',
+      industry: activeBusiness?.industry || '',
+      country: activeBusiness?.country || '',
+      currency: activeBusiness?.currency || 'USD',
+      language: activeBusiness?.language || language,
+      timezone: activeBusiness?.timezone || 'UTC',
+      dateFormat: activeBusiness?.dateFormat || 'YYYY-MM-DD',
+      numberFormat: activeBusiness?.numberFormat || 'en-US',
+      taxRate: activeBusiness?.taxRate ?? 0,
+      lowStockThreshold: activeBusiness?.lowStockThreshold ?? 10,
+    },
+  });
+
+  useEffect(() => {
+    profileForm.reset({
+      displayName: profile?.displayName || user?.displayName || '',
+      phone: privateInfo?.phone || '',
+      language,
+    });
+  }, [profile?.displayName, privateInfo?.phone, language, user?.displayName, profileForm]);
+
+  useEffect(() => {
+    if (!activeBusiness) return;
+    bizForm.reset({
+      name: activeBusiness.name,
+      industry: activeBusiness.industry,
+      country: activeBusiness.country,
+      currency: activeBusiness.currency,
+      language: activeBusiness.language || language,
+      timezone: activeBusiness.timezone || 'UTC',
+      dateFormat: activeBusiness.dateFormat || 'YYYY-MM-DD',
+      numberFormat: activeBusiness.numberFormat || 'en-US',
+      taxRate: activeBusiness.taxRate ?? 0,
+      lowStockThreshold: activeBusiness.lowStockThreshold ?? 10,
+    });
+  }, [
+    activeBusiness?.id,
+    activeBusiness?.name,
+    activeBusiness?.industry,
+    activeBusiness?.country,
+    activeBusiness?.currency,
+    activeBusiness?.language,
+    activeBusiness?.timezone,
+    activeBusiness?.dateFormat,
+    activeBusiness?.numberFormat,
+    activeBusiness?.taxRate,
+    activeBusiness?.lowStockThreshold,
+    bizForm,
+  ]);
+
+  useEffect(() => {
+    if (!sectionParam || sectionParam === 'all') return;
+    const targetId =
+      sectionParam === 'account'
+        ? 'section-account'
+        : sectionParam === 'notifications'
+          ? 'section-notifications'
+          : 'section-business';
+    const el = document.getElementById(targetId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [sectionParam]);
+
+  const watchedCurrency = (bizForm.watch('currency') || activeBusiness?.currency || 'USD') as SupportedCurrency;
+  const watchedTimezone = bizForm.watch('timezone') || activeBusiness?.timezone || 'UTC';
+  const watchedNumberFormat = (bizForm.watch('numberFormat') || 'en-US') as NumberFormatLocale;
+  const [liveTime, setLiveTime] = useState(() =>
+    formatLiveTimezoneClock(watchedTimezone, watchedNumberFormat),
+  );
+
+  useEffect(() => {
+    setLiveTime(formatLiveTimezoneClock(watchedTimezone, watchedNumberFormat));
+    const timer = window.setInterval(() => {
+      setLiveTime(formatLiveTimezoneClock(watchedTimezone, watchedNumberFormat));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [watchedTimezone, watchedNumberFormat]);
+
+  if (!user || !profile || !activeBusiness) return null;
+
+  const notifications: BusinessNotifications = {
+    ...DEFAULT_BUSINESS_NOTIFICATIONS,
+    ...(activeBusiness.notifications || {}),
+  };
+
+  const handleInstantCurrencyChange = async (cur: SupportedCurrency) => {
+    setBizError(null);
+    setInstantMsg(null);
+    bizForm.setValue('currency', cur, { shouldDirty: true });
+    try {
+      await updateActiveBusinessSettings({ currency: cur });
+      setInstantMsg(`${t('settings.instantSaved')} (${cur})`);
+    } catch (err) {
+      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    }
+  };
+
+  const handleInstantTimezoneChange = async (tz: string) => {
+    setBizError(null);
+    setInstantMsg(null);
+    bizForm.setValue('timezone', tz, { shouldDirty: true });
+    try {
+      await updateActiveBusinessSettings({ timezone: tz });
+      setInstantMsg(`${t('settings.instantSaved')} (${tz})`);
+    } catch (err) {
+      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    }
+  };
+
+  const handleInstantBusinessLanguage = async (lang: SupportedLanguage) => {
+    setBizError(null);
+    setInstantMsg(null);
+    bizForm.setValue('language', lang, { shouldDirty: true });
+    try {
+      await updateActiveBusinessSettings({ language: lang });
+      setInstantMsg(t('settings.instantSaved'));
+    } catch (err) {
+      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    }
+  };
+
+  const handleInstantDateFormat = async (dateFormat: DateFormatOption) => {
+    setBizError(null);
+    setInstantMsg(null);
+    bizForm.setValue('dateFormat', dateFormat, { shouldDirty: true });
+    try {
+      await updateActiveBusinessSettings({ dateFormat });
+      setInstantMsg(`${t('settings.instantSaved')} (${dateFormat})`);
+    } catch (err) {
+      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    }
+  };
+
+  const handleInstantNumberFormat = async (numberFormat: NumberFormatLocale) => {
+    setBizError(null);
+    setInstantMsg(null);
+    bizForm.setValue('numberFormat', numberFormat, { shouldDirty: true });
+    try {
+      await updateActiveBusinessSettings({ numberFormat });
+      setInstantMsg(t('settings.instantSaved'));
+    } catch (err) {
+      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    }
+  };
+
+  const handleToggleNotification = async (key: keyof BusinessNotifications) => {
+    if (notifBusy) return;
+    setNotifSaved(false);
+    setNotifError(null);
+    setNotifBusy(true);
+    try {
+      const updated: BusinessNotifications = {
+        ...notifications,
+        [key]: !notifications[key],
+      };
+      await updateActiveBusinessSettings({ notifications: updated });
+      setNotifSaved(true);
+    } catch (err) {
+      setNotifError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setNotifBusy(false);
+    }
+  };
+
+  const handleSaveProfile = async (values: z.infer<typeof profileSchema>) => {
+    setProfileSaved(false);
+    setProfileError(null);
+    setProfileBusy(true);
+    try {
+      await changeLanguage(values.language as SupportedLanguage);
+      await upsertUserProfile({
+        uid: user.uid,
+        displayName: values.displayName.trim(),
+        email: user.email || privateInfo?.email || '',
+        role: profile.role,
+        language: values.language as SupportedLanguage,
+        phone: values.phone?.trim(),
+        isNewUser: false,
+      });
+      setProfileSaved(true);
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  const handleSaveBusiness = async (values: z.infer<typeof businessSchema>) => {
+    setBizSaved(false);
+    setBizError(null);
+    setInstantMsg(null);
+    setBizBusy(true);
+    try {
+      await updateBusinessWorkspace(
+        activeBusiness,
+        {
+          name: values.name.trim(),
+          industry: values.industry.trim(),
+          country: values.country.trim(),
+          currency: values.currency as SupportedCurrency,
+          language: values.language as SupportedLanguage,
+          timezone: values.timezone,
+          dateFormat: values.dateFormat as DateFormatOption,
+          numberFormat: values.numberFormat as NumberFormatLocale,
+          taxRate: values.taxRate,
+          lowStockThreshold: values.lowStockThreshold,
+          notifications,
+        },
+        user.uid,
+      );
+      if (values.language !== language) {
+        await changeLanguage(values.language as SupportedLanguage);
+      }
+      setBizSaved(true);
+    } catch (err) {
+      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setBizBusy(false);
+    }
+  };
+
+  const sectionTabs: Array<{ id: SettingsSection; label: string }> = [
+    { id: 'all', label: t('common.all') },
+    { id: 'business', label: t('more.items.businessProfile') },
+    { id: 'currency', label: t('more.items.currency') },
+    { id: 'timezone', label: t('more.items.timezone') },
+    { id: 'language', label: t('more.items.language') },
+    { id: 'notifications', label: t('more.items.notifications') },
+    { id: 'account', label: t('more.items.accountSettings') },
+  ];
+
+  const highlightSection = (keys: SettingsSection[]) =>
+    keys.includes(sectionParam) ? 'ring-2 ring-teal-500/70' : '';
+
+  return (
+    <div className="space-y-6 max-w-4xl">
+      <div>
+        <h1 className="text-2xl font-display font-bold tracking-tight">{t('settings.title')}</h1>
+        <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+          {t('settings.subtitle')}
+        </p>
+      </div>
+
+      {/* Section Quick Filter */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        {sectionTabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setSearchParams(tab.id === 'all' ? {} : { section: tab.id })}
+            className={`px-3 min-h-[40px] rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+              sectionParam === tab.id
+                ? 'bg-slate-900 text-white dark:bg-teal-600'
+                : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Business & Regional Settings */}
+      <div
+        id="section-business"
+        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 space-y-5 scroll-mt-20 ${highlightSection([
+          'business',
+          'currency',
+          'timezone',
+          'language',
+        ])}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div>
+            <h2 className="text-base font-display font-semibold">{t('settings.regionalSection')}</h2>
+            <p className="text-xs text-slate-500 font-mono mt-0.5">{activeBusiness.id}</p>
+          </div>
+          <div className="inline-flex items-center gap-1.5 text-xs font-mono-tabular text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg max-w-full overflow-hidden">
+            <Clock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+            <span className="truncate">{liveTime}</span>
+            <span className="text-slate-400 hidden sm:inline">({watchedTimezone})</span>
+          </div>
+        </div>
+
+        <form onSubmit={bizForm.handleSubmit(handleSaveBusiness)} className="space-y-4">
+          {bizError && (
+            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{bizError}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium mb-1">{t('onboarding.businessName')}</label>
+              <input
+                type="text"
+                {...bizForm.register('name')}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              />
+              {bizForm.formState.errors.name && (
+                <p className="text-xs text-red-600 mt-1">
+                  {bizForm.formState.errors.name.message || t('common.required')}
+                </p>
+              )}
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">{t('onboarding.industry')}</label>
+              <input
+                type="text"
+                {...bizForm.register('industry')}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              />
+              {bizForm.formState.errors.industry && (
+                <p className="text-xs text-red-600 mt-1">
+                  {bizForm.formState.errors.industry.message || t('common.required')}
+                </p>
+              )}
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">{t('onboarding.country')}</label>
+              <input
+                type="text"
+                list="settings-countries-list"
+                {...bizForm.register('country')}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              />
+              <datalist id="settings-countries-list">
+                {GLOBAL_COUNTRIES.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+              {bizForm.formState.errors.country && (
+                <p className="text-xs text-red-600 mt-1">
+                  {bizForm.formState.errors.country.message || t('common.required')}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div
+              className={
+                sectionParam === 'currency'
+                  ? 'p-2 -m-2 rounded-lg bg-teal-50/70 dark:bg-teal-950/30'
+                  : ''
+              }
+            >
+              <label className="block text-xs font-medium mb-1">{t('onboarding.currency')}</label>
+              <CurrencySelector
+                value={watchedCurrency}
+                onChange={handleInstantCurrencyChange}
+                ariaLabel={t('onboarding.currency')}
+                searchPlaceholder={t('settings.searchCurrency')}
+              />
+            </div>
+
+            <div
+              className={
+                sectionParam === 'timezone'
+                  ? 'p-2 -m-2 rounded-lg bg-teal-50/70 dark:bg-teal-950/30'
+                  : ''
+              }
+            >
+              <label className="block text-xs font-medium mb-1">{t('onboarding.timezone')}</label>
+              <TimezoneSelector
+                value={watchedTimezone}
+                onChange={handleInstantTimezoneChange}
+                ariaLabel={t('onboarding.timezone')}
+                searchPlaceholder={t('settings.searchTimezone')}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">{t('onboarding.dateFormat')}</label>
+              <select
+                value={bizForm.watch('dateFormat')}
+                onChange={(e) => void handleInstantDateFormat(e.target.value as DateFormatOption)}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              >
+                {DATE_FORMATS.map((df) => (
+                  <option key={df} value={df}>
+                    {df}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div
+              className={
+                sectionParam === 'language'
+                  ? 'p-2 -m-2 rounded-lg bg-teal-50/70 dark:bg-teal-950/30'
+                  : ''
+              }
+            >
+              <label className="block text-xs font-medium mb-1">{t('common.language')}</label>
+              <select
+                value={bizForm.watch('language')}
+                onChange={(e) => void handleInstantBusinessLanguage(e.target.value as SupportedLanguage)}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              >
+                {LANGUAGE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.nativeName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium mb-1">{t('onboarding.numberFormat')}</label>
+              <select
+                value={bizForm.watch('numberFormat')}
+                onChange={(e) => void handleInstantNumberFormat(e.target.value as NumberFormatLocale)}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              >
+                {NUMBER_FORMATS.map((nf) => (
+                  <option key={nf.value} value={nf.value}>
+                    {nf.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">{t('onboarding.taxRate')}</label>
+              <input
+                type="number"
+                step="0.1"
+                {...bizForm.register('taxRate', { valueAsNumber: true })}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
+              />
+              {bizForm.formState.errors.taxRate && (
+                <p className="text-xs text-red-600 mt-1">
+                  {bizForm.formState.errors.taxRate.message || t('common.errorOccurred')}
+                </p>
+              )}
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">{t('onboarding.lowStock')}</label>
+              <input
+                type="number"
+                {...bizForm.register('lowStockThreshold', { valueAsNumber: true })}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
+              />
+              {bizForm.formState.errors.lowStockThreshold && (
+                <p className="text-xs text-red-600 mt-1">
+                  {bizForm.formState.errors.lowStockThreshold.message || t('common.errorOccurred')}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            {bizSaved || instantMsg ? (
+              <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                {instantMsg || t('common.savedSuccess')}
+              </span>
+            ) : (
+              <span />
+            )}
+            <button
+              type="submit"
+              disabled={bizBusy}
+              className="px-5 min-h-[44px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium disabled:opacity-50"
+            >
+              {bizBusy ? '...' : t('common.save')}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {/* Notifications Settings */}
+      <div
+        id="section-notifications"
+        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 space-y-4 scroll-mt-20 ${highlightSection([
+          'notifications',
+        ])}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div className="flex items-start gap-2.5">
+            <Bell className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
+            <div>
+              <h2 className="text-base font-display font-semibold">
+                {t('settings.notificationsTitle')}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {t('settings.notificationsSubtitle')}
+              </p>
+            </div>
+          </div>
+          {notifSaved && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 className="w-4 h-4" />
+              {t('common.savedSuccess')}
+            </span>
+          )}
+        </div>
+
+        {notifError && (
+          <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{notifError}</span>
+          </div>
+        )}
+
+        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+          {(
+            [
+              {
+                key: 'lowStock',
+                label: t('settings.notifyLowStock'),
+                desc: t('settings.notifyLowStockDesc'),
+              },
+              {
+                key: 'debts',
+                label: t('settings.notifyDebts'),
+                desc: t('settings.notifyDebtsDesc'),
+              },
+              {
+                key: 'orders',
+                label: t('settings.notifyOrders'),
+                desc: t('settings.notifyOrdersDesc'),
+              },
+              {
+                key: 'dailyDigest',
+                label: t('settings.notifyDailyDigest'),
+                desc: t('settings.notifyDailyDigestDesc'),
+              },
+            ] as Array<{ key: keyof BusinessNotifications; label: string; desc: string }>
+          ).map((item) => {
+            const enabled = notifications[item.key];
+            return (
+              <div
+                key={item.key}
+                className="py-3.5 first:pt-0 last:pb-0 flex items-center justify-between gap-4"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    {item.label}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {item.desc}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  disabled={notifBusy}
+                  onClick={() => void handleToggleNotification(item.key)}
+                  className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:opacity-50 ${
+                    enabled ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
+                      enabled
+                        ? 'translate-x-5 rtl:-translate-x-5'
+                        : 'translate-x-0.5 rtl:-translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* User Profile & Account Settings */}
+      <div
+        id="section-account"
+        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 space-y-5 scroll-mt-20 ${highlightSection([
+          'account',
+        ])}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div>
+            <h2 className="text-base font-display font-semibold">{t('settings.profileSection')}</h2>
+            <p className="text-xs text-slate-500 mt-0.5">{user.email}</p>
+          </div>
+          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-400">
+            <Shield className="w-4 h-4" />
+            <span>{t(`roles.${profile.role}`)}</span>
+          </div>
+        </div>
+
+        <form onSubmit={profileForm.handleSubmit(handleSaveProfile)} className="space-y-4">
+          {profileError && (
+            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{profileError}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium mb-1">{t('auth.fullName')}</label>
+              <input
+                type="text"
+                {...profileForm.register('displayName')}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              />
+              {profileForm.formState.errors.displayName && (
+                <p className="text-xs text-red-600 mt-1">
+                  {profileForm.formState.errors.displayName.message || t('common.required')}
+                </p>
+              )}
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                {t('sales.customerPhone')} ({t('common.optional')})
+              </label>
+              <input
+                type="text"
+                {...profileForm.register('phone')}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">{t('common.language')}</label>
+              <select
+                {...profileForm.register('language')}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              >
+                {LANGUAGE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.nativeName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <div className="flex items-center gap-3">
+              {profileSaved && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+                  <CheckCircle2 className="w-4 h-4" />
+                  {t('common.savedSuccess')}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[44px] rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                {t('common.signOut')}
+              </button>
+            </div>
+            <button
+              type="submit"
+              disabled={profileBusy}
+              className="px-5 min-h-[44px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium disabled:opacity-50"
+            >
+              {profileBusy ? '...' : t('common.save')}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

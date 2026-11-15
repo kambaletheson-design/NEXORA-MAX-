@@ -1,0 +1,6 @@
+{
+  "name": "NEXORA MAX",
+  "description": "Run Smarter. Grow Faster. Digital operating infrastructure connecting businesses, inventory, sales, financial intelligence, and AI decision support worldwide.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

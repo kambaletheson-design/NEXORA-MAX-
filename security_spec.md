@@ -1,0 +1,47 @@
+# NEXORA MAX Security Specification (Phase 1)
+
+## 1. Data Invariants
+1. **Tenant Isolation**: Every business record (`products`, `sales`, `expenses`, `ai_reports`, `audit_logs`) MUST reference an existing `/businesses/{businessId}` document and have `ownerId == business.ownerId`.
+2. **Identity Integrity**: On creation, `createdBy` (or `actorUid` / `ownerId` for businesses) MUST strictly equal `request.auth.uid`.
+3. **Verified Authentication**: All standard mutations require `request.auth != null && request.auth.token.email_verified == true`.
+4. **PII Isolation**: User email and phone are stored in `/users/{userId}/private/info` and are readable/writable strictly by `request.auth.uid == userId` or verified admin.
+5. **Privilege Escalation Prevention**: Users cannot assign themselves `'administrator'` role in `/users/{userId}` nor upgrade their `subscriptionPlan` in `/businesses/{businessId}` from the client.
+6. **Temporal & Immutable Integrity**: `createdAt == request.time` on creation and `incoming().createdAt == existing().createdAt` on update; `ownerId` and `businessId` are immutable on updates.
+7. **Terminal State Locking**: Once a `sale` reaches `paymentStatus == 'paid'` and `balanceDue == 0`, subsequent updates are blocked unless performed by an admin.
+8. **Append-Only Audit Logs**: `audit_logs` cannot be updated or deleted by clients (`allow update, delete: if false;`).
+
+## 2. Dirty Dozen Adversarial Payloads
+1. **Unverified Write**: `create /businesses/biz_1` with `email_verified: false` -> `PERMISSION_DENIED`.
+2. **Self-Admin Role Escalation**: `create /users/uid_1` with `role: "administrator"` -> `PERMISSION_DENIED`.
+3. **Subscription Plan Spoofing**: `create /businesses/biz_1` with `subscriptionPlan: "enterprise"` -> `PERMISSION_DENIED`.
+4. **Cross-Tenant Product Injection**: `create /products/prod_1` referencing `businessId: "other_users_biz"` -> `PERMISSION_DENIED`.
+5. **Shadow / Ghost Field**: `create /products/prod_1` with extra field `isVerified: true` -> `PERMISSION_DENIED`.
+6. **ID Poisoning**: `create /products/` with 300-char ID or invalid regex characters (`../admin`) -> `PERMISSION_DENIED`.
+7. **Client Timestamp Forgery**: `create /expenses/exp_1` with `createdAt: "2020-01-01T00:00:00Z"` instead of `request.time` -> `PERMISSION_DENIED`.
+8. **PII Blanket Read**: Authenticated user A reading `/users/userB/private/info` -> `PERMISSION_DENIED`.
+9. **Blanket List Scraping**: `list /sales` without filtering `ownerId == request.auth.uid` -> `PERMISSION_DENIED`.
+10. **Terminal State Tampering**: Updating a `sale` after `paymentStatus == 'paid'` -> `PERMISSION_DENIED`.
+11. **Type / Value Poisoning**: Updating `product.sellingPrice` with a string `"1000"` or negative number `-50` -> `PERMISSION_DENIED`.
+12. **Audit Log Tampering**: Updating or deleting any document in `/audit_logs/{logId}` -> `PERMISSION_DENIED`.
+
+# NEXORA MAX Community Security Specification (Phase 2)
+
+## 1. Community Invariants
+1. **Verified Auth Only**: All Community writes (`community_posts`, `community_comments`, `community_likes`, `community_groups`, `community_group_members`, `community_messages`, `community_reports`, `community_blocks`) require `isVerifiedUser()`.
+2. **Author & Admin Ownership**: Posts and comments may only be edited or deleted by `existing().authorUid == request.auth.uid` or `isAdmin()`.
+3. **Bounded Engagement Counters**: Non-authors may update ONLY `likesCount` (+/-1), `commentsCount` (+/-1), or `sharesCount` (+1) on posts—never mutating `authorUid`, `title`, `content`, or `createdAt`.
+4. **Private Messaging Participant Isolation**: Only `request.auth.uid in resource.data.participants` (or `isAdmin()`) may read/list conversations; only verified senders in `participants` may send messages in that conversation.
+5. **Notification & Block Privacy**: Notifications and user blocks are strictly readable by their `recipientUid` / `blockerUid` (or `isAdmin()`).
+6. **Moderation & Terminal Report Locking**: Only verified admins (`isAdmin()`) may list all moderation reports, change report statuses, or delete third-party posts/comments; resolved reports cannot be reverted.
+
+## 2. Community Adversarial Checks
+1. **Unverified Post Creation**: `create /community_posts/post_1` with `email_verified: false` -> `PERMISSION_DENIED`.
+2. **Third-Party Post Edit/Delete**: User B attempting to edit/delete User A's post -> `PERMISSION_DENIED`.
+3. **Like Counter Manipulation**: Setting `likesCount: 9999` instead of `+1` -> `PERMISSION_DENIED`.
+4. **Private Message Eavesdropping**: User C reading `/community_conversations/{uidA__uidB}` -> `PERMISSION_DENIED`.
+5. **Non-Admin Report Resolution**: Non-admin attempting `update /community_reports/rep_1` -> `PERMISSION_DENIED`.
+6. **Self-Follow or Spoofed Follow**: Creating `/community_follows/{uidA_uidA}` or setting `followerUid != request.auth.uid` -> `PERMISSION_DENIED`.
+7. **Suspended User Write Bypass**: Suspended UID attempting `create /community_posts/post_2` or `create /community_comments/c_2` -> `PERMISSION_DENIED`.
+8. **Non-Admin Suspension Tampering**: Non-admin attempting to create, list, or delete `/community_suspensions/{uid}` -> `PERMISSION_DENIED`.
+
+

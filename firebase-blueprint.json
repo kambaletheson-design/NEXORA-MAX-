@@ -1,0 +1,702 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Operational user profile without sensitive PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["business_owner", "employee", "farmer", "buyer", "supplier", "driver", "logistics_manager"] },
+        "language": { "type": "string", "enum": ["en", "sw", "fr", "ar", "es", "pt", "de", "zh", "hi", "it"] },
+        "activeBusinessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "language", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII record for user contact details.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Private multi-tenant business workspace with global regional settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "industry": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "country": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "language": { "type": "string", "enum": ["en", "sw", "fr", "ar", "es", "pt", "de", "zh", "hi", "it"] },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "dateFormat": { "type": "string", "enum": ["YYYY-MM-DD", "DD/MM/YYYY", "MM/DD/YYYY", "DD MMM YYYY"] },
+        "numberFormat": { "type": "string", "enum": ["en-US", "de-DE", "fr-FR", "en-IN", "ar-EG"] },
+        "taxRate": { "type": "number" },
+        "lowStockThreshold": { "type": "integer" },
+        "notifications": { "type": "object", "description": "Workspace alert and digest notification preferences." },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subscriptionPlan": { "type": "string", "enum": ["free", "starter", "professional", "enterprise"] },
+        "subscriptionStatus": { "type": "string", "enum": ["active", "trialing", "past_due"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "industry", "country", "currency", "taxRate", "lowStockThreshold", "ownerId", "subscriptionPlan", "subscriptionStatus", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory item belonging to a private business workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "costPrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "quantity": { "type": "number" },
+        "minStockLevel": { "type": "number" },
+        "supplierName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "sku", "name", "category", "unit", "costPrice", "sellingPrice", "quantity", "minStockLevel", "status", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Completed or credit sale transaction with invoice details.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "balanceDue": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "mobile_money", "bank_transfer", "card", "credit"] },
+        "paymentStatus": { "type": "string", "enum": ["paid", "partial", "unpaid"] },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "saleDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "invoiceNumber", "customerName", "items", "subtotal", "taxAmount", "discountAmount", "totalAmount", "totalCost", "amountPaid", "balanceDue", "paymentMethod", "paymentStatus", "saleDate", "createdAt", "updatedAt"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Supplier purchase order and stock replenishment record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "quantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["paid", "unpaid"] },
+        "status": { "type": "string", "enum": ["ordered", "received"] },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "purchaseDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "orderNumber", "supplierName", "productId", "productName", "quantity", "unitCost", "totalCost", "paymentStatus", "status", "purchaseDate", "createdAt", "updatedAt"]
+    },
+    "Income": {
+      "title": "Income",
+      "description": "Non-invoice income entry (grants, services, retainers, interest).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "source": { "type": "string", "enum": ["service_fee", "commission", "grant_subsidy", "investment", "rental", "other"] },
+        "amount": { "type": "number" },
+        "payer": { "type": "string", "maxLength": 120 },
+        "paymentMethod": { "type": "string", "enum": ["cash", "mobile_money", "bank_transfer", "card"] },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "incomeDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "title", "source", "amount", "paymentMethod", "incomeDate", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operational or procurement expense entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["inventory_purchase", "rent", "utilities", "payroll", "transport", "marketing", "equipment", "taxes_fees", "other"] },
+        "amount": { "type": "number" },
+        "vendor": { "type": "string", "maxLength": 120 },
+        "paymentMethod": { "type": "string", "enum": ["cash", "mobile_money", "bank_transfer", "card"] },
+        "reference": { "type": "string", "maxLength": 80 },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "expenseDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "title", "category", "amount", "paymentMethod", "expenseDate", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Business customer contact record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 120 },
+        "creditLimit": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "name", "creditLimit", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Supplier and vendor directory record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 80 },
+        "verified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "name", "category", "verified", "createdAt", "updatedAt"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Business employee and payroll roster record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "jobTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "monthlySalary": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "fullName", "jobTitle", "department", "monthlySalary", "status", "createdAt", "updatedAt"]
+    },
+    "Farm": {
+      "title": "Farm",
+      "description": "Agricultural farm profile.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "location": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "size": { "type": "number" },
+        "sizeUnit": { "type": "string", "enum": ["acres", "hectares"] },
+        "managerName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "name", "location", "size", "sizeUnit", "createdAt", "updatedAt"]
+    },
+    "Crop": {
+      "title": "Crop",
+      "description": "Planted crop cycle linked to a farm.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "cropName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "variety": { "type": "string", "maxLength": 80 },
+        "areaPlanted": { "type": "number" },
+        "plantedDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "expectedHarvestDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["growing", "ready", "harvested"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "farmId", "farmName", "cropName", "areaPlanted", "plantedDate", "expectedHarvestDate", "status", "createdAt", "updatedAt"]
+    },
+    "Harvest": {
+      "title": "Harvest",
+      "description": "Harvest yield record from a crop.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "farmName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "cropName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "qualityGrade": { "type": "string", "enum": ["Grade A", "Grade B", "Grade C"] },
+        "estimatedValue": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "harvestDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "farmName", "cropName", "quantity", "unit", "qualityGrade", "estimatedValue", "harvestDate", "createdAt", "updatedAt"]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Logistics fleet vehicle record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "registration": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "vehicleType": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "capacityKg": { "type": "number" },
+        "status": { "type": "string", "enum": ["available", "in_transit", "maintenance"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "registration", "vehicleType", "capacityKg", "status", "createdAt", "updatedAt"]
+    },
+    "Driver": {
+      "title": "Driver",
+      "description": "Logistics driver record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "licenseNo": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["active", "on_route", "off_duty"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "fullName", "phone", "licenseNo", "status", "createdAt", "updatedAt"]
+    },
+    "Shipment": {
+      "title": "Shipment",
+      "description": "Cargo shipment and delivery tracking record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trackingCode": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "cargoDescription": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "weightKg": { "type": "number" },
+        "origin": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "destination": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "vehicleReg": { "type": "string", "maxLength": 40 },
+        "driverName": { "type": "string", "maxLength": 120 },
+        "deliveryFee": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "status": { "type": "string", "enum": ["pending", "in_transit", "delivered", "cancelled"] },
+        "scheduledDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "trackingCode", "cargoDescription", "weightKg", "origin", "destination", "deliveryFee", "status", "scheduledDate", "createdAt", "updatedAt"]
+    },
+    "MarketplaceListing": {
+      "title": "MarketplaceListing",
+      "description": "B2B and agricultural produce marketplace listing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "listingType": { "type": "string", "enum": ["agricultural", "wholesale", "industrial"] },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "unitPrice": { "type": "number" },
+        "availableQty": { "type": "number" },
+        "minOrderQty": { "type": "number" },
+        "sellerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "originCountry": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "status": { "type": "string", "enum": ["active", "paused"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "title", "category", "listingType", "unit", "unitPrice", "availableQty", "minOrderQty", "sellerName", "originCountry", "status", "createdAt", "updatedAt"]
+    },
+    "MarketplaceOrder": {
+      "title": "MarketplaceOrder",
+      "description": "B2B marketplace bulk trade order and payment status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "listingId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "buyerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "quantity": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "paymentStatus": { "type": "string", "enum": ["pending", "paid", "escrow"] },
+        "orderStatus": { "type": "string", "enum": ["pending", "confirmed", "shipped", "completed", "cancelled"] },
+        "orderDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "orderNumber", "listingId", "productTitle", "buyerName", "supplierName", "quantity", "unitPrice", "totalAmount", "paymentStatus", "orderStatus", "orderDate", "createdAt", "updatedAt"]
+    },
+    "AiReport": {
+      "title": "AiReport",
+      "description": "Saved NEXORA AI business intelligence analysis grounded in real metrics.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportType": { "type": "string", "enum": ["daily_brief", "financial_analysis", "sales_predictions", "stock_predictions", "expense_audit", "custom_query"] },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 12000 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "reportType", "prompt", "summary", "model", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable operational and security audit event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "entityType": { "type": "string", "enum": ["business", "product", "sale", "purchase", "income", "expense", "customer", "supplier", "employee", "farm", "crop", "harvest", "vehicle", "driver", "shipment", "listing", "order", "ai_report", "user"] },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "actorUid", "action", "entityType", "entityId", "details", "createdAt"]
+    },
+    "CommunityProfile": {
+      "title": "CommunityProfile",
+      "description": "Public non-PII business networking profile for NEXORA MAX Community.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["business_owner", "employee", "farmer", "buyer", "supplier", "driver", "logistics_manager"] },
+        "country": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "businessName": { "type": "string", "maxLength": 120 },
+        "bio": { "type": "string", "maxLength": 400 },
+        "expertise": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "country", "createdAt", "updatedAt"]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "Business discussion, partnership, or expert Q&A post in NEXORA MAX Community.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "authorRole": { "type": "string", "enum": ["business_owner", "employee", "farmer", "buyer", "supplier", "driver", "logistics_manager"] },
+        "authorBusinessName": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Agriculture", "Transport", "Logistics", "Retail", "Wholesale", "Technology", "Finance", "Entrepreneurship"] },
+        "postType": { "type": "string", "enum": ["discussion", "partnership", "qa"] },
+        "country": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "groupId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "groupName": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "content": { "type": "string", "minLength": 2, "maxLength": 4000 },
+        "imageUrl": { "type": "string", "maxLength": 1500 },
+        "partnershipNeed": { "type": "string", "maxLength": 200 },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "sharesCount": { "type": "integer" },
+        "isResolved": { "type": "boolean" },
+        "acceptedCommentId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorUid", "authorName", "authorRole", "category", "postType", "country", "title", "content", "likesCount", "commentsCount", "sharesCount", "isResolved", "createdAt", "updatedAt"]
+    },
+    "CommunityLike": {
+      "title": "CommunityLike",
+      "description": "Unique user like record for a community post.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "postId", "userId", "createdAt"]
+    },
+    "CommunityComment": {
+      "title": "CommunityComment",
+      "description": "Comment or threaded reply on a community post.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentCommentId": { "type": "string", "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "authorRole": { "type": "string", "enum": ["business_owner", "employee", "farmer", "buyer", "supplier", "driver", "logistics_manager"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "isAcceptedAnswer": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "postId", "authorUid", "authorName", "authorRole", "content", "isAcceptedAnswer", "createdAt", "updatedAt"]
+    },
+    "CommunityGroup": {
+      "title": "CommunityGroup",
+      "description": "Industry or country-based business network group.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "category": { "type": "string", "enum": ["Agriculture", "Transport", "Logistics", "Retail", "Wholesale", "Technology", "Finance", "Entrepreneurship"] },
+        "country": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "membersCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "category", "country", "createdBy", "creatorName", "membersCount", "createdAt", "updatedAt"]
+    },
+    "CommunityGroupMember": {
+      "title": "CommunityGroupMember",
+      "description": "Group membership link document.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "userRole": { "type": "string", "enum": ["business_owner", "employee", "farmer", "buyer", "supplier", "driver", "logistics_manager"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "groupId", "userId", "userName", "userRole", "joinedAt"]
+    },
+    "CommunityConversation": {
+      "title": "CommunityConversation",
+      "description": "Private 1-to-1 business messaging thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array" },
+        "participantProfiles": { "type": "object" },
+        "lastMessage": { "type": "string", "maxLength": 500 },
+        "lastSenderUid": { "type": "string", "maxLength": 128 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participants", "participantProfiles", "lastMessage", "lastSenderUid", "createdAt", "updatedAt"]
+    },
+    "CommunityMessage": {
+      "title": "CommunityMessage",
+      "description": "Individual private message inside a conversation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "senderUid", "senderName", "recipientUid", "text", "createdAt"]
+    },
+    "CommunityNotification": {
+      "title": "CommunityNotification",
+      "description": "Real-time notification for comments, replies, likes, followers, group activity, messages, or Q&A best answers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "type": { "type": "string", "enum": ["comment", "reply", "like", "follow", "group_activity", "message", "qa_accepted"] },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "preview": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientUid", "actorUid", "actorName", "type", "entityId", "preview", "isRead", "createdAt"]
+    },
+    "CommunityFollow": {
+      "title": "CommunityFollow",
+      "description": "Follower relationship between two community business owners indexed as followerUid_followingUid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "followerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "followerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "followingUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "followingName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "followerUid", "followerName", "followingUid", "followingName", "createdAt"]
+    },
+    "CommunitySuspension": {
+      "title": "CommunitySuspension",
+      "description": "Administrator-managed community suspension blocking abusive or spam accounts.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "suspendedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "reason", "suspendedBy", "createdAt"]
+    },
+    "CommunityBlock": {
+      "title": "CommunityBlock",
+      "description": "User-level block entry hiding content and messages from a blocked UID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "blockerUid", "blockedUid", "blockedName", "createdAt"]
+    },
+    "CommunityReport": {
+      "title": "CommunityReport",
+      "description": "Content or member moderation report reviewed by NEXORA administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "targetType": { "type": "string", "enum": ["post", "comment", "user"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetAuthorUid": { "type": "string", "maxLength": 128 },
+        "targetPreview": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "reason": { "type": "string", "enum": ["spam", "harassment", "fraud", "inappropriate", "misinformation"] },
+        "details": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved", "dismissed"] },
+        "moderatorNotes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterUid", "reporterName", "targetType", "targetId", "targetPreview", "reason", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserPublic" }, "description": "Operational user profile indexed by Auth UID." },
+    "/users/{userId}/private/info": { "schema": { "$ref": "#/entities/UserPrivate" }, "description": "Isolated PII document for user email and phone." },
+    "/businesses/{businessId}": { "schema": { "$ref": "#/entities/Business" }, "description": "Private business workspace owned by a user." },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Business inventory product catalog and stock levels." },
+    "/sales/{saleId}": { "schema": { "$ref": "#/entities/Sale" }, "description": "Business sales invoices, line items, and debt balances." },
+    "/purchases/{purchaseId}": { "schema": { "$ref": "#/entities/Purchase" }, "description": "Supplier purchase orders and stock intake." },
+    "/incomes/{incomeId}": { "schema": { "$ref": "#/entities/Income" }, "description": "Non-sale business income ledger." },
+    "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/Expense" }, "description": "Business operating and procurement expenses." },
+    "/customers/{customerId}": { "schema": { "$ref": "#/entities/Customer" }, "description": "Business customer CRM records." },
+    "/suppliers/{supplierId}": { "schema": { "$ref": "#/entities/Supplier" }, "description": "Business supplier directory records." },
+    "/employees/{employeeId}": { "schema": { "$ref": "#/entities/Employee" }, "description": "Business employee roster records." },
+    "/farms/{farmId}": { "schema": { "$ref": "#/entities/Farm" }, "description": "Agricultural farm profiles." },
+    "/crops/{cropId}": { "schema": { "$ref": "#/entities/Crop" }, "description": "Crop planting and growth tracking." },
+    "/harvests/{harvestId}": { "schema": { "$ref": "#/entities/Harvest" }, "description": "Harvest yield tracking." },
+    "/vehicles/{vehicleId}": { "schema": { "$ref": "#/entities/Vehicle" }, "description": "Logistics fleet vehicles." },
+    "/drivers/{driverId}": { "schema": { "$ref": "#/entities/Driver" }, "description": "Logistics drivers." },
+    "/shipments/{shipmentId}": { "schema": { "$ref": "#/entities/Shipment" }, "description": "Cargo shipments and deliveries." },
+    "/marketplace_listings/{listingId}": { "schema": { "$ref": "#/entities/MarketplaceListing" }, "description": "B2B and agricultural produce listings." },
+    "/marketplace_orders/{orderId}": { "schema": { "$ref": "#/entities/MarketplaceOrder" }, "description": "B2B marketplace orders and payments." },
+    "/ai_reports/{reportId}": { "schema": { "$ref": "#/entities/AiReport" }, "description": "Saved NEXORA AI analytical reports." },
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Append-only business activity audit logs." },
+    "/community_profiles/{userId}": { "schema": { "$ref": "#/entities/CommunityProfile" }, "description": "Public non-PII networking profiles for community members." },
+    "/community_posts/{postId}": { "schema": { "$ref": "#/entities/CommunityPost" }, "description": "Business discussions, partnerships, and Q&A posts." },
+    "/community_likes/{likeId}": { "schema": { "$ref": "#/entities/CommunityLike" }, "description": "Post likes indexed as postId_uid." },
+    "/community_comments/{commentId}": { "schema": { "$ref": "#/entities/CommunityComment" }, "description": "Post comments and threaded replies." },
+    "/community_groups/{groupId}": { "schema": { "$ref": "#/entities/CommunityGroup" }, "description": "Industry and country-based business groups." },
+    "/community_group_members/{membershipId}": { "schema": { "$ref": "#/entities/CommunityGroupMember" }, "description": "Group memberships indexed as groupId_uid." },
+    "/community_conversations/{conversationId}": { "schema": { "$ref": "#/entities/CommunityConversation" }, "description": "Private 1-to-1 messaging conversations." },
+    "/community_messages/{messageId}": { "schema": { "$ref": "#/entities/CommunityMessage" }, "description": "Private messages within a conversation." },
+    "/community_notifications/{notificationId}": { "schema": { "$ref": "#/entities/CommunityNotification" }, "description": "Notifications for comments, replies, likes, followers, group activities, messages, and Q&A answers." },
+    "/community_follows/{followId}": { "schema": { "$ref": "#/entities/CommunityFollow" }, "description": "Business owner follow graph indexed as followerUid_followingUid." },
+    "/community_suspensions/{userId}": { "schema": { "$ref": "#/entities/CommunitySuspension" }, "description": "Admin-enforced anti-spam account suspensions." },
+    "/community_blocks/{blockId}": { "schema": { "$ref": "#/entities/CommunityBlock" }, "description": "User blocks indexed as blockerUid_blockedUid." },
+    "/community_reports/{reportId}": { "schema": { "$ref": "#/entities/CommunityReport" }, "description": "Content moderation reports reviewed by admins." }
+  }
+}

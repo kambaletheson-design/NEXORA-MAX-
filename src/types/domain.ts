@@ -1,0 +1,852 @@
+export const ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+
+export const FIELD_LIMITS = {
+  DISPLAY_NAME_MAX: 100,
+  BUSINESS_NAME_MAX: 120,
+  INDUSTRY_MAX: 80,
+  COUNTRY_MAX: 80,
+  TIMEZONE_MAX: 64,
+  SKU_MAX: 64,
+  PRODUCT_NAME_MAX: 140,
+  CATEGORY_MAX: 80,
+  UNIT_MAX: 32,
+  SUPPLIER_NAME_MAX: 120,
+  CUSTOMER_NAME_MAX: 120,
+  PHONE_MAX: 40,
+  INVOICE_NO_MAX: 64,
+  EXPENSE_TITLE_MAX: 140,
+  VENDOR_MAX: 120,
+  REFERENCE_MAX: 80,
+  NOTES_MAX: 500,
+  AI_PROMPT_MAX: 500,
+  AI_SUMMARY_MAX: 12000,
+} as const;
+
+export type UserRole =
+  | 'business_owner'
+  | 'employee'
+  | 'farmer'
+  | 'buyer'
+  | 'supplier'
+  | 'driver'
+  | 'logistics_manager';
+
+export const USER_ROLES: UserRole[] = [
+  'business_owner',
+  'employee',
+  'farmer',
+  'buyer',
+  'supplier',
+  'driver',
+  'logistics_manager',
+];
+
+export type SupportedLanguage =
+  | 'en'
+  | 'sw'
+  | 'fr'
+  | 'ar'
+  | 'es'
+  | 'pt'
+  | 'de'
+  | 'zh'
+  | 'hi'
+  | 'it';
+
+export interface LanguageOption {
+  code: SupportedLanguage;
+  nativeName: string;
+  englishName: string;
+  dir: 'ltr' | 'rtl';
+}
+
+export const LANGUAGE_OPTIONS: LanguageOption[] = [
+  { code: 'en', nativeName: 'English', englishName: 'English', dir: 'ltr' },
+  { code: 'sw', nativeName: 'Kiswahili', englishName: 'Swahili', dir: 'ltr' },
+  { code: 'fr', nativeName: 'Français', englishName: 'French', dir: 'ltr' },
+  { code: 'ar', nativeName: 'العربية', englishName: 'Arabic', dir: 'rtl' },
+  { code: 'es', nativeName: 'Español', englishName: 'Spanish', dir: 'ltr' },
+  { code: 'pt', nativeName: 'Português', englishName: 'Portuguese', dir: 'ltr' },
+  { code: 'de', nativeName: 'Deutsch', englishName: 'German', dir: 'ltr' },
+  { code: 'zh', nativeName: '中文', englishName: 'Chinese', dir: 'ltr' },
+  { code: 'hi', nativeName: 'हिन्दी', englishName: 'Hindi', dir: 'ltr' },
+  { code: 'it', nativeName: 'Italiano', englishName: 'Italian', dir: 'ltr' },
+];
+
+export type SupportedCurrency =
+  | 'USD'
+  | 'KES'
+  | 'TZS'
+  | 'UGX'
+  | 'EUR'
+  | 'GBP'
+  | 'NGN'
+  | 'ZAR'
+  | 'JPY'
+  | 'CNY'
+  | 'INR'
+  | 'BRL'
+  | 'AED'
+  | 'SAR'
+  | 'CAD'
+  | 'AUD'
+  | 'CHF'
+  | 'MXN';
+
+export const SUPPORTED_CURRENCIES: SupportedCurrency[] = [
+  'TZS',
+  'USD',
+  'KES',
+  'UGX',
+  'NGN',
+  'ZAR',
+  'EUR',
+  'GBP',
+  'INR',
+  'CNY',
+  'AED',
+  'SAR',
+  'JPY',
+  'BRL',
+  'CAD',
+  'AUD',
+  'CHF',
+  'MXN',
+];
+
+export const CURRENCY_OPTIONS: Array<{ code: SupportedCurrency; label: string }> = [
+  { code: 'TZS', label: 'TZS – Tanzanian Shilling' },
+  { code: 'USD', label: 'USD – US Dollar' },
+  { code: 'KES', label: 'KES – Kenyan Shilling' },
+  { code: 'UGX', label: 'UGX – Ugandan Shilling' },
+  { code: 'NGN', label: 'NGN – Nigerian Naira' },
+  { code: 'ZAR', label: 'ZAR – South African Rand' },
+  { code: 'EUR', label: 'EUR – Euro' },
+  { code: 'GBP', label: 'GBP – British Pound' },
+  { code: 'INR', label: 'INR – Indian Rupee' },
+  { code: 'CNY', label: 'CNY – Chinese Yuan' },
+  { code: 'AED', label: 'AED – UAE Dirham' },
+  { code: 'SAR', label: 'SAR – Saudi Riyal' },
+  { code: 'JPY', label: 'JPY – Japanese Yen' },
+  { code: 'BRL', label: 'BRL – Brazilian Real' },
+  { code: 'CAD', label: 'CAD – Canadian Dollar' },
+  { code: 'AUD', label: 'AUD – Australian Dollar' },
+  { code: 'CHF', label: 'CHF – Swiss Franc' },
+  { code: 'MXN', label: 'MXN – Mexican Peso' },
+];
+
+export type DateFormatOption = 'YYYY-MM-DD' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'DD MMM YYYY';
+export const DATE_FORMATS: DateFormatOption[] = [
+  'YYYY-MM-DD',
+  'DD/MM/YYYY',
+  'MM/DD/YYYY',
+  'DD MMM YYYY',
+];
+
+export type NumberFormatLocale = 'en-US' | 'de-DE' | 'fr-FR' | 'en-IN' | 'ar-EG';
+export const NUMBER_FORMATS: Array<{ value: NumberFormatLocale; label: string }> = [
+  { value: 'en-US', label: '1,234.56 (US / UK / East Africa)' },
+  { value: 'de-DE', label: '1.234,56 (Europe / LatAm)' },
+  { value: 'fr-FR', label: '1 234,56 (France / West Africa)' },
+  { value: 'en-IN', label: '1,23,456.78 (India)' },
+  { value: 'ar-EG', label: '1,234.56 (Arabic)' },
+];
+
+export const GLOBAL_COUNTRIES: string[] = [
+  'Kenya',
+  'Tanzania',
+  'Uganda',
+  'Rwanda',
+  'Nigeria',
+  'South Africa',
+  'Ghana',
+  'Egypt',
+  'Morocco',
+  'United Arab Emirates',
+  'Saudi Arabia',
+  'United States',
+  'United Kingdom',
+  'Canada',
+  'France',
+  'Germany',
+  'Spain',
+  'Italy',
+  'Portugal',
+  'Switzerland',
+  'Brazil',
+  'Mexico',
+  'India',
+  'China',
+  'Japan',
+  'Australia',
+];
+
+export const GLOBAL_TIMEZONES: string[] = [
+  'Africa/Nairobi',
+  'Africa/Dar_es_Salaam',
+  'Africa/Kampala',
+  'Africa/Lagos',
+  'Africa/Johannesburg',
+  'Africa/Cairo',
+  'Asia/Dubai',
+  'Asia/Riyadh',
+  'Asia/Kolkata',
+  'Asia/Shanghai',
+  'Asia/Tokyo',
+  'Europe/London',
+  'Europe/Paris',
+  'Europe/Berlin',
+  'Europe/Madrid',
+  'Europe/Rome',
+  'Europe/Lisbon',
+  'America/New_York',
+  'America/Chicago',
+  'America/Los_Angeles',
+  'America/Sao_Paulo',
+  'America/Mexico_City',
+  'Australia/Sydney',
+  'UTC',
+];
+
+export type SubscriptionPlan = 'free' | 'starter' | 'professional' | 'enterprise';
+
+export type PaymentMethod = 'cash' | 'mobile_money' | 'bank_transfer' | 'card' | 'credit';
+
+export type ExpensePaymentMethod = 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
+
+export type ExpenseCategory =
+  | 'inventory_purchase'
+  | 'rent'
+  | 'utilities'
+  | 'payroll'
+  | 'transport'
+  | 'marketing'
+  | 'equipment'
+  | 'taxes_fees'
+  | 'other';
+
+export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
+  'inventory_purchase',
+  'rent',
+  'utilities',
+  'payroll',
+  'transport',
+  'marketing',
+  'equipment',
+  'taxes_fees',
+  'other',
+];
+
+export type IncomeSource =
+  | 'service_fee'
+  | 'commission'
+  | 'grant_subsidy'
+  | 'investment'
+  | 'rental'
+  | 'other';
+
+export const INCOME_SOURCES: IncomeSource[] = [
+  'service_fee',
+  'commission',
+  'grant_subsidy',
+  'investment',
+  'rental',
+  'other',
+];
+
+export type AiReportType =
+  | 'daily_brief'
+  | 'financial_analysis'
+  | 'sales_predictions'
+  | 'stock_predictions'
+  | 'expense_audit'
+  | 'custom_query';
+
+export interface UserPublic {
+  uid: string;
+  displayName: string;
+  role: UserRole;
+  language: SupportedLanguage;
+  activeBusinessId?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface UserPrivate {
+  uid: string;
+  email: string;
+  phone?: string;
+  updatedAt?: unknown;
+}
+
+export interface BusinessNotifications {
+  lowStock: boolean;
+  debts: boolean;
+  orders: boolean;
+  dailyDigest: boolean;
+}
+
+export const DEFAULT_BUSINESS_NOTIFICATIONS: BusinessNotifications = {
+  lowStock: true,
+  debts: true,
+  orders: true,
+  dailyDigest: false,
+};
+
+export interface Business {
+  id: string;
+  name: string;
+  industry: string;
+  country: string;
+  currency: SupportedCurrency;
+  language?: SupportedLanguage;
+  timezone?: string;
+  dateFormat?: DateFormatOption;
+  numberFormat?: NumberFormatLocale;
+  taxRate: number;
+  lowStockThreshold: number;
+  notifications?: BusinessNotifications;
+  ownerId: string;
+  subscriptionPlan: SubscriptionPlan;
+  subscriptionStatus: 'active' | 'trialing' | 'past_due';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Product {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  sku: string;
+  name: string;
+  category: string;
+  unit: string;
+  costPrice: number;
+  sellingPrice: number;
+  quantity: number;
+  minStockLevel: number;
+  supplierName?: string;
+  status: 'active' | 'archived';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SaleLineItem {
+  productId: string;
+  sku: string;
+  productName: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  costPrice: number;
+  lineTotal: number;
+}
+
+export interface Sale {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  invoiceNumber: string;
+  customerName: string;
+  customerPhone?: string;
+  items: SaleLineItem[];
+  subtotal: number;
+  taxAmount: number;
+  discountAmount: number;
+  totalAmount: number;
+  totalCost: number;
+  amountPaid: number;
+  balanceDue: number;
+  paymentMethod: PaymentMethod;
+  paymentStatus: 'paid' | 'partial' | 'unpaid';
+  currency?: SupportedCurrency;
+  saleDate: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Purchase {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  orderNumber: string;
+  supplierName: string;
+  productId: string;
+  productName: string;
+  quantity: number;
+  unitCost: number;
+  totalCost: number;
+  paymentStatus: 'paid' | 'unpaid';
+  status: 'ordered' | 'received';
+  currency?: SupportedCurrency;
+  purchaseDate: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Income {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  title: string;
+  source: IncomeSource;
+  amount: number;
+  payer?: string;
+  paymentMethod: ExpensePaymentMethod;
+  currency?: SupportedCurrency;
+  incomeDate: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Expense {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  title: string;
+  category: ExpenseCategory;
+  amount: number;
+  vendor?: string;
+  paymentMethod: ExpensePaymentMethod;
+  reference?: string;
+  currency?: SupportedCurrency;
+  expenseDate: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Customer {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  location?: string;
+  creditLimit: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Supplier {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  name: string;
+  category: string;
+  phone?: string;
+  email?: string;
+  country?: string;
+  verified: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Employee {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  fullName: string;
+  jobTitle: string;
+  department: string;
+  phone?: string;
+  monthlySalary: number;
+  status: 'active' | 'inactive';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Farm {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  name: string;
+  location: string;
+  size: number;
+  sizeUnit: 'acres' | 'hectares';
+  managerName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Crop {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  farmId: string;
+  farmName: string;
+  cropName: string;
+  variety?: string;
+  areaPlanted: number;
+  plantedDate: string;
+  expectedHarvestDate: string;
+  status: 'growing' | 'ready' | 'harvested';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Harvest {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  farmName: string;
+  cropName: string;
+  quantity: number;
+  unit: string;
+  qualityGrade: 'Grade A' | 'Grade B' | 'Grade C';
+  estimatedValue: number;
+  currency?: SupportedCurrency;
+  harvestDate: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Vehicle {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  registration: string;
+  vehicleType: string;
+  capacityKg: number;
+  status: 'available' | 'in_transit' | 'maintenance';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Driver {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  fullName: string;
+  phone: string;
+  licenseNo: string;
+  status: 'active' | 'on_route' | 'off_duty';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Shipment {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  trackingCode: string;
+  cargoDescription: string;
+  weightKg: number;
+  origin: string;
+  destination: string;
+  vehicleReg?: string;
+  driverName?: string;
+  deliveryFee: number;
+  currency?: SupportedCurrency;
+  status: 'pending' | 'in_transit' | 'delivered' | 'cancelled';
+  scheduledDate: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MarketplaceListing {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  title: string;
+  category: string;
+  listingType: 'agricultural' | 'wholesale' | 'industrial';
+  unit: string;
+  unitPrice: number;
+  availableQty: number;
+  minOrderQty: number;
+  sellerName: string;
+  originCountry: string;
+  currency?: SupportedCurrency;
+  status: 'active' | 'paused';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MarketplaceOrder {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  orderNumber: string;
+  listingId: string;
+  productTitle: string;
+  buyerName: string;
+  supplierName: string;
+  quantity: number;
+  unitPrice: number;
+  totalAmount: number;
+  currency?: SupportedCurrency;
+  paymentStatus: 'pending' | 'paid' | 'escrow';
+  orderStatus: 'pending' | 'confirmed' | 'shipped' | 'completed' | 'cancelled';
+  orderDate: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AiReport {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  reportType: AiReportType;
+  prompt: string;
+  summary: string;
+  model: string;
+  createdAt?: unknown;
+}
+
+export interface AuditLog {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  action: string;
+  entityType:
+    | 'business'
+    | 'product'
+    | 'sale'
+    | 'purchase'
+    | 'income'
+    | 'expense'
+    | 'customer'
+    | 'supplier'
+    | 'employee'
+    | 'farm'
+    | 'crop'
+    | 'harvest'
+    | 'vehicle'
+    | 'driver'
+    | 'shipment'
+    | 'listing'
+    | 'order'
+    | 'ai_report'
+    | 'user';
+  entityId: string;
+  details: string;
+  createdAt?: unknown;
+}
+
+export type DateRangePreset = '7d' | '30d' | '90d' | 'all';
+
+// ---------------------------------------------------------------------------
+// NEXORA MAX COMMUNITY — GLOBAL BUSINESS NETWORK
+// ---------------------------------------------------------------------------
+
+export type CommunityCategory =
+  | 'Agriculture'
+  | 'Transport'
+  | 'Logistics'
+  | 'Retail'
+  | 'Wholesale'
+  | 'Technology'
+  | 'Finance'
+  | 'Entrepreneurship';
+
+export const COMMUNITY_CATEGORIES: CommunityCategory[] = [
+  'Agriculture',
+  'Transport',
+  'Logistics',
+  'Retail',
+  'Wholesale',
+  'Technology',
+  'Finance',
+  'Entrepreneurship',
+];
+
+export type CommunityPostType = 'discussion' | 'partnership' | 'qa';
+
+export type CommunityReportReason =
+  | 'spam'
+  | 'harassment'
+  | 'fraud'
+  | 'inappropriate'
+  | 'misinformation';
+
+export type CommunityReportStatus = 'open' | 'reviewed' | 'resolved' | 'dismissed';
+
+export interface CommunityProfile {
+  uid: string;
+  displayName: string;
+  role: UserRole;
+  country: string;
+  businessName?: string;
+  bio?: string;
+  expertise?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CommunityPost {
+  id: string;
+  authorUid: string;
+  authorName: string;
+  authorRole: UserRole;
+  authorBusinessName?: string;
+  category: CommunityCategory;
+  postType: CommunityPostType;
+  country: string;
+  groupId?: string;
+  groupName?: string;
+  title: string;
+  content: string;
+  imageUrl?: string;
+  partnershipNeed?: string;
+  likesCount: number;
+  commentsCount: number;
+  sharesCount: number;
+  isResolved: boolean;
+  acceptedCommentId?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CommunityLike {
+  id: string;
+  postId: string;
+  userId: string;
+  createdAt?: unknown;
+}
+
+export interface CommunityComment {
+  id: string;
+  postId: string;
+  parentCommentId?: string;
+  authorUid: string;
+  authorName: string;
+  authorRole: UserRole;
+  content: string;
+  isAcceptedAnswer: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CommunityGroup {
+  id: string;
+  name: string;
+  description: string;
+  category: CommunityCategory;
+  country: string;
+  createdBy: string;
+  creatorName: string;
+  membersCount: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CommunityGroupMember {
+  id: string;
+  groupId: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  joinedAt?: unknown;
+}
+
+export interface CommunityConversationParticipant {
+  displayName: string;
+  role: UserRole;
+  country: string;
+  businessName?: string;
+}
+
+export interface CommunityConversation {
+  id: string;
+  participants: string[];
+  participantProfiles: Record<string, CommunityConversationParticipant>;
+  lastMessage: string;
+  lastSenderUid: string;
+  lastMessageAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CommunityMessage {
+  id: string;
+  conversationId: string;
+  senderUid: string;
+  senderName: string;
+  recipientUid: string;
+  text: string;
+  createdAt?: unknown;
+}
+
+export interface CommunityNotification {
+  id: string;
+  recipientUid: string;
+  actorUid: string;
+  actorName: string;
+  type:
+    | 'comment'
+    | 'reply'
+    | 'like'
+    | 'follow'
+    | 'group_activity'
+    | 'message'
+    | 'qa_accepted';
+  entityId: string;
+  preview: string;
+  isRead: boolean;
+  createdAt?: unknown;
+}
+
+export interface CommunityFollow {
+  id: string;
+  followerUid: string;
+  followerName: string;
+  followingUid: string;
+  followingName: string;
+  createdAt?: unknown;
+}
+
+export interface CommunitySuspension {
+  uid: string;
+  displayName: string;
+  reason: string;
+  suspendedBy: string;
+  createdAt?: unknown;
+}
+
+export interface CommunityBlock {
+  id: string;
+  blockerUid: string;
+  blockedUid: string;
+  blockedName: string;
+  createdAt?: unknown;
+}
+
+export interface CommunityReport {
+  id: string;
+  reporterUid: string;
+  reporterName: string;
+  targetType: 'post' | 'comment' | 'user';
+  targetId: string;
+  targetAuthorUid?: string;
+  targetPreview: string;
+  reason: CommunityReportReason;
+  details?: string;
+  status: CommunityReportStatus;
+  moderatorNotes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

@@ -1,0 +1,2223 @@
+import {
+  deleteDoc,
+  doc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { generateEntityId, generateInvoiceNumber, roundCurrency } from '../lib/format';
+import {
+  FIELD_LIMITS,
+  type AiReportType,
+  type Business,
+  type BusinessNotifications,
+  type Crop,
+  type Customer,
+  type DateFormatOption,
+  type Driver,
+  type Employee,
+  type Expense,
+  type ExpenseCategory,
+  type ExpensePaymentMethod,
+  type Farm,
+  type Harvest,
+  type Income,
+  type IncomeSource,
+  type MarketplaceListing,
+  type MarketplaceOrder,
+  type NumberFormatLocale,
+  type PaymentMethod,
+  type Product,
+  type Purchase,
+  type Sale,
+  type SaleLineItem,
+  type Shipment,
+  type Supplier,
+  type SupportedCurrency,
+  type SupportedLanguage,
+  type UserRole,
+  type Vehicle,
+} from '../types/domain';
+
+function clampStr(val: string, max: number): string {
+  return val.trim().slice(0, max);
+}
+
+export async function upsertUserProfile(params: {
+  uid: string;
+  displayName: string;
+  email: string;
+  role: UserRole;
+  language: SupportedLanguage;
+  phone?: string;
+  isNewUser: boolean;
+}) {
+  const userRef = doc(db, 'users', params.uid);
+  const privateRef = doc(db, 'users', params.uid, 'private', 'info');
+  const batch = writeBatch(db);
+
+  const safeName = clampStr(params.displayName || 'Nexora User', FIELD_LIMITS.DISPLAY_NAME_MAX);
+  const safeEmail = clampStr(params.email, 254);
+
+  if (params.isNewUser) {
+    batch.set(userRef, {
+      uid: params.uid,
+      displayName: safeName,
+      role: params.role,
+      language: params.language,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const privatePayload: Record<string, unknown> = {
+      uid: params.uid,
+      email: safeEmail,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.phone && params.phone.trim()) {
+      privatePayload.phone = clampStr(params.phone, FIELD_LIMITS.PHONE_MAX);
+    }
+    batch.set(privateRef, privatePayload);
+  } else {
+    batch.update(userRef, {
+      displayName: safeName,
+      language: params.language,
+      updatedAt: serverTimestamp(),
+    });
+    const privateUpdate: Record<string, unknown> = {
+      email: safeEmail,
+      updatedAt: serverTimestamp(),
+    };
+    if (params.phone !== undefined) {
+      privateUpdate.phone = clampStr(params.phone, FIELD_LIMITS.PHONE_MAX);
+    }
+    batch.set(privateRef, { uid: params.uid, ...privateUpdate }, { merge: true });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${params.uid}`);
+  }
+}
+
+export async function updateUserLanguage(uid: string, language: SupportedLanguage) {
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      language,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function setActiveBusiness(uid: string, businessId: string) {
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      activeBusinessId: businessId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function createBusinessWorkspace(params: {
+  uid: string;
+  name: string;
+  industry: string;
+  country: string;
+  currency: SupportedCurrency;
+  language?: SupportedLanguage;
+  timezone?: string;
+  dateFormat?: DateFormatOption;
+  numberFormat?: NumberFormatLocale;
+  taxRate: number;
+  lowStockThreshold: number;
+}): Promise<string> {
+  const businessId = generateEntityId('biz');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const bizPayload: Record<string, unknown> = {
+    id: businessId,
+    name: clampStr(params.name, FIELD_LIMITS.BUSINESS_NAME_MAX),
+    industry: clampStr(params.industry, FIELD_LIMITS.INDUSTRY_MAX),
+    country: clampStr(params.country, FIELD_LIMITS.COUNTRY_MAX),
+    currency: params.currency,
+    taxRate: Math.max(0, Math.min(100, roundCurrency(params.taxRate))),
+    lowStockThreshold: Math.max(0, Math.min(100000, Math.round(params.lowStockThreshold))),
+    ownerId: params.uid,
+    subscriptionPlan: 'free',
+    subscriptionStatus: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.language) {
+    bizPayload.language = params.language;
+  }
+  if (params.timezone && params.timezone.trim().length >= 2) {
+    bizPayload.timezone = clampStr(params.timezone, FIELD_LIMITS.TIMEZONE_MAX);
+  }
+  if (params.dateFormat) {
+    bizPayload.dateFormat = params.dateFormat;
+  }
+  if (params.numberFormat) {
+    bizPayload.numberFormat = params.numberFormat;
+  }
+
+  batch.set(doc(db, 'businesses', businessId), bizPayload);
+
+  batch.update(doc(db, 'users', params.uid), {
+    activeBusinessId: businessId,
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId,
+    ownerId: params.uid,
+    actorUid: params.uid,
+    action: 'BUSINESS_CREATED',
+    entityType: 'business',
+    entityId: businessId,
+    details: clampStr(`Created workspace ${params.name} (${params.currency})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return businessId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `businesses/${businessId}`);
+  }
+}
+
+export async function updateBusinessWorkspace(
+  business: Business,
+  updates: {
+    name: string;
+    industry: string;
+    country: string;
+    currency: SupportedCurrency;
+    language?: SupportedLanguage;
+    timezone?: string;
+    dateFormat?: DateFormatOption;
+    numberFormat?: NumberFormatLocale;
+    taxRate: number;
+    lowStockThreshold: number;
+    notifications?: BusinessNotifications;
+  },
+  actorUid: string,
+) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const bizUpdate: Record<string, unknown> = {
+    name: clampStr(updates.name, FIELD_LIMITS.BUSINESS_NAME_MAX),
+    industry: clampStr(updates.industry, FIELD_LIMITS.INDUSTRY_MAX),
+    country: clampStr(updates.country, FIELD_LIMITS.COUNTRY_MAX),
+    currency: updates.currency,
+    taxRate: Math.max(0, Math.min(100, roundCurrency(updates.taxRate))),
+    lowStockThreshold: Math.max(0, Math.min(100000, Math.round(updates.lowStockThreshold))),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.language) {
+    bizUpdate.language = updates.language;
+  }
+  if (updates.timezone && updates.timezone.trim().length >= 2) {
+    bizUpdate.timezone = clampStr(updates.timezone, FIELD_LIMITS.TIMEZONE_MAX);
+  }
+  if (updates.dateFormat) {
+    bizUpdate.dateFormat = updates.dateFormat;
+  }
+  if (updates.numberFormat) {
+    bizUpdate.numberFormat = updates.numberFormat;
+  }
+  if (updates.notifications) {
+    bizUpdate.notifications = {
+      lowStock: Boolean(updates.notifications.lowStock),
+      debts: Boolean(updates.notifications.debts),
+      orders: Boolean(updates.notifications.orders),
+      dailyDigest: Boolean(updates.notifications.dailyDigest),
+    };
+  }
+
+  batch.update(doc(db, 'businesses', business.id), bizUpdate);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: business.id,
+    ownerId: business.ownerId,
+    actorUid,
+    action: 'BUSINESS_UPDATED',
+    entityType: 'business',
+    entityId: business.id,
+    details: clampStr(`Updated business settings for ${updates.name} (${updates.currency})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `businesses/${business.id}`);
+  }
+}
+
+export async function updateBusinessSettingsPartial(
+  business: Business,
+  patch: Partial<{
+    name: string;
+    industry: string;
+    country: string;
+    currency: SupportedCurrency;
+    language: SupportedLanguage;
+    timezone: string;
+    dateFormat: DateFormatOption;
+    numberFormat: NumberFormatLocale;
+    taxRate: number;
+    lowStockThreshold: number;
+    notifications: BusinessNotifications;
+  }>,
+  actorUid: string,
+) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  const bizUpdate: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (patch.name !== undefined) bizUpdate.name = clampStr(patch.name, FIELD_LIMITS.BUSINESS_NAME_MAX);
+  if (patch.industry !== undefined) bizUpdate.industry = clampStr(patch.industry, FIELD_LIMITS.INDUSTRY_MAX);
+  if (patch.country !== undefined) bizUpdate.country = clampStr(patch.country, FIELD_LIMITS.COUNTRY_MAX);
+  if (patch.currency !== undefined) bizUpdate.currency = patch.currency;
+  if (patch.language !== undefined) bizUpdate.language = patch.language;
+  if (patch.timezone !== undefined && patch.timezone.trim().length >= 2) {
+    bizUpdate.timezone = clampStr(patch.timezone, FIELD_LIMITS.TIMEZONE_MAX);
+  }
+  if (patch.dateFormat !== undefined) bizUpdate.dateFormat = patch.dateFormat;
+  if (patch.numberFormat !== undefined) bizUpdate.numberFormat = patch.numberFormat;
+  if (patch.taxRate !== undefined) {
+    bizUpdate.taxRate = Math.max(0, Math.min(100, roundCurrency(patch.taxRate)));
+  }
+  if (patch.lowStockThreshold !== undefined) {
+    bizUpdate.lowStockThreshold = Math.max(0, Math.min(100000, Math.round(patch.lowStockThreshold)));
+  }
+  if (patch.notifications !== undefined) {
+    bizUpdate.notifications = {
+      lowStock: Boolean(patch.notifications.lowStock),
+      debts: Boolean(patch.notifications.debts),
+      orders: Boolean(patch.notifications.orders),
+      dailyDigest: Boolean(patch.notifications.dailyDigest),
+    };
+  }
+
+  batch.update(doc(db, 'businesses', business.id), bizUpdate);
+
+  const changedKeys = Object.keys(patch).join(', ');
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: business.id,
+    ownerId: business.ownerId,
+    actorUid,
+    action: 'BUSINESS_SETTINGS_CHANGED',
+    entityType: 'business',
+    entityId: business.id,
+    details: clampStr(
+      `Updated ${changedKeys} for ${business.name}${patch.currency ? ` -> ${patch.currency}` : ''}${patch.timezone ? ` -> ${patch.timezone}` : ''}`,
+      500,
+    ),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `businesses/${business.id}`);
+  }
+}
+
+export async function createProduct(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  sku: string;
+  name: string;
+  category: string;
+  unit: string;
+  costPrice: number;
+  sellingPrice: number;
+  quantity: number;
+  minStockLevel: number;
+  supplierName?: string;
+}): Promise<string> {
+  const productId = generateEntityId('prod');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const payload: Record<string, unknown> = {
+    id: productId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    sku: clampStr(params.sku, FIELD_LIMITS.SKU_MAX),
+    name: clampStr(params.name, FIELD_LIMITS.PRODUCT_NAME_MAX),
+    category: clampStr(params.category, FIELD_LIMITS.CATEGORY_MAX),
+    unit: clampStr(params.unit, FIELD_LIMITS.UNIT_MAX),
+    costPrice: Math.max(0, roundCurrency(params.costPrice)),
+    sellingPrice: Math.max(0, roundCurrency(params.sellingPrice)),
+    quantity: Math.max(0, roundCurrency(params.quantity)),
+    minStockLevel: Math.max(0, roundCurrency(params.minStockLevel)),
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.supplierName && params.supplierName.trim()) {
+    payload.supplierName = clampStr(params.supplierName, FIELD_LIMITS.SUPPLIER_NAME_MAX);
+  }
+
+  batch.set(doc(db, 'products', productId), payload);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'PRODUCT_CREATED',
+    entityType: 'product',
+    entityId: productId,
+    details: clampStr(`Added SKU ${params.sku}: ${params.name} (Qty: ${params.quantity})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return productId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `products/${productId}`);
+  }
+}
+
+export async function updateProduct(
+  product: Product,
+  updates: {
+    sku: string;
+    name: string;
+    category: string;
+    unit: string;
+    costPrice: number;
+    sellingPrice: number;
+    quantity: number;
+    minStockLevel: number;
+    supplierName?: string;
+    status: 'active' | 'archived';
+  },
+  actorUid: string,
+) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const updatePayload: Record<string, unknown> = {
+    sku: clampStr(updates.sku, FIELD_LIMITS.SKU_MAX),
+    name: clampStr(updates.name, FIELD_LIMITS.PRODUCT_NAME_MAX),
+    category: clampStr(updates.category, FIELD_LIMITS.CATEGORY_MAX),
+    unit: clampStr(updates.unit, FIELD_LIMITS.UNIT_MAX),
+    costPrice: Math.max(0, roundCurrency(updates.costPrice)),
+    sellingPrice: Math.max(0, roundCurrency(updates.sellingPrice)),
+    quantity: Math.max(0, roundCurrency(updates.quantity)),
+    minStockLevel: Math.max(0, roundCurrency(updates.minStockLevel)),
+    status: updates.status,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.supplierName !== undefined) {
+    updatePayload.supplierName = clampStr(updates.supplierName, FIELD_LIMITS.SUPPLIER_NAME_MAX);
+  }
+
+  batch.update(doc(db, 'products', product.id), updatePayload);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: product.businessId,
+    ownerId: product.ownerId,
+    actorUid,
+    action: 'PRODUCT_UPDATED',
+    entityType: 'product',
+    entityId: product.id,
+    details: clampStr(`Updated ${updates.name} (Stock: ${updates.quantity} ${updates.unit})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `products/${product.id}`);
+  }
+}
+
+export async function adjustProductStock(
+  product: Product,
+  newQuantity: number,
+  reason: string,
+  actorUid: string,
+) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  const clampedQty = Math.max(0, roundCurrency(newQuantity));
+
+  batch.update(doc(db, 'products', product.id), {
+    quantity: clampedQty,
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: product.businessId,
+    ownerId: product.ownerId,
+    actorUid,
+    action: 'STOCK_ADJUSTED',
+    entityType: 'product',
+    entityId: product.id,
+    details: clampStr(
+      `Adjusted ${product.name} stock from ${product.quantity} to ${clampedQty} ${product.unit}. Reason: ${reason}`,
+      500,
+    ),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `products/${product.id}`);
+  }
+}
+
+export async function deleteProduct(product: Product, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'products', product.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: product.businessId,
+    ownerId: product.ownerId,
+    actorUid,
+    action: 'PRODUCT_DELETED',
+    entityType: 'product',
+    entityId: product.id,
+    details: clampStr(`Deleted product ${product.name} (${product.sku})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `products/${product.id}`);
+  }
+}
+
+export async function recordSaleAtomic(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  customerName: string;
+  customerPhone?: string;
+  items: Array<{ product: Product; quantity: number; unitPrice: number }>;
+  taxRate: number;
+  discountAmount: number;
+  amountPaid: number;
+  paymentMethod: PaymentMethod;
+  currency?: SupportedCurrency;
+  saleDate: string;
+  notes?: string;
+}): Promise<string> {
+  if (params.items.length === 0) {
+    throw new Error('At least one product line item is required.');
+  }
+
+  const saleId = generateEntityId('sale');
+  const logId = generateEntityId('log');
+  const invoiceNumber = generateInvoiceNumber();
+  const batch = writeBatch(db);
+
+  const qtyByProductId = new Map<string, number>();
+  const productById = new Map<string, Product>();
+
+  const lineItems: SaleLineItem[] = params.items.map((entry) => {
+    const qty = Math.max(0.01, roundCurrency(entry.quantity));
+    const unitPrice = Math.max(0, roundCurrency(entry.unitPrice));
+    const lineTotal = roundCurrency(qty * unitPrice);
+
+    qtyByProductId.set(entry.product.id, roundCurrency((qtyByProductId.get(entry.product.id) ?? 0) + qty));
+    productById.set(entry.product.id, entry.product);
+
+    return {
+      productId: entry.product.id,
+      sku: entry.product.sku,
+      productName: entry.product.name,
+      unit: entry.product.unit,
+      quantity: qty,
+      unitPrice,
+      costPrice: entry.product.costPrice,
+      lineTotal,
+    };
+  });
+
+  for (const [prodId, soldQty] of qtyByProductId.entries()) {
+    const product = productById.get(prodId)!;
+    if (soldQty > product.quantity) {
+      throw new Error(`Insufficient stock for ${product.name}. Available: ${product.quantity} ${product.unit}`);
+    }
+    const remainingQty = Math.max(0, roundCurrency(product.quantity - soldQty));
+    batch.update(doc(db, 'products', prodId), {
+      quantity: remainingQty,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const subtotal = roundCurrency(lineItems.reduce((acc, i) => acc + i.lineTotal, 0));
+  const totalCost = roundCurrency(lineItems.reduce((acc, i) => acc + i.quantity * i.costPrice, 0));
+  const discountAmount = Math.max(0, Math.min(subtotal, roundCurrency(params.discountAmount)));
+  const taxableBase = Math.max(0, roundCurrency(subtotal - discountAmount));
+  const taxAmount = roundCurrency((taxableBase * Math.max(0, params.taxRate)) / 100);
+  const totalAmount = roundCurrency(taxableBase + taxAmount);
+
+  const amountPaid = Math.max(0, Math.min(totalAmount, roundCurrency(params.amountPaid)));
+  const balanceDue = Math.max(0, roundCurrency(totalAmount - amountPaid));
+  const paymentStatus: Sale['paymentStatus'] =
+    balanceDue === 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
+
+  const salePayload: Record<string, unknown> = {
+    id: saleId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    invoiceNumber,
+    customerName: clampStr(params.customerName, FIELD_LIMITS.CUSTOMER_NAME_MAX),
+    items: lineItems,
+    subtotal,
+    taxAmount,
+    discountAmount,
+    totalAmount,
+    totalCost,
+    amountPaid,
+    balanceDue,
+    paymentMethod: params.paymentMethod,
+    paymentStatus,
+    saleDate: params.saleDate,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.currency) {
+    salePayload.currency = params.currency;
+  }
+  if (params.customerPhone && params.customerPhone.trim()) {
+    salePayload.customerPhone = clampStr(params.customerPhone, FIELD_LIMITS.PHONE_MAX);
+  }
+  if (params.notes && params.notes.trim()) {
+    salePayload.notes = clampStr(params.notes, FIELD_LIMITS.NOTES_MAX);
+  }
+
+  batch.set(doc(db, 'sales', saleId), salePayload);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'SALE_RECORDED',
+    entityType: 'sale',
+    entityId: saleId,
+    details: clampStr(
+      `Invoice ${invoiceNumber} for ${params.customerName}: total ${totalAmount} (${paymentStatus})`,
+      500,
+    ),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return saleId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `sales/${saleId}`);
+  }
+}
+
+export async function recordDebtPaymentAtomic(
+  sale: Sale,
+  paymentAmount: number,
+  paymentMethod: PaymentMethod,
+  actorUid: string,
+) {
+  if (sale.paymentStatus === 'paid') {
+    throw new Error('This invoice is already fully paid.');
+  }
+  const safePayment = Math.max(0.01, roundCurrency(paymentAmount));
+  const newPaid = Math.min(sale.totalAmount, roundCurrency(sale.amountPaid + safePayment));
+  const newBalance = Math.max(0, roundCurrency(sale.totalAmount - newPaid));
+  const newStatus: Sale['paymentStatus'] = newBalance === 0 ? 'paid' : 'partial';
+
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'sales', sale.id), {
+    amountPaid: newPaid,
+    balanceDue: newBalance,
+    paymentStatus: newStatus,
+    paymentMethod,
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: sale.businessId,
+    ownerId: sale.ownerId,
+    actorUid,
+    action: 'DEBT_PAYMENT_RECORDED',
+    entityType: 'sale',
+    entityId: sale.id,
+    details: clampStr(
+      `Received ${safePayment} on ${sale.invoiceNumber}. Remaining balance: ${newBalance}`,
+      500,
+    ),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `sales/${sale.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Purchases (POs + Atomic Stock Receive)
+// ---------------------------------------------------------------------------
+export async function createPurchase(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  supplierName: string;
+  product: Product;
+  quantity: number;
+  unitCost: number;
+  paymentStatus: 'paid' | 'unpaid';
+  currency?: SupportedCurrency;
+  purchaseDate: string;
+  notes?: string;
+}): Promise<string> {
+  const purchaseId = generateEntityId('po');
+  const logId = generateEntityId('log');
+  const orderNumber = generateInvoiceNumber('PO');
+  const batch = writeBatch(db);
+
+  const qty = Math.max(0.01, roundCurrency(params.quantity));
+  const unitCost = Math.max(0, roundCurrency(params.unitCost));
+  const totalCost = roundCurrency(qty * unitCost);
+
+  const payload: Record<string, unknown> = {
+    id: purchaseId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    orderNumber,
+    supplierName: clampStr(params.supplierName, FIELD_LIMITS.SUPPLIER_NAME_MAX),
+    productId: params.product.id,
+    productName: clampStr(params.product.name, FIELD_LIMITS.PRODUCT_NAME_MAX),
+    quantity: qty,
+    unitCost,
+    totalCost,
+    paymentStatus: params.paymentStatus,
+    status: 'ordered',
+    purchaseDate: params.purchaseDate,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.currency) {
+    payload.currency = params.currency;
+  }
+  if (params.notes && params.notes.trim()) {
+    payload.notes = clampStr(params.notes, FIELD_LIMITS.NOTES_MAX);
+  }
+
+  batch.set(doc(db, 'purchases', purchaseId), payload);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'PURCHASE_CREATED',
+    entityType: 'purchase',
+    entityId: purchaseId,
+    details: clampStr(`PO ${orderNumber}: ${qty} ${params.product.unit} of ${params.product.name}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return purchaseId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `purchases/${purchaseId}`);
+  }
+}
+
+export async function receivePurchaseAtomic(
+  purchase: Purchase,
+  product: Product | undefined,
+  actorUid: string,
+) {
+  if (purchase.status === 'received') return;
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'purchases', purchase.id), {
+    status: 'received',
+    updatedAt: serverTimestamp(),
+  });
+
+  if (product) {
+    batch.update(doc(db, 'products', product.id), {
+      quantity: roundCurrency(product.quantity + purchase.quantity),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: purchase.businessId,
+    ownerId: purchase.ownerId,
+    actorUid,
+    action: 'PURCHASE_RECEIVED',
+    entityType: 'purchase',
+    entityId: purchase.id,
+    details: clampStr(`Received PO ${purchase.orderNumber} (+${purchase.quantity} ${purchase.productName})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `purchases/${purchase.id}`);
+  }
+}
+
+export async function updatePurchasePaymentStatus(
+  purchase: Purchase,
+  paymentStatus: 'paid' | 'unpaid',
+) {
+  try {
+    await updateDoc(doc(db, 'purchases', purchase.id), {
+      paymentStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `purchases/${purchase.id}`);
+  }
+}
+
+export async function deletePurchase(purchase: Purchase, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'purchases', purchase.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: purchase.businessId,
+    ownerId: purchase.ownerId,
+    actorUid,
+    action: 'PURCHASE_DELETED',
+    entityType: 'purchase',
+    entityId: purchase.id,
+    details: clampStr(`Deleted PO ${purchase.orderNumber}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `purchases/${purchase.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Income Tracking
+// ---------------------------------------------------------------------------
+export async function createIncome(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  title: string;
+  source: IncomeSource;
+  amount: number;
+  payer?: string;
+  paymentMethod: ExpensePaymentMethod;
+  currency?: SupportedCurrency;
+  incomeDate: string;
+  notes?: string;
+}): Promise<string> {
+  const incomeId = generateEntityId('inc');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  const safeAmount = Math.max(0.01, roundCurrency(params.amount));
+
+  const payload: Record<string, unknown> = {
+    id: incomeId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    title: clampStr(params.title, FIELD_LIMITS.EXPENSE_TITLE_MAX),
+    source: params.source,
+    amount: safeAmount,
+    paymentMethod: params.paymentMethod,
+    incomeDate: params.incomeDate,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.currency) {
+    payload.currency = params.currency;
+  }
+  if (params.payer && params.payer.trim()) {
+    payload.payer = clampStr(params.payer, 120);
+  }
+  if (params.notes && params.notes.trim()) {
+    payload.notes = clampStr(params.notes, FIELD_LIMITS.NOTES_MAX);
+  }
+
+  batch.set(doc(db, 'incomes', incomeId), payload);
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'INCOME_RECORDED',
+    entityType: 'income',
+    entityId: incomeId,
+    details: clampStr(`Recorded income ${params.title} (${params.source}): ${safeAmount}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return incomeId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `incomes/${incomeId}`);
+  }
+}
+
+export async function updateIncome(
+  income: Income,
+  updates: {
+    title: string;
+    source: IncomeSource;
+    amount: number;
+    payer?: string;
+    paymentMethod: ExpensePaymentMethod;
+    incomeDate: string;
+    notes?: string;
+  },
+  actorUid: string,
+) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  const safeAmount = Math.max(0.01, roundCurrency(updates.amount));
+
+  const payload: Record<string, unknown> = {
+    title: clampStr(updates.title, FIELD_LIMITS.EXPENSE_TITLE_MAX),
+    source: updates.source,
+    amount: safeAmount,
+    paymentMethod: updates.paymentMethod,
+    incomeDate: updates.incomeDate,
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.payer !== undefined) {
+    payload.payer = clampStr(updates.payer, 120);
+  }
+  if (updates.notes !== undefined) {
+    payload.notes = clampStr(updates.notes, FIELD_LIMITS.NOTES_MAX);
+  }
+
+  batch.update(doc(db, 'incomes', income.id), payload);
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: income.businessId,
+    ownerId: income.ownerId,
+    actorUid,
+    action: 'INCOME_UPDATED',
+    entityType: 'income',
+    entityId: income.id,
+    details: clampStr(`Updated income ${updates.title}: ${safeAmount}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `incomes/${income.id}`);
+  }
+}
+
+export async function deleteIncome(income: Income, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'incomes', income.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: income.businessId,
+    ownerId: income.ownerId,
+    actorUid,
+    action: 'INCOME_DELETED',
+    entityType: 'income',
+    entityId: income.id,
+    details: clampStr(`Deleted income ${income.title} (${income.amount})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `incomes/${income.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Expenses
+// ---------------------------------------------------------------------------
+export async function createExpense(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  title: string;
+  category: ExpenseCategory;
+  amount: number;
+  vendor?: string;
+  paymentMethod: ExpensePaymentMethod;
+  reference?: string;
+  currency?: SupportedCurrency;
+  expenseDate: string;
+  notes?: string;
+}): Promise<string> {
+  const expenseId = generateEntityId('exp');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const safeAmount = Math.max(0.01, roundCurrency(params.amount));
+  const payload: Record<string, unknown> = {
+    id: expenseId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    title: clampStr(params.title, FIELD_LIMITS.EXPENSE_TITLE_MAX),
+    category: params.category,
+    amount: safeAmount,
+    paymentMethod: params.paymentMethod,
+    expenseDate: params.expenseDate,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (params.currency) {
+    payload.currency = params.currency;
+  }
+  if (params.vendor && params.vendor.trim()) {
+    payload.vendor = clampStr(params.vendor, FIELD_LIMITS.VENDOR_MAX);
+  }
+  if (params.reference && params.reference.trim()) {
+    payload.reference = clampStr(params.reference, FIELD_LIMITS.REFERENCE_MAX);
+  }
+  if (params.notes && params.notes.trim()) {
+    payload.notes = clampStr(params.notes, FIELD_LIMITS.NOTES_MAX);
+  }
+
+  batch.set(doc(db, 'expenses', expenseId), payload);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'EXPENSE_RECORDED',
+    entityType: 'expense',
+    entityId: expenseId,
+    details: clampStr(`Logged expense ${params.title} (${params.category}): ${safeAmount}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return expenseId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `expenses/${expenseId}`);
+  }
+}
+
+export async function updateExpense(
+  expense: Expense,
+  updates: {
+    title: string;
+    category: ExpenseCategory;
+    amount: number;
+    vendor?: string;
+    paymentMethod: ExpensePaymentMethod;
+    reference?: string;
+    expenseDate: string;
+    notes?: string;
+  },
+  actorUid: string,
+) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  const safeAmount = Math.max(0.01, roundCurrency(updates.amount));
+
+  const payload: Record<string, unknown> = {
+    title: clampStr(updates.title, FIELD_LIMITS.EXPENSE_TITLE_MAX),
+    category: updates.category,
+    amount: safeAmount,
+    paymentMethod: updates.paymentMethod,
+    expenseDate: updates.expenseDate,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.vendor !== undefined) {
+    payload.vendor = clampStr(updates.vendor, FIELD_LIMITS.VENDOR_MAX);
+  }
+  if (updates.reference !== undefined) {
+    payload.reference = clampStr(updates.reference, FIELD_LIMITS.REFERENCE_MAX);
+  }
+  if (updates.notes !== undefined) {
+    payload.notes = clampStr(updates.notes, FIELD_LIMITS.NOTES_MAX);
+  }
+
+  batch.update(doc(db, 'expenses', expense.id), payload);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: expense.businessId,
+    ownerId: expense.ownerId,
+    actorUid,
+    action: 'EXPENSE_UPDATED',
+    entityType: 'expense',
+    entityId: expense.id,
+    details: clampStr(`Updated expense ${updates.title}: ${safeAmount}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `expenses/${expense.id}`);
+  }
+}
+
+export async function deleteExpense(expense: Expense, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'expenses', expense.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: expense.businessId,
+    ownerId: expense.ownerId,
+    actorUid,
+    action: 'EXPENSE_DELETED',
+    entityType: 'expense',
+    entityId: expense.id,
+    details: clampStr(`Deleted expense ${expense.title} (${expense.amount})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `expenses/${expense.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Customers, Suppliers, Employees
+// ---------------------------------------------------------------------------
+export async function createCustomer(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  location?: string;
+  creditLimit: number;
+}): Promise<string> {
+  const id = generateEntityId('cust');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const payload: Record<string, unknown> = {
+    id,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    name: clampStr(params.name, 120),
+    creditLimit: Math.max(0, roundCurrency(params.creditLimit)),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.phone && params.phone.trim()) payload.phone = clampStr(params.phone, 40);
+  if (params.email && params.email.trim()) payload.email = clampStr(params.email, 120);
+  if (params.location && params.location.trim()) payload.location = clampStr(params.location, 120);
+
+  batch.set(doc(db, 'customers', id), payload);
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'CUSTOMER_CREATED',
+    entityType: 'customer',
+    entityId: id,
+    details: clampStr(`Added customer ${params.name}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `customers/${id}`);
+  }
+}
+
+export async function updateCustomer(
+  customer: Customer,
+  updates: { name: string; phone?: string; email?: string; location?: string; creditLimit: number },
+) {
+  const payload: Record<string, unknown> = {
+    name: clampStr(updates.name, 120),
+    creditLimit: Math.max(0, roundCurrency(updates.creditLimit)),
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.phone !== undefined) payload.phone = clampStr(updates.phone, 40);
+  if (updates.email !== undefined) payload.email = clampStr(updates.email, 120);
+  if (updates.location !== undefined) payload.location = clampStr(updates.location, 120);
+
+  try {
+    await updateDoc(doc(db, 'customers', customer.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `customers/${customer.id}`);
+  }
+}
+
+export async function deleteCustomer(customer: Customer, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'customers', customer.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: customer.businessId,
+    ownerId: customer.ownerId,
+    actorUid,
+    action: 'CUSTOMER_DELETED',
+    entityType: 'customer',
+    entityId: customer.id,
+    details: clampStr(`Deleted customer ${customer.name}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `customers/${customer.id}`);
+  }
+}
+
+export async function createSupplier(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  name: string;
+  category: string;
+  phone?: string;
+  email?: string;
+  country?: string;
+  verified: boolean;
+}): Promise<string> {
+  const id = generateEntityId('sup');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const payload: Record<string, unknown> = {
+    id,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    name: clampStr(params.name, 120),
+    category: clampStr(params.category, 80),
+    verified: Boolean(params.verified),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.phone && params.phone.trim()) payload.phone = clampStr(params.phone, 40);
+  if (params.email && params.email.trim()) payload.email = clampStr(params.email, 120);
+  if (params.country && params.country.trim()) payload.country = clampStr(params.country, 80);
+
+  batch.set(doc(db, 'suppliers', id), payload);
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'SUPPLIER_CREATED',
+    entityType: 'supplier',
+    entityId: id,
+    details: clampStr(`Added supplier ${params.name} (${params.category})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `suppliers/${id}`);
+  }
+}
+
+export async function updateSupplier(
+  supplier: Supplier,
+  updates: {
+    name: string;
+    category: string;
+    phone?: string;
+    email?: string;
+    country?: string;
+    verified: boolean;
+  },
+) {
+  const payload: Record<string, unknown> = {
+    name: clampStr(updates.name, 120),
+    category: clampStr(updates.category, 80),
+    verified: Boolean(updates.verified),
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.phone !== undefined) payload.phone = clampStr(updates.phone, 40);
+  if (updates.email !== undefined) payload.email = clampStr(updates.email, 120);
+  if (updates.country !== undefined) payload.country = clampStr(updates.country, 80);
+
+  try {
+    await updateDoc(doc(db, 'suppliers', supplier.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `suppliers/${supplier.id}`);
+  }
+}
+
+export async function deleteSupplier(supplier: Supplier, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'suppliers', supplier.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: supplier.businessId,
+    ownerId: supplier.ownerId,
+    actorUid,
+    action: 'SUPPLIER_DELETED',
+    entityType: 'supplier',
+    entityId: supplier.id,
+    details: clampStr(`Deleted supplier ${supplier.name}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `suppliers/${supplier.id}`);
+  }
+}
+
+export async function createEmployee(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  fullName: string;
+  jobTitle: string;
+  department: string;
+  phone?: string;
+  monthlySalary: number;
+}): Promise<string> {
+  const id = generateEntityId('emp');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const payload: Record<string, unknown> = {
+    id,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    fullName: clampStr(params.fullName, 120),
+    jobTitle: clampStr(params.jobTitle, 80),
+    department: clampStr(params.department, 80),
+    monthlySalary: Math.max(0, roundCurrency(params.monthlySalary)),
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.phone && params.phone.trim()) payload.phone = clampStr(params.phone, 40);
+
+  batch.set(doc(db, 'employees', id), payload);
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'EMPLOYEE_CREATED',
+    entityType: 'employee',
+    entityId: id,
+    details: clampStr(`Added employee ${params.fullName} (${params.jobTitle})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `employees/${id}`);
+  }
+}
+
+export async function updateEmployee(
+  employee: Employee,
+  updates: {
+    fullName: string;
+    jobTitle: string;
+    department: string;
+    phone?: string;
+    monthlySalary: number;
+    status: 'active' | 'inactive';
+  },
+) {
+  const payload: Record<string, unknown> = {
+    fullName: clampStr(updates.fullName, 120),
+    jobTitle: clampStr(updates.jobTitle, 80),
+    department: clampStr(updates.department, 80),
+    monthlySalary: Math.max(0, roundCurrency(updates.monthlySalary)),
+    status: updates.status,
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.phone !== undefined) payload.phone = clampStr(updates.phone, 40);
+
+  try {
+    await updateDoc(doc(db, 'employees', employee.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `employees/${employee.id}`);
+  }
+}
+
+export async function deleteEmployee(employee: Employee, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'employees', employee.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: employee.businessId,
+    ownerId: employee.ownerId,
+    actorUid,
+    action: 'EMPLOYEE_DELETED',
+    entityType: 'employee',
+    entityId: employee.id,
+    details: clampStr(`Removed employee ${employee.fullName}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `employees/${employee.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Agriculture (Farms, Crops, Harvests)
+// ---------------------------------------------------------------------------
+export async function createFarm(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  name: string;
+  location: string;
+  size: number;
+  sizeUnit: 'acres' | 'hectares';
+  managerName?: string;
+}): Promise<string> {
+  const id = generateEntityId('farm');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const payload: Record<string, unknown> = {
+    id,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    name: clampStr(params.name, 120),
+    location: clampStr(params.location, 120),
+    size: Math.max(0.01, roundCurrency(params.size)),
+    sizeUnit: params.sizeUnit,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.managerName && params.managerName.trim()) {
+    payload.managerName = clampStr(params.managerName, 100);
+  }
+
+  batch.set(doc(db, 'farms', id), payload);
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'FARM_REGISTERED',
+    entityType: 'farm',
+    entityId: id,
+    details: clampStr(`Registered farm ${params.name} (${params.size} ${params.sizeUnit})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `farms/${id}`);
+  }
+}
+
+export async function deleteFarm(farm: Farm, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'farms', farm.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: farm.businessId,
+    ownerId: farm.ownerId,
+    actorUid,
+    action: 'FARM_DELETED',
+    entityType: 'farm',
+    entityId: farm.id,
+    details: clampStr(`Deleted farm ${farm.name}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `farms/${farm.id}`);
+  }
+}
+
+export async function createCrop(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  farm: Farm;
+  cropName: string;
+  variety?: string;
+  areaPlanted: number;
+  plantedDate: string;
+  expectedHarvestDate: string;
+}): Promise<string> {
+  const id = generateEntityId('crop');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const payload: Record<string, unknown> = {
+    id,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    farmId: params.farm.id,
+    farmName: clampStr(params.farm.name, 120),
+    cropName: clampStr(params.cropName, 100),
+    areaPlanted: Math.max(0.01, roundCurrency(params.areaPlanted)),
+    plantedDate: params.plantedDate,
+    expectedHarvestDate: params.expectedHarvestDate,
+    status: 'growing',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.variety && params.variety.trim()) {
+    payload.variety = clampStr(params.variety, 80);
+  }
+
+  batch.set(doc(db, 'crops', id), payload);
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'CROP_PLANTED',
+    entityType: 'crop',
+    entityId: id,
+    details: clampStr(`Planted ${params.cropName} on ${params.farm.name}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `crops/${id}`);
+  }
+}
+
+export async function updateCropStatus(crop: Crop, status: Crop['status']) {
+  try {
+    await updateDoc(doc(db, 'crops', crop.id), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `crops/${crop.id}`);
+  }
+}
+
+export async function deleteCrop(crop: Crop, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'crops', crop.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: crop.businessId,
+    ownerId: crop.ownerId,
+    actorUid,
+    action: 'CROP_DELETED',
+    entityType: 'crop',
+    entityId: crop.id,
+    details: clampStr(`Deleted crop ${crop.cropName} (${crop.farmName})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `crops/${crop.id}`);
+  }
+}
+
+export async function createHarvest(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  farmName: string;
+  cropName: string;
+  quantity: number;
+  unit: string;
+  qualityGrade: 'Grade A' | 'Grade B' | 'Grade C';
+  estimatedValue: number;
+  currency?: SupportedCurrency;
+  harvestDate: string;
+}): Promise<string> {
+  const id = generateEntityId('harv');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const payload: Record<string, unknown> = {
+    id,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    farmName: clampStr(params.farmName, 120),
+    cropName: clampStr(params.cropName, 100),
+    quantity: Math.max(0.01, roundCurrency(params.quantity)),
+    unit: clampStr(params.unit, 32),
+    qualityGrade: params.qualityGrade,
+    estimatedValue: Math.max(0, roundCurrency(params.estimatedValue)),
+    harvestDate: params.harvestDate,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.currency) {
+    payload.currency = params.currency;
+  }
+
+  batch.set(doc(db, 'harvests', id), payload);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'HARVEST_RECORDED',
+    entityType: 'harvest',
+    entityId: id,
+    details: clampStr(`Harvested ${params.quantity} ${params.unit} of ${params.cropName} (${params.qualityGrade})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `harvests/${id}`);
+  }
+}
+
+export async function deleteHarvest(harvest: Harvest, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'harvests', harvest.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: harvest.businessId,
+    ownerId: harvest.ownerId,
+    actorUid,
+    action: 'HARVEST_DELETED',
+    entityType: 'harvest',
+    entityId: harvest.id,
+    details: clampStr(`Deleted harvest ${harvest.cropName} (${harvest.quantity} ${harvest.unit})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `harvests/${harvest.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Logistics (Vehicles, Drivers, Shipments)
+// ---------------------------------------------------------------------------
+export async function createVehicle(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  registration: string;
+  vehicleType: string;
+  capacityKg: number;
+}): Promise<string> {
+  const id = generateEntityId('veh');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  batch.set(doc(db, 'vehicles', id), {
+    id,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    registration: clampStr(params.registration, 40),
+    vehicleType: clampStr(params.vehicleType, 60),
+    capacityKg: Math.max(1, roundCurrency(params.capacityKg)),
+    status: 'available',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'VEHICLE_REGISTERED',
+    entityType: 'vehicle',
+    entityId: id,
+    details: clampStr(`Registered vehicle ${params.registration} (${params.vehicleType})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `vehicles/${id}`);
+  }
+}
+
+export async function updateVehicleStatus(vehicle: Vehicle, status: Vehicle['status']) {
+  try {
+    await updateDoc(doc(db, 'vehicles', vehicle.id), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `vehicles/${vehicle.id}`);
+  }
+}
+
+export async function deleteVehicle(vehicle: Vehicle, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'vehicles', vehicle.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: vehicle.businessId,
+    ownerId: vehicle.ownerId,
+    actorUid,
+    action: 'VEHICLE_DELETED',
+    entityType: 'vehicle',
+    entityId: vehicle.id,
+    details: clampStr(`Deleted vehicle ${vehicle.registration}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `vehicles/${vehicle.id}`);
+  }
+}
+
+export async function createDriver(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  fullName: string;
+  phone: string;
+  licenseNo: string;
+}): Promise<string> {
+  const id = generateEntityId('drv');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  batch.set(doc(db, 'drivers', id), {
+    id,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    fullName: clampStr(params.fullName, 120),
+    phone: clampStr(params.phone, 40),
+    licenseNo: clampStr(params.licenseNo, 60),
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'DRIVER_ADDED',
+    entityType: 'driver',
+    entityId: id,
+    details: clampStr(`Added driver ${params.fullName}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `drivers/${id}`);
+  }
+}
+
+export async function updateDriverStatus(driver: Driver, status: Driver['status']) {
+  try {
+    await updateDoc(doc(db, 'drivers', driver.id), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `drivers/${driver.id}`);
+  }
+}
+
+export async function deleteDriver(driver: Driver, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'drivers', driver.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: driver.businessId,
+    ownerId: driver.ownerId,
+    actorUid,
+    action: 'DRIVER_DELETED',
+    entityType: 'driver',
+    entityId: driver.id,
+    details: clampStr(`Deleted driver ${driver.fullName}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `drivers/${driver.id}`);
+  }
+}
+
+export async function createShipment(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  cargoDescription: string;
+  weightKg: number;
+  origin: string;
+  destination: string;
+  vehicleReg?: string;
+  driverName?: string;
+  deliveryFee: number;
+  currency?: SupportedCurrency;
+  scheduledDate: string;
+}): Promise<string> {
+  const id = generateEntityId('shp');
+  const logId = generateEntityId('log');
+  const trackingCode = generateInvoiceNumber('TRK');
+  const batch = writeBatch(db);
+
+  const payload: Record<string, unknown> = {
+    id,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    trackingCode,
+    cargoDescription: clampStr(params.cargoDescription, 140),
+    weightKg: Math.max(0.1, roundCurrency(params.weightKg)),
+    origin: clampStr(params.origin, 120),
+    destination: clampStr(params.destination, 120),
+    deliveryFee: Math.max(0, roundCurrency(params.deliveryFee)),
+    status: 'pending',
+    scheduledDate: params.scheduledDate,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.currency) payload.currency = params.currency;
+  if (params.vehicleReg && params.vehicleReg.trim()) payload.vehicleReg = clampStr(params.vehicleReg, 40);
+  if (params.driverName && params.driverName.trim()) payload.driverName = clampStr(params.driverName, 120);
+
+  batch.set(doc(db, 'shipments', id), payload);
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'SHIPMENT_CREATED',
+    entityType: 'shipment',
+    entityId: id,
+    details: clampStr(`Shipment ${trackingCode}: ${params.origin} -> ${params.destination}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `shipments/${id}`);
+  }
+}
+
+export async function updateShipmentStatus(
+  shipment: Shipment,
+  status: Shipment['status'],
+  actorUid: string,
+) {
+  if (shipment.status === 'delivered') return;
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'shipments', shipment.id), {
+    status,
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: shipment.businessId,
+    ownerId: shipment.ownerId,
+    actorUid,
+    action: 'SHIPMENT_STATUS_UPDATED',
+    entityType: 'shipment',
+    entityId: shipment.id,
+    details: clampStr(`Shipment ${shipment.trackingCode} marked ${status}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `shipments/${shipment.id}`);
+  }
+}
+
+export async function deleteShipment(shipment: Shipment, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'shipments', shipment.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: shipment.businessId,
+    ownerId: shipment.ownerId,
+    actorUid,
+    action: 'SHIPMENT_DELETED',
+    entityType: 'shipment',
+    entityId: shipment.id,
+    details: clampStr(`Deleted shipment ${shipment.trackingCode}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `shipments/${shipment.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// B2B Marketplace (Listings + Orders)
+// ---------------------------------------------------------------------------
+export async function createMarketplaceListing(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  title: string;
+  category: string;
+  listingType: MarketplaceListing['listingType'];
+  unit: string;
+  unitPrice: number;
+  availableQty: number;
+  minOrderQty: number;
+  sellerName: string;
+  originCountry: string;
+  currency?: SupportedCurrency;
+}): Promise<string> {
+  const id = generateEntityId('lst');
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  const payload: Record<string, unknown> = {
+    id,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    title: clampStr(params.title, 140),
+    category: clampStr(params.category, 80),
+    listingType: params.listingType,
+    unit: clampStr(params.unit, 32),
+    unitPrice: Math.max(0, roundCurrency(params.unitPrice)),
+    availableQty: Math.max(0, roundCurrency(params.availableQty)),
+    minOrderQty: Math.max(1, roundCurrency(params.minOrderQty)),
+    sellerName: clampStr(params.sellerName, 120),
+    originCountry: clampStr(params.originCountry, 80),
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.currency) payload.currency = params.currency;
+
+  batch.set(doc(db, 'marketplace_listings', id), payload);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'LISTING_PUBLISHED',
+    entityType: 'listing',
+    entityId: id,
+    details: clampStr(`Published marketplace listing ${params.title}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `marketplace_listings/${id}`);
+  }
+}
+
+export async function toggleListingStatus(listing: MarketplaceListing) {
+  try {
+    await updateDoc(doc(db, 'marketplace_listings', listing.id), {
+      status: listing.status === 'active' ? 'paused' : 'active',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `marketplace_listings/${listing.id}`);
+  }
+}
+
+export async function deleteMarketplaceListing(listing: MarketplaceListing, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'marketplace_listings', listing.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: listing.businessId,
+    ownerId: listing.ownerId,
+    actorUid,
+    action: 'LISTING_DELETED',
+    entityType: 'listing',
+    entityId: listing.id,
+    details: clampStr(`Deleted listing ${listing.title}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `marketplace_listings/${listing.id}`);
+  }
+}
+
+export async function createMarketplaceOrder(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  listing: MarketplaceListing;
+  buyerName: string;
+  quantity: number;
+  currency?: SupportedCurrency;
+  orderDate: string;
+}): Promise<string> {
+  const id = generateEntityId('ord');
+  const logId = generateEntityId('log');
+  const orderNumber = generateInvoiceNumber('MKT');
+  const batch = writeBatch(db);
+
+  const qty = Math.max(1, roundCurrency(params.quantity));
+  const totalAmount = roundCurrency(qty * params.listing.unitPrice);
+
+  const payload: Record<string, unknown> = {
+    id,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    orderNumber,
+    listingId: params.listing.id,
+    productTitle: clampStr(params.listing.title, 140),
+    buyerName: clampStr(params.buyerName, 120),
+    supplierName: clampStr(params.listing.sellerName, 120),
+    quantity: qty,
+    unitPrice: params.listing.unitPrice,
+    totalAmount,
+    paymentStatus: 'pending',
+    orderStatus: 'pending',
+    orderDate: params.orderDate,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  const orderCurrency = params.currency || params.listing.currency;
+  if (orderCurrency) payload.currency = orderCurrency;
+
+  batch.set(doc(db, 'marketplace_orders', id), payload);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'MARKETPLACE_ORDER_CREATED',
+    entityType: 'order',
+    entityId: id,
+    details: clampStr(`Order ${orderNumber}: ${qty} x ${params.listing.title} for ${params.buyerName}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `marketplace_orders/${id}`);
+  }
+}
+
+export async function updateMarketplaceOrder(
+  order: MarketplaceOrder,
+  updates: {
+    paymentStatus: MarketplaceOrder['paymentStatus'];
+    orderStatus: MarketplaceOrder['orderStatus'];
+  },
+  actorUid: string,
+) {
+  if (order.orderStatus === 'completed') return;
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'marketplace_orders', order.id), {
+    paymentStatus: updates.paymentStatus,
+    orderStatus: updates.orderStatus,
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: order.businessId,
+    ownerId: order.ownerId,
+    actorUid,
+    action: 'MARKETPLACE_ORDER_UPDATED',
+    entityType: 'order',
+    entityId: order.id,
+    details: clampStr(
+      `Order ${order.orderNumber}: status ${updates.orderStatus}, payment ${updates.paymentStatus}`,
+      500,
+    ),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `marketplace_orders/${order.id}`);
+  }
+}
+
+export async function deleteMarketplaceOrder(order: MarketplaceOrder, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'marketplace_orders', order.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: order.businessId,
+    ownerId: order.ownerId,
+    actorUid,
+    action: 'MARKETPLACE_ORDER_DELETED',
+    entityType: 'order',
+    entityId: order.id,
+    details: clampStr(`Deleted order ${order.orderNumber}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `marketplace_orders/${order.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// AI Reports
+// ---------------------------------------------------------------------------
+export async function saveAiReport(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  reportType: AiReportType;
+  prompt: string;
+  summary: string;
+  model: string;
+}): Promise<string> {
+  const reportId = generateEntityId('ai');
+  try {
+    await setDoc(doc(db, 'ai_reports', reportId), {
+      id: reportId,
+      businessId: params.businessId,
+      ownerId: params.ownerId,
+      createdBy: params.actorUid,
+      reportType: params.reportType,
+      prompt: clampStr(params.prompt, FIELD_LIMITS.AI_PROMPT_MAX),
+      summary: clampStr(params.summary, FIELD_LIMITS.AI_SUMMARY_MAX),
+      model: clampStr(params.model, 80),
+      createdAt: serverTimestamp(),
+    });
+    return reportId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `ai_reports/${reportId}`);
+  }
+}
+
+export async function deleteAiReport(reportId: string) {
+  try {
+    await deleteDoc(doc(db, 'ai_reports', reportId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `ai_reports/${reportId}`);
+  }
+}

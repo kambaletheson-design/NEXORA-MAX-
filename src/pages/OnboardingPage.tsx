@@ -1,0 +1,390 @@
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import { useTranslation } from 'react-i18next';
+import { Building2, Globe, LogOut } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { CurrencySelector } from '../components/ui/CurrencySelector';
+import { TimezoneSelector } from '../components/ui/TimezoneSelector';
+import { createBusinessWorkspace, upsertUserProfile } from '../services/firestoreService';
+import {
+  DATE_FORMATS,
+  GLOBAL_COUNTRIES,
+  LANGUAGE_OPTIONS,
+  NUMBER_FORMATS,
+  USER_ROLES,
+  type DateFormatOption,
+  type NumberFormatLocale,
+  type SupportedCurrency,
+  type SupportedLanguage,
+  type UserRole,
+} from '../types/domain';
+
+const onboardingSchema = z.object({
+  displayName: z.string().min(2).max(100),
+  role: z.enum([
+    'business_owner',
+    'employee',
+    'farmer',
+    'buyer',
+    'supplier',
+    'driver',
+    'logistics_manager',
+  ]),
+  businessName: z.string().min(2).max(120),
+  industry: z.string().min(2).max(80),
+  country: z.string().min(2).max(80),
+  currency: z.enum([
+    'USD',
+    'KES',
+    'TZS',
+    'UGX',
+    'EUR',
+    'GBP',
+    'NGN',
+    'ZAR',
+    'JPY',
+    'CNY',
+    'INR',
+    'BRL',
+    'AED',
+    'SAR',
+    'CAD',
+    'AUD',
+    'CHF',
+    'MXN',
+  ]),
+  timezone: z.string().min(2).max(64),
+  dateFormat: z.enum(['YYYY-MM-DD', 'DD/MM/YYYY', 'MM/DD/YYYY', 'DD MMM YYYY']),
+  numberFormat: z.enum(['en-US', 'de-DE', 'fr-FR', 'en-IN', 'ar-EG']),
+  taxRate: z.number().min(0).max(100),
+  lowStockThreshold: z.number().int().min(0).max(100000),
+});
+
+type OnboardingFormValues = z.infer<typeof onboardingSchema>;
+
+export function OnboardingPage() {
+  const { t } = useTranslation();
+  const { user, profile, businesses, language, changeLanguage, logout } = useAuth();
+  const navigate = useNavigate();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const pendingRole = (localStorage.getItem('nexora_pending_role') as UserRole) || 'business_owner';
+  const pendingName = localStorage.getItem('nexora_pending_name') || '';
+
+  const form = useForm<OnboardingFormValues>({
+    resolver: zodResolver(onboardingSchema),
+    defaultValues: {
+      displayName:
+        profile?.displayName ||
+        user?.displayName ||
+        pendingName ||
+        user?.email?.split('@')[0] ||
+        '',
+      role: profile?.role || (USER_ROLES.includes(pendingRole) ? pendingRole : 'business_owner'),
+      businessName: '',
+      industry: 'Retail & Wholesale Trade',
+      country: 'Kenya',
+      currency: 'USD',
+      timezone: 'UTC',
+      dateFormat: 'YYYY-MM-DD',
+      numberFormat: 'en-US',
+      taxRate: 16,
+      lowStockThreshold: 10,
+    },
+  });
+
+  const onSubmit = async (values: OnboardingFormValues) => {
+    if (!user) return;
+    setError(null);
+    setBusy(true);
+    try {
+      if (!profile) {
+        await upsertUserProfile({
+          uid: user.uid,
+          displayName: values.displayName,
+          email: user.email || '',
+          role: values.role as UserRole,
+          language,
+          isNewUser: true,
+        });
+        localStorage.removeItem('nexora_pending_role');
+        localStorage.removeItem('nexora_pending_name');
+      }
+
+      await createBusinessWorkspace({
+        uid: user.uid,
+        name: values.businessName,
+        industry: values.industry,
+        country: values.country,
+        currency: values.currency as SupportedCurrency,
+        language,
+        timezone: values.timezone,
+        dateFormat: values.dateFormat as DateFormatOption,
+        numberFormat: values.numberFormat as NumberFormatLocale,
+        taxRate: values.taxRate,
+        lowStockThreshold: values.lowStockThreshold,
+      });
+
+      navigate('/dashboard');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center py-10 px-4 sm:px-6">
+      <div className="max-w-2xl w-full mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6 mb-6">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-xl font-display font-bold tracking-tight">
+                {t('onboarding.title')}
+              </h1>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                {t('onboarding.subtitle')}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative inline-flex items-center">
+              <Globe className="w-3.5 h-3.5 text-slate-500 absolute start-2.5 pointer-events-none" />
+              <select
+                aria-label={t('common.language')}
+                value={language}
+                onChange={(e) => void changeLanguage(e.target.value as SupportedLanguage)}
+                className="ps-8 pe-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+              >
+                {LANGUAGE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.nativeName}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {businesses.length > 0 && (
+              <button
+                type="button"
+                onClick={() => navigate('/dashboard')}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                {t('common.cancel')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="p-2 rounded-lg text-slate-500 hover:text-red-600"
+              title={t('common.signOut')}
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div className="mb-5 p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
+          {!profile && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  {t('auth.fullName')}
+                </label>
+                <input
+                  type="text"
+                  {...form.register('displayName')}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+                {form.formState.errors.displayName && (
+                  <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  {t('auth.role')}
+                </label>
+                <select
+                  {...form.register('role')}
+                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+                >
+                  {USER_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {t(`roles.${r}`)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+              {t('onboarding.businessName')}
+            </label>
+            <input
+              type="text"
+              {...form.register('businessName')}
+              placeholder="Rift Valley Agro Distributors Ltd"
+              className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+            />
+            {form.formState.errors.businessName && (
+              <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t('onboarding.industry')}
+              </label>
+              <input
+                type="text"
+                {...form.register('industry')}
+                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+              {form.formState.errors.industry && (
+                <p className="text-xs text-red-600 mt-1">{form.formState.errors.industry.message || t('common.required')}</p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t('onboarding.country')}
+              </label>
+              <input
+                type="text"
+                list="global-countries-list"
+                {...form.register('country')}
+                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+              <datalist id="global-countries-list">
+                {GLOBAL_COUNTRIES.map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+              {form.formState.errors.country && (
+                <p className="text-xs text-red-600 mt-1">{form.formState.errors.country.message || t('common.required')}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t('onboarding.currency')}
+              </label>
+              <CurrencySelector
+                value={form.watch('currency')}
+                onChange={(cur) => form.setValue('currency', cur, { shouldValidate: true })}
+                ariaLabel={t('onboarding.currency')}
+                searchPlaceholder={t('settings.searchCurrency')}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t('onboarding.timezone')}
+              </label>
+              <TimezoneSelector
+                value={form.watch('timezone')}
+                onChange={(tz) => form.setValue('timezone', tz, { shouldValidate: true })}
+                ariaLabel={t('onboarding.timezone')}
+                searchPlaceholder={t('settings.searchTimezone')}
+              />
+              {form.formState.errors.timezone && (
+                <p className="text-xs text-red-600 mt-1">{form.formState.errors.timezone.message || t('common.required')}</p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t('onboarding.dateFormat')}
+              </label>
+              <select
+                {...form.register('dateFormat')}
+                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+              >
+                {DATE_FORMATS.map((df) => (
+                  <option key={df} value={df}>
+                    {df}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t('onboarding.numberFormat')}
+              </label>
+              <select
+                {...form.register('numberFormat')}
+                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+              >
+                {NUMBER_FORMATS.map((nf) => (
+                  <option key={nf.value} value={nf.value}>
+                    {nf.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t('onboarding.taxRate')}
+              </label>
+              <input
+                type="number"
+                step="0.1"
+                {...form.register('taxRate', { valueAsNumber: true })}
+                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+              {form.formState.errors.taxRate && (
+                <p className="text-xs text-red-600 mt-1">{form.formState.errors.taxRate.message || t('common.errorOccurred')}</p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t('onboarding.lowStock')}
+              </label>
+              <input
+                type="number"
+                {...form.register('lowStockThreshold', { valueAsNumber: true })}
+                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+              {form.formState.errors.lowStockThreshold && (
+                <p className="text-xs text-red-600 mt-1">{form.formState.errors.lowStockThreshold.message || t('common.errorOccurred')}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="pt-2 flex justify-end">
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-6 py-2.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50"
+            >
+              {busy ? '...' : t('onboarding.createWorkspace')}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

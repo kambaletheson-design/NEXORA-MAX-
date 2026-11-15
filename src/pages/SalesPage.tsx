@@ -1,0 +1,786 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import {
+  CreditCard,
+  Download,
+  FileText,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { InvoiceModal } from '../components/ui/InvoiceModal';
+import { TableSkeleton } from '../components/ui/LoadingSkeleton';
+import { downloadCsv, roundCurrency } from '../lib/format';
+import { recordDebtPaymentAtomic, recordSaleAtomic } from '../services/firestoreService';
+import type { PaymentMethod, Product, Sale } from '../types/domain';
+
+interface DraftLine {
+  productId: string;
+  quantity: number;
+  unitPrice: number;
+}
+
+export function SalesPage() {
+  const { t } = useTranslation();
+  const {
+    user,
+    activeBusiness,
+    fmtMoney,
+    fmtNum,
+    fmtDate,
+    todayBizDate,
+    products,
+    sales,
+    customers,
+    workspaceDataLoading,
+  } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const viewParam = searchParams.get('view');
+  const [viewMode, setViewMode] = useState<'all' | 'invoices' | 'receipts'>(
+    viewParam === 'receipts' ? 'receipts' : viewParam === 'invoices' ? 'invoices' : 'all',
+  );
+
+  useEffect(() => {
+    const vp = searchParams.get('view');
+    if (vp === 'receipts' || vp === 'invoices') {
+      setViewMode(vp);
+    } else {
+      setViewMode('all');
+    }
+  }, [searchParams]);
+
+  const selectViewMode = (mode: 'all' | 'invoices' | 'receipts') => {
+    setViewMode(mode);
+    if (mode === 'all') {
+      setSearchParams({}, { replace: true });
+    } else {
+      setSearchParams({ view: mode }, { replace: true });
+    }
+  };
+
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'partial' | 'unpaid'>('all');
+
+  const [saleModalOpen, setSaleModalOpen] = useState(false);
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [saleDate, setSaleDate] = useState(todayBizDate);
+  const [discountAmount, setDiscountAmount] = useState('0');
+  const [applyTax, setApplyTax] = useState(true);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [amountPaidInput, setAmountPaidInput] = useState('');
+  const [notes, setNotes] = useState('');
+  const [lines, setLines] = useState<DraftLine[]>([]);
+  const [saleError, setSaleError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const [invoiceSale, setInvoiceSale] = useState<Sale | null>(null);
+  const [paymentSale, setPaymentSale] = useState<Sale | null>(null);
+  const [debtPaymentAmount, setDebtPaymentAmount] = useState('');
+  const [debtPaymentMethod, setDebtPaymentMethod] = useState<PaymentMethod>('cash');
+  const [debtError, setDebtError] = useState<string | null>(null);
+
+  const activeProducts = useMemo(
+    () => products.filter((p) => p.status !== 'archived' && p.quantity > 0),
+    [products],
+  );
+
+  const productById = useMemo(
+    () => new Map<string, Product>(products.map((p) => [p.id, p])),
+    [products],
+  );
+
+  const filteredSales = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return sales.filter((s) => {
+      if (viewMode === 'receipts' && s.amountPaid <= 0) return false;
+      if (statusFilter !== 'all' && s.paymentStatus !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        s.invoiceNumber.toLowerCase().includes(q) ||
+        s.customerName.toLowerCase().includes(q) ||
+        (s.customerPhone || '').toLowerCase().includes(q)
+      );
+    });
+  }, [sales, search, statusFilter, viewMode]);
+
+  const draftTotals = useMemo(() => {
+    const subtotal = roundCurrency(
+      lines.reduce((acc, l) => acc + Math.max(0, l.quantity) * Math.max(0, l.unitPrice), 0),
+    );
+    const discount = Math.max(0, Math.min(subtotal, roundCurrency(Number(discountAmount) || 0)));
+    const taxable = Math.max(0, roundCurrency(subtotal - discount));
+    const taxRate = applyTax ? activeBusiness?.taxRate ?? 0 : 0;
+    const tax = roundCurrency((taxable * taxRate) / 100);
+    const total = roundCurrency(taxable + tax);
+    return { subtotal, discount, tax, total };
+  }, [lines, discountAmount, applyTax, activeBusiness?.taxRate]);
+
+  if (!activeBusiness || !user) return null;
+
+  const openNewSale = () => {
+    setSaleError(null);
+    setCustomerName('');
+    setCustomerPhone('');
+    setSaleDate(todayBizDate);
+    setDiscountAmount('0');
+    setApplyTax(activeBusiness.taxRate > 0);
+    setPaymentMethod('cash');
+    setAmountPaidInput('');
+    setNotes('');
+    const first = activeProducts[0];
+    setLines(first ? [{ productId: first.id, quantity: 1, unitPrice: first.sellingPrice }] : []);
+    setSaleModalOpen(true);
+  };
+
+  const addDraftLine = () => {
+    const first = activeProducts[0];
+    if (!first) return;
+    setLines((prev) => [...prev, { productId: first.id, quantity: 1, unitPrice: first.sellingPrice }]);
+  };
+
+  const handleSubmitSale = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaleError(null);
+
+    if (!customerName.trim()) {
+      setSaleError(t('common.errorOccurred'));
+      return;
+    }
+
+    const validItems = lines
+      .map((l) => ({
+        product: productById.get(l.productId),
+        quantity: Number(l.quantity),
+        unitPrice: Number(l.unitPrice),
+      }))
+      .filter((x): x is { product: Product; quantity: number; unitPrice: number } =>
+        Boolean(x.product && x.quantity > 0),
+      );
+
+    if (validItems.length === 0) {
+      setSaleError(t('common.errorOccurred'));
+      return;
+    }
+
+    const resolvedPaid =
+      paymentMethod === 'credit'
+        ? 0
+        : amountPaidInput.trim() === ''
+          ? draftTotals.total
+          : Math.max(0, Number(amountPaidInput) || 0);
+
+    setBusy(true);
+    try {
+      await recordSaleAtomic({
+        businessId: activeBusiness.id,
+        ownerId: activeBusiness.ownerId,
+        actorUid: user.uid,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim() || undefined,
+        items: validItems,
+        taxRate: applyTax ? activeBusiness.taxRate : 0,
+        discountAmount: Number(discountAmount) || 0,
+        amountPaid: resolvedPaid,
+        paymentMethod,
+        currency: activeBusiness.currency,
+        saleDate,
+        notes: notes.trim() || undefined,
+      });
+      setSaleModalOpen(false);
+    } catch (err) {
+      setSaleError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDebtPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paymentSale) return;
+    setDebtError(null);
+    const amt = Number(debtPaymentAmount);
+    if (!Number.isFinite(amt) || amt <= 0 || amt > paymentSale.balanceDue) {
+      setDebtError(t('common.errorOccurred'));
+      return;
+    }
+    setBusy(true);
+    try {
+      await recordDebtPaymentAtomic(paymentSale, amt, debtPaymentMethod, user.uid);
+      setPaymentSale(null);
+    } catch (err) {
+      setDebtError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExport = () => {
+    downloadCsv(
+      `${activeBusiness.name.replace(/\s+/g, '_')}_sales_${todayBizDate}.csv`,
+      [
+        t('sales.invoiceNo'),
+        t('common.date'),
+        t('sales.customerName'),
+        t('sales.paymentStatus'),
+        t('sales.paymentMethod'),
+        t('onboarding.currency'),
+        t('sales.subtotal'),
+        t('sales.tax'),
+        t('sales.discount'),
+        t('sales.total'),
+        t('sales.amountPaid'),
+        t('sales.balanceDue'),
+      ],
+      filteredSales.map((s) => [
+        s.invoiceNumber,
+        s.saleDate,
+        s.customerName,
+        s.paymentStatus,
+        s.paymentMethod,
+        s.currency || activeBusiness.currency,
+        s.subtotal,
+        s.taxAmount,
+        s.discountAmount,
+        s.totalAmount,
+        s.amountPaid,
+        s.balanceDue,
+      ]),
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-display font-bold tracking-tight">{t('sales.title')}</h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">{t('sales.subtitle')}</p>
+        </div>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleExport}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {t('common.exportCsv')}
+          </button>
+          <button
+            type="button"
+            onClick={openNewSale}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-teal-700 whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            {t('sales.newSale')}
+          </button>
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+        <div className="relative flex-1 max-w-md">
+          <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t('common.search')}
+            className="w-full ps-9 pe-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+            {(
+              [
+                { key: 'all', label: t('common.all') },
+                { key: 'invoices', label: t('more.items.invoices') },
+                { key: 'receipts', label: t('more.items.receipts') },
+              ] as const
+            ).map((v) => (
+              <button
+                key={v.key}
+                type="button"
+                onClick={() => selectViewMode(v.key)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                  viewMode === v.key
+                    ? 'bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                }`}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+            {(['all', 'paid', 'partial', 'unpaid'] as const).map((status) => (
+              <button
+                key={status}
+                type="button"
+                onClick={() => setStatusFilter(status)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                  statusFilter === status
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                }`}
+              >
+                {status === 'all' ? t('common.all') : t(`sales.${status}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Sales Table */}
+      {workspaceDataLoading ? (
+        <TableSkeleton rows={6} />
+      ) : filteredSales.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center">
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">{t('common.noData')}</p>
+          <button
+            type="button"
+            onClick={openNewSale}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium"
+          >
+            <Plus className="w-4 h-4" />
+            {t('sales.newSale')}
+          </button>
+        </div>
+      ) : (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="text-start py-3 px-4 font-medium">{t('sales.invoiceNo')}</th>
+                  <th className="text-start py-3 px-4 font-medium">{t('common.date')}</th>
+                  <th className="text-start py-3 px-4 font-medium">{t('sales.customerName')}</th>
+                  <th className="text-start py-3 px-4 font-medium">{t('sales.paymentStatus')}</th>
+                  <th className="text-end py-3 px-4 font-medium">{t('sales.total')}</th>
+                  <th className="text-end py-3 px-4 font-medium">{t('sales.balanceDue')}</th>
+                  <th className="text-end py-3 px-4 font-medium">{t('common.actions')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {filteredSales.map((s) => (
+                  <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                    <td className="py-3 px-4 font-mono-tabular font-medium">{s.invoiceNumber}</td>
+                    <td className="py-3 px-4 text-slate-500 dark:text-slate-400">
+                      {fmtDate(s.saleDate)}
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="font-medium">{s.customerName}</div>
+                      <div className="text-xs text-slate-500">
+                        {fmtNum(s.items.length)} · {t(`sales.methods.${s.paymentMethod}`)}
+                      </div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`text-xs font-medium ${
+                          s.paymentStatus === 'paid'
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : s.paymentStatus === 'partial'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-red-600 dark:text-red-400'
+                        }`}
+                      >
+                        {t(`sales.${s.paymentStatus}`)}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-end font-mono-tabular font-medium">
+                      {fmtMoney(s.totalAmount, s.currency)}
+                    </td>
+                    <td className="py-3 px-4 text-end font-mono-tabular">
+                      {s.balanceDue > 0 ? (
+                        <span className="text-amber-700 dark:text-amber-400 font-medium">
+                          {fmtMoney(s.balanceDue, s.currency)}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-end">
+                      <div className="inline-flex items-center gap-2">
+                        {s.paymentStatus !== 'paid' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPaymentSale(s);
+                              setDebtPaymentAmount(String(s.balanceDue));
+                              setDebtPaymentMethod('cash');
+                              setDebtError(null);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 text-xs font-medium hover:bg-teal-100 dark:hover:bg-teal-900/60"
+                          >
+                            <CreditCard className="w-3.5 h-3.5" />
+                            {t('sales.recordPayment')}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setInvoiceSale(s)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          {t('sales.viewInvoice')}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* New Sale Modal */}
+      {saleModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl my-8">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-display font-semibold">{t('sales.newSale')}</h2>
+              <button
+                type="button"
+                onClick={() => setSaleModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {saleError && (
+              <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+                {saleError}
+              </div>
+            )}
+
+            {activeProducts.length === 0 ? (
+              <div className="p-6 text-center text-sm text-slate-500">
+                {t('common.noData')} · {t('nav.inventory')}
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitSale} className="space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{t('sales.customerName')}</label>
+                    <input
+                      type="text"
+                      list="sales-customers-list"
+                      value={customerName}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomerName(val);
+                        const match = customers.find((c) => c.name === val);
+                        if (match?.phone && !customerPhone) {
+                          setCustomerPhone(match.phone);
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                    />
+                    <datalist id="sales-customers-list">
+                      {customers.map((c) => (
+                        <option key={c.id} value={c.name} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('sales.customerPhone')} ({t('common.optional')})
+                    </label>
+                    <input
+                      type="text"
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{t('common.date')}</label>
+                    <input
+                      type="date"
+                      value={saleDate}
+                      onChange={(e) => setSaleDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
+                    />
+                  </div>
+                </div>
+
+                {/* Line Items */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      {t('sales.lineItems')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={addDraftLine}
+                      className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {t('sales.addItem')}
+                    </button>
+                  </div>
+
+                  <div className="space-y-2 max-h-56 overflow-y-auto pe-1">
+                    {lines.map((line, idx) => {
+                      const prod = productById.get(line.productId);
+                      return (
+                        <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2 sm:p-0 rounded-lg bg-slate-50/60 dark:bg-slate-800/40 sm:bg-transparent">
+                          <div className="sm:col-span-5">
+                            <select
+                              value={line.productId}
+                              onChange={(e) => {
+                                const nextProd = productById.get(e.target.value);
+                                setLines((prev) =>
+                                  prev.map((l, i) =>
+                                    i === idx
+                                      ? {
+                                          ...l,
+                                          productId: e.target.value,
+                                          unitPrice: nextProd?.sellingPrice ?? l.unitPrice,
+                                        }
+                                      : l,
+                                  ),
+                                );
+                              }}
+                              className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                            >
+                              {activeProducts.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} ({fmtNum(p.quantity)} {p.unit})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              max={prod?.quantity}
+                              value={line.quantity}
+                              onChange={(e) =>
+                                setLines((prev) =>
+                                  prev.map((l, i) =>
+                                    i === idx ? { ...l, quantity: Number(e.target.value) } : l,
+                                  ),
+                                )
+                              }
+                              className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono-tabular"
+                              placeholder={t('sales.qty')}
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={line.unitPrice}
+                              onChange={(e) =>
+                                setLines((prev) =>
+                                  prev.map((l, i) =>
+                                    i === idx ? { ...l, unitPrice: Number(e.target.value) } : l,
+                                  ),
+                                )
+                              }
+                              className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono-tabular"
+                              placeholder={t('sales.unitPrice')}
+                            />
+                          </div>
+                          <div className="sm:col-span-2 flex items-center justify-end gap-1">
+                            <span className="text-xs font-mono-tabular truncate">
+                              {fmtMoney(line.quantity * line.unitPrice)}
+                            </span>
+                            {lines.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                                className="p-1 text-slate-400 hover:text-red-600"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Settlement & Tax */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{t('sales.paymentMethod')}</label>
+                    <select
+                      value={paymentMethod}
+                      onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                    >
+                      <option value="cash">{t('sales.methods.cash')}</option>
+                      <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
+                      <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
+                      <option value="card">{t('sales.methods.card')}</option>
+                      <option value="credit">{t('sales.methods.credit')}</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{t('sales.discount')}</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={discountAmount}
+                      onChange={(e) => setDiscountAmount(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{t('sales.amountPaid')}</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      disabled={paymentMethod === 'credit'}
+                      value={paymentMethod === 'credit' ? '0' : amountPaidInput}
+                      onChange={(e) => setAmountPaidInput(e.target.value)}
+                      placeholder={String(draftTotals.total)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50 dark:bg-slate-800/50 rounded-lg p-4 text-xs">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={applyTax}
+                      onChange={(e) => setApplyTax(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>
+                      {t('sales.tax')} ({activeBusiness.taxRate}%)
+                    </span>
+                  </label>
+                  <div className="flex flex-wrap items-center gap-4 font-mono-tabular">
+                    <span>
+                      {t('sales.subtotal')}: {fmtMoney(draftTotals.subtotal)}
+                    </span>
+                    <span>
+                      {t('sales.tax')}: {fmtMoney(draftTotals.tax)}
+                    </span>
+                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      {t('sales.total')}: {fmtMoney(draftTotals.total)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSaleModalOpen(false)}
+                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="px-5 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium disabled:opacity-50"
+                  >
+                    {busy ? '...' : t('sales.newSale')}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Debt Payment Modal */}
+      {paymentSale && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl">
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <h2 className="text-base font-display font-semibold">
+                {t('sales.recordPayment')} · {paymentSale.invoiceNumber}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setPaymentSale(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 mb-4">
+              {paymentSale.customerName} · {t('sales.balanceDue')}:{' '}
+              <span className="font-mono-tabular font-semibold">
+                {fmtMoney(paymentSale.balanceDue, paymentSale.currency)}
+              </span>
+            </p>
+            {debtError && (
+              <div className="mb-3 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+                {debtError}
+              </div>
+            )}
+            <form onSubmit={handleDebtPayment} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium mb-1">{t('sales.paymentAmount')}</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  max={paymentSale.balanceDue}
+                  value={debtPaymentAmount}
+                  onChange={(e) => setDebtPaymentAmount(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">{t('sales.paymentMethod')}</label>
+                <select
+                  value={debtPaymentMethod}
+                  onChange={(e) => setDebtPaymentMethod(e.target.value as PaymentMethod)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                >
+                  <option value="cash">{t('sales.methods.cash')}</option>
+                  <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
+                  <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
+                  <option value="card">{t('sales.methods.card')}</option>
+                </select>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentSale(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium disabled:opacity-50"
+                >
+                  {busy ? '...' : t('common.save')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <InvoiceModal
+        sale={invoiceSale}
+        business={activeBusiness}
+        onClose={() => setInvoiceSale(null)}
+      />
+    </div>
+  );
+}

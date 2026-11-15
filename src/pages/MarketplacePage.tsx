@@ -1,0 +1,960 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import { Globe, Plus, Search, ShoppingBag, Trash2, Users, X } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  createMarketplaceListing,
+  createMarketplaceOrder,
+  deleteMarketplaceListing,
+  deleteMarketplaceOrder,
+  toggleListingStatus,
+  updateMarketplaceOrder,
+} from '../services/firestoreService';
+import { roundCurrency } from '../lib/format';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { TableSkeleton } from '../components/ui/LoadingSkeleton';
+import {
+  GLOBAL_COUNTRIES,
+  type MarketplaceListing,
+  type MarketplaceOrder,
+} from '../types/domain';
+
+const listingSchema = z.object({
+  title: z.string().trim().min(1).max(140),
+  category: z.string().trim().min(1).max(80),
+  listingType: z.enum(['agricultural', 'wholesale', 'industrial']),
+  unit: z.string().trim().min(1).max(32),
+  unitPrice: z.number().min(0).max(1000000000),
+  availableQty: z.number().min(0).max(1000000000),
+  minOrderQty: z.number().positive().max(1000000000),
+  sellerName: z.string().trim().min(1).max(120),
+  originCountry: z.string().trim().min(2).max(80),
+});
+
+const orderSchema = z.object({
+  listingId: z.string().min(1),
+  buyerName: z.string().trim().min(1).max(120),
+  quantity: z.number().positive().max(1000000000),
+  orderDate: z.string().min(8).max(32),
+});
+
+export function MarketplacePage() {
+  const { t } = useTranslation();
+  const {
+    user,
+    activeBusiness,
+    marketplaceListings,
+    marketplaceOrders,
+    customers,
+    workspaceDataLoading,
+    fmtMoney,
+    fmtNum,
+    fmtDate,
+    todayBizDate,
+  } = useAuth();
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab');
+  const [tab, setTab] = useState<'listings' | 'orders' | 'buyers'>(
+    initialTab === 'orders' || initialTab === 'buyers' ? initialTab : 'listings',
+  );
+
+  useEffect(() => {
+    const qp = searchParams.get('tab');
+    if (qp === 'listings' || qp === 'orders' || qp === 'buyers') {
+      setTab(qp);
+    }
+  }, [searchParams]);
+
+  const selectTab = (next: 'listings' | 'orders' | 'buyers') => {
+    setTab(next);
+    setSearchParams({ tab: next }, { replace: true });
+  };
+
+  const [search, setSearch] = useState('');
+  const [sectorFilter, setSectorFilter] = useState<'all' | 'agricultural' | 'wholesale' | 'industrial'>('all');
+  const [listingModalOpen, setListingModalOpen] = useState(false);
+  const [orderModalOpen, setOrderModalOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [listingError, setListingError] = useState<string | null>(null);
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: 'listing'; item: MarketplaceListing }
+    | { kind: 'order'; item: MarketplaceOrder }
+    | null
+  >(null);
+
+  const listingForm = useForm<z.infer<typeof listingSchema>>({
+    resolver: zodResolver(listingSchema),
+    defaultValues: {
+      title: '',
+      category: '',
+      listingType: 'wholesale',
+      unit: 'kg',
+      unitPrice: 0,
+      availableQty: 100,
+      minOrderQty: 10,
+      sellerName: activeBusiness?.name || '',
+      originCountry: activeBusiness?.country || 'Kenya',
+    },
+  });
+
+  const orderForm = useForm<z.infer<typeof orderSchema>>({
+    resolver: zodResolver(orderSchema),
+    defaultValues: {
+      listingId: '',
+      buyerName: '',
+      quantity: 10,
+      orderDate: todayBizDate,
+    },
+  });
+
+  const filteredListings = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return marketplaceListings.filter((l) => {
+      if (sectorFilter !== 'all' && l.listingType !== sectorFilter) return false;
+      if (!q) return true;
+      return (
+        l.title.toLowerCase().includes(q) ||
+        l.category.toLowerCase().includes(q) ||
+        l.sellerName.toLowerCase().includes(q) ||
+        l.originCountry.toLowerCase().includes(q)
+      );
+    });
+  }, [marketplaceListings, search, sectorFilter]);
+
+  const activeListings = useMemo(
+    () => marketplaceListings.filter((l) => l.status === 'active'),
+    [marketplaceListings],
+  );
+
+  const buyersDirectory = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; orderCount: number; lastOrderDate: string; location?: string; phone?: string }
+    >();
+    for (const ord of marketplaceOrders) {
+      const key = ord.buyerName.trim().toLowerCase();
+      if (!key) continue;
+      const existing = map.get(key);
+      if (existing) {
+        existing.orderCount += 1;
+        if (ord.orderDate > existing.lastOrderDate) existing.lastOrderDate = ord.orderDate;
+      } else {
+        map.set(key, {
+          name: ord.buyerName,
+          orderCount: 1,
+          lastOrderDate: ord.orderDate,
+        });
+      }
+    }
+    for (const c of customers) {
+      const key = c.name.trim().toLowerCase();
+      if (!key) continue;
+      const existing = map.get(key);
+      if (existing) {
+        existing.location = c.location;
+        existing.phone = c.phone;
+      } else {
+        map.set(key, {
+          name: c.name,
+          orderCount: 0,
+          lastOrderDate: '',
+          location: c.location,
+          phone: c.phone,
+        });
+      }
+    }
+    const q = search.trim().toLowerCase();
+    return Array.from(map.values()).filter(
+      (b) =>
+        !q ||
+        b.name.toLowerCase().includes(q) ||
+        (b.location || '').toLowerCase().includes(q),
+    );
+  }, [marketplaceOrders, customers, search]);
+
+  const openNewListing = () => {
+    setListingError(null);
+    listingForm.reset({
+      title: '',
+      category: '',
+      listingType: 'wholesale',
+      unit: 'kg',
+      unitPrice: 0,
+      availableQty: 100,
+      minOrderQty: 10,
+      sellerName: activeBusiness?.name || '',
+      originCountry: activeBusiness?.country || 'Kenya',
+    });
+    setListingModalOpen(true);
+  };
+
+  const openOrderForListing = (listing?: MarketplaceListing) => {
+    const target = listing || activeListings[0];
+    if (!target || target.status !== 'active') return;
+    setOrderError(null);
+    orderForm.reset({
+      listingId: target.id,
+      buyerName: activeBusiness?.name || '',
+      quantity: target.minOrderQty,
+      orderDate: todayBizDate,
+    });
+    setOrderModalOpen(true);
+  };
+
+  const onCreateListing = async (vals: z.infer<typeof listingSchema>) => {
+    if (!user || !activeBusiness) return;
+    setListingError(null);
+    setBusy(true);
+    try {
+      await createMarketplaceListing({
+        businessId: activeBusiness.id,
+        ownerId: activeBusiness.ownerId,
+        actorUid: user.uid,
+        title: vals.title,
+        category: vals.category,
+        listingType: vals.listingType,
+        unit: vals.unit,
+        unitPrice: vals.unitPrice,
+        availableQty: vals.availableQty,
+        minOrderQty: vals.minOrderQty,
+        sellerName: vals.sellerName,
+        originCountry: vals.originCountry,
+        currency: activeBusiness.currency,
+      });
+      setListingModalOpen(false);
+    } catch (err) {
+      setListingError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onCreateOrder = async (vals: z.infer<typeof orderSchema>) => {
+    if (!user || !activeBusiness) return;
+    setOrderError(null);
+    const listing = marketplaceListings.find((l) => l.id === vals.listingId);
+    if (!listing || listing.status !== 'active') {
+      setOrderError(t('common.errorOccurred'));
+      return;
+    }
+    if (vals.quantity < listing.minOrderQty) {
+      setOrderError(`${t('marketplace.minOrderQty')}: ${fmtNum(listing.minOrderQty)} ${listing.unit}`);
+      return;
+    }
+    setBusy(true);
+    try {
+      await createMarketplaceOrder({
+        businessId: activeBusiness.id,
+        ownerId: activeBusiness.ownerId,
+        actorUid: user.uid,
+        listing,
+        buyerName: vals.buyerName,
+        quantity: vals.quantity,
+        currency: listing.currency || activeBusiness.currency,
+        orderDate: vals.orderDate,
+      });
+      setOrderModalOpen(false);
+      selectTab('orders');
+    } catch (err) {
+      setOrderError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleListing = async (l: MarketplaceListing) => {
+    setPageError(null);
+    setBusy(true);
+    try {
+      await toggleListingStatus(l);
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleOrderPayment = async (ord: MarketplaceOrder) => {
+    if (!user || ord.orderStatus === 'completed') return;
+    setPageError(null);
+    setBusy(true);
+    try {
+      await updateMarketplaceOrder(
+        ord,
+        {
+          paymentStatus: ord.paymentStatus === 'paid' ? 'escrow' : 'paid',
+          orderStatus: ord.orderStatus,
+        },
+        user.uid,
+      );
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOrderStatusChange = async (
+    ord: MarketplaceOrder,
+    orderStatus: MarketplaceOrder['orderStatus'],
+  ) => {
+    if (!user || ord.orderStatus === 'completed') return;
+    setPageError(null);
+    setBusy(true);
+    try {
+      await updateMarketplaceOrder(
+        ord,
+        {
+          paymentStatus: ord.paymentStatus,
+          orderStatus,
+        },
+        user.uid,
+      );
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!user || !deleteTarget) return;
+    setPageError(null);
+    setBusy(true);
+    try {
+      if (deleteTarget.kind === 'listing') await deleteMarketplaceListing(deleteTarget.item, user.uid);
+      if (deleteTarget.kind === 'order') await deleteMarketplaceOrder(deleteTarget.item, user.uid);
+      setDeleteTarget(null);
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setDeleteTarget(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectedOrderListing = marketplaceListings.find(
+    (l) => l.id === orderForm.watch('listingId'),
+  );
+  const selectedOrderQty = orderForm.watch('quantity') || 0;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-display font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+            {t('marketplace.title')}
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+            {t('marketplace.subtitle')}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={activeListings.length === 0}
+            onClick={() => openOrderForListing()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
+          >
+            <ShoppingBag className="w-4 h-4" />
+            {t('marketplace.placeOrder')}
+          </button>
+          <button
+            type="button"
+            onClick={openNewListing}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold"
+          >
+            <Plus className="w-4 h-4" />
+            {t('marketplace.addListing')}
+          </button>
+        </div>
+      </div>
+
+      {pageError && (
+        <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+          <span>{pageError}</span>
+          <button type="button" onClick={() => setPageError(null)} className="p-1 hover:opacity-75">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Tabs + Search */}
+      <div className="flex flex-col sm:flex-row gap-3 justify-between">
+        <div className="inline-flex flex-wrap rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
+          <button
+            type="button"
+            onClick={() => selectTab('listings')}
+            className={`px-3.5 min-h-[40px] rounded-md text-xs font-medium ${
+              tab === 'listings'
+                ? 'bg-slate-900 dark:bg-teal-600 text-white'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {t('marketplace.listingsTab')} ({fmtNum(marketplaceListings.length)})
+          </button>
+          <button
+            type="button"
+            onClick={() => selectTab('orders')}
+            className={`px-3.5 min-h-[40px] rounded-md text-xs font-medium ${
+              tab === 'orders'
+                ? 'bg-slate-900 dark:bg-teal-600 text-white'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {t('marketplace.ordersTab')} ({fmtNum(marketplaceOrders.length)})
+          </button>
+          <button
+            type="button"
+            onClick={() => selectTab('buyers')}
+            className={`px-3.5 min-h-[40px] rounded-md text-xs font-medium ${
+              tab === 'buyers'
+                ? 'bg-slate-900 dark:bg-teal-600 text-white'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {t('more.items.buyers')} ({fmtNum(buyersDirectory.length)})
+          </button>
+        </div>
+
+        {(tab === 'listings' || tab === 'buyers') && (
+          <div className="flex flex-col sm:flex-row gap-2 flex-1 max-w-lg">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t('common.search')}
+                className="w-full ps-9 pe-3 min-h-[40px] text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
+            </div>
+            {tab === 'listings' && (
+              <select
+                value={sectorFilter}
+                onChange={(e) =>
+                  setSectorFilter(e.target.value as 'all' | 'agricultural' | 'wholesale' | 'industrial')
+                }
+                className="px-3 min-h-[40px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+              >
+                <option value="all">{t('common.all')}</option>
+                <option value="agricultural">Agricultural</option>
+                <option value="wholesale">Wholesale</option>
+                <option value="industrial">Industrial</option>
+              </select>
+            )}
+          </div>
+        )}
+      </div>
+
+      {workspaceDataLoading ? (
+        <TableSkeleton />
+      ) : tab === 'listings' ? (
+        filteredListings.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
+            <Globe className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
+            <p className="text-sm text-slate-500 dark:text-slate-400">{t('common.noData')}</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {filteredListings.map((l) => (
+              <div
+                key={l.id}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-mono uppercase tracking-wider text-teal-700 dark:text-teal-400">
+                        {l.listingType} · {l.category}
+                      </p>
+                      <h3 className="text-base font-display font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                        {l.title}
+                      </h3>
+                    </div>
+                    {l.ownerId === user?.uid && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget({ kind: 'listing', item: l })}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">
+                    {l.sellerName} · {l.originCountry}
+                  </p>
+                  <div className="mt-4 flex items-baseline justify-between">
+                    <span className="text-lg font-display font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                      {fmtMoney(l.unitPrice, l.currency)}{' '}
+                      <span className="text-xs font-normal text-slate-500">/ {l.unit}</span>
+                    </span>
+                    <span className="text-xs text-slate-500 tabular-nums">
+                      {fmtNum(l.availableQty)} {l.unit}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <span className="text-xs text-slate-500">
+                    {t('marketplace.minOrderQty')}: {fmtNum(l.minOrderQty)} {l.unit}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {l.ownerId === user?.uid && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleToggleListing(l)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-50"
+                      >
+                        {l.status === 'active' ? 'Pause' : 'Activate'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={l.status !== 'active'}
+                      onClick={() => openOrderForListing(l)}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      {t('marketplace.placeOrder')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      ) : tab === 'orders' ? (
+        marketplaceOrders.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
+          <ShoppingBag className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
+          <p className="text-sm text-slate-500 dark:text-slate-400">{t('common.noData')}</p>
+        </div>
+      ) : (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+          <table className="w-full text-start border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th className="py-3 px-4 text-start">{t('marketplace.orderNo')}</th>
+                <th className="py-3 px-4 text-start">{t('common.date')}</th>
+                <th className="py-3 px-4 text-start">{t('marketplace.productTitle')}</th>
+                <th className="py-3 px-4 text-start">{t('marketplace.buyerName')}</th>
+                <th className="py-3 px-4 text-end">{t('sales.qty')}</th>
+                <th className="py-3 px-4 text-end">{t('common.amount')}</th>
+                <th className="py-3 px-4 text-start">{t('marketplace.paymentStatus')}</th>
+                <th className="py-3 px-4 text-start">{t('marketplace.orderStatus')}</th>
+                <th className="py-3 px-4 text-end">{t('common.actions')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+              {marketplaceOrders.map((ord) => (
+                <tr key={ord.id}>
+                  <td className="py-3 px-4 font-mono text-xs font-semibold">{ord.orderNumber}</td>
+                  <td className="py-3 px-4 whitespace-nowrap">{fmtDate(ord.orderDate)}</td>
+                  <td className="py-3 px-4 font-medium">{ord.productTitle}</td>
+                  <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{ord.buyerName}</td>
+                  <td className="py-3 px-4 text-end tabular-nums">{fmtNum(ord.quantity)}</td>
+                  <td className="py-3 px-4 text-end tabular-nums font-semibold">
+                    {fmtMoney(ord.totalAmount, ord.currency)}
+                  </td>
+                  <td className="py-3 px-4">
+                    <button
+                      type="button"
+                      disabled={busy || ord.orderStatus === 'completed'}
+                      onClick={() => void handleToggleOrderPayment(ord)}
+                      className={`text-xs font-semibold disabled:opacity-50 ${
+                        ord.paymentStatus === 'paid'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {ord.paymentStatus}
+                    </button>
+                  </td>
+                  <td className="py-3 px-4">
+                    {ord.orderStatus === 'completed' ? (
+                      <span className="text-xs font-semibold text-teal-700 dark:text-teal-400">
+                        completed
+                      </span>
+                    ) : (
+                      <select
+                        value={ord.orderStatus}
+                        disabled={busy}
+                        onChange={(e) =>
+                          void handleOrderStatusChange(
+                            ord,
+                            e.target.value as MarketplaceOrder['orderStatus'],
+                          )
+                        }
+                        className="text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 disabled:opacity-50"
+                      >
+                        <option value="pending">pending</option>
+                        <option value="confirmed">confirmed</option>
+                        <option value="shipped">shipped</option>
+                        <option value="completed">completed</option>
+                        <option value="cancelled">cancelled</option>
+                      </select>
+                    )}
+                  </td>
+                  <td className="py-3 px-4 text-end">
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget({ kind: 'order', item: ord })}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )) : null}
+
+      {!workspaceDataLoading && tab === 'buyers' && (
+        buyersDirectory.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
+            <Users className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
+            <p className="text-sm text-slate-500 dark:text-slate-400">{t('common.noData')}</p>
+          </div>
+        ) : (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+            <table className="w-full text-start border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  <th className="py-3 px-4 text-start">{t('marketplace.buyerName')}</th>
+                  <th className="py-3 px-4 text-start">{t('partners.location')}</th>
+                  <th className="py-3 px-4 text-start">{t('sales.customerPhone')}</th>
+                  <th className="py-3 px-4 text-end">{t('marketplace.ordersTab')}</th>
+                  <th className="py-3 px-4 text-start">{t('common.date')}</th>
+                  <th className="py-3 px-4 text-end">{t('common.actions')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                {buyersDirectory.map((buyer) => (
+                  <tr key={buyer.name}>
+                    <td className="py-3 px-4 font-semibold text-slate-900 dark:text-slate-100">
+                      {buyer.name}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
+                      {buyer.location || '—'}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
+                      {buyer.phone || '—'}
+                    </td>
+                    <td className="py-3 px-4 text-end font-mono-tabular font-medium">
+                      {fmtNum(buyer.orderCount)}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap text-slate-500">
+                      {buyer.lastOrderDate ? fmtDate(buyer.lastOrderDate) : '—'}
+                    </td>
+                    <td className="py-3 px-4 text-end">
+                      <button
+                        type="button"
+                        disabled={activeListings.length === 0}
+                        onClick={() => {
+                          const target = activeListings[0];
+                          if (!target) return;
+                          setOrderError(null);
+                          orderForm.reset({
+                            listingId: target.id,
+                            buyerName: buyer.name,
+                            quantity: target.minOrderQty,
+                            orderDate: todayBizDate,
+                          });
+                          setOrderModalOpen(true);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium disabled:opacity-50"
+                      >
+                        {t('marketplace.placeOrder')}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
+      )}
+
+      {/* New Listing Modal */}
+      {listingModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-display font-bold">{t('marketplace.addListing')}</h2>
+              <button
+                type="button"
+                onClick={() => setListingModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {listingError && (
+              <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                {listingError}
+              </div>
+            )}
+            <form onSubmit={listingForm.handleSubmit(onCreateListing)} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">{t('marketplace.productTitle')}</label>
+                <input
+                  type="text"
+                  {...listingForm.register('title')}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+                {listingForm.formState.errors.title && (
+                  <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('inventory.category')}</label>
+                  <input
+                    type="text"
+                    {...listingForm.register('category')}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  {listingForm.formState.errors.category && (
+                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('marketplace.listingType')}</label>
+                  <select
+                    {...listingForm.register('listingType')}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="wholesale">Wholesale</option>
+                    <option value="agricultural">Agricultural</option>
+                    <option value="industrial">Industrial</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('inventory.unit')}</label>
+                  <input
+                    type="text"
+                    {...listingForm.register('unit')}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  {listingForm.formState.errors.unit && (
+                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('marketplace.unitPrice')}</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    {...listingForm.register('unitPrice', { valueAsNumber: true })}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  {listingForm.formState.errors.unitPrice && (
+                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('marketplace.availableQty')}</label>
+                  <input
+                    type="number"
+                    {...listingForm.register('availableQty', { valueAsNumber: true })}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  {listingForm.formState.errors.availableQty && (
+                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('marketplace.minOrderQty')}</label>
+                  <input
+                    type="number"
+                    {...listingForm.register('minOrderQty', { valueAsNumber: true })}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  {listingForm.formState.errors.minOrderQty && (
+                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('marketplace.sellerName')}</label>
+                  <input
+                    type="text"
+                    {...listingForm.register('sellerName')}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  {listingForm.formState.errors.sellerName && (
+                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('marketplace.originCountry')}</label>
+                  <select
+                    {...listingForm.register('originCountry')}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    {GLOBAL_COUNTRIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setListingModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {busy ? '...' : t('common.save')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* New Order Modal */}
+      {orderModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-display font-bold">{t('marketplace.placeOrder')}</h2>
+              <button
+                type="button"
+                onClick={() => setOrderModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {orderError && (
+              <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                {orderError}
+              </div>
+            )}
+            <form onSubmit={orderForm.handleSubmit(onCreateOrder)} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">{t('marketplace.productTitle')}</label>
+                <select
+                  {...orderForm.register('listingId')}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                >
+                  {activeListings.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.title} ({fmtMoney(l.unitPrice, l.currency)}/{l.unit})
+                    </option>
+                  ))}
+                </select>
+                {orderForm.formState.errors.listingId && (
+                  <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">{t('marketplace.buyerName')}</label>
+                <input
+                  type="text"
+                  {...orderForm.register('buyerName')}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+                {orderForm.formState.errors.buyerName && (
+                  <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('sales.qty')}</label>
+                  <input
+                    type="number"
+                    {...orderForm.register('quantity', { valueAsNumber: true })}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  {orderForm.formState.errors.quantity && (
+                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('common.date')}</label>
+                  <input
+                    type="date"
+                    {...orderForm.register('orderDate')}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  {orderForm.formState.errors.orderDate && (
+                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                  )}
+                </div>
+              </div>
+              {selectedOrderListing && (
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 flex justify-between text-sm">
+                  <span>{t('sales.total')}</span>
+                  <span className="font-bold tabular-nums">
+                    {fmtMoney(
+                      roundCurrency(selectedOrderQty * selectedOrderListing.unitPrice),
+                      selectedOrderListing.currency,
+                    )}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setOrderModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {busy ? '...' : t('common.create')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={t('common.delete')}
+        description={
+          deleteTarget
+            ? deleteTarget.kind === 'listing'
+              ? deleteTarget.item.title
+              : deleteTarget.item.orderNumber
+            : ''
+        }
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        destructive
+        busy={busy}
+        onConfirm={() => void handleDelete()}
+        onCancel={() => setDeleteTarget(null)}
+      />
+    </div>
+  );
+}

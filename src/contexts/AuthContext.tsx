@@ -1,0 +1,574 @@
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
+import { useQueryClient } from '@tanstack/react-query';
+import i18n, { isSupportedLanguage, syncDocumentDirection } from '../lib/i18n';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  formatCurrency,
+  formatDateShort,
+  formatDateTime,
+  formatNumber,
+  todayIsoDate,
+  type RegionalFormatOptions,
+} from '../lib/format';
+import {
+  setActiveBusiness,
+  updateBusinessSettingsPartial,
+  updateUserLanguage,
+} from '../services/firestoreService';
+import type {
+  AiReport,
+  AuditLog,
+  Business,
+  BusinessNotifications,
+  Crop,
+  Customer,
+  DateFormatOption,
+  Driver,
+  Employee,
+  Expense,
+  Farm,
+  Harvest,
+  Income,
+  MarketplaceListing,
+  MarketplaceOrder,
+  NumberFormatLocale,
+  Product,
+  Purchase,
+  Sale,
+  Shipment,
+  Supplier,
+  SupportedCurrency,
+  SupportedLanguage,
+  UserPrivate,
+  UserPublic,
+  Vehicle,
+} from '../types/domain';
+
+interface AuthContextValue {
+  user: User | null;
+  emailVerified: boolean;
+  authReady: boolean;
+  profile: UserPublic | null;
+  privateInfo: UserPrivate | null;
+  profileLoaded: boolean;
+  businesses: Business[];
+  businessesLoaded: boolean;
+  activeBusiness: Business | null;
+  regionalFormat: RegionalFormatOptions;
+  fmtMoney: (amount: number, txCurrency?: SupportedCurrency) => string;
+  fmtNum: (value: number) => string;
+  fmtDate: (isoDate: string) => string;
+  fmtDateTime: (val: unknown) => string;
+  todayBizDate: string;
+  products: Product[];
+  sales: Sale[];
+  purchases: Purchase[];
+  incomes: Income[];
+  expenses: Expense[];
+  customers: Customer[];
+  suppliers: Supplier[];
+  employees: Employee[];
+  farms: Farm[];
+  crops: Crop[];
+  harvests: Harvest[];
+  vehicles: Vehicle[];
+  drivers: Driver[];
+  shipments: Shipment[];
+  marketplaceListings: MarketplaceListing[];
+  marketplaceOrders: MarketplaceOrder[];
+  aiReports: AiReport[];
+  auditLogs: AuditLog[];
+  workspaceDataLoading: boolean;
+  theme: 'light' | 'dark';
+  toggleTheme: () => void;
+  language: SupportedLanguage;
+  changeLanguage: (lang: SupportedLanguage) => Promise<void>;
+  switchBusiness: (businessId: string) => Promise<void>;
+  updateActiveBusinessSettings: (
+    patch: Partial<{
+      name: string;
+      industry: string;
+      country: string;
+      currency: SupportedCurrency;
+      language: SupportedLanguage;
+      timezone: string;
+      dateFormat: DateFormatOption;
+      numberFormat: NumberFormatLocale;
+      taxRate: number;
+      lowStockThreshold: number;
+      notifications: BusinessNotifications;
+    }>,
+  ) => Promise<void>;
+  logout: () => Promise<void>;
+  refreshAuthUser: () => Promise<boolean>;
+}
+
+const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient();
+  const [user, setUser] = useState<User | null>(null);
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+
+  const [profile, setProfile] = useState<UserPublic | null>(null);
+  const [privateInfo, setPrivateInfo] = useState<UserPrivate | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+
+  const [businesses, setBusinesses] = useState<Business[]>([]);
+  const [businessesLoaded, setBusinessesLoaded] = useState(false);
+
+  const [products, setProducts] = useState<Product[]>([]);
+  const [sales, setSales] = useState<Sale[]>([]);
+  const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [incomes, setIncomes] = useState<Income[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [farms, setFarms] = useState<Farm[]>([]);
+  const [crops, setCrops] = useState<Crop[]>([]);
+  const [harvests, setHarvests] = useState<Harvest[]>([]);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [drivers, setDrivers] = useState<Driver[]>([]);
+  const [shipments, setShipments] = useState<Shipment[]>([]);
+  const [activePublicListings, setActivePublicListings] = useState<MarketplaceListing[]>([]);
+  const [ownListings, setOwnListings] = useState<MarketplaceListing[]>([]);
+  const [marketplaceOrders, setMarketplaceOrders] = useState<MarketplaceOrder[]>([]);
+  const [aiReports, setAiReports] = useState<AiReport[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [workspaceDataLoading, setWorkspaceDataLoading] = useState(false);
+
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('nexora_theme') === 'dark' ? 'dark' : 'light';
+    }
+    return 'light';
+  });
+
+  const [language, setLanguage] = useState<SupportedLanguage>(() => {
+    return isSupportedLanguage(i18n.language) ? i18n.language : 'en';
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    localStorage.setItem('nexora_theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    syncDocumentDirection(language);
+  }, [language]);
+
+  const toggleTheme = () => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  };
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setEmailVerified(Boolean(firebaseUser?.emailVerified));
+      setAuthReady(true);
+      if (!firebaseUser) {
+        queryClient.clear();
+        setProfile(null);
+        setPrivateInfo(null);
+        setProfileLoaded(false);
+        setBusinesses([]);
+        setBusinessesLoaded(false);
+        setProducts([]);
+        setSales([]);
+        setPurchases([]);
+        setIncomes([]);
+        setExpenses([]);
+        setCustomers([]);
+        setSuppliers([]);
+        setEmployees([]);
+        setFarms([]);
+        setCrops([]);
+        setHarvests([]);
+        setVehicles([]);
+        setDrivers([]);
+        setShipments([]);
+        setActivePublicListings([]);
+        setOwnListings([]);
+        setMarketplaceOrders([]);
+        setAiReports([]);
+        setAuditLogs([]);
+      }
+    });
+    return () => unsub();
+  }, [queryClient]);
+
+  // Listen to user public + private profile + businesses when verified
+  useEffect(() => {
+    if (!authReady || !user || !emailVerified) {
+      setProfile(null);
+      setPrivateInfo(null);
+      setProfileLoaded(false);
+      setBusinesses([]);
+      setBusinessesLoaded(false);
+      return;
+    }
+
+    const userPath = `users/${user.uid}`;
+    const unsubProfile = onSnapshot(
+      doc(db, 'users', user.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as UserPublic;
+          setProfile(data);
+          if (data.language && isSupportedLanguage(data.language)) {
+            setLanguage(data.language);
+            syncDocumentDirection(data.language);
+            void i18n.changeLanguage(data.language);
+            localStorage.setItem('nexora_lang', data.language);
+          }
+        } else {
+          setProfile(null);
+        }
+        setProfileLoaded(true);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, userPath);
+      },
+    );
+
+    const privatePath = `users/${user.uid}/private/info`;
+    const unsubPrivate = onSnapshot(
+      doc(db, 'users', user.uid, 'private', 'info'),
+      (snap) => {
+        setPrivateInfo(snap.exists() ? (snap.data() as UserPrivate) : null);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, privatePath);
+      },
+    );
+
+    const bizQuery = query(collection(db, 'businesses'), where('ownerId', '==', user.uid));
+    const unsubBusinesses = onSnapshot(
+      bizQuery,
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as Business);
+        setBusinesses(list);
+        setBusinessesLoaded(true);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'businesses');
+      },
+    );
+
+    return () => {
+      unsubProfile();
+      unsubPrivate();
+      unsubBusinesses();
+    };
+  }, [authReady, user, emailVerified]);
+
+  const activeBusiness = useMemo(() => {
+    if (businesses.length === 0) return null;
+    if (profile?.activeBusinessId) {
+      const found = businesses.find((b) => b.id === profile.activeBusinessId);
+      if (found) return found;
+    }
+    return businesses[0];
+  }, [businesses, profile?.activeBusinessId]);
+
+  const regionalFormat = useMemo<RegionalFormatOptions>(
+    () => ({
+      numberFormat: activeBusiness?.numberFormat || 'en-US',
+      dateFormat: activeBusiness?.dateFormat || 'DD MMM YYYY',
+      timezone: activeBusiness?.timezone || 'UTC',
+    }),
+    [activeBusiness?.numberFormat, activeBusiness?.dateFormat, activeBusiness?.timezone],
+  );
+
+  const fmtMoney = useMemo(
+    () => (amount: number, txCurrency?: SupportedCurrency) =>
+      formatCurrency(amount, txCurrency || activeBusiness?.currency || 'USD', regionalFormat),
+    [activeBusiness?.currency, regionalFormat],
+  );
+
+  const fmtNum = useMemo(
+    () => (value: number) => formatNumber(value, regionalFormat),
+    [regionalFormat],
+  );
+
+  const fmtDate = useMemo(
+    () => (isoDate: string) => formatDateShort(isoDate, regionalFormat),
+    [regionalFormat],
+  );
+
+  const fmtDateTime = useMemo(
+    () => (val: unknown) => formatDateTime(val, regionalFormat),
+    [regionalFormat],
+  );
+
+  const todayBizDate = useMemo(
+    () => todayIsoDate(activeBusiness?.timezone || 'UTC'),
+    [activeBusiness?.timezone],
+  );
+
+  const marketplaceListings = useMemo(() => {
+    const map = new Map<string, MarketplaceListing>();
+    for (const item of activePublicListings) map.set(item.id, item);
+    for (const item of ownListings) map.set(item.id, item);
+    return Array.from(map.values()).sort((a, b) => b.id.localeCompare(a.id));
+  }, [activePublicListings, ownListings]);
+
+  // Listen to active business collections with single-field queries (no composite index required)
+  useEffect(() => {
+    if (!authReady || !user || !emailVerified || !activeBusiness) {
+      setProducts([]);
+      setSales([]);
+      setPurchases([]);
+      setIncomes([]);
+      setExpenses([]);
+      setCustomers([]);
+      setSuppliers([]);
+      setEmployees([]);
+      setFarms([]);
+      setCrops([]);
+      setHarvests([]);
+      setVehicles([]);
+      setDrivers([]);
+      setShipments([]);
+      setActivePublicListings([]);
+      setOwnListings([]);
+      setMarketplaceOrders([]);
+      setAiReports([]);
+      setAuditLogs([]);
+      setWorkspaceDataLoading(false);
+      return;
+    }
+
+    setWorkspaceDataLoading(true);
+    let pending = 19;
+    const markLoaded = () => {
+      pending -= 1;
+      if (pending <= 0) setWorkspaceDataLoading(false);
+    };
+
+    const bizId = activeBusiness.id;
+    const ownerId = user.uid;
+
+    const unsubs: Array<() => void> = [];
+
+    const listenBizCollection = <T extends { businessId: string; id: string }>(
+      colName: string,
+      setter: React.Dispatch<React.SetStateAction<T[]>>,
+      sorter?: (a: T, b: T) => number,
+      limitCount?: number,
+    ) => {
+      const unsub = onSnapshot(
+        query(collection(db, colName), where('ownerId', '==', ownerId)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as T)
+            .filter((item) => item.businessId === bizId);
+          if (sorter) list.sort(sorter);
+          setter(limitCount ? list.slice(0, limitCount) : list);
+          markLoaded();
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, colName),
+      );
+      unsubs.push(unsub);
+    };
+
+    listenBizCollection<Product>('products', setProducts, (a, b) => a.name.localeCompare(b.name));
+    listenBizCollection<Sale>(
+      'sales',
+      setSales,
+      (a, b) => b.saleDate.localeCompare(a.saleDate) || b.id.localeCompare(a.id),
+    );
+    listenBizCollection<Purchase>(
+      'purchases',
+      setPurchases,
+      (a, b) => b.purchaseDate.localeCompare(a.purchaseDate) || b.id.localeCompare(a.id),
+    );
+    listenBizCollection<Income>(
+      'incomes',
+      setIncomes,
+      (a, b) => b.incomeDate.localeCompare(a.incomeDate) || b.id.localeCompare(a.id),
+    );
+    listenBizCollection<Expense>(
+      'expenses',
+      setExpenses,
+      (a, b) => b.expenseDate.localeCompare(a.expenseDate) || b.id.localeCompare(a.id),
+    );
+    listenBizCollection<Customer>('customers', setCustomers, (a, b) => a.name.localeCompare(b.name));
+    listenBizCollection<Supplier>('suppliers', setSuppliers, (a, b) => a.name.localeCompare(b.name));
+    listenBizCollection<Employee>('employees', setEmployees, (a, b) =>
+      a.fullName.localeCompare(b.fullName),
+    );
+    listenBizCollection<Farm>('farms', setFarms, (a, b) => a.name.localeCompare(b.name));
+    listenBizCollection<Crop>('crops', setCrops, (a, b) =>
+      b.plantedDate.localeCompare(a.plantedDate),
+    );
+    listenBizCollection<Harvest>('harvests', setHarvests, (a, b) =>
+      b.harvestDate.localeCompare(a.harvestDate),
+    );
+    listenBizCollection<Vehicle>('vehicles', setVehicles, (a, b) =>
+      a.registration.localeCompare(b.registration),
+    );
+    listenBizCollection<Driver>('drivers', setDrivers, (a, b) =>
+      a.fullName.localeCompare(b.fullName),
+    );
+    listenBizCollection<Shipment>('shipments', setShipments, (a, b) =>
+      b.scheduledDate.localeCompare(a.scheduledDate),
+    );
+    listenBizCollection<MarketplaceOrder>('marketplace_orders', setMarketplaceOrders, (a, b) =>
+      b.orderDate.localeCompare(a.orderDate),
+    );
+    listenBizCollection<AiReport>('ai_reports', setAiReports, (a, b) => b.id.localeCompare(a.id));
+    listenBizCollection<AuditLog>('audit_logs', setAuditLogs, (a, b) => b.id.localeCompare(a.id), 150);
+
+    // Marketplace listings: merge global active listings + owner's business listings
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'marketplace_listings'), where('status', '==', 'active')),
+        (snap) => {
+          setActivePublicListings(snap.docs.map((d) => d.data() as MarketplaceListing));
+          markLoaded();
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'marketplace_listings'),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'marketplace_listings'), where('ownerId', '==', ownerId)),
+        (snap) => {
+          setOwnListings(
+            snap.docs
+              .map((d) => d.data() as MarketplaceListing)
+              .filter((l) => l.businessId === bizId),
+          );
+          markLoaded();
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'marketplace_listings'),
+      ),
+    );
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [authReady, user, emailVerified, activeBusiness?.id]);
+
+  const changeLanguage = async (lang: SupportedLanguage) => {
+    setLanguage(lang);
+    syncDocumentDirection(lang);
+    localStorage.setItem('nexora_lang', lang);
+    await i18n.changeLanguage(lang);
+    if (user && emailVerified && profile) {
+      await updateUserLanguage(user.uid, lang);
+    }
+  };
+
+  const switchBusiness = async (businessId: string) => {
+    if (!user || !profile) return;
+    await setActiveBusiness(user.uid, businessId);
+    const targetBiz = businesses.find((b) => b.id === businessId);
+    if (targetBiz?.language && isSupportedLanguage(targetBiz.language) && targetBiz.language !== language) {
+      await changeLanguage(targetBiz.language);
+    }
+  };
+
+  const updateActiveBusinessSettings = async (
+    patch: Partial<{
+      name: string;
+      industry: string;
+      country: string;
+      currency: SupportedCurrency;
+      language: SupportedLanguage;
+      timezone: string;
+      dateFormat: DateFormatOption;
+      numberFormat: NumberFormatLocale;
+      taxRate: number;
+      lowStockThreshold: number;
+      notifications: BusinessNotifications;
+    }>,
+  ) => {
+    if (!user || !activeBusiness) return;
+    await updateBusinessSettingsPartial(activeBusiness, patch, user.uid);
+    if (patch.language && isSupportedLanguage(patch.language) && patch.language !== language) {
+      await changeLanguage(patch.language);
+    }
+  };
+
+  const logout = async () => {
+    localStorage.removeItem('nexora_pending_role');
+    localStorage.removeItem('nexora_pending_name');
+    queryClient.clear();
+    await signOut(auth);
+  };
+
+  const refreshAuthUser = async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true);
+    const verified = Boolean(auth.currentUser.emailVerified);
+    setUser(auth.currentUser);
+    setEmailVerified(verified);
+    return verified;
+  };
+
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        emailVerified,
+        authReady,
+        profile,
+        privateInfo,
+        profileLoaded,
+        businesses,
+        businessesLoaded,
+        activeBusiness,
+        regionalFormat,
+        fmtMoney,
+        fmtNum,
+        fmtDate,
+        fmtDateTime,
+        todayBizDate,
+        products,
+        sales,
+        purchases,
+        incomes,
+        expenses,
+        customers,
+        suppliers,
+        employees,
+        farms,
+        crops,
+        harvests,
+        vehicles,
+        drivers,
+        shipments,
+        marketplaceListings,
+        marketplaceOrders,
+        aiReports,
+        auditLogs,
+        workspaceDataLoading,
+        theme,
+        toggleTheme,
+        language,
+        changeLanguage,
+        switchBusiness,
+        updateActiveBusinessSettings,
+        logout,
+        refreshAuthUser,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth() {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used inside AuthProvider');
+  }
+  return ctx;
+}
