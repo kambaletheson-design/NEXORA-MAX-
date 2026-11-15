@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   fetchSignInMethodsForEmail,
+  getRedirectResult,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   updateProfile,
 } from 'firebase/auth';
 import { useForm } from 'react-hook-form';
@@ -24,7 +26,12 @@ import {
   Sun,
   User,
 } from 'lucide-react';
-import { auth, authPersistencePromise, googleProvider } from '../lib/firebase';
+import {
+  auth,
+  authPersistencePromise,
+  firebaseProjectInfo,
+  googleProvider,
+} from '../lib/firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { upsertUserProfile } from '../services/firestoreService';
 import {
@@ -142,9 +149,10 @@ function mapFirebaseAuthError(
     return { code, message: 'Another sign-in pop-up is already open. Please try again.' };
   }
   if (code === 'auth/unauthorized-domain') {
+    const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'unknown';
     return {
       code,
-      message: 'This app domain is not authorized in Firebase Authentication settings.',
+      message: `Domain "${currentHost}" is not authorized in Firebase Authentication for project "${firebaseProjectInfo.projectId}". Add "${currentHost}" in Firebase Console → Authentication → Settings → Authorized domains.`,
     };
   }
   if (
@@ -219,6 +227,20 @@ export function AuthPage() {
     setMode(nextMode);
   };
 
+  useEffect(() => {
+    let active = true;
+    void authPersistencePromise.then(() =>
+      getRedirectResult(auth).catch((err) => {
+        if (active && err) {
+          setAuthError(mapFirebaseAuthError(err, 'Google sign-in redirect failed.'));
+        }
+      }),
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handleGoogleSignIn = async () => {
     setAuthError(null);
     setAuthNotice(null);
@@ -227,6 +249,20 @@ export function AuthPage() {
       await authPersistencePromise;
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
+      if (
+        isTopLevelWindow &&
+        (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthError(mapFirebaseAuthError(redirectErr, t('common.errorOccurred')));
+          return;
+        }
+      }
       setAuthError(mapFirebaseAuthError(err, t('common.errorOccurred')));
     } finally {
       setBusy(false);

@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp, type FirebaseOptions } from 'firebase/app';
 import {
   browserLocalPersistence,
   getAuth,
@@ -9,7 +9,50 @@ import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const EXPECTED_PROJECT_ID = firebaseConfig.projectId;
+const EXPECTED_AUTH_DOMAIN = firebaseConfig.authDomain;
+
+function resolveFirebaseConfig(): FirebaseOptions {
+  const envProjectId = import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim();
+  const envAuthDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim();
+  const envApiKey = import.meta.env.VITE_FIREBASE_API_KEY?.trim();
+
+  if (envProjectId && envProjectId !== EXPECTED_PROJECT_ID) {
+    console.warn(
+      `Ignoring mismatched VITE_FIREBASE_PROJECT_ID ("${envProjectId}"). Locked to "${EXPECTED_PROJECT_ID}".`,
+    );
+  }
+  if (envAuthDomain && envAuthDomain !== EXPECTED_AUTH_DOMAIN) {
+    console.warn(
+      `Ignoring mismatched VITE_FIREBASE_AUTH_DOMAIN ("${envAuthDomain}"). Locked to "${EXPECTED_AUTH_DOMAIN}" to preserve OAuth redirect compatibility.`,
+    );
+  }
+  if (envApiKey && envApiKey !== firebaseConfig.apiKey) {
+    console.warn(
+      `Ignoring mismatched VITE_FIREBASE_API_KEY for project "${EXPECTED_PROJECT_ID}". Using configured Web App key.`,
+    );
+  }
+
+  return {
+    apiKey: firebaseConfig.apiKey,
+    authDomain: EXPECTED_AUTH_DOMAIN,
+    projectId: EXPECTED_PROJECT_ID,
+    storageBucket: firebaseConfig.storageBucket,
+    messagingSenderId: firebaseConfig.messagingSenderId,
+    appId: firebaseConfig.appId,
+    ...(firebaseConfig.measurementId ? { measurementId: firebaseConfig.measurementId } : {}),
+  };
+}
+
+const resolvedConfig = resolveFirebaseConfig();
+const app = getApps().length > 0 ? getApp() : initializeApp(resolvedConfig);
+
+export const firebaseProjectInfo = {
+  projectId: EXPECTED_PROJECT_ID,
+  authDomain: EXPECTED_AUTH_DOMAIN,
+  firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
+} as const;
+
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
