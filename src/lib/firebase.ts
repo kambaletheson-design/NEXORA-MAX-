@@ -1,3 +1,4 @@
+import { getAnalytics, isSupported, type Analytics } from 'firebase/analytics';
 import { getApp, getApps, initializeApp, type FirebaseOptions } from 'firebase/app';
 import {
   browserLocalPersistence,
@@ -13,9 +14,10 @@ const EXPECTED_PROJECT_ID = firebaseConfig.projectId;
 const EXPECTED_AUTH_DOMAIN = firebaseConfig.authDomain;
 
 function resolveFirebaseConfig(): FirebaseOptions {
-  const envProjectId = import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim();
-  const envAuthDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim();
-  const envApiKey = import.meta.env.VITE_FIREBASE_API_KEY?.trim();
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const envProjectId = env?.VITE_FIREBASE_PROJECT_ID?.trim();
+  const envAuthDomain = env?.VITE_FIREBASE_AUTH_DOMAIN?.trim();
+  const envApiKey = env?.VITE_FIREBASE_API_KEY?.trim();
 
   if (envProjectId && envProjectId !== EXPECTED_PROJECT_ID) {
     console.warn(
@@ -36,6 +38,7 @@ function resolveFirebaseConfig(): FirebaseOptions {
   return {
     apiKey: firebaseConfig.apiKey,
     authDomain: EXPECTED_AUTH_DOMAIN,
+    ...(firebaseConfig.databaseURL ? { databaseURL: firebaseConfig.databaseURL } : {}),
     projectId: EXPECTED_PROJECT_ID,
     storageBucket: firebaseConfig.storageBucket,
     messagingSenderId: firebaseConfig.messagingSenderId,
@@ -50,12 +53,26 @@ const app = getApps().length > 0 ? getApp() : initializeApp(resolvedConfig);
 export const firebaseProjectInfo = {
   projectId: EXPECTED_PROJECT_ID,
   authDomain: EXPECTED_AUTH_DOMAIN,
+  databaseURL: firebaseConfig.databaseURL,
   firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
+  appId: firebaseConfig.appId,
+  measurementId: firebaseConfig.measurementId,
 } as const;
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
+export let analytics: Analytics | null = null;
+export const analyticsPromise: Promise<Analytics | null> =
+  typeof window !== 'undefined' && firebaseConfig.measurementId
+    ? isSupported()
+        .then((supported) => {
+          if (!supported) return null;
+          analytics = getAnalytics(app);
+          return analytics;
+        })
+        .catch(() => null)
+    : Promise.resolve(null);
 export const authPersistencePromise: Promise<void> =
   typeof window !== 'undefined'
     ? setPersistence(auth, browserLocalPersistence).catch((err) => {
