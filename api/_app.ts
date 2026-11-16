@@ -143,19 +143,95 @@ interface CommunityAiRequestBody {
   contextText?: string;
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+function getResolvedGeminiApiKey(): string | null {
+  const rawKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '');
+  if (!rawKey || rawKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
+  return rawKey;
+}
+
+function getGeminiClient(forceVertexExpress = false): GoogleGenAI | null {
+  const apiKey = getResolvedGeminiApiKey();
+  if (!apiKey) {
+    return null;
+  }
+  const explicitFlag = process.env.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase();
+  const useVertex = explicitFlag === 'true' || (forceVertexExpress && explicitFlag !== 'false');
   return new GoogleGenAI({
     apiKey,
+    ...(useVertex ? { vertexai: true } : {}),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
+}
+
+async function runGeminiGenerateContent(
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+) {
+  const apiKey = getResolvedGeminiApiKey();
+  const primaryClient = getGeminiClient(false);
+  if (!apiKey || !primaryClient) {
+    throw new Error('GEMINI_API_KEY is not configured.');
+  }
+
+  try {
+    return await primaryClient.models.generateContent(params);
+  } catch (err: unknown) {
+    const explicitFlag = process.env.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase();
+    const errObj = err as { status?: number; message?: string };
+    const msg = errObj?.message || '';
+    const isAuthOrKeyMismatch =
+      errObj?.status === 400 ||
+      errObj?.status === 401 ||
+      errObj?.status === 403 ||
+      msg.includes('API_KEY_INVALID') ||
+      msg.includes('API key not valid');
+
+    if (apiKey.startsWith('AQ.') && explicitFlag !== 'true' && explicitFlag !== 'false' && isAuthOrKeyMismatch) {
+      const expressClient = getGeminiClient(true);
+      if (expressClient) {
+        return await expressClient.models.generateContent(params);
+      }
+    }
+    throw err;
+  }
+}
+
+function formatGeminiErrorResponse(
+  error: unknown,
+  fallbackMessage: string,
+): { statusCode: number; message: string } {
+  const errObj = error as { status?: number; message?: string };
+  const rawMessage = errObj?.message || fallbackMessage;
+  const statusCode =
+    typeof errObj?.status === 'number' && errObj.status >= 400 && errObj.status < 600
+      ? errObj.status
+      : rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')
+        ? 403
+        : rawMessage.includes('RESOURCE_EXHAUSTED')
+          ? 429
+          : rawMessage.includes('NOT_FOUND')
+            ? 404
+            : 500;
+
+  let message = rawMessage;
+  if (statusCode === 403 || rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')) {
+    message =
+      'Gemini API key permission or configuration error. Please verify GEMINI_API_KEY in Settings > Secrets or Vercel Environment Variables.';
+  } else if (statusCode === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
+    message =
+      'Gemini API rate limit reached (429). Please retry in a moment or verify your quota in Settings > Secrets.';
+  } else if (rawMessage.startsWith('{')) {
+    message = fallbackMessage;
+  }
+
+  return { statusCode, message };
 }
 
 function decodeJwtClaims(token: string): { sub?: string; email_verified?: boolean; aud?: string } | null {
@@ -274,11 +350,12 @@ export function createApiApp(): Express {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    const resolvedKey = getResolvedGeminiApiKey();
     res.json({
       status: 'ok',
       service: 'nexora-max-api',
       firebaseProjectId: firebaseConfig.projectId,
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+      aiConfigured: Boolean(resolvedKey),
       supportedLanguages: Object.keys(LANGUAGE_NAMES),
       timestamp: new Date().toISOString(),
     });
@@ -363,7 +440,7 @@ export function createApiApp(): Express {
         .filter(Boolean)
         .join('\n');
 
-      const response = await ai.models.generateContent({
+      const response = await runGeminiGenerateContent({
         model: 'gemini-4-hydrogen',
         contents: fullPrompt,
         config: {
@@ -388,8 +465,11 @@ export function createApiApp(): Express {
       });
     } catch (error) {
       console.error('NEXORA AI Error:', error);
-      const message = error instanceof Error ? error.message : 'Unexpected server error while generating AI analysis.';
-      res.status(500).json({ error: message });
+      const { statusCode, message } = formatGeminiErrorResponse(
+        error,
+        'Unexpected server error while generating AI analysis.',
+      );
+      res.status(statusCode).json({ error: message });
     }
   });
 
@@ -468,7 +548,7 @@ export function createApiApp(): Express {
         JSON.stringify(businessContext, null, 2),
       ].join('\n');
 
-      const response = await ai.models.generateContent({
+      const response = await runGeminiGenerateContent({
         model: 'gemini-4-hydrogen',
         contents: prompt,
         config: {
@@ -600,29 +680,11 @@ export function createApiApp(): Express {
       });
     } catch (error: unknown) {
       console.error('Daily AI Summary Error:', error);
-      const errObj = error as { status?: number; message?: string };
-      const rawMessage = errObj?.message || 'Unexpected error while generating the daily AI summary.';
-      const statusCode =
-        typeof errObj?.status === 'number' && errObj.status >= 400 && errObj.status < 600
-          ? errObj.status
-          : rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')
-            ? 403
-            : rawMessage.includes('RESOURCE_EXHAUSTED')
-              ? 429
-              : 500;
-
-      let friendlyMessage = rawMessage;
-      if (statusCode === 403 || rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')) {
-        friendlyMessage =
-          'Gemini API key permission or configuration error. Please check your GEMINI_API_KEY in Settings > Secrets.';
-      } else if (statusCode === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
-        friendlyMessage =
-          'Gemini API rate limit reached (429). Please retry in a moment or verify your quota in Settings > Secrets.';
-      } else if (rawMessage.startsWith('{')) {
-        friendlyMessage = 'Unable to generate daily AI summary right now. Please try again.';
-      }
-
-      res.status(statusCode).json({ error: friendlyMessage });
+      const { statusCode, message } = formatGeminiErrorResponse(
+        error,
+        'Unable to generate daily AI summary right now. Please try again.',
+      );
+      res.status(statusCode).json({ error: message });
     }
   });
 
@@ -681,7 +743,7 @@ export function createApiApp(): Express {
             ? `Draft a clear B2B partnership proposal post for the ${category} sector in ${country}. User notes: "${userPrompt || 'Seeking verified regional distribution and supply partners.'}"`
             : `Draft an engaging business discussion or Q&A post for the ${category} sector in ${country}. User notes: "${userPrompt || 'Share practical operational insights or questions.'}"`;
 
-        const response = await ai.models.generateContent({
+        const response = await runGeminiGenerateContent({
           model: 'gemini-4-hydrogen',
           contents: `${draftInstruction}\nTarget language: ${targetLanguage}`,
           config: {
@@ -727,7 +789,7 @@ export function createApiApp(): Express {
         qa_advice: `Provide structured expert advice on this business question in ${category} (${country}): "${userPrompt}"\n\nRelated community context:\n${contextText || 'None'}`,
       };
 
-      const response = await ai.models.generateContent({
+      const response = await runGeminiGenerateContent({
         model: 'gemini-4-hydrogen',
         contents: taskPrompts[action] || taskPrompts.ask,
         config: {
@@ -750,8 +812,11 @@ export function createApiApp(): Express {
       });
     } catch (error) {
       console.error('Community AI Error:', error);
-      const message = error instanceof Error ? error.message : 'Unexpected server error in Community AI.';
-      res.status(500).json({ error: message });
+      const { statusCode, message } = formatGeminiErrorResponse(
+        error,
+        'Unexpected server error in Community AI.',
+      );
+      res.status(statusCode).json({ error: message });
     }
   });
 
