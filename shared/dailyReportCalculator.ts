@@ -454,22 +454,26 @@ export function buildFallbackDailyAiInsights(
   const expStr = formatMoneySimple(metrics.totalDailyExpenses, cur);
   const profitStr = formatMoneySimple(metrics.dailyProfitOrLoss, cur);
   const isSw = language === 'sw';
+  const isStarterStage = metrics.salesCount === 0 && metrics.expensesCount === 0;
 
   if (isSw) {
     return {
-      headline: `Ripoti ya Kila Siku · ${metrics.businessName} (${metrics.reportDate})`,
-      dailyInsight:
-        metrics.salesCount === 0 && metrics.expensesCount === 0
-          ? `Hakuna mauzo wala matumizi yaliyorekodiwa leo (${metrics.reportDate}). Kuna bidhaa ${metrics.activeProductCount} na jumla ya vipande ${metrics.totalRemainingStockUnits} stoo.`
-          : `Mauzo ya leo ni ${salesStr} (${metrics.salesCount} ankara), matumizi ${expStr}, na matokeo halisi ya leo ni ${profitStr}.`,
+      headline: isStarterStage
+        ? `Biashara yako iko mwanzoni · ${metrics.businessName} (${metrics.reportDate})`
+        : `Ripoti ya Kila Siku · ${metrics.businessName} (${metrics.reportDate})`,
+      dailyInsight: isStarterStage
+        ? `Biashara yako iko mwanzoni — hakuna mauzo wala matumizi yaliyorekodiwa leo (${metrics.reportDate}). Kuna bidhaa ${metrics.activeProductCount} na jumla ya vipande ${metrics.totalRemainingStockUnits} stoo. Hivi ndivyo vya kufanya: sajili bidhaa zako kuu, weka bei za kuuza, na rekodi mauzo yako ya kwanza.`
+        : `Mauzo ya leo ni ${salesStr} (${metrics.salesCount} ankara), matumizi ${expStr}, na matokeo halisi ya leo ni ${profitStr}.`,
       salesAnalysis:
         metrics.productsSold.length > 0
           ? `Bidhaa ${metrics.productsSold.length} ziliuzwa leo. Kinara wa mauzo: ${metrics.productsSold[0].name} (${metrics.productsSold[0].unitsSold} ${metrics.productsSold[0].unit}).`
-          : `Hakuna bidhaa zilizouzwa kwenye tarehe ${metrics.reportDate}.`,
+          : `Hakuna mauzo bado kwa tarehe ${metrics.reportDate}. Anza kwa kurekodi ankara au risiti ya kwanza ya mteja ili kupima mwenendo wa mapato.`,
       expenseAnalysis:
         metrics.expenseChangePct >= 20
           ? `Matumizi ya leo (${expStr}) yamepanda kwa ${metrics.expenseChangePct}% ukilinganisha na wastani wa hivi karibuni.`
-          : `Matumizi ya leo ni ${expStr} (${metrics.expensesCount} rekodi).`,
+          : metrics.expensesCount === 0
+            ? `Matumizi ya leo ni ${expStr}. Rekodi gharama za uendeshaji (kama usafiri, pango, au umeme) ili kufuatilia faida halisi.`
+            : `Matumizi ya leo ni ${expStr} (${metrics.expensesCount} rekodi).`,
       stockRecommendations:
         metrics.lowStockProducts.length > 0
           ? metrics.lowStockProducts
@@ -478,32 +482,44 @@ export function buildFallbackDailyAiInsights(
                 (p) =>
                   `Agiza tena ${p.name} (SKU ${p.sku}): imebaki ${p.quantity} ${p.unit} dhidi ya kiwango cha chini ${p.minStockLevel}.`,
               )
-          : ['Stoo zote zinazotumika ziko juu ya kiwango cha chini kilichowekwa.'],
-      suggestions: [
-        metrics.unpaidSalesCount > 0
-          ? `Fuatilia ankara ${metrics.unpaidSalesCount} zenye salio la ${formatMoneySimple(metrics.outstandingDebts, cur)}.`
-          : 'Hakuna madeni ya wateja yanayohitaji ufuatiliaji wa haraka.',
-        metrics.lowStockProducts.length > 0
-          ? `Weka oda za manunuzi kwa bidhaa ${metrics.lowStockProducts.length} zenye stoo ndogo kabla hazijaisha.`
-          : 'Endelea kufuatilia mauzo na matumizi kila siku kwa usahihi.',
-      ],
+          : metrics.activeProductCount === 0
+            ? ['Ongeza bidhaa za mwanzo kwenye Stoo ili uweze kufuatilia idadi zilizobaki na tahadhari za kuisha.']
+            : ['Stoo zote zinazotumika ziko juu ya kiwango cha chini kilichowekwa.'],
+      suggestions: isStarterStage
+        ? [
+            metrics.activeProductCount === 0
+              ? 'Sajili bidhaa zako na bei za ununuzi/uuzaji kwenye moduli ya Stoo.'
+              : `Una bidhaa ${metrics.activeProductCount} tayari stoo — rekodi mauzo yako ya kwanza kwenye Mauzo.`,
+            'Rekodi matumizi ya kila siku na fuatilia muhtasari wa AI ili kuona mwenendo wa faida mapema.',
+          ]
+        : [
+            metrics.unpaidSalesCount > 0
+              ? `Fuatilia ankara ${metrics.unpaidSalesCount} zenye salio la ${formatMoneySimple(metrics.outstandingDebts, cur)}.`
+              : 'Hakuna madeni ya wateja yanayohitaji ufuatiliaji wa haraka.',
+            metrics.lowStockProducts.length > 0
+              ? `Weka oda za manunuzi kwa bidhaa ${metrics.lowStockProducts.length} zenye stoo ndogo kabla hazijaisha.`
+              : 'Endelea kufuatilia mauzo na matumizi kila siku kwa usahihi.',
+          ],
     };
   }
 
   return {
-    headline: `Daily Business Report · ${metrics.businessName} (${metrics.reportDate})`,
-    dailyInsight:
-      metrics.salesCount === 0 && metrics.expensesCount === 0
-        ? `No sales or expenses have been logged yet for ${metrics.reportDate}. Your active catalog holds ${metrics.totalRemainingStockUnits} stock units across ${metrics.activeProductCount} product(s).`
-        : `Today's sales reached ${salesStr} across ${metrics.salesCount} invoice(s), operating expenses totaled ${expStr}, resulting in a daily net ${metrics.dailyProfitOrLoss >= 0 ? 'profit' : 'loss'} of ${profitStr}.`,
+    headline: isStarterStage
+      ? `Getting Started · ${metrics.businessName} (${metrics.reportDate})`
+      : `Daily Business Report · ${metrics.businessName} (${metrics.reportDate})`,
+    dailyInsight: isStarterStage
+      ? `No sales or expenses have been logged yet for ${metrics.reportDate}. Your workspace is at the starting stage with ${metrics.totalRemainingStockUnits} stock units across ${metrics.activeProductCount} product(s). Start by adding products, recording your first sale, and logging operating expenses.`
+      : `Today's sales reached ${salesStr} across ${metrics.salesCount} invoice(s), operating expenses totaled ${expStr}, resulting in a daily net ${metrics.dailyProfitOrLoss >= 0 ? 'profit' : 'loss'} of ${profitStr}.`,
     salesAnalysis:
       metrics.productsSold.length > 0
         ? `${metrics.productsSold.length} distinct product(s) moved today, led by ${metrics.productsSold[0].name} (${metrics.productsSold[0].unitsSold} ${metrics.productsSold[0].unit}, ${formatMoneySimple(metrics.productsSold[0].revenue, cur)}).`
-        : `Zero product sales have been recorded so far on ${metrics.reportDate}.`,
+        : `Zero product sales have been recorded so far on ${metrics.reportDate}. Record your first customer sale to begin tracking revenue velocity.`,
     expenseAnalysis:
       metrics.expenseChangePct >= 20
         ? `Today's expenses (${expStr}) increased by ${metrics.expenseChangePct}% above your recent daily average of ${formatMoneySimple(metrics.baselineDailyExpenseAvg, cur)}.`
-        : `Logged operating expenses for ${metrics.reportDate} total ${expStr} across ${metrics.expensesCount} entry/entries.`,
+        : metrics.expensesCount === 0
+          ? `Logged operating expenses for ${metrics.reportDate} total ${expStr}. Log transport, supplies, or rent costs as they occur to keep margins accurate.`
+          : `Logged operating expenses for ${metrics.reportDate} total ${expStr} across ${metrics.expensesCount} entry/entries.`,
     stockRecommendations:
       metrics.lowStockProducts.length > 0
         ? metrics.lowStockProducts
@@ -512,15 +528,314 @@ export function buildFallbackDailyAiInsights(
               (p) =>
                 `Restock ${p.name} (SKU ${p.sku}): ${p.quantity} ${p.unit} left vs minimum threshold ${p.minStockLevel} ${p.unit}.`,
             )
-        : [`All ${metrics.activeProductCount} active products are above minimum stock levels.`],
-    suggestions: [
-      metrics.unpaidSalesCount > 0
-        ? `Follow up on ${metrics.unpaidSalesCount} unpaid customer invoice(s) totaling ${formatMoneySimple(metrics.outstandingDebts, cur)}.`
-        : 'All customer invoices are currently settled.',
-      metrics.lowStockProducts.length > 0
-        ? `Create supplier purchase orders for ${metrics.lowStockProducts.length} low-stock SKU(s) to prevent lost sales.`
-        : 'Log daily sales and expenses before close of business to keep tomorrow’s AI forecast accurate.',
+        : metrics.activeProductCount === 0
+          ? ['Add your starter inventory items and minimum stock thresholds to unlock automatic reorder alerts.']
+          : [`All ${metrics.activeProductCount} active products are above minimum stock levels.`],
+    suggestions: isStarterStage
+      ? [
+          metrics.activeProductCount === 0
+            ? 'Add your core products with cost and selling prices in Inventory.'
+            : `You have ${metrics.activeProductCount} active product(s) ready — create your first invoice in Sales.`,
+          'Log daily operating costs in Expenses so cash flow and net profit update automatically.',
+        ]
+      : [
+          metrics.unpaidSalesCount > 0
+            ? `Follow up on ${metrics.unpaidSalesCount} unpaid customer invoice(s) totaling ${formatMoneySimple(metrics.outstandingDebts, cur)}.`
+            : 'All customer invoices are currently settled.',
+          metrics.lowStockProducts.length > 0
+            ? `Create supplier purchase orders for ${metrics.lowStockProducts.length} low-stock SKU(s) to prevent lost sales.`
+            : 'Log daily sales and expenses before close of business to keep tomorrow’s AI forecast accurate.',
+        ],
+  };
+}
+
+export interface GroundedDailySummaryInput {
+  businessName: string;
+  currency: string;
+  totals: {
+    revenue: number;
+    expenses: number;
+    netProfit: number;
+    profitMarginPct?: number;
+    outstandingDebts: number;
+    salesCount: number;
+    productCount: number;
+    lowStockCount: number;
+  };
+  lowStockProducts?: Array<{
+    name: string;
+    quantity: number;
+    minStockLevel: number;
+    unit: string;
+  }>;
+}
+
+export function buildGroundedDailySummaryBrief(
+  snapshot: GroundedDailySummaryInput,
+  language = 'en',
+  todayDate = new Date().toISOString().slice(0, 10),
+  focusArea: 'all' | 'cashflow' | 'inventory' | 'operations' = 'all',
+) {
+  const isSw = language === 'sw';
+  const cur = snapshot.currency || 'USD';
+  const salesCount = Number(snapshot.totals.salesCount || 0);
+  const revenue = Number(snapshot.totals.revenue || 0);
+  const expenses = Number(snapshot.totals.expenses || 0);
+  const netProfit = Number(snapshot.totals.netProfit || 0);
+  const productCount = Number(snapshot.totals.productCount || 0);
+  const lowStockCount = Number(snapshot.totals.lowStockCount || 0);
+  const debts = Number(snapshot.totals.outstandingDebts || 0);
+  const isZeroActivity = salesCount === 0 && revenue === 0 && expenses === 0;
+
+  if (isZeroActivity) {
+    if (isSw) {
+      return {
+        headline: `Biashara yako iko mwanzoni — hatua za kuanza leo (${snapshot.businessName})`,
+        executiveOverview:
+          productCount === 0
+            ? `Biashara yako (${snapshot.businessName}) bado iko mwanzoni na ina mauzo 0 na bidhaa 0 zilizorekodiwa kufikia ${todayDate}. Hivi ndivyo vya kufanya kuanza: sajili bidhaa zako stoo, rekodi mauzo ya kwanza, na fuatilia matumizi ya kila siku.`
+            : `Biashara yako (${snapshot.businessName}) iko mwanzoni ikiwa na bidhaa ${productCount} stoo lakini mauzo 0 na matumizi 0 yaliyorekodiwa bado. Hivi ndivyo vya kufanya ili kuanza kuona mwenendo wa mapato na faida.`,
+        financialTrends: [
+          {
+            title: 'Hali ya Mauzo ya Mwanzo',
+            metricSummary: `${formatMoneySimple(0, cur)} · ankara 0`,
+            direction: 'stable' as const,
+            insight: 'Hakuna mauzo yaliyorekodiwa bado. Rekodi mauzo yako ya kwanza leo ili kuanza kufuatilia mapato.',
+          },
+          {
+            title: 'Maandalizi ya Stoo',
+            metricSummary: `Bidhaa ${productCount}`,
+            direction: productCount === 0 ? ('attention' as const) : ('stable' as const),
+            insight:
+              productCount === 0
+                ? 'Ongeza bidhaa zako kuu stoo pamoja na bei na kiasi kilichopo.'
+                : `Una bidhaa ${productCount} tayari kwa mauzo kwenye orodha yako.`,
+          },
+          {
+            title: 'Ufuatiliaji wa Matumizi',
+            metricSummary: formatMoneySimple(0, cur),
+            direction: 'stable' as const,
+            insight: 'Rekodi gharama za uendeshaji mara zinapotokea ili faida halisi ikokotolewe kwa usahihi.',
+          },
+        ],
+        operationalSuggestions: [
+          {
+            priority: 'high' as const,
+            area: productCount === 0 ? ('inventory' as const) : ('sales' as const),
+            action:
+              productCount === 0
+                ? 'Sajili bidhaa zako za kwanza kwenye Stoo (jina, gharama, na bei ya kuuza).'
+                : 'Fungua moduli ya Mauzo na urekodi ankara au risiti yako ya kwanza.',
+            expectedImpact: 'Hufungua ufuatiliaji halisi wa mapato na kiwango cha faida.',
+          },
+          {
+            priority: 'medium' as const,
+            area: 'expenses' as const,
+            action: 'Weka gharama za mwanzo au za kila siku (usafiri, pango, au vifaa).',
+            expectedImpact: 'Husaidia kupima salio la fedha na kuzuia matumizi yasiyofuatiliwa.',
+          },
+          {
+            priority: 'low' as const,
+            area: 'cashflow' as const,
+            action: 'Kagua ripoti yako ya kila siku jioni baada ya kurekodi miamala ya leo.',
+            expectedImpact: 'Hutoa picha wazi ya mwenendo wa biashara tangu siku ya kwanza.',
+          },
+        ],
+        watchouts: [
+          'Hakuna miamala iliyorekodiwa bado; ongeza mauzo ya kwanza ili kupata uchambuzi wa kina zaidi.',
+        ],
+        model: 'nexora-grounded-summary',
+        language,
+        todayDate,
+        focusArea,
+        generatedAt: new Date().toISOString(),
+      };
+    }
+
+    return {
+      headline: `Your business is getting started — daily action plan (${snapshot.businessName})`,
+      executiveOverview:
+        productCount === 0
+          ? `${snapshot.businessName} currently has 0 sales and 0 products recorded through ${todayDate}. Here is how to begin: add your initial inventory items, log your first customer sale, and record operating expenses so your daily trends start tracking.`
+          : `${snapshot.businessName} is at an early stage with ${productCount} active product(s) ready and 0 recorded sales or expenses yet. Log your first sale and daily costs to activate live revenue and margin analytics.`,
+      financialTrends: [
+        {
+          title: 'Starting Sales Baseline',
+          metricSummary: `${formatMoneySimple(0, cur)} · 0 sales`,
+          direction: 'stable' as const,
+          insight: 'No sales have been logged yet in this period. Recording your first sale starts live revenue tracking.',
+        },
+        {
+          title: 'Catalog & Stock Readiness',
+          metricSummary: `${productCount} product(s)`,
+          direction: productCount === 0 ? ('attention' as const) : ('stable' as const),
+          insight:
+            productCount === 0
+              ? 'No inventory items registered yet. Add your products and stock quantities to start selling.'
+              : `${productCount} product(s) are already set up and ready for invoicing.`,
+        },
+        {
+          title: 'Operating Cost Baseline',
+          metricSummary: formatMoneySimple(0, cur),
+          direction: 'stable' as const,
+          insight: 'No expenses logged yet. Tracking daily costs keeps your net profit numbers realistic.',
+        },
+      ],
+      operationalSuggestions: [
+        {
+          priority: 'high' as const,
+          area: productCount === 0 ? ('inventory' as const) : ('sales' as const),
+          action:
+            productCount === 0
+              ? 'Add your core products with unit costs and selling prices in Inventory.'
+              : 'Record your first customer sale or invoice in Sales.',
+          expectedImpact: 'Activates real-time revenue, stock deduction, and margin insights.',
+        },
+        {
+          priority: 'medium' as const,
+          area: 'expenses' as const,
+          action: 'Log initial operating expenses such as transport, rent, or supplies.',
+          expectedImpact: 'Ensures cash flow and net profit reflect true operating costs.',
+        },
+        {
+          priority: 'low' as const,
+          area: 'cashflow' as const,
+          action: 'Review your end-of-day totals after entering today’s first transactions.',
+          expectedImpact: 'Builds clean historical baselines for future demand insights.',
+        },
+      ],
+      watchouts: [
+        'No sales activity has been logged yet—record your first transaction to unlock deeper trend tracking.',
+      ],
+      model: 'nexora-grounded-summary',
+      language,
+      todayDate,
+      focusArea,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  const lowStockNames = (snapshot.lowStockProducts || []).slice(0, 3).map((p) => p.name).join(', ');
+  if (isSw) {
+    return {
+      headline: `${snapshot.businessName}: Mauzo ${formatMoneySimple(revenue, cur)} · Faida Halisi ${formatMoneySimple(netProfit, cur)}`,
+      executiveOverview: `Katika kipindi hiki, jumla ya mapato ni ${formatMoneySimple(revenue, cur)} (${salesCount} mauzo), matumizi ${formatMoneySimple(expenses, cur)}, na faida halisi ${formatMoneySimple(netProfit, cur)}. Kuna bidhaa ${productCount} zinazotumika stoo${lowStockCount > 0 ? ` na bidhaa ${lowStockCount} zinahitaji kuongezwa` : ''}.`,
+      financialTrends: [
+        {
+          title: 'Mapato na Mauzo',
+          metricSummary: `${formatMoneySimple(revenue, cur)} · ${salesCount} mauzo`,
+          direction: revenue > 0 ? ('up' as const) : ('attention' as const),
+          insight:
+            salesCount === 0
+              ? 'Hakuna mauzo bado katika kipindi hiki; matumizi ya uendeshaji tayari yameanza kurekodiwa.'
+              : `Mauzo ${salesCount} yameingiza ${formatMoneySimple(revenue, cur)}.`,
+        },
+        {
+          title: 'Matumizi na Faida Halisi',
+          metricSummary: `${formatMoneySimple(netProfit, cur)} faida`,
+          direction: netProfit >= 0 ? ('up' as const) : ('down' as const),
+          insight: `Matumizi ya jumla ni ${formatMoneySimple(expenses, cur)} dhidi ya mapato ${formatMoneySimple(revenue, cur)}.`,
+        },
+        {
+          title: 'Hali ya Stoo na Madeni',
+          metricSummary: `${lowStockCount} stoo ndogo · ${formatMoneySimple(debts, cur)} madeni`,
+          direction: lowStockCount > 0 || debts > 0 ? ('attention' as const) : ('stable' as const),
+          insight:
+            lowStockCount > 0
+              ? `Bidhaa zifuatazo zinakaribia kuisha: ${lowStockNames || lowStockCount}.`
+              : 'Kiwango cha stoo kiko imara kwa bidhaa zinazotumika.',
+        },
+      ],
+      operationalSuggestions: [
+        {
+          priority: lowStockCount > 0 ? ('high' as const) : ('medium' as const),
+          area: lowStockCount > 0 ? ('inventory' as const) : ('sales' as const),
+          action:
+            lowStockCount > 0
+              ? `Agiza tena bidhaa zenye stoo ndogo (${lowStockNames || lowStockCount}).`
+              : 'Endelea kukuza mauzo ya bidhaa zinazotoka kwa kasi zaidi.',
+          expectedImpact: 'Hulinda mapato ya kila siku na kuepuka kukosa bidhaa.',
+        },
+        {
+          priority: debts > 0 ? ('high' as const) : ('low' as const),
+          area: 'cashflow' as const,
+          action:
+            debts > 0
+              ? `Fuatilia malipo ya wateja yanayodaiwa yenye thamani ya ${formatMoneySimple(debts, cur)}.`
+              : 'Endelea kufuatilia matumizi ya kila siku ili kuboresha faida.',
+          expectedImpact: 'Huimarisha mzunguko wa fedha taslimu.',
+        },
+      ],
+      watchouts: [
+        ...(lowStockCount > 0 ? [`Bidhaa ${lowStockCount} ziko chini ya kiwango cha chini cha stoo.`] : []),
+        ...(debts > 0 ? [`Salio la madeni ya wateja ni ${formatMoneySimple(debts, cur)}.`] : []),
+      ],
+      model: 'nexora-grounded-summary',
+      language,
+      todayDate,
+      focusArea,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  return {
+    headline: `${snapshot.businessName}: ${formatMoneySimple(revenue, cur)} Revenue · ${formatMoneySimple(netProfit, cur)} Net`,
+    executiveOverview: `Recorded totals show ${formatMoneySimple(revenue, cur)} across ${salesCount} sale(s), ${formatMoneySimple(expenses, cur)} in expenses, and ${formatMoneySimple(netProfit, cur)} net ${netProfit >= 0 ? 'profit' : 'loss'}. ${productCount} active product(s) are tracked${lowStockCount > 0 ? `, with ${lowStockCount} running low` : ''}.`,
+    financialTrends: [
+      {
+        title: 'Sales & Revenue',
+        metricSummary: `${formatMoneySimple(revenue, cur)} · ${salesCount} sale(s)`,
+        direction: revenue > 0 ? ('up' as const) : ('attention' as const),
+        insight:
+          salesCount === 0
+            ? 'Expenses have been logged in this window with 0 sales recorded yet.'
+            : `${salesCount} recorded sale(s) generated ${formatMoneySimple(revenue, cur)}.`,
+      },
+      {
+        title: 'Expenses & Net Result',
+        metricSummary: `${formatMoneySimple(netProfit, cur)} net`,
+        direction: netProfit >= 0 ? ('up' as const) : ('down' as const),
+        insight: `Operating expenses stand at ${formatMoneySimple(expenses, cur)} against ${formatMoneySimple(revenue, cur)} revenue.`,
+      },
+      {
+        title: 'Inventory & Receivables',
+        metricSummary: `${lowStockCount} low stock · ${formatMoneySimple(debts, cur)} due`,
+        direction: lowStockCount > 0 || debts > 0 ? ('attention' as const) : ('stable' as const),
+        insight:
+          lowStockCount > 0
+            ? `Low-stock attention needed on: ${lowStockNames || `${lowStockCount} item(s)`}.`
+            : 'All active inventory items are above minimum reorder thresholds.',
+      },
     ],
+    operationalSuggestions: [
+      {
+        priority: lowStockCount > 0 ? ('high' as const) : ('medium' as const),
+        area: lowStockCount > 0 ? ('inventory' as const) : ('sales' as const),
+        action:
+          lowStockCount > 0
+            ? `Restock low-inventory SKUs (${lowStockNames || lowStockCount}).`
+            : 'Focus daily promotions on your top-margin active products.',
+        expectedImpact: 'Protects sales continuity and reduces stockout risk.',
+      },
+      {
+        priority: debts > 0 ? ('high' as const) : ('low' as const),
+        area: 'cashflow' as const,
+        action:
+          debts > 0
+            ? `Follow up on ${formatMoneySimple(debts, cur)} in outstanding customer balances.`
+            : 'Review daily expense categories to maintain healthy operating margins.',
+        expectedImpact: 'Improves cash collection speed and working capital.',
+      },
+    ],
+    watchouts: [
+      ...(lowStockCount > 0 ? [`${lowStockCount} active product(s) are at or below minimum stock levels.`] : []),
+      ...(debts > 0 ? [`${formatMoneySimple(debts, cur)} remains unpaid on customer invoices.`] : []),
+    ],
+    model: 'nexora-grounded-summary',
+    language,
+    todayDate,
+    focusArea,
+    generatedAt: new Date().toISOString(),
   };
 }
 
