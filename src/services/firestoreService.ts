@@ -67,6 +67,8 @@ export async function upsertUserProfile(params: {
       displayName: safeName,
       role: params.role,
       language: params.language,
+      accountStatus: 'active',
+      lastLoginAt: serverTimestamp(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -99,6 +101,17 @@ export async function upsertUserProfile(params: {
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${params.uid}`);
+  }
+}
+
+export async function recordUserLogin(uid: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      lastLoginAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking session login timestamp update
   }
 }
 

@@ -262,12 +262,16 @@ export type AiReportType =
   | 'expense_audit'
   | 'custom_query';
 
+export type UserAccountStatus = 'active' | 'suspended';
+
 export interface UserPublic {
   uid: string;
   displayName: string;
   role: UserRole;
   language: SupportedLanguage;
   activeBusinessId?: string;
+  accountStatus?: UserAccountStatus;
+  lastLoginAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -879,3 +883,28 @@ export interface CommunityReport {
   updatedAt?: unknown;
 }
 
+export interface AdminUserRecord {
+  uid: string;
+  displayName: string;
+  email: string;
+  phone?: string;
+  role: UserRole;
+  language: SupportedLanguage;
+  activeBusinessId?: string;
+  accountStatus: UserAccountStatus;
+  createdAtMs: number | null;
+  lastLoginAtMs: number | null;
+  updatedAtMs: number | null;
+  businesses: Business[];
+  primaryBusinessName: string;
+  isOwnerAccount: boolean;
+}
+
+export interface AdminDashboardStats {
+  totalUsers: number;
+  newUsersToday: number;
+  newUsersThisMonth: number;
+  activeUsers: number;
+  totalBusinesses: number;
+  suspendedUsers: number;
+}

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import { useQueryClient } from '@tanstack/react-query';
@@ -13,12 +13,16 @@ import {
   type RegionalFormatOptions,
 } from '../lib/format';
 import {
+  recordUserLogin,
   setActiveBusiness,
   updateBusinessSettingsPartial,
   updateUserLanguage,
+  upsertUserProfile,
 } from '../services/firestoreService';
-import type {
-  AiReport,
+import { checkIsAdminUser } from '../services/communityService';
+import {
+  USER_ROLES,
+  type AiReport,
   AuditLog,
   Business,
   BusinessNotifications,
@@ -43,6 +47,7 @@ import type {
   SupportedLanguage,
   UserPrivate,
   UserPublic,
+  UserRole,
   Vehicle,
 } from '../types/domain';
 
@@ -50,6 +55,8 @@ interface AuthContextValue {
   user: User | null;
   emailVerified: boolean;
   authReady: boolean;
+  isAdmin: boolean;
+  adminReady: boolean;
   profile: UserPublic | null;
   privateInfo: UserPrivate | null;
   profileLoaded: boolean;
@@ -112,6 +119,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [emailVerified, setEmailVerified] = useState(false);
   const [authReady, setAuthReady] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminReady, setAdminReady] = useState(false);
+  const loginRecordedUidRef = useRef<string | null>(null);
+  const autoInitProfileUidRef = useRef<string | null>(null);
 
   const [profile, setProfile] = useState<UserPublic | null>(null);
   const [privateInfo, setPrivateInfo] = useState<UserPrivate | null>(null);
@@ -172,6 +183,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthReady(true);
       if (!firebaseUser) {
         queryClient.clear();
+        setIsAdmin(false);
+        setAdminReady(true);
+        loginRecordedUidRef.current = null;
+        autoInitProfileUidRef.current = null;
         setProfile(null);
         setPrivateInfo(null);
         setProfileLoaded(false);
@@ -200,6 +215,70 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     return () => unsub();
   }, [queryClient]);
+
+  // Verify admin role strictly via Firestore /admins or authorized owner email
+  useEffect(() => {
+    let active = true;
+    if (!authReady) return;
+    if (!user || !emailVerified) {
+      setIsAdmin(false);
+      setAdminReady(true);
+      return;
+    }
+
+    setAdminReady(false);
+    void checkIsAdminUser(user.uid, user.email)
+      .then((allowed) => {
+        if (active) {
+          setIsAdmin(allowed);
+          setAdminReady(true);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setIsAdmin(false);
+          setAdminReady(true);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, user, emailVerified]);
+
+  // Ensure every newly verified user is registered in /users/{uid} and track login timestamps
+  useEffect(() => {
+    if (!authReady || !user || !emailVerified || !profileLoaded) return;
+
+    if (!profile) {
+      if (autoInitProfileUidRef.current === user.uid) return;
+      autoInitProfileUidRef.current = user.uid;
+      const pendingRoleRaw = localStorage.getItem('nexora_pending_role') as UserRole | null;
+      const role: UserRole =
+        pendingRoleRaw && USER_ROLES.includes(pendingRoleRaw) ? pendingRoleRaw : 'business_owner';
+      const displayName =
+        localStorage.getItem('nexora_pending_name') ||
+        user.displayName ||
+        user.email?.split('@')[0] ||
+        'Nexora User';
+      void upsertUserProfile({
+        uid: user.uid,
+        displayName,
+        email: user.email || '',
+        role,
+        language,
+        isNewUser: true,
+      }).catch(() => {
+        autoInitProfileUidRef.current = null;
+      });
+      return;
+    }
+
+    if (loginRecordedUidRef.current !== user.uid) {
+      loginRecordedUidRef.current = user.uid;
+      void recordUserLogin(user.uid);
+    }
+  }, [authReady, user, emailVerified, profileLoaded, profile, language]);
 
   // Listen to user public + private profile + businesses when verified
   useEffect(() => {
@@ -519,6 +598,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         emailVerified,
         authReady,
+        isAdmin,
+        adminReady,
         profile,
         privateInfo,
         profileLoaded,

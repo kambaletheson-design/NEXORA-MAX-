@@ -1,6 +1,8 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MotionConfig } from 'motion/react';
+import { useTranslation } from 'react-i18next';
+import { Ban, LogOut } from 'lucide-react';
 import './lib/i18n';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
@@ -25,6 +27,8 @@ import { AuditLogsPage } from './pages/AuditLogsPage';
 import { ProfileSettingsPage } from './pages/ProfileSettingsPage';
 import { MorePage } from './pages/MorePage';
 import { CommunityPage } from './pages/CommunityPage';
+import { AdminLoginPage } from './pages/AdminLoginPage';
+import { AdminDashboardPage } from './pages/AdminDashboardPage';
 
 const queryClient = new QueryClient();
 
@@ -41,11 +45,46 @@ function LoadingScreen() {
   );
 }
 
+function SuspendedAccountScreen() {
+  const { t } = useTranslation();
+  const { user, logout } = useAuth();
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 p-6">
+      <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-7 space-y-5">
+        <div className="w-11 h-11 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+          <Ban className="w-6 h-6" />
+        </div>
+        <div>
+          <h1 className="text-xl font-display font-bold">{t('admin.suspendedBanner.title')}</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
+            {t('admin.suspendedBanner.body')}
+          </p>
+          {user?.email && (
+            <div className="mt-3 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-600 dark:text-slate-300">
+              {user.email}
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => void logout()}
+          className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+        >
+          <LogOut className="w-4 h-4" />
+          <span>{t('common.signOut')}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function AppRoutes() {
   const {
     user,
     emailVerified,
     authReady,
+    isAdmin,
+    adminReady,
     profile,
     profileLoaded,
     businesses,
@@ -60,6 +99,8 @@ function AppRoutes() {
     return (
       <Routes>
         <Route path="/auth" element={<AuthPage />} />
+        <Route path="/admin/login" element={<AdminLoginPage />} />
+        <Route path="/admin" element={<Navigate to="/admin/login" replace />} />
         <Route path="*" element={<Navigate to="/auth" replace />} />
       </Routes>
     );
@@ -74,15 +115,21 @@ function AppRoutes() {
     );
   }
 
-  if (!profileLoaded || !businessesLoaded) {
+  if (!profileLoaded || !businessesLoaded || !adminReady) {
     return <LoadingScreen />;
+  }
+
+  if (profile?.accountStatus === 'suspended' && !isAdmin) {
+    return <SuspendedAccountScreen />;
   }
 
   if (!profile || businesses.length === 0) {
     return (
       <Routes>
+        <Route path="/admin/login" element={<AdminLoginPage />} />
+        <Route path="/admin" element={<AdminDashboardPage />} />
         <Route path="/onboarding" element={<OnboardingPage />} />
-        <Route path="*" element={<Navigate to="/onboarding" replace />} />
+        <Route path="*" element={<Navigate to={isAdmin ? '/admin' : '/onboarding'} replace />} />
       </Routes>
     );
   }
@@ -92,6 +139,11 @@ function AppRoutes() {
       <Route path="/" element={<Navigate to="/dashboard" replace />} />
       <Route path="/auth" element={<Navigate to="/dashboard" replace />} />
       <Route path="/verify-email" element={<Navigate to="/dashboard" replace />} />
+      <Route
+        path="/admin/login"
+        element={isAdmin ? <Navigate to="/admin" replace /> : <AdminLoginPage />}
+      />
+      <Route path="/admin" element={<AdminDashboardPage />} />
       <Route path="/onboarding" element={<OnboardingPage />} />
       <Route
         path="/dashboard"

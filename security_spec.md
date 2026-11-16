@@ -44,4 +44,22 @@
 7. **Suspended User Write Bypass**: Suspended UID attempting `create /community_posts/post_2` or `create /community_comments/c_2` -> `PERMISSION_DENIED`.
 8. **Non-Admin Suspension Tampering**: Non-admin attempting to create, list, or delete `/community_suspensions/{uid}` -> `PERMISSION_DENIED`.
 
+# NEXORA MAX Admin Dashboard Security Specification (Phase 3)
+
+## 1. Admin Dashboard Invariants
+1. **Strict Admin Identity**: `isAdmin()` is true strictly for verified users whose UID exists in `/admins/{uid}` OR whose verified email is `nexora.apphp@gmail.com`.
+2. **Backend Token & Role Verification**: All `/api/admin/*` endpoints verify the Firebase ID Token via Google Identity Toolkit (`accounts:lookup`) and enforce `emailVerified == true`, `!disabled`, and server-side admin verification (`401` unauthenticated, `403` non-admin).
+3. **Zero PII Leakage**: Regular users (`!isAdmin()`) have `allow list: if false;` on `/users/{userId}/private` and `/users`; only owners (their own doc) or verified admins may read user profiles, private contact records, or business listings.
+4. **Immutable Account Status for Normal Users**: Normal users must create their `/users/{userId}` document with `accountStatus == 'active'` (if supplied) and are blocked from altering `accountStatus`, `role`, `uid`, or `createdAt` on updates (`affectedKeys().hasOnly(['displayName', 'language', 'activeBusinessId', 'lastLoginAt', 'updatedAt'])`).
+5. **Server-Enforced Login Timestamps**: When a user updates `lastLoginAt`, `incoming().lastLoginAt` must strictly equal `request.time`.
+6. **Admin Marker Immutability**: `/admins/{adminId}` rejects all client writes (`allow list, create, update, delete: if false;`).
+
+## 2. Admin Adversarial Checks
+1. **Unauthenticated Admin API Call**: `GET /api/admin/session` without Bearer token -> HTTP `401`.
+2. **Non-Admin Calling Admin API**: Normal verified user calling `GET /api/admin/session` or `POST /api/admin/users/:uid/status` -> HTTP `403`.
+3. **Non-Admin Listing All Users**: Normal user calling `list /users` or `list /businesses` without `ownerId == request.auth.uid` -> `PERMISSION_DENIED`.
+4. **Self-Status Tampering**: Normal user attempting `update /users/{uid}` setting `accountStatus: "active"` or `"suspended"` -> `PERMISSION_DENIED`.
+5. **Client Admin Escalation**: Normal user attempting `create /admins/{uid}` -> `PERMISSION_DENIED`.
+
+
 

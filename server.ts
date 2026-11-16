@@ -11,8 +11,9 @@ const __dirname = path.dirname(__filename);
 
 const firebaseConfig = JSON.parse(
   readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8'),
-) as { projectId: string; apiKey: string };
+) as { projectId: string; apiKey: string; firestoreDatabaseId?: string };
 
+const OWNER_ADMIN_EMAIL = 'nexora.apphp@gmail.com';
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -154,9 +155,14 @@ function decodeJwtClaims(token: string): { sub?: string; email_verified?: boolea
   }
 }
 
-async function verifyFirebaseIdToken(
-  token: string,
-): Promise<{ uid: string; emailVerified: boolean; disabled: boolean } | null> {
+async function verifyFirebaseIdToken(token: string): Promise<{
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  disabled: boolean;
+  lastLoginAt?: string;
+  createdAt?: string;
+} | null> {
   const claims = decodeJwtClaims(token);
   if (!claims?.sub || claims.aud !== firebaseConfig.projectId) {
     return null;
@@ -172,18 +178,81 @@ async function verifyFirebaseIdToken(
     );
     if (!res.ok) return null;
     const data = (await res.json()) as {
-      users?: Array<{ localId?: string; emailVerified?: boolean; disabled?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        disabled?: boolean;
+        lastLoginAt?: string;
+        createdAt?: string;
+      }>;
     };
     const account = data.users?.[0];
     if (!account?.localId) return null;
     return {
       uid: account.localId,
+      email: (account.email || '').trim().toLowerCase(),
       emailVerified: Boolean(account.emailVerified),
       disabled: Boolean(account.disabled),
+      lastLoginAt: account.lastLoginAt,
+      createdAt: account.createdAt,
     };
   } catch {
     return null;
   }
+}
+
+async function verifyAdminAccount(authHeader: string | undefined): Promise<
+  | {
+      ok: true;
+      token: string;
+      account: {
+        uid: string;
+        email: string;
+        emailVerified: boolean;
+        disabled: boolean;
+        lastLoginAt?: string;
+        createdAt?: string;
+      };
+    }
+  | { ok: false; status: number; error: string }
+> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'Authentication required to access admin endpoints.' };
+  }
+  const token = authHeader.slice(7).trim();
+  const account = await verifyFirebaseIdToken(token);
+  if (!account) {
+    return { ok: false, status: 401, error: 'Invalid or expired authentication token.' };
+  }
+  if (account.disabled) {
+    return { ok: false, status: 403, error: 'Account has been disabled.' };
+  }
+  if (!account.emailVerified) {
+    return { ok: false, status: 403, error: 'Verified email address required for administrator access.' };
+  }
+
+  if (account.email === OWNER_ADMIN_EMAIL) {
+    return { ok: true, token, account };
+  }
+
+  try {
+    const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+    const adminDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId,
+    )}/databases/${dbId}/documents/admins/${encodeURIComponent(account.uid)}`;
+    const adminRes = await fetch(adminDocUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (adminRes.ok) {
+      return { ok: true, token, account };
+    }
+  } catch {
+    // Fall through to 403 below
+  }
+
+  return { ok: false, status: 403, error: 'Forbidden: Authorized NEXORA MAX administrator access only.' };
 }
 
 async function startServer() {
@@ -668,6 +737,119 @@ async function startServer() {
     } catch (error) {
       console.error('Community AI Error:', error);
       const message = error instanceof Error ? error.message : 'Unexpected server error in Community AI.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.get('/api/admin/session', async (req: Request, res: Response) => {
+    const check = await verifyAdminAccount(req.headers.authorization);
+    if (!check.ok) {
+      res.status(check.status).json({ authorized: false, error: check.error });
+      return;
+    }
+    res.json({
+      authorized: true,
+      uid: check.account.uid,
+      email: check.account.email,
+      lastLoginAt: check.account.lastLoginAt || null,
+      checkedAt: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/admin/users/:uid/status', async (req: Request, res: Response) => {
+    const check = await verifyAdminAccount(req.headers.authorization);
+    if (!check.ok) {
+      res.status(check.status).json({ error: check.error });
+      return;
+    }
+
+    const targetUid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+      res.status(400).json({ error: 'Invalid target user ID.' });
+      return;
+    }
+
+    const body = (req.body || {}) as { accountStatus?: string };
+    if (body.accountStatus !== 'active' && body.accountStatus !== 'suspended') {
+      res.status(400).json({ error: 'accountStatus must be "active" or "suspended".' });
+      return;
+    }
+
+    if (targetUid === check.account.uid) {
+      res.status(400).json({ error: 'Administrators cannot suspend or modify their own active status.' });
+      return;
+    }
+
+    try {
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+      const baseDocPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId || '(default)'}/documents`;
+
+      // Check target private email to guarantee the authorized platform owner account cannot be suspended
+      const privateRes = await fetch(
+        `https://firestore.googleapis.com/v1/${baseDocPath}/users/${encodeURIComponent(targetUid)}/private/info`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${check.token}` },
+        },
+      );
+      if (privateRes.ok) {
+        const privateJson = (await privateRes.json()) as {
+          fields?: { email?: { stringValue?: string } };
+        };
+        const targetEmail = (privateJson.fields?.email?.stringValue || '').trim().toLowerCase();
+        if (targetEmail === OWNER_ADMIN_EMAIL && body.accountStatus === 'suspended') {
+          res.status(400).json({ error: 'The authorized owner account cannot be suspended.' });
+          return;
+        }
+      }
+
+      const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId,
+      )}/databases/${dbId}/documents:commit`;
+
+      const commitRes = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${check.token}`,
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: `${baseDocPath}/users/${targetUid}`,
+                fields: {
+                  accountStatus: { stringValue: body.accountStatus },
+                },
+              },
+              updateMask: { fieldPaths: ['accountStatus'] },
+              updateTransforms: [
+                {
+                  fieldPath: 'updatedAt',
+                  setToServerValue: 'REQUEST_TIME',
+                },
+              ],
+            },
+          ],
+        }),
+      });
+
+      if (!commitRes.ok) {
+        const errBody = await commitRes.text();
+        res.status(commitRes.status === 403 ? 403 : 500).json({
+          error: 'Failed to update user account status.',
+          details: errBody.slice(0, 300),
+        });
+        return;
+      }
+
+      res.json({
+        uid: targetUid,
+        accountStatus: body.accountStatus,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unexpected server error updating user status.';
       res.status(500).json({ error: message });
     }
   });

@@ -10,6 +10,8 @@
         "role": { "type": "string", "enum": ["business_owner", "employee", "farmer", "buyer", "supplier", "driver", "logistics_manager"] },
         "language": { "type": "string", "enum": ["en", "sw", "fr", "ar", "es", "pt", "de", "zh", "hi", "it"] },
         "activeBusinessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -661,9 +663,21 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "reporterUid", "reporterName", "targetType", "targetId", "targetPreview", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Server-provisioned administrator role marker indexed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role"]
     }
   },
   "firestore": {
+    "/admins/{adminId}": { "schema": { "$ref": "#/entities/Admin" }, "description": "Read-only admin authorization marker documents." },
     "/users/{userId}": { "schema": { "$ref": "#/entities/UserPublic" }, "description": "Operational user profile indexed by Auth UID." },
     "/users/{userId}/private/info": { "schema": { "$ref": "#/entities/UserPrivate" }, "description": "Isolated PII document for user email and phone." },
     "/businesses/{businessId}": { "schema": { "$ref": "#/entities/Business" }, "description": "Private business workspace owned by a user." },

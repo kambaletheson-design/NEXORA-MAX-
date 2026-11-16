@@ -38,6 +38,7 @@ import {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation();
   const {
+    isAdmin,
     profile,
     businesses,
     activeBusiness,
@@ -117,6 +118,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { to: '/plans', label: t('nav.plans'), icon: CreditCard },
     { to: '/audit', label: t('nav.audit'), icon: ShieldCheck },
     { to: '/settings', label: t('nav.settings'), icon: Settings },
+    ...(isAdmin ? [{ to: '/admin', label: t('nav.admin'), icon: ShieldCheck }] : []),
   ];
 
   const allItems = [...navSections.flatMap((s) => s.items), ...utilityItems];
