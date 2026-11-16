@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { CurrencySelector } from '../ui/CurrencySelector';
+import { NotificationCenter } from './NotificationCenter';
 import {
   LANGUAGE_OPTIONS,
   type SupportedCurrency,
@@ -399,6 +400,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 ))}
               </select>
             </div>
+
+            {activeBusiness && <NotificationCenter />}
 
             <button
               type="button"
