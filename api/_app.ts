@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   buildFallbackDailyAiInsights,
+  buildGroundedDailySummaryBrief,
   buildNotificationPayloadsFromReport,
   computeDailyBusinessMetrics,
   isScheduleDue,
@@ -183,26 +184,33 @@ interface CommunityAiRequestBody {
   contextText?: string;
 }
 
-function getResolvedGeminiApiKey(): string | null {
-  const rawKey = (
-    process.env.GEMINI_API_KEY ||
-    process.env.VITE_GEMINI_API_KEY ||
-    process.env.GOOGLE_API_KEY ||
-    ''
-  )
-    .trim()
-    .replace(/^['"]|['"]$/g, '');
-  if (!rawKey || rawKey === 'MY_GEMINI_API_KEY' || rawKey === 'MY_VITE_GEMINI_API_KEY') {
-    return null;
+export function getResolvedGeminiApiKeys(): string[] {
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.VITE_GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+  ];
+  const uniqueKeys: string[] = [];
+  for (const candidate of candidates) {
+    const cleaned = (candidate || '').trim().replace(/^['"]|['"]$/g, '');
+    if (
+      !cleaned ||
+      cleaned === 'MY_GEMINI_API_KEY' ||
+      cleaned === 'MY_VITE_GEMINI_API_KEY' ||
+      uniqueKeys.includes(cleaned)
+    ) {
+      continue;
+    }
+    uniqueKeys.push(cleaned);
   }
-  return rawKey;
+  return uniqueKeys;
 }
 
-function getGeminiClient(forceVertexExpress = false): GoogleGenAI | null {
-  const apiKey = getResolvedGeminiApiKey();
-  if (!apiKey) {
-    return null;
-  }
+export function getResolvedGeminiApiKey(): string | null {
+  return getResolvedGeminiApiKeys()[0] || null;
+}
+
+function buildGeminiClientForKey(apiKey: string, forceVertexExpress = false): GoogleGenAI {
   const explicitFlag = process.env.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase();
   const useVertex = explicitFlag === 'true' || (forceVertexExpress && explicitFlag !== 'false');
   return new GoogleGenAI({
@@ -216,36 +224,61 @@ function getGeminiClient(forceVertexExpress = false): GoogleGenAI | null {
   });
 }
 
+function getGeminiClient(forceVertexExpress = false): GoogleGenAI | null {
+  const apiKey = getResolvedGeminiApiKey();
+  if (!apiKey) {
+    return null;
+  }
+  return buildGeminiClientForKey(apiKey, forceVertexExpress);
+}
+
 async function runGeminiGenerateContent(
   params: Parameters<GoogleGenAI['models']['generateContent']>[0],
 ) {
-  const apiKey = getResolvedGeminiApiKey();
-  const primaryClient = getGeminiClient(false);
-  if (!apiKey || !primaryClient) {
-    throw new Error('GEMINI_API_KEY is not configured.');
+  const keys = getResolvedGeminiApiKeys();
+  if (keys.length === 0) {
+    throw new Error('No Gemini API key configured.');
   }
 
-  try {
-    return await primaryClient.models.generateContent(params);
-  } catch (err: unknown) {
-    const explicitFlag = process.env.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase();
-    const errObj = err as { status?: number; message?: string };
-    const msg = errObj?.message || '';
-    const isAuthOrKeyMismatch =
-      errObj?.status === 400 ||
-      errObj?.status === 401 ||
-      errObj?.status === 403 ||
-      msg.includes('API_KEY_INVALID') ||
-      msg.includes('API key not valid');
+  const explicitFlag = process.env.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase();
+  let lastError: unknown = null;
 
-    if (apiKey.startsWith('AQ.') && explicitFlag !== 'true' && explicitFlag !== 'false' && isAuthOrKeyMismatch) {
-      const expressClient = getGeminiClient(true);
-      if (expressClient) {
-        return await expressClient.models.generateContent(params);
+  for (const apiKey of keys) {
+    try {
+      const primaryClient = buildGeminiClientForKey(apiKey, false);
+      const response = await primaryClient.models.generateContent(params);
+      if ((response.text || '').trim()) {
+        return response;
       }
+      lastError = new Error('Gemini returned an empty response.');
+    } catch (err: unknown) {
+      lastError = err;
+      const errObj = err as { status?: number; message?: string };
+      const msg = errObj?.message || '';
+      const isAuthOrKeyMismatch =
+        errObj?.status === 400 ||
+        errObj?.status === 401 ||
+        errObj?.status === 403 ||
+        msg.includes('API_KEY_INVALID') ||
+        msg.includes('API key not valid') ||
+        msg.includes('PERMISSION_DENIED');
+
+      if (apiKey.startsWith('AQ.') && explicitFlag !== 'true' && explicitFlag !== 'false' && isAuthOrKeyMismatch) {
+        try {
+          const expressClient = buildGeminiClientForKey(apiKey, true);
+          const vertexResponse = await expressClient.models.generateContent(params);
+          if ((vertexResponse.text || '').trim()) {
+            return vertexResponse;
+          }
+        } catch (vertexErr: unknown) {
+          lastError = vertexErr;
+        }
+      }
+      // Continue cleanly to the next configured key (e.g. GEMINI_API_KEY -> VITE_GEMINI_API_KEY)
     }
-    throw err;
   }
+
+  throw lastError instanceof Error ? lastError : new Error('Unable to complete AI generation.');
 }
 
 function formatGeminiErrorResponse(
@@ -267,7 +300,7 @@ function formatGeminiErrorResponse(
 
   let message = rawMessage;
   if (statusCode === 403 || rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')) {
-    message = 'AI service is currently unavailable.';
+    message = fallbackMessage;
   } else if (statusCode === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
     message = 'AI rate limit reached. Please retry in a moment.';
   } else if (rawMessage.startsWith('{')) {
@@ -439,11 +472,10 @@ export function createApiApp(): Express {
         return;
       }
 
-      const ai = getGeminiClient();
-      if (!ai) {
+      if (getResolvedGeminiApiKeys().length === 0) {
         res.status(503).json({
           aiConfigured: false,
-          error: 'AI analysis is currently unavailable.',
+          error: 'AI analysis requires a configured Gemini API key.',
         });
         return;
       }
@@ -453,6 +485,7 @@ export function createApiApp(): Express {
         `LANGUAGE REQUIREMENT: Understand user questions in any supported language and write your ENTIRE response in natural, executive ${targetLanguage} using accurate regional accounting and business terminology.`,
         'STRICT GROUNDING RULE: You must ONLY cite numbers, product names, categories, farms, shipments, and metrics explicitly present in the provided JSON businessContext.',
         'NEVER fabricate, invent, or guess financial numbers, dates, or transactions that are not in the data.',
+        'EARLY-STAGE / ZERO-SALES RULE: Even if salesCount is 0, revenue is 0, or expenses/products are 0, NEVER say that analysis is unavailable or refuse. Acknowledge clearly that the business is at an early/starting stage (e.g. in Kiswahili: "Biashara yako iko mwanzoni, hivi ndivyo vya kufanya...") and give practical, step-by-step actions tailored to their industry, country, and currency.',
         'For predictive reports (sales predictions or stock predictions), explicitly show the formula/reasoning derived from the recorded window (e.g., current stock vs units sold in the period) and state clearly when historical volume is too small for statistical forecasting.',
         'Format your response cleanly with concise markdown headings and bullet points.',
       ].join(' ');
@@ -555,12 +588,15 @@ export function createApiApp(): Express {
         return;
       }
 
-      const ai = getGeminiClient();
-      if (!ai) {
-        res.status(503).json({
-          aiConfigured: false,
-          error: 'AI summary is currently unavailable.',
-        });
+      const fallbackBrief = buildGroundedDailySummaryBrief(
+        businessContext,
+        langCode,
+        todayDate,
+        focusArea,
+      );
+
+      if (getResolvedGeminiApiKeys().length === 0) {
+        res.json(fallbackBrief);
         return;
       }
 
@@ -575,7 +611,8 @@ export function createApiApp(): Express {
         'You are the NEXORA MAX Daily Business Briefing Analyst.',
         `LANGUAGE REQUIREMENT: Write every human-readable text field (headline, executiveOverview, trend title/metricSummary/insight, suggestion action/expectedImpact, watchouts) in natural, concise executive ${targetLanguage}. Keep enum identifiers (direction, priority, area) in exact lowercase English enum strings.`,
         'STRICT GROUNDING RULE: Cite ONLY numbers, currency codes, product names, SKUs, categories, dates, farms, and shipments present in the provided JSON businessContext. Never invent, extrapolate ungrounded percentages, or fabricate transactions.',
-        'If recorded sales and expenses are zero or sparse, explicitly acknowledge that the ledger has limited activity for the window and provide practical operational setup steps rather than fabricated financial trends.',
+        'ZERO-SALES / EMPTY DATA RULE: Even when salesCount is 0, revenue is 0, expenses are 0, or productCount is 0, ALWAYS generate a warm, encouraging, actionable startup summary in the target language rather than saying unavailable or declining.',
+        `For example, when writing in Kiswahili for a business with 0 sales, use helpful guidance such as "Biashara yako iko mwanzoni, hivi ndivyo vya kufanya..." tailored to ${businessContext.industry} in ${businessContext.country}. Populate all financialTrends and operationalSuggestions cleanly using real 0 baselines and concrete first-step actions.`,
       ].join(' ');
 
       const prompt = [
@@ -584,152 +621,144 @@ export function createApiApp(): Express {
         `Focus Area: ${focusArea} — ${focusGuidance[focusArea]}`,
         '',
         'Generate today’s structured daily briefing with:',
-        '- 1 crisp headline and 2-3 sentence executiveOverview',
-        '- 3 to 4 financialTrends grounded directly in totals, recentTrend, and expenseByCategory',
+        '- 1 crisp headline and 2-3 sentence executiveOverview (helpful starter action plan if 0 sales recorded yet)',
+        '- 3 to 4 financialTrends grounded directly in totals, recentTrend, and expenseByCategory (use 0 baselines when no activity yet)',
         '- 3 to 4 operationalSuggestions prioritized by urgency and linked to real operational areas',
-        '- 1 to 3 concise watchouts highlighting risks, overdue receivables, stockouts, or sparse data',
+        '- 1 to 3 concise watchouts highlighting risks, overdue receivables, stockouts, or early-stage setup next steps',
         '',
         'Authorized Business Data Snapshot:',
         JSON.stringify(businessContext, null, 2),
       ].join('\n');
 
-      const response = await runGeminiGenerateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              headline: {
-                type: Type.STRING,
-                description: 'Concise 1-line executive headline for today (max 110 characters).',
-              },
-              executiveOverview: {
-                type: Type.STRING,
-                description: '2-3 sentence grounded summary of financial position and day-to-day operational health.',
-              },
-              financialTrends: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    title: { type: Type.STRING, description: 'Short trend name (e.g., Revenue & Margin, Operating Cost Mix, Cash Collection).' },
-                    metricSummary: { type: Type.STRING, description: 'Compact grounded numbers with currency/units (e.g., TZS 450,000 revenue · 18.2% margin).' },
-                    direction: {
-                      type: Type.STRING,
-                      enum: ['up', 'down', 'stable', 'attention'],
-                      description: 'Trend state: up, down, stable, or attention.',
-                    },
-                    insight: { type: Type.STRING, description: '1-2 sentence explanation based strictly on the recorded figures.' },
-                  },
-                  required: ['title', 'metricSummary', 'direction', 'insight'],
-                },
-              },
-              operationalSuggestions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    priority: {
-                      type: Type.STRING,
-                      enum: ['high', 'medium', 'low'],
-                      description: 'Urgency level: high, medium, or low.',
-                    },
-                    area: {
-                      type: Type.STRING,
-                      enum: ['inventory', 'sales', 'cashflow', 'expenses', 'logistics', 'agriculture'],
-                      description: 'Operational domain.',
-                    },
-                    action: { type: Type.STRING, description: 'Specific, actionable recommendation for today.' },
-                    expectedImpact: { type: Type.STRING, description: 'Short practical business outcome.' },
-                  },
-                  required: ['priority', 'area', 'action', 'expectedImpact'],
-                },
-              },
-              watchouts: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: '1 to 3 short risk flags or data gaps to watch today.',
-              },
-            },
-            required: ['headline', 'executiveOverview', 'financialTrends', 'operationalSuggestions', 'watchouts'],
-          },
-        },
-      });
-
-      const rawText = (response.text || '').trim();
-      if (!rawText) {
-        res.status(502).json({ error: 'Gemini AI returned an empty daily summary. Please try again.' });
-        return;
-      }
-
-      let parsed: {
-        headline?: string;
-        executiveOverview?: string;
-        financialTrends?: Array<{
-          title?: string;
-          metricSummary?: string;
-          direction?: string;
-          insight?: string;
-        }>;
-        operationalSuggestions?: Array<{
-          priority?: string;
-          area?: string;
-          action?: string;
-          expectedImpact?: string;
-        }>;
-        watchouts?: string[];
-      };
-
       try {
-        parsed = JSON.parse(rawText) as typeof parsed;
-      } catch {
-        res.status(502).json({ error: 'Received malformed structured summary from Gemini AI. Please retry.' });
-        return;
+        const response = await runGeminiGenerateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                headline: {
+                  type: Type.STRING,
+                  description: 'Concise 1-line executive headline for today (max 110 characters).',
+                },
+                executiveOverview: {
+                  type: Type.STRING,
+                  description: '2-3 sentence grounded summary of financial position and day-to-day operational health (or helpful starting plan when 0 sales).',
+                },
+                financialTrends: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING, description: 'Short trend name (e.g., Revenue & Margin, Starting Baseline, Stock Readiness).' },
+                      metricSummary: { type: Type.STRING, description: 'Compact grounded numbers with currency/units (e.g., TZS 0 · 0 sales).' },
+                      direction: {
+                        type: Type.STRING,
+                        enum: ['up', 'down', 'stable', 'attention'],
+                        description: 'Trend state: up, down, stable, or attention.',
+                      },
+                      insight: { type: Type.STRING, description: '1-2 sentence explanation based strictly on the recorded figures or early-stage status.' },
+                    },
+                    required: ['title', 'metricSummary', 'direction', 'insight'],
+                  },
+                },
+                operationalSuggestions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      priority: {
+                        type: Type.STRING,
+                        enum: ['high', 'medium', 'low'],
+                        description: 'Urgency level: high, medium, or low.',
+                      },
+                      area: {
+                        type: Type.STRING,
+                        enum: ['inventory', 'sales', 'cashflow', 'expenses', 'logistics', 'agriculture'],
+                        description: 'Operational domain.',
+                      },
+                      action: { type: Type.STRING, description: 'Specific, actionable recommendation for today.' },
+                      expectedImpact: { type: Type.STRING, description: 'Short practical business outcome.' },
+                    },
+                    required: ['priority', 'area', 'action', 'expectedImpact'],
+                  },
+                },
+                watchouts: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: '1 to 3 short risk flags or starting steps to watch today.',
+                },
+              },
+              required: ['headline', 'executiveOverview', 'financialTrends', 'operationalSuggestions', 'watchouts'],
+            },
+          },
+        });
+
+        const rawText = (response.text || '').trim();
+        const parsed = JSON.parse(rawText) as {
+          headline?: string;
+          executiveOverview?: string;
+          financialTrends?: Array<{
+            title?: string;
+            metricSummary?: string;
+            direction?: string;
+            insight?: string;
+          }>;
+          operationalSuggestions?: Array<{
+            priority?: string;
+            area?: string;
+            action?: string;
+            expectedImpact?: string;
+          }>;
+          watchouts?: string[];
+        };
+
+        const validDirections = new Set(['up', 'down', 'stable', 'attention']);
+        const validPriorities = new Set(['high', 'medium', 'low']);
+        const validAreas = new Set(['inventory', 'sales', 'cashflow', 'expenses', 'logistics', 'agriculture']);
+
+        res.json({
+          headline: String(parsed.headline || fallbackBrief.headline).slice(0, 160),
+          executiveOverview: String(parsed.executiveOverview || fallbackBrief.executiveOverview).slice(0, 1000),
+          financialTrends:
+            Array.isArray(parsed.financialTrends) && parsed.financialTrends.length > 0
+              ? parsed.financialTrends.slice(0, 5).map((item) => ({
+                  title: String(item.title || 'Financial Metric').slice(0, 100),
+                  metricSummary: String(item.metricSummary || '').slice(0, 120),
+                  direction: validDirections.has(String(item.direction)) ? item.direction : 'stable',
+                  insight: String(item.insight || '').slice(0, 320),
+                }))
+              : fallbackBrief.financialTrends,
+          operationalSuggestions:
+            Array.isArray(parsed.operationalSuggestions) && parsed.operationalSuggestions.length > 0
+              ? parsed.operationalSuggestions.slice(0, 5).map((item) => ({
+                  priority: validPriorities.has(String(item.priority)) ? item.priority : 'medium',
+                  area: validAreas.has(String(item.area)) ? item.area : 'sales',
+                  action: String(item.action || '').slice(0, 260),
+                  expectedImpact: String(item.expectedImpact || '').slice(0, 180),
+                }))
+              : fallbackBrief.operationalSuggestions,
+          watchouts:
+            Array.isArray(parsed.watchouts) && parsed.watchouts.length > 0
+              ? parsed.watchouts.slice(0, 4).map((w) => String(w).slice(0, 220)).filter(Boolean)
+              : fallbackBrief.watchouts,
+          model: 'gemini-4-hydrogen',
+          language: langCode,
+          todayDate,
+          focusArea,
+          generatedAt: new Date().toISOString(),
+        });
+      } catch (geminiErr: unknown) {
+        console.warn('Daily AI Summary grounded fallback activated:', geminiErr);
+        res.json(fallbackBrief);
       }
-
-      const validDirections = new Set(['up', 'down', 'stable', 'attention']);
-      const validPriorities = new Set(['high', 'medium', 'low']);
-      const validAreas = new Set(['inventory', 'sales', 'cashflow', 'expenses', 'logistics', 'agriculture']);
-
-      res.json({
-        headline: String(parsed.headline || `${businessContext.businessName} Daily Summary`).slice(0, 160),
-        executiveOverview: String(parsed.executiveOverview || '').slice(0, 1000),
-        financialTrends: Array.isArray(parsed.financialTrends)
-          ? parsed.financialTrends.slice(0, 5).map((item) => ({
-              title: String(item.title || 'Financial Metric').slice(0, 100),
-              metricSummary: String(item.metricSummary || '').slice(0, 120),
-              direction: validDirections.has(String(item.direction)) ? item.direction : 'stable',
-              insight: String(item.insight || '').slice(0, 320),
-            }))
-          : [],
-        operationalSuggestions: Array.isArray(parsed.operationalSuggestions)
-          ? parsed.operationalSuggestions.slice(0, 5).map((item) => ({
-              priority: validPriorities.has(String(item.priority)) ? item.priority : 'medium',
-              area: validAreas.has(String(item.area)) ? item.area : 'sales',
-              action: String(item.action || '').slice(0, 260),
-              expectedImpact: String(item.expectedImpact || '').slice(0, 180),
-            }))
-          : [],
-        watchouts: Array.isArray(parsed.watchouts)
-          ? parsed.watchouts.slice(0, 4).map((w) => String(w).slice(0, 220)).filter(Boolean)
-          : [],
-        model: 'gemini-4-hydrogen',
-        language: langCode,
-        todayDate,
-        focusArea,
-        generatedAt: new Date().toISOString(),
-      });
     } catch (error: unknown) {
       console.error('Daily AI Summary Error:', error);
-      const { statusCode, message } = formatGeminiErrorResponse(
-        error,
-        'Unable to generate daily AI summary right now. Please try again.',
-      );
-      res.status(statusCode).json({ error: message });
+      res.status(500).json({ error: 'Unable to prepare business briefing right now.' });
     }
   });
 
@@ -765,11 +794,10 @@ export function createApiApp(): Express {
       const userPrompt = (body.prompt || '').trim().slice(0, 800);
       const contextText = (body.contextText || '').trim().slice(0, 6000);
 
-      const ai = getGeminiClient();
-      if (!ai) {
+      if (getResolvedGeminiApiKeys().length === 0) {
         res.status(503).json({
           aiConfigured: false,
-          error: 'Community AI is currently unavailable.',
+          error: 'Community AI requires a configured Gemini API key.',
         });
         return;
       }
@@ -993,8 +1021,7 @@ export function createApiApp(): Express {
     model: string;
   }> {
     const targetLanguage = LANGUAGE_NAMES[langCode] || 'English';
-    const ai = getGeminiClient();
-    if (!ai) {
+    if (getResolvedGeminiApiKeys().length === 0) {
       return {
         aiInsights: buildFallbackDailyAiInsights(metrics, langCode),
         model: 'deterministic-ledger-engine',
@@ -1007,6 +1034,7 @@ export function createApiApp(): Express {
         `LANGUAGE REQUIREMENT: Write every field in clear, natural ${targetLanguage}.`,
         'CRITICAL GROUNDING RULE: ONLY cite numbers, currency amounts, SKU names, and percentages present in the provided JSON businessMetrics.',
         'NEVER invent, fabricate, or guess any sales figure, expense amount, stock count, or customer debt not explicitly present in the input.',
+        'If totalDailySales and totalDailyExpenses are 0, NEVER say unavailable; warmly explain that the business is at an early stage (e.g. "Biashara yako iko mwanzoni, hivi ndivyo vya kufanya..." in Swahili) and offer practical steps to record starter stock, first sales, and expenses.',
         'Keep every recommendation practical, specific to the recorded data, and easy to act on today.',
       ].join(' ');
 
