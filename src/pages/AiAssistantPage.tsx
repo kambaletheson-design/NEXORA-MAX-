@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { AlertCircle, Bot, Loader2, Send, Trash2 } from 'lucide-react';
+import { Bot, Loader2, Send, Trash2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { markAiUnavailable, useAiAvailability } from '../lib/aiConfig';
 import { buildBusinessAiSnapshot, computeBusinessAnalytics } from '../lib/analytics';
 import { deleteAiReport, saveAiReport } from '../services/firestoreService';
 import type { AiReportType, DateRangePreset } from '../types/domain';
@@ -31,11 +32,11 @@ export function AiAssistantPage() {
   } = useAuth();
   const [searchParams] = useSearchParams();
   const focusSection = searchParams.get('section');
+  const aiStatus = useAiAvailability();
   const [range, setRange] = useState<DateRangePreset>('30d');
   const [customPrompt, setCustomPrompt] = useState('');
   const [loading, setLoading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (focusSection === 'reports') {
@@ -64,19 +65,18 @@ export function AiAssistantPage() {
 
   const handleDeleteReport = async (reportId: string) => {
     if (deletingId) return;
-    setError(null);
     setDeletingId(reportId);
     try {
       await deleteAiReport(reportId);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } catch {
+      // Ignore delete error without red banner
     } finally {
       setDeletingId(null);
     }
   };
 
   const runAiAnalysis = async (reportType: AiReportType, promptLabel: string) => {
-    setError(null);
+    if (aiStatus !== 'available') return;
     setLoading(true);
     try {
       const idToken = await user.getIdToken();
@@ -107,10 +107,14 @@ export function AiAssistantPage() {
         summary?: string;
         model?: string;
         error?: string;
+        aiConfigured?: boolean;
       } | null;
 
       if (!res.ok || !payload?.summary) {
-        throw new Error(payload?.error || t('common.errorOccurred'));
+        if (res.status === 503 || res.status === 403 || payload?.aiConfigured === false) {
+          markAiUnavailable();
+        }
+        return;
       }
 
       await saveAiReport({
@@ -120,14 +124,14 @@ export function AiAssistantPage() {
         reportType,
         prompt: promptLabel,
         summary: payload.summary,
-        model: payload.model || 'gemini-2.5-flash',
+        model: payload.model || 'gemini-4-hydrogen',
       });
 
       if (reportType === 'custom_query') {
         setCustomPrompt('');
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } catch {
+      // Fail gracefully without exposing red error UI
     } finally {
       setLoading(false);
     }
@@ -221,58 +225,53 @@ export function AiAssistantPage() {
       </div>
 
       {/* Quick Actions & Custom Prompt */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
-        <div>
-          <h2 className="text-sm font-display font-semibold mb-3">{t('ai.quickActions')}</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            {quickButtons.map((btn) => (
-              <button
-                key={btn.type}
-                type="button"
-                disabled={loading}
-                onClick={() => void runAiAnalysis(btn.type, btn.prompt)}
-                className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors disabled:opacity-50"
-              >
-                <Bot className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-                <span>{btn.label}</span>
-              </button>
-            ))}
+      {aiStatus === 'available' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+          <div>
+            <h2 className="text-sm font-display font-semibold mb-3">{t('ai.quickActions')}</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              {quickButtons.map((btn) => (
+                <button
+                  key={btn.type}
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void runAiAnalysis(btn.type, btn.prompt)}
+                  className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors disabled:opacity-50"
+                >
+                  <Bot className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                  <span>{btn.label}</span>
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!customPrompt.trim()) return;
-            void runAiAnalysis('custom_query', customPrompt.trim());
-          }}
-          className="flex flex-col sm:flex-row gap-3 pt-2 border-t border-slate-200 dark:border-slate-800"
-        >
-          <input
-            type="text"
-            value={customPrompt}
-            onChange={(e) => setCustomPrompt(e.target.value)}
-            maxLength={500}
-            placeholder={t('ai.askPlaceholder')}
-            className="flex-1 px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-          />
-          <button
-            type="submit"
-            disabled={loading || !customPrompt.trim()}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50 whitespace-nowrap"
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!customPrompt.trim()) return;
+              void runAiAnalysis('custom_query', customPrompt.trim());
+            }}
+            className="flex flex-col sm:flex-row gap-3 pt-2 border-t border-slate-200 dark:border-slate-800"
           >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            <span>{loading ? t('ai.generating') : t('ai.askButton')}</span>
-          </button>
-        </form>
-
-        {error && (
-          <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        )}
-      </div>
+            <input
+              type="text"
+              value={customPrompt}
+              onChange={(e) => setCustomPrompt(e.target.value)}
+              maxLength={500}
+              placeholder={t('ai.askPlaceholder')}
+              className="flex-1 px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+            />
+            <button
+              type="submit"
+              disabled={loading || !customPrompt.trim()}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              <span>{loading ? t('ai.generating') : t('ai.askButton')}</span>
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* Saved Reports History */}
       <div id="ai-saved-reports" className="space-y-4 scroll-mt-20">

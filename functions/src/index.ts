@@ -119,7 +119,12 @@ function isDueNow(pref: PrefDoc, now: Date): { due: boolean; reportDate: string;
 }
 
 async function generateAiInsightsServer(metrics: Record<string, unknown>, language: string) {
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  const apiKey = (
+    process.env.GEMINI_API_KEY ||
+    process.env.VITE_GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    ''
+  ).trim();
   if (!apiKey) return null;
 
   const tryClient = async (vertexai: boolean) => {

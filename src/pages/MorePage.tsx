@@ -36,6 +36,7 @@ import {
   Wheat,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useAiAvailability } from '../lib/aiConfig';
 
 interface MoreItem {
   id: string;
@@ -54,6 +55,7 @@ export function MorePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { profile, businesses, activeBusiness, switchBusiness, logout } = useAuth();
+  const aiStatus = useAiAvailability();
   const [search, setSearch] = useState('');
 
   const categories: MoreCategory[] = useMemo(
@@ -109,10 +111,14 @@ export function MorePage() {
         id: 'intelligence',
         title: t('more.categories.intelligence'),
         items: [
-          { id: 'nexoraAi', label: t('more.items.nexoraAi'), to: '/ai', icon: Bot },
+          ...(aiStatus === 'available'
+            ? [{ id: 'nexoraAi', label: t('more.items.nexoraAi'), to: '/ai', icon: Bot }]
+            : []),
           { id: 'dailyNotifications', label: t('nav.notifications'), to: '/notifications', icon: Bell },
           { id: 'businessAnalytics', label: t('more.items.businessAnalytics'), to: '/dashboard', icon: BarChart3 },
-          { id: 'aiReports', label: t('more.items.aiReports'), to: '/ai?section=reports', icon: FileBarChart },
+          ...(aiStatus === 'available'
+            ? [{ id: 'aiReports', label: t('more.items.aiReports'), to: '/ai?section=reports', icon: FileBarChart }]
+            : []),
         ],
       },
       {
@@ -130,7 +136,7 @@ export function MorePage() {
         ],
       },
     ],
-    [t],
+    [t, aiStatus],
   );
 
   const filteredCategories = useMemo(() => {

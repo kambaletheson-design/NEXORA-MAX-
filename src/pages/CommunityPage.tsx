@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useAiAvailability } from '../lib/aiConfig';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   COMMUNITY_CATEGORIES,
@@ -104,6 +105,7 @@ export function CommunityPage() {
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, emailVerified, profile, activeBusiness, language, fmtDateTime } = useAuth();
+  const aiStatus = useAiAvailability();
 
   const initialTabParam = searchParams.get('tab') as CommunityTab | null;
   const [activeTab, setActiveTab] = useState<CommunityTab>(initialTabParam || 'feed');
@@ -172,12 +174,29 @@ export function CommunityPage() {
   // Sync tab query param cleanly
   useEffect(() => {
     const tabParam = searchParams.get('tab') as CommunityTab | null;
+    if (tabParam === 'ai' && aiStatus === 'unavailable') {
+      setActiveTab('feed');
+      setSearchParams({ tab: 'feed' }, { replace: true });
+      return;
+    }
     if (tabParam && tabParam !== activeTab) {
       setActiveTab(tabParam);
     }
-  }, [searchParams]);
+  }, [searchParams, aiStatus]);
+
+  useEffect(() => {
+    if (aiStatus === 'unavailable' && activeTab === 'ai') {
+      setActiveTab('feed');
+      setSearchParams({ tab: 'feed' }, { replace: true });
+    }
+  }, [aiStatus, activeTab, setSearchParams]);
 
   const switchTab = (tab: CommunityTab) => {
+    if (tab === 'ai' && aiStatus !== 'available') {
+      setActiveTab('feed');
+      setSearchParams({ tab: 'feed' });
+      return;
+    }
     setActiveTab(tab);
     setSearchParams({ tab });
   };
@@ -681,7 +700,9 @@ export function CommunityPage() {
       badge: unreadNotifications,
       icon: Bell,
     },
-    { id: 'ai', label: t('community.tabs.ai'), icon: Bot },
+    ...(aiStatus === 'available'
+      ? [{ id: 'ai' as CommunityTab, label: t('community.tabs.ai'), icon: Bot }]
+      : []),
     ...(isAdmin
       ? [
           {
@@ -1106,24 +1127,26 @@ export function CommunityPage() {
               )}
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <Bot className="w-4 h-4 text-teal-600" />
-                <h3 className="font-display font-bold text-sm text-slate-900 dark:text-slate-100">
-                  {t('community.ai.title')}
-                </h3>
+            {aiStatus === 'available' && (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Bot className="w-4 h-4 text-teal-600" />
+                  <h3 className="font-display font-bold text-sm text-slate-900 dark:text-slate-100">
+                    {t('community.ai.title')}
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {t('community.ai.subtitle')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => switchTab('ai')}
+                  className="w-full min-h-[42px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90"
+                >
+                  {t('community.tabs.ai')}
+                </button>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {t('community.ai.subtitle')}
-              </p>
-              <button
-                type="button"
-                onClick={() => switchTab('ai')}
-                className="w-full min-h-[42px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90"
-              >
-                {t('community.tabs.ai')}
-              </button>
-            </div>
+            )}
           </aside>
         </div>
       )}
@@ -1251,7 +1274,7 @@ export function CommunityPage() {
         />
       )}
 
-      {activeTab === 'ai' && (
+      {activeTab === 'ai' && aiStatus === 'available' && (
         <CommunityAiTab
           posts={posts.filter((p) => !blockedUids.has(p.authorUid))}
           language={language}

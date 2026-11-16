@@ -25,6 +25,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useAiAvailability } from '../lib/aiConfig';
 import { formatLiveTimezoneClock } from '../lib/format';
 import {
   DEFAULT_NOTIFICATION_CATEGORIES,
@@ -58,6 +59,7 @@ export function DailyNotificationsPage() {
     enablePushNotifications,
     disablePushNotifications,
   } = useAuth();
+  const aiStatus = useAiAvailability();
 
   const urlParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const initialTab = ((): PageTab => {
@@ -441,89 +443,91 @@ export function DailyNotificationsPage() {
                 </div>
               </div>
 
-              {/* AI Business Assistant Breakdown */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
-                      <Bot className="w-5 h-5" />
+              {/* AI Business Assistant Breakdown (hidden if Gemini key is not configured) */}
+              {(aiStatus === 'available' || activeReport.model.startsWith('gemini')) && (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+                        <Bot className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
+                          {t('dailyNotifications.aiAssistantTitle')}
+                        </h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {t('dailyNotifications.groundedBadge')} · {activeReport.model}
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
-                        {t('dailyNotifications.aiAssistantTitle')}
-                      </h2>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {t('dailyNotifications.groundedBadge')} · {activeReport.model}
+                    <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+                      {fmtDate(activeReport.reportDate)}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                      <div className="text-xs font-semibold text-teal-700 dark:text-teal-400 flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{t('dailyNotifications.dailyInsightLabel')}</span>
+                      </div>
+                      <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                        {activeReport.aiInsights.dailyInsight}
+                      </p>
+                    </div>
+
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                      <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                        <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>{t('dailyNotifications.salesAnalysisLabel')}</span>
+                      </div>
+                      <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                        {activeReport.aiInsights.salesAnalysis}
+                      </p>
+                    </div>
+
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                      <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                        <span>{t('dailyNotifications.expenseAnalysisLabel')}</span>
+                      </div>
+                      <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                        {activeReport.aiInsights.expenseAnalysis}
                       </p>
                     </div>
                   </div>
-                  <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-                    {fmtDate(activeReport.reportDate)}
-                  </span>
-                </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
-                    <div className="text-xs font-semibold text-teal-700 dark:text-teal-400 flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>{t('dailyNotifications.dailyInsightLabel')}</span>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        {t('dailyNotifications.stockRecsLabel')}
+                      </h3>
+                      <ul className="space-y-2 text-sm text-slate-700 dark:text-slate-200">
+                        {activeReport.aiInsights.stockRecommendations.map((rec, idx) => (
+                          <li key={idx} className="flex items-start gap-2">
+                            <Package className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
+                            <span>{rec}</span>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
-                    <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
-                      {activeReport.aiInsights.dailyInsight}
-                    </p>
-                  </div>
 
-                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
-                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                      <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      <span>{t('dailyNotifications.salesAnalysisLabel')}</span>
+                    <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        {t('dailyNotifications.suggestionsLabel')}
+                      </h3>
+                      <ul className="space-y-2 text-sm text-slate-700 dark:text-slate-200">
+                        {activeReport.aiInsights.suggestions.map((sug, idx) => (
+                          <li key={idx} className="flex items-start gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+                            <span>{sug}</span>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
-                    <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
-                      {activeReport.aiInsights.salesAnalysis}
-                    </p>
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
-                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                      <span>{t('dailyNotifications.expenseAnalysisLabel')}</span>
-                    </div>
-                    <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
-                      {activeReport.aiInsights.expenseAnalysis}
-                    </p>
                   </div>
                 </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      {t('dailyNotifications.stockRecsLabel')}
-                    </h3>
-                    <ul className="space-y-2 text-sm text-slate-700 dark:text-slate-200">
-                      {activeReport.aiInsights.stockRecommendations.map((rec, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <Package className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
-                          <span>{rec}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
-                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      {t('dailyNotifications.suggestionsLabel')}
-                    </h3>
-                    <ul className="space-y-2 text-sm text-slate-700 dark:text-slate-200">
-                      {activeReport.aiInsights.suggestions.map((sug, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
-                          <span>{sug}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-              </div>
+              )}
 
               {/* Products Sold & Stock + Important Changes */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

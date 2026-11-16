@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  AlertCircle,
   AlertTriangle,
   ArrowDownRight,
   ArrowRight,
@@ -14,6 +13,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { markAiUnavailable, useAiAvailability } from '../../lib/aiConfig';
 import { buildBusinessAiSnapshot, type BusinessAnalytics } from '../../lib/analytics';
 import { saveAiReport } from '../../services/firestoreService';
 import type {
@@ -116,12 +116,13 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
     marketplaceOrders,
   } = useAuth();
 
+  const aiStatus = useAiAvailability();
   const [focusArea, setFocusArea] = useState<DailyAiFocusArea>('all');
   const [summary, setSummary] = useState<DailyAiSummaryResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedForKey, setSavedForKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [hiddenOnUnavailable, setHiddenOnUnavailable] = useState(false);
   const autoTriggeredRef = useRef<Set<string>>(new Set());
   const requestSeqRef = useRef(0);
 
@@ -132,7 +133,7 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
 
   const generateDailySummary = useCallback(
     async (targetFocus: DailyAiFocusArea = focusArea) => {
-      if (!activeBusiness || !user || !emailVerified) return;
+      if (!activeBusiness || !user || !emailVerified || aiStatus !== 'available') return;
 
       const reqId = ++requestSeqRef.current;
       const targetCacheKey = getCacheKey(
@@ -143,7 +144,6 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
         language,
       );
 
-      setError(null);
       setLoading(true);
 
       try {
@@ -172,13 +172,19 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
         });
 
         const payload = (await res.json().catch(() => null)) as
-          | (Partial<DailyAiSummaryResult> & { error?: string })
+          | (Partial<DailyAiSummaryResult> & { error?: string; aiConfigured?: boolean })
           | null;
 
         if (reqId !== requestSeqRef.current) return;
 
         if (!res.ok || !payload?.headline) {
-          throw new Error(payload?.error || t('common.errorOccurred'));
+          if (res.status === 503 || res.status === 403 || payload?.aiConfigured === false) {
+            markAiUnavailable();
+            setHiddenOnUnavailable(true);
+          } else {
+            setHiddenOnUnavailable(true);
+          }
+          return;
         }
 
         const result: DailyAiSummaryResult = {
@@ -197,11 +203,12 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
         };
 
         writeCachedSummary(targetCacheKey, result);
+        setHiddenOnUnavailable(false);
         setSummary(result);
         setSavedForKey(null);
-      } catch (err) {
+      } catch {
         if (reqId !== requestSeqRef.current) return;
-        setError(err instanceof Error ? err.message : t('common.errorOccurred'));
+        setHiddenOnUnavailable(true);
       } finally {
         if (reqId === requestSeqRef.current) {
           setLoading(false);
@@ -210,6 +217,7 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
     },
     [
       activeBusiness,
+      aiStatus,
       analytics,
       crops,
       emailVerified,
@@ -220,7 +228,6 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
       marketplaceOrders,
       range,
       shipments,
-      t,
       todayBizDate,
       user,
       vehicles,
@@ -229,12 +236,14 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
 
   // Restore cached daily summary or run initial daily generation once per day/business/language
   useEffect(() => {
-    if (!activeBusiness || !user || !emailVerified || !cacheKey) return;
+    if (!activeBusiness || !user || !emailVerified || !cacheKey || aiStatus !== 'available') {
+      return;
+    }
 
     const cached = readCachedSummary(cacheKey);
     if (cached) {
       setSummary(cached);
-      setError(null);
+      setHiddenOnUnavailable(false);
       return;
     }
 
@@ -247,6 +256,7 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
     }
   }, [
     activeBusiness,
+    aiStatus,
     cacheKey,
     emailVerified,
     focusArea,
@@ -256,12 +266,13 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
     user,
   ]);
 
-  if (!activeBusiness || !user) return null;
+  if (!activeBusiness || !user || aiStatus !== 'available' || (hiddenOnUnavailable && !summary)) {
+    return null;
+  }
 
   const handleSaveToReports = async () => {
     if (!summary || saving || savedForKey === cacheKey) return;
     setSaving(true);
-    setError(null);
     try {
       await saveAiReport({
         businessId: activeBusiness.id,
@@ -273,8 +284,8 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
         model: summary.model || 'gemini-4-hydrogen',
       });
       setSavedForKey(cacheKey);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } catch {
+      // Ignore save error silently without displaying key error chrome
     } finally {
       setSaving(false);
     }
@@ -378,24 +389,6 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
           </button>
         </div>
       </div>
-
-      {/* Error State */}
-      {error && (
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-red-50/70 dark:bg-red-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5 text-xs text-red-700 dark:text-red-300">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void generateDailySummary(focusArea)}
-            className="self-start sm:self-auto px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 text-xs font-medium text-red-800 dark:text-red-200 hover:bg-red-100 dark:hover:bg-red-900/40 whitespace-nowrap shrink-0"
-          >
-            {t('dashboard.aiDaily.retry')}
-          </button>
-        </div>
-      )}
 
       {/* Loading Skeleton State */}
       {loading && !summary && (

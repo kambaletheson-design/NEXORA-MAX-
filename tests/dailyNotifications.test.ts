@@ -326,6 +326,48 @@ async function runTests() {
     }
   });
 
+  await test('API /api/health automatically detects VITE_GEMINI_API_KEY without user prompts', async () => {
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevVite = process.env.VITE_GEMINI_API_KEY;
+    const prevGoogle = process.env.GOOGLE_API_KEY;
+
+    const app = createApiApp();
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.VITE_GEMINI_API_KEY;
+      delete process.env.GOOGLE_API_KEY;
+
+      const noKeyRes = await fetch(`${baseUrl}/api/health`);
+      assert.equal(noKeyRes.status, 200);
+      const noKeyJson = (await noKeyRes.json()) as { aiConfigured?: boolean };
+      assert.equal(noKeyJson.aiConfigured, false);
+
+      process.env.VITE_GEMINI_API_KEY = 'MY_GEMINI_API_KEY';
+      const placeholderRes = await fetch(`${baseUrl}/api/health`);
+      const placeholderJson = (await placeholderRes.json()) as { aiConfigured?: boolean };
+      assert.equal(placeholderJson.aiConfigured, false);
+
+      process.env.VITE_GEMINI_API_KEY = 'test-vercel-injected-key';
+      const viteKeyRes = await fetch(`${baseUrl}/api/health`);
+      const viteKeyJson = (await viteKeyRes.json()) as { aiConfigured?: boolean };
+      assert.equal(viteKeyJson.aiConfigured, true);
+    } finally {
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGemini;
+      if (prevVite === undefined) delete process.env.VITE_GEMINI_API_KEY;
+      else process.env.VITE_GEMINI_API_KEY = prevVite;
+      if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY;
+      else process.env.GOOGLE_API_KEY = prevGoogle;
+
+      await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+    }
+  });
+
   console.log(`\nALL DAILY NOTIFICATION TESTS PASSED (${passed} suites).`);
 }
 

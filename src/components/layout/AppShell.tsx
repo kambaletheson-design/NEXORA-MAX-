@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useAiAvailability } from '../../lib/aiConfig';
 import { CurrencySelector } from '../ui/CurrencySelector';
 import { NotificationCenter } from './NotificationCenter';
 import {
@@ -54,6 +55,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     foregroundPushToast,
     dismissForegroundPushToast,
   } = useAuth();
+  const aiStatus = useAiAvailability();
   const [bizMenuOpen, setBizMenuOpen] = useState(false);
   const bizMenuRef = useRef<HTMLDivElement | null>(null);
   const location = useLocation();
@@ -114,7 +116,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       id: 'intelligence',
       label: t('more.categories.intelligence'),
       items: [
-        { to: '/ai', label: t('nav.ai'), icon: Bot },
+        ...(aiStatus === 'available' ? [{ to: '/ai', label: t('nav.ai'), icon: Bot }] : []),
         { to: '/notifications', label: t('nav.notifications'), icon: Bell },
       ],
     },

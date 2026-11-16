@@ -184,10 +184,15 @@ interface CommunityAiRequestBody {
 }
 
 function getResolvedGeminiApiKey(): string | null {
-  const rawKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '')
+  const rawKey = (
+    process.env.GEMINI_API_KEY ||
+    process.env.VITE_GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    ''
+  )
     .trim()
     .replace(/^['"]|['"]$/g, '');
-  if (!rawKey || rawKey === 'MY_GEMINI_API_KEY') {
+  if (!rawKey || rawKey === 'MY_GEMINI_API_KEY' || rawKey === 'MY_VITE_GEMINI_API_KEY') {
     return null;
   }
   return rawKey;
@@ -262,11 +267,9 @@ function formatGeminiErrorResponse(
 
   let message = rawMessage;
   if (statusCode === 403 || rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')) {
-    message =
-      'Gemini API key permission or configuration error. Please verify GEMINI_API_KEY in Settings > Secrets or Vercel Environment Variables.';
+    message = 'AI service is currently unavailable.';
   } else if (statusCode === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
-    message =
-      'Gemini API rate limit reached (429). Please retry in a moment or verify your quota in Settings > Secrets.';
+    message = 'AI rate limit reached. Please retry in a moment.';
   } else if (rawMessage.startsWith('{')) {
     message = fallbackMessage;
   }
@@ -439,7 +442,8 @@ export function createApiApp(): Express {
       const ai = getGeminiClient();
       if (!ai) {
         res.status(503).json({
-          error: 'GEMINI_API_KEY is not configured in Settings > Secrets. Add your Gemini API key to enable live AI analysis.',
+          aiConfigured: false,
+          error: 'AI analysis is currently unavailable.',
         });
         return;
       }
@@ -554,7 +558,8 @@ export function createApiApp(): Express {
       const ai = getGeminiClient();
       if (!ai) {
         res.status(503).json({
-          error: 'GEMINI_API_KEY is not configured in Settings > Secrets. Add your Gemini API key to enable live AI summaries.',
+          aiConfigured: false,
+          error: 'AI summary is currently unavailable.',
         });
         return;
       }
@@ -763,7 +768,8 @@ export function createApiApp(): Express {
       const ai = getGeminiClient();
       if (!ai) {
         res.status(503).json({
-          error: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+          aiConfigured: false,
+          error: 'Community AI is currently unavailable.',
         });
         return;
       }

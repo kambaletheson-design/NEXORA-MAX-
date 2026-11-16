@@ -8,6 +8,7 @@ import {
   type CommunityPost,
   type CommunityPostType,
 } from '../../types/domain';
+import { markAiUnavailable, useAiAvailability } from '../../lib/aiConfig';
 import { callCommunityAi, type CommunityAiAction } from '../../services/communityService';
 
 interface CommunityAiTabProps {
@@ -29,17 +30,21 @@ export function CommunityAiTab({
   onUseDraftInComposer,
 }: CommunityAiTabProps) {
   const { t } = useTranslation();
+  const aiStatus = useAiAvailability();
   const [action, setAction] = useState<CommunityAiAction>('ask');
   const [category, setCategory] = useState<CommunityCategory>('Entrepreneurship');
   const [country, setCountry] = useState(defaultCountry || 'Tanzania');
   const [prompt, setPrompt] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [result, setResult] = useState<{
     reply: string;
     suggestedTitle?: string;
     suggestedContent?: string;
   } | null>(null);
+
+  if (aiStatus !== 'available') {
+    return null;
+  }
 
   const actions: CommunityAiAction[] = [
     'ask',
@@ -55,7 +60,6 @@ export function CommunityAiTab({
     const activeAction = selectedAction || action;
     if (selectedAction) setAction(selectedAction);
     setLoading(true);
-    setError('');
     try {
       const feedSnapshot = posts
         .slice(0, 12)
@@ -74,8 +78,8 @@ export function CommunityAiTab({
         contextText: feedSnapshot,
       });
       setResult(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } catch {
+      markAiUnavailable();
     } finally {
       setLoading(false);
     }
@@ -177,12 +181,6 @@ export function CommunityAiTab({
           </button>
         </div>
       </div>
-
-      {error && (
-        <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300">
-          {error}
-        </div>
-      )}
 
       {/* Output */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
