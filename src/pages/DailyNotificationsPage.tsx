@@ -1,0 +1,1080 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
+  Bell,
+  BellOff,
+  BellRing,
+  Bot,
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  Clock,
+  FileBarChart,
+  History,
+  Info,
+  Package,
+  RefreshCw,
+  Settings,
+  Smartphone,
+  Sparkles,
+  TrendingUp,
+} from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { formatLiveTimezoneClock } from '../lib/format';
+import {
+  DEFAULT_NOTIFICATION_CATEGORIES,
+  type BusinessNotificationCategory,
+  type NotificationCategoriesConfig,
+} from '../types/domain';
+
+type PageTab = 'reports' | 'history' | 'settings';
+
+export function DailyNotificationsPage() {
+  const { t } = useTranslation();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const {
+    activeBusiness,
+    fmtMoney,
+    fmtNum,
+    fmtDate,
+    fmtDateTime,
+    notificationPreferences,
+    dailyReports,
+    businessNotifications,
+    fcmTokens,
+    unreadBusinessNotifCount,
+    generatingDailyReport,
+    pushPermissionState,
+    saveNotificationPreferences,
+    generateDailyReportNow,
+    markBusinessNotificationRead,
+    markAllBusinessNotificationsRead,
+    enablePushNotifications,
+    disablePushNotifications,
+  } = useAuth();
+
+  const urlParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
+  const initialTab = ((): PageTab => {
+    const param = urlParams.get('tab');
+    if (param === 'history' || param === 'settings' || param === 'reports') return param;
+    return 'reports';
+  })();
+
+  const [activeTab, setActiveTab] = useState<PageTab>(initialTab);
+  const [selectedReportId, setSelectedReportId] = useState<string>(urlParams.get('report') || '');
+  const [historyCategoryFilter, setHistoryCategoryFilter] = useState<
+    'all' | BusinessNotificationCategory
+  >('all');
+  const [unreadOnly, setUnreadOnly] = useState(false);
+
+  const [prefSaving, setPrefSaving] = useState(false);
+  const [prefSavedNotice, setPrefSavedNotice] = useState(false);
+  const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [liveClock, setLiveClock] = useState<string>(() =>
+    formatLiveTimezoneClock(activeBusiness?.timezone || 'UTC', activeBusiness?.numberFormat || 'en-US'),
+  );
+
+  useEffect(() => {
+    const tabParam = urlParams.get('tab');
+    if (tabParam === 'history' || tabParam === 'settings' || tabParam === 'reports') {
+      setActiveTab(tabParam);
+    }
+    const repParam = urlParams.get('report');
+    if (repParam) {
+      setSelectedReportId(repParam);
+      setActiveTab('reports');
+    }
+  }, [urlParams]);
+
+  useEffect(() => {
+    const tz = activeBusiness?.timezone || 'UTC';
+    const nf = activeBusiness?.numberFormat || 'en-US';
+    setLiveClock(formatLiveTimezoneClock(tz, nf));
+    const timer = window.setInterval(() => {
+      setLiveClock(formatLiveTimezoneClock(tz, nf));
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [activeBusiness?.timezone, activeBusiness?.numberFormat]);
+
+  const activeReport = useMemo(() => {
+    if (dailyReports.length === 0) return null;
+    if (selectedReportId) {
+      const found = dailyReports.find((r) => r.id === selectedReportId);
+      if (found) return found;
+    }
+    return dailyReports[0];
+  }, [dailyReports, selectedReportId]);
+
+  const filteredNotifications = useMemo(() => {
+    return businessNotifications.filter((n) => {
+      if (historyCategoryFilter !== 'all' && n.category !== historyCategoryFilter) return false;
+      if (unreadOnly && n.isRead) return false;
+      return true;
+    });
+  }, [businessNotifications, historyCategoryFilter, unreadOnly]);
+
+  const currentPrefs = {
+    enabled: notificationPreferences?.enabled ?? true,
+    preferredTime: notificationPreferences?.preferredTime || '08:00',
+    pushEnabled: notificationPreferences?.pushEnabled ?? false,
+    categories: notificationPreferences?.categories || DEFAULT_NOTIFICATION_CATEGORIES,
+  };
+
+  const [draftEnabled, setDraftEnabled] = useState(currentPrefs.enabled);
+  const [draftTime, setDraftTime] = useState(currentPrefs.preferredTime);
+  const [draftPush, setDraftPush] = useState(currentPrefs.pushEnabled);
+  const [draftCats, setDraftCats] = useState<NotificationCategoriesConfig>(currentPrefs.categories);
+
+  useEffect(() => {
+    setDraftEnabled(currentPrefs.enabled);
+    setDraftTime(currentPrefs.preferredTime);
+    setDraftPush(currentPrefs.pushEnabled);
+    setDraftCats(currentPrefs.categories);
+  }, [
+    notificationPreferences?.enabled,
+    notificationPreferences?.preferredTime,
+    notificationPreferences?.pushEnabled,
+    notificationPreferences?.categories,
+  ]);
+
+  const handleSavePrefs = async (next: {
+    enabled: boolean;
+    preferredTime: string;
+    pushEnabled: boolean;
+    categories: NotificationCategoriesConfig;
+  }) => {
+    setPrefSaving(true);
+    setActionError(null);
+    try {
+      await saveNotificationPreferences(next);
+      setPrefSavedNotice(true);
+      window.setTimeout(() => setPrefSavedNotice(false), 2500);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setPrefSaving(false);
+    }
+  };
+
+  const handleGenerateNow = async () => {
+    setActionError(null);
+    try {
+      const result = await generateDailyReportNow('manual');
+      if (result?.report) {
+        setSelectedReportId(result.report.id);
+        setActiveTab('reports');
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    }
+  };
+
+  const handleEnablePush = async () => {
+    setPushBusy(true);
+    setPushStatusMsg(null);
+    setActionError(null);
+    try {
+      const res = await enablePushNotifications();
+      setPushStatusMsg(res.message);
+      if (res.permission === 'granted') {
+        setDraftPush(true);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisablePush = async () => {
+    setPushBusy(true);
+    setPushStatusMsg(null);
+    setActionError(null);
+    try {
+      await disablePushNotifications();
+      setDraftPush(false);
+      setPushStatusMsg('Push notifications disabled for this workspace.');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const envObj = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const vapidConfigured = Boolean(envObj?.VITE_FIREBASE_VAPID_KEY?.trim());
+  const activeTokens = fcmTokens.filter((tok) => tok.enabled);
+
+  if (!activeBusiness) return null;
+
+  return (
+    <div className="space-y-6 max-w-6xl overflow-x-hidden">
+      {/* Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-display font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            {t('dailyNotifications.title')}
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+            {t('dailyNotifications.subtitle')}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void handleGenerateNow()}
+          disabled={generatingDailyReport}
+          className="inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-sm font-semibold hover:opacity-95 transition-opacity disabled:opacity-60 shrink-0"
+        >
+          <RefreshCw className={`w-4 h-4 ${generatingDailyReport ? 'animate-spin' : ''}`} />
+          <span>
+            {generatingDailyReport
+              ? t('dailyNotifications.generating')
+              : t('dailyNotifications.generateNow')}
+          </span>
+        </button>
+      </div>
+
+      {actionError && (
+        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{actionError}</span>
+        </div>
+      )}
+
+      {/* Top Navigation Tabs */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+        {[
+          {
+            id: 'reports' as PageTab,
+            label: t('dailyNotifications.tabs.reports'),
+            icon: FileBarChart,
+            count: dailyReports.length,
+          },
+          {
+            id: 'history' as PageTab,
+            label: t('dailyNotifications.tabs.history'),
+            icon: History,
+            count: unreadBusinessNotifCount > 0 ? unreadBusinessNotifCount : undefined,
+          },
+          {
+            id: 'settings' as PageTab,
+            label: t('dailyNotifications.tabs.settings'),
+            icon: Settings,
+          },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-2 px-4 min-h-[42px] rounded-lg text-xs font-semibold transition-colors ${
+                isActive
+                  ? 'bg-slate-900 dark:bg-teal-600 text-white'
+                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{tab.label}</span>
+              {typeof tab.count === 'number' && tab.count > 0 && (
+                <span
+                  className={`font-mono-tabular text-[11px] px-1.5 py-0.5 rounded ${
+                    isActive
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* TAB 1: DAILY REPORTS */}
+      {activeTab === 'reports' && (
+        <div className="space-y-6">
+          {dailyReports.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
+              <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-teal-700 dark:text-teal-400 flex items-center justify-center mx-auto">
+                <Bot className="w-6 h-6" />
+              </div>
+              <div className="max-w-md mx-auto space-y-1.5">
+                <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
+                  {t('dailyNotifications.noReportsTitle')}
+                </h2>
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  {t('dailyNotifications.noReportsBody')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleGenerateNow()}
+                disabled={generatingDailyReport}
+                className="inline-flex items-center gap-2 px-5 min-h-[44px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-sm font-semibold"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>{t('dailyNotifications.generateNow')}</span>
+              </button>
+            </div>
+          ) : activeReport ? (
+            <>
+              {/* Report Date Selector */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-sm">
+                  <Clock className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    {activeReport.aiInsights.headline}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="report-select"
+                    className="text-xs font-medium text-slate-500 dark:text-slate-400 shrink-0"
+                  >
+                    {t('dailyNotifications.selectReport')}:
+                  </label>
+                  <select
+                    id="report-select"
+                    value={activeReport.id}
+                    onChange={(e) => setSelectedReportId(e.target.value)}
+                    className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium"
+                  >
+                    {dailyReports.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {fmtDate(r.reportDate)} · {fmtMoney(r.totalDailySales, r.currency)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* 4 Financial & Stock KPIs */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {t('dailyNotifications.kpis.dailySales')}
+                  </div>
+                  <div className="text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
+                    {fmtMoney(activeReport.totalDailySales, activeReport.currency)}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {t('dailyNotifications.kpis.invoicesCount', { count: activeReport.salesCount })}
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {t('dailyNotifications.kpis.dailyExpenses')}
+                  </div>
+                  <div className="text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
+                    {fmtMoney(activeReport.totalDailyExpenses, activeReport.currency)}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <span>
+                      {t('dailyNotifications.kpis.expensesCount', {
+                        count: activeReport.expensesCount,
+                      })}
+                    </span>
+                    {activeReport.expenseChangePct !== 0 && (
+                      <span
+                        className={`font-mono-tabular inline-flex items-center ${
+                          activeReport.expenseChangePct > 0
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {activeReport.expenseChangePct > 0 ? (
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        ) : (
+                          <ArrowDownRight className="w-3.5 h-3.5" />
+                        )}
+                        {activeReport.expenseChangePct > 0 ? '+' : ''}
+                        {activeReport.expenseChangePct}%
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {t('dailyNotifications.kpis.dailyProfitLoss')}
+                  </div>
+                  <div
+                    className={`text-2xl font-display font-bold font-mono-tabular ${
+                      activeReport.dailyProfitOrLoss >= 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {fmtMoney(activeReport.dailyProfitOrLoss, activeReport.currency)}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+                    COGS {fmtMoney(activeReport.dailyCogs, activeReport.currency)}
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {t('dailyNotifications.kpis.remainingStock')}
+                  </div>
+                  <div className="text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
+                    {fmtNum(activeReport.totalRemainingStockUnits)}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {t('dailyNotifications.kpis.activeProducts', {
+                      count: activeReport.activeProductCount,
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* AI Business Assistant Breakdown */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+                      <Bot className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
+                        {t('dailyNotifications.aiAssistantTitle')}
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {t('dailyNotifications.groundedBadge')} · {activeReport.model}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+                    {fmtDate(activeReport.reportDate)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <div className="text-xs font-semibold text-teal-700 dark:text-teal-400 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{t('dailyNotifications.dailyInsightLabel')}</span>
+                    </div>
+                    <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                      {activeReport.aiInsights.dailyInsight}
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                      <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>{t('dailyNotifications.salesAnalysisLabel')}</span>
+                    </div>
+                    <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                      {activeReport.aiInsights.salesAnalysis}
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                      <span>{t('dailyNotifications.expenseAnalysisLabel')}</span>
+                    </div>
+                    <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                      {activeReport.aiInsights.expenseAnalysis}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {t('dailyNotifications.stockRecsLabel')}
+                    </h3>
+                    <ul className="space-y-2 text-sm text-slate-700 dark:text-slate-200">
+                      {activeReport.aiInsights.stockRecommendations.map((rec, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <Package className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
+                          <span>{rec}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {t('dailyNotifications.suggestionsLabel')}
+                    </h3>
+                    <ul className="space-y-2 text-sm text-slate-700 dark:text-slate-200">
+                      {activeReport.aiInsights.suggestions.map((sug, idx) => (
+                        <li key={idx} className="flex items-start gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+                          <span>{sug}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </div>
+
+              {/* Products Sold & Stock + Important Changes */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                {/* Products Sold Table */}
+                <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+                    <h3 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100">
+                      {t('dailyNotifications.productsSoldTitle', {
+                        date: fmtDate(activeReport.reportDate),
+                      })}
+                    </h3>
+                  </div>
+
+                  {activeReport.productsSold.length === 0 ? (
+                    <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                      {t('dailyNotifications.noProductsSold')}
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-500 dark:text-slate-400">
+                          <tr>
+                            <th className="text-start px-5 py-3 font-medium">
+                              {t('dailyNotifications.productCol')}
+                            </th>
+                            <th className="text-end px-4 py-3 font-medium">
+                              {t('dailyNotifications.unitsSoldCol')}
+                            </th>
+                            <th className="text-end px-4 py-3 font-medium">
+                              {t('dailyNotifications.revenueCol')}
+                            </th>
+                            <th className="text-end px-5 py-3 font-medium">
+                              {t('dailyNotifications.remainingStockCol')}
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                          {activeReport.productsSold.map((item) => (
+                            <tr key={item.productId}>
+                              <td className="px-5 py-3">
+                                <div className="font-medium text-slate-900 dark:text-slate-100">
+                                  {item.name}
+                                </div>
+                                <div className="text-xs text-slate-500 font-mono">{item.sku}</div>
+                              </td>
+                              <td className="px-4 py-3 text-end font-mono-tabular">
+                                {fmtNum(item.unitsSold)} {item.unit}
+                              </td>
+                              <td className="px-4 py-3 text-end font-mono-tabular font-medium">
+                                {fmtMoney(item.revenue, activeReport.currency)}
+                              </td>
+                              <td className="px-5 py-3 text-end font-mono-tabular text-slate-600 dark:text-slate-300">
+                                {fmtNum(item.remainingStock)} {item.unit}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Watchlist & Important Changes */}
+                <div className="space-y-4">
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+                    <h3 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100">
+                      {t('dailyNotifications.importantChangesTitle')}
+                    </h3>
+                    <ul className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                      {activeReport.importantChanges.map((change, idx) => (
+                        <li key={idx} className="flex items-start gap-2 leading-relaxed">
+                          <Info className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                          <span>{change}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100">
+                        {t('dailyNotifications.lowStockTitle')}
+                      </h3>
+                      <span className="font-mono-tabular text-xs font-semibold text-amber-600 dark:text-amber-400">
+                        {activeReport.lowStockProducts.length}
+                      </span>
+                    </div>
+
+                    {activeReport.lowStockProducts.length === 0 ? (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {t('dailyNotifications.noLowStock')}
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {activeReport.lowStockProducts.slice(0, 8).map((p) => (
+                          <div
+                            key={p.productId}
+                            className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                                {p.name}
+                              </div>
+                              <div className="text-[11px] text-slate-500 font-mono">{p.sku}</div>
+                            </div>
+                            <div
+                              className={`font-mono-tabular font-semibold shrink-0 ${
+                                p.quantity <= 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                              }`}
+                            >
+                              {fmtNum(p.quantity)} / {fmtNum(p.minStockLevel)} {p.unit}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+
+      {/* TAB 2: NOTIFICATION HISTORY */}
+      {activeTab === 'history' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
+                {t('dailyNotifications.historyTitle')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {t('dailyNotifications.historySubtitle')}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={historyCategoryFilter}
+                onChange={(e) =>
+                  setHistoryCategoryFilter(e.target.value as 'all' | BusinessNotificationCategory)
+                }
+                className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium"
+              >
+                <option value="all">{t('dailyNotifications.allCategories')}</option>
+                <option value="daily_summary">
+                  {t('dailyNotifications.categoryLabels.daily_summary')}
+                </option>
+                <option value="sales_report">
+                  {t('dailyNotifications.categoryLabels.sales_report')}
+                </option>
+                <option value="low_stock">
+                  {t('dailyNotifications.categoryLabels.low_stock')}
+                </option>
+                <option value="expense_alert">
+                  {t('dailyNotifications.categoryLabels.expense_alert')}
+                </option>
+                <option value="payment_alert">
+                  {t('dailyNotifications.categoryLabels.payment_alert')}
+                </option>
+              </select>
+
+              <label className="inline-flex items-center gap-2 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={unreadOnly}
+                  onChange={(e) => setUnreadOnly(e.target.checked)}
+                  className="rounded border-slate-300 text-teal-600 focus:ring-teal-600"
+                />
+                <span>{t('dailyNotifications.unreadOnly')}</span>
+              </label>
+
+              {unreadBusinessNotifCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void markAllBusinessNotificationsRead()}
+                  className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <CheckCheck className="w-3.5 h-3.5" />
+                  <span>{t('notificationCenter.markAllRead')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {filteredNotifications.length === 0 ? (
+            <div className="p-10 text-center space-y-2">
+              <Bell className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                {t('dailyNotifications.emptyHistory')}
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              {filteredNotifications.map((notif) => (
+                <div
+                  key={notif.id}
+                  className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                    notif.isRead
+                      ? 'bg-white dark:bg-slate-900'
+                      : 'bg-teal-50/40 dark:bg-teal-950/15'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void markBusinessNotificationRead(notif);
+                      navigate(notif.route);
+                    }}
+                    className="flex-1 text-start flex items-start gap-3 min-w-0"
+                  >
+                    <div
+                      className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                        notif.severity === 'critical'
+                          ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400'
+                          : notif.severity === 'warning'
+                            ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
+                            : 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400'
+                      }`}
+                    >
+                      <BellRing className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
+                          {notif.title}
+                        </span>
+                        {!notif.isRead && (
+                          <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-400">
+                            · {t('notificationCenter.unreadLabel')}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {notif.message}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                        <span>{t(`dailyNotifications.categoryLabels.${notif.category}`)}</span>
+                        <span>· {fmtDate(notif.reportDate)}</span>
+                        {Boolean(notif.updatedAt) && <span>· {fmtDateTime(notif.updatedAt)}</span>}
+                      </div>
+                    </div>
+                  </button>
+
+                  {!notif.isRead && (
+                    <button
+                      type="button"
+                      onClick={() => void markBusinessNotificationRead(notif)}
+                      className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 self-start sm:self-center"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{t('notificationCenter.markRead')}</span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: SETTINGS & PUSH */}
+      {activeTab === 'settings' && (
+        <div className="space-y-6">
+          {/* Schedule & Categories */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
+              <div>
+                <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
+                  {t('dailyNotifications.settingsTitle')}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t('dailyNotifications.settingsSubtitle')}
+                </p>
+              </div>
+              {prefSavedNotice && (
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{t('dailyNotifications.savedPrefsToast')}</span>
+                </span>
+              )}
+            </div>
+
+            {/* Master Enable Switch */}
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                  {t('dailyNotifications.enableMaster')}
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t('dailyNotifications.enableMasterDesc')}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={draftEnabled}
+                disabled={prefSaving}
+                onClick={() => {
+                  const nextVal = !draftEnabled;
+                  setDraftEnabled(nextVal);
+                  void handleSavePrefs({
+                    enabled: nextVal,
+                    preferredTime: draftTime,
+                    pushEnabled: draftPush,
+                    categories: draftCats,
+                  });
+                }}
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:opacity-50 ${
+                  draftEnabled ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
+                    draftEnabled
+                      ? 'translate-x-5 rtl:-translate-x-5'
+                      : 'translate-x-0.5 rtl:-translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Preferred Time */}
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="min-w-0">
+                <label
+                  htmlFor="preferred-notif-time"
+                  className="text-sm font-medium text-slate-900 dark:text-slate-100 block"
+                >
+                  {t('dailyNotifications.preferredTime')}
+                </label>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t('dailyNotifications.preferredTimeDesc', {
+                    tz: activeBusiness.timezone || 'UTC',
+                    clock: liveClock,
+                  })}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  id="preferred-notif-time"
+                  type="time"
+                  value={draftTime}
+                  onChange={(e) => setDraftTime(e.target.value)}
+                  className="px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
+                />
+                <button
+                  type="button"
+                  disabled={prefSaving}
+                  onClick={() =>
+                    void handleSavePrefs({
+                      enabled: draftEnabled,
+                      preferredTime: draftTime,
+                      pushEnabled: draftPush,
+                      categories: draftCats,
+                    })
+                  }
+                  className="px-4 min-h-[44px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {t('common.save')}
+                </button>
+              </div>
+            </div>
+
+            {/* Category Toggles */}
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {t('dailyNotifications.categoriesHeading')}
+              </h3>
+              <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                {(
+                  [
+                    {
+                      key: 'dailySummary',
+                      label: t('dailyNotifications.catDailySummary'),
+                      desc: t('dailyNotifications.catDailySummaryDesc'),
+                    },
+                    {
+                      key: 'salesReports',
+                      label: t('dailyNotifications.catSalesReports'),
+                      desc: t('dailyNotifications.catSalesReportsDesc'),
+                    },
+                    {
+                      key: 'lowStock',
+                      label: t('dailyNotifications.catLowStock'),
+                      desc: t('dailyNotifications.catLowStockDesc'),
+                    },
+                    {
+                      key: 'expenseAlerts',
+                      label: t('dailyNotifications.catExpenseAlerts'),
+                      desc: t('dailyNotifications.catExpenseAlertsDesc'),
+                    },
+                    {
+                      key: 'payments',
+                      label: t('dailyNotifications.catPayments'),
+                      desc: t('dailyNotifications.catPaymentsDesc'),
+                    },
+                  ] as Array<{
+                    key: keyof NotificationCategoriesConfig;
+                    label: string;
+                    desc: string;
+                  }>
+                ).map((cat) => {
+                  const checked = draftCats[cat.key];
+                  return (
+                    <div
+                      key={cat.key}
+                      className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-4"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                          {cat.label}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {cat.desc}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={checked}
+                        disabled={prefSaving}
+                        onClick={() => {
+                          const nextCats = { ...draftCats, [cat.key]: !checked };
+                          setDraftCats(nextCats);
+                          void handleSavePrefs({
+                            enabled: draftEnabled,
+                            preferredTime: draftTime,
+                            pushEnabled: draftPush,
+                            categories: nextCats,
+                          });
+                        }}
+                        className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:opacity-50 ${
+                          checked ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
+                            checked
+                              ? 'translate-x-5 rtl:-translate-x-5'
+                              : 'translate-x-0.5 rtl:-translate-x-0.5'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Push Notifications (FCM) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0">
+                  <Smartphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
+                    {t('dailyNotifications.pushTitle')}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 max-w-2xl">
+                    {t('dailyNotifications.pushSubtitle')}
+                  </p>
+                </div>
+              </div>
+
+              <div className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+                {t('dailyNotifications.permissionStatus')}:{' '}
+                <span className="font-semibold text-slate-900 dark:text-slate-100 uppercase">
+                  {pushPermissionState}
+                </span>
+              </div>
+            </div>
+
+            {pushStatusMsg && (
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200">
+                {pushStatusMsg}
+              </div>
+            )}
+
+            {!vapidConfigured && (
+              <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200">
+                {t('dailyNotifications.vapidHint')}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              {!draftPush || pushPermissionState !== 'granted' ? (
+                <button
+                  type="button"
+                  onClick={() => void handleEnablePush()}
+                  disabled={pushBusy || pushPermissionState === 'unsupported'}
+                  className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 transition-colors disabled:opacity-50"
+                >
+                  <BellRing className="w-4 h-4" />
+                  <span>{t('dailyNotifications.enablePushBtn')}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleDisablePush()}
+                  disabled={pushBusy}
+                  className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <BellOff className="w-4 h-4" />
+                  <span>{t('dailyNotifications.disablePushBtn')}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleGenerateNow()}
+                disabled={generatingDailyReport}
+                className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <RefreshCw className={`w-4 h-4 ${generatingDailyReport ? 'animate-spin' : ''}`} />
+                <span>{t('dailyNotifications.sendTestBtn')}</span>
+              </button>
+            </div>
+
+            {activeTokens.length > 0 && (
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {t('dailyNotifications.activeDevices')} ({activeTokens.length})
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {activeTokens.map((tok) => (
+                    <div
+                      key={tok.id}
+                      className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                        {tok.platform} · {tok.token.slice(0, 16)}…
+                      </span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-medium shrink-0">
+                        Active
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

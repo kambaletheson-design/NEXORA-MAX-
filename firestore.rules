@@ -404,6 +404,98 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidNotificationPreferences(data, prefId) {
+      return data.keys().hasAll(['id', 'ownerId', 'businessId', 'businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'lastSentDate', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == prefId && isValidCompositeId(data.id)
+        && isValidId(data.ownerId) && isValidId(data.businessId)
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+        && data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64
+        && isSupportedLanguage(data.language)
+        && isSupportedCurrency(data.currency)
+        && data.enabled is bool
+        && data.preferredTime is string && data.preferredTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+        && data.pushEnabled is bool
+        && data.categories is map
+        && data.categories.keys().hasAll(['dailySummary', 'salesReports', 'lowStock', 'expenseAlerts', 'payments'])
+        && data.categories.keys().hasOnly(['dailySummary', 'salesReports', 'lowStock', 'expenseAlerts', 'payments'])
+        && data.categories.dailySummary is bool
+        && data.categories.salesReports is bool
+        && data.categories.lowStock is bool
+        && data.categories.expenseAlerts is bool
+        && data.categories.payments is bool
+        && (!('lastSentDate' in data) || (data.lastSentDate is string && data.lastSentDate.size() <= 16))
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyBusinessReport(data, reportId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'reportDate', 'timezone', 'currency', 'totalDailySales', 'salesCount', 'otherDailyIncome', 'dailyCogs', 'totalDailyExpenses', 'expensesCount', 'dailyProfitOrLoss', 'productsSold', 'lowStockProducts', 'totalRemainingStockUnits', 'activeProductCount', 'outOfStockCount', 'baselineDailyExpenseAvg', 'expenseChangePct', 'outstandingDebts', 'unpaidSalesCount', 'importantChanges', 'aiInsights', 'model', 'generationSource', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'reportDate', 'timezone', 'currency', 'totalDailySales', 'salesCount', 'otherDailyIncome', 'dailyCogs', 'totalDailyExpenses', 'expensesCount', 'dailyProfitOrLoss', 'productsSold', 'lowStockProducts', 'totalRemainingStockUnits', 'activeProductCount', 'outOfStockCount', 'baselineDailyExpenseAvg', 'expenseChangePct', 'outstandingDebts', 'unpaidSalesCount', 'importantChanges', 'aiInsights', 'model', 'generationSource', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == reportId && isValidCompositeId(data.id)
+        && isValidId(data.businessId) && isValidId(data.ownerId)
+        && data.reportDate is string && data.reportDate.size() == 10
+        && data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64
+        && isSupportedCurrency(data.currency)
+        && (data.totalDailySales is int || data.totalDailySales is float) && data.totalDailySales >= 0 && data.totalDailySales <= 1000000000
+        && data.salesCount is int && data.salesCount >= 0 && data.salesCount <= 1000000
+        && (data.otherDailyIncome is int || data.otherDailyIncome is float) && data.otherDailyIncome >= 0 && data.otherDailyIncome <= 1000000000
+        && (data.dailyCogs is int || data.dailyCogs is float) && data.dailyCogs >= 0 && data.dailyCogs <= 1000000000
+        && (data.totalDailyExpenses is int || data.totalDailyExpenses is float) && data.totalDailyExpenses >= 0 && data.totalDailyExpenses <= 1000000000
+        && data.expensesCount is int && data.expensesCount >= 0 && data.expensesCount <= 1000000
+        && (data.dailyProfitOrLoss is int || data.dailyProfitOrLoss is float) && data.dailyProfitOrLoss >= -1000000000 && data.dailyProfitOrLoss <= 1000000000
+        && data.productsSold is list && data.productsSold.size() <= 50
+        && data.lowStockProducts is list && data.lowStockProducts.size() <= 50
+        && (data.totalRemainingStockUnits is int || data.totalRemainingStockUnits is float) && data.totalRemainingStockUnits >= 0 && data.totalRemainingStockUnits <= 1000000000
+        && data.activeProductCount is int && data.activeProductCount >= 0 && data.activeProductCount <= 1000000
+        && data.outOfStockCount is int && data.outOfStockCount >= 0 && data.outOfStockCount <= 1000000
+        && (data.baselineDailyExpenseAvg is int || data.baselineDailyExpenseAvg is float) && data.baselineDailyExpenseAvg >= 0 && data.baselineDailyExpenseAvg <= 1000000000
+        && (data.expenseChangePct is int || data.expenseChangePct is float) && data.expenseChangePct >= -100 && data.expenseChangePct <= 1000000
+        && (data.outstandingDebts is int || data.outstandingDebts is float) && data.outstandingDebts >= 0 && data.outstandingDebts <= 1000000000
+        && data.unpaidSalesCount is int && data.unpaidSalesCount >= 0 && data.unpaidSalesCount <= 1000000
+        && data.importantChanges is list && data.importantChanges.size() <= 15
+        && data.aiInsights is map
+        && data.aiInsights.keys().hasAll(['headline', 'dailyInsight', 'salesAnalysis', 'expenseAnalysis', 'stockRecommendations', 'suggestions'])
+        && data.aiInsights.keys().hasOnly(['headline', 'dailyInsight', 'salesAnalysis', 'expenseAnalysis', 'stockRecommendations', 'suggestions'])
+        && data.aiInsights.headline is string && data.aiInsights.headline.size() >= 1 && data.aiInsights.headline.size() <= 200
+        && data.aiInsights.dailyInsight is string && data.aiInsights.dailyInsight.size() >= 1 && data.aiInsights.dailyInsight.size() <= 1500
+        && data.aiInsights.salesAnalysis is string && data.aiInsights.salesAnalysis.size() >= 1 && data.aiInsights.salesAnalysis.size() <= 1500
+        && data.aiInsights.expenseAnalysis is string && data.aiInsights.expenseAnalysis.size() >= 1 && data.aiInsights.expenseAnalysis.size() <= 1500
+        && data.aiInsights.stockRecommendations is list && data.aiInsights.stockRecommendations.size() <= 10
+        && data.aiInsights.suggestions is list && data.aiInsights.suggestions.size() <= 10
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 80
+        && data.generationSource is string && data.generationSource in ['manual', 'auto_catchup', 'scheduled_cloud_function', 'scheduled_cron']
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidBusinessNotification(data, notifId) {
+      return data.keys().hasAll(['id', 'ownerId', 'businessId', 'reportId', 'reportDate', 'category', 'severity', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'reportId', 'reportDate', 'category', 'severity', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == notifId && isValidCompositeId(data.id)
+        && isValidId(data.ownerId) && isValidId(data.businessId)
+        && data.reportId is string && isValidCompositeId(data.reportId)
+        && data.reportDate is string && data.reportDate.size() == 10
+        && data.category is string && data.category in ['daily_summary', 'sales_report', 'low_stock', 'expense_alert', 'payment_alert']
+        && data.severity is string && data.severity in ['info', 'warning', 'critical']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 600
+        && data.route is string && data.route.size() >= 1 && data.route.size() <= 200
+        && data.isRead is bool
+        && data.pushDelivered is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidFcmDeviceToken(data, tokenId) {
+      return data.keys().hasAll(['id', 'ownerId', 'businessId', 'token', 'platform', 'enabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'token', 'platform', 'userAgent', 'enabled', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == tokenId && isValidCompositeId(data.id)
+        && isValidId(data.ownerId) && isValidId(data.businessId)
+        && data.token is string && data.token.size() >= 10 && data.token.size() <= 1024
+        && data.platform is string && data.platform in ['web', 'mobile_web']
+        && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 300))
+        && data.enabled is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
     function isValidCompositeId(id) {
       return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -1297,6 +1389,120 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if isAdmin();
+    }
+
+    match /notification_preferences/{prefId} {
+      allow get: if isValidCompositeId(prefId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(prefId)
+        && isValidNotificationPreferences(incoming(), prefId)
+        && incoming().ownerId == request.auth.uid
+        && prefId == (request.auth.uid + '_' + incoming().businessId)
+        && isBusinessOwner(incoming().businessId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidCompositeId(prefId)
+        && isValidNotificationPreferences(incoming(), prefId)
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().businessId == existing().businessId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && isBusinessOwner(existing().businessId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'lastSentDate', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidCompositeId(prefId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /daily_business_reports/{reportId} {
+      allow get: if isValidCompositeId(reportId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(reportId)
+        && isValidDailyBusinessReport(incoming(), reportId)
+        && incoming().ownerId == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidCompositeId(reportId)
+        && isValidDailyBusinessReport(incoming(), reportId)
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().businessId == existing().businessId
+            && incoming().reportDate == existing().reportDate
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && isBusinessOwner(existing().businessId)
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidCompositeId(reportId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /business_notifications/{notificationId} {
+      allow get: if isValidCompositeId(notificationId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(notificationId)
+        && isValidBusinessNotification(incoming(), notificationId)
+        && incoming().ownerId == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidCompositeId(notificationId)
+        && isValidBusinessNotification(incoming(), notificationId)
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().businessId == existing().businessId
+            && incoming().reportId == existing().reportId
+            && incoming().reportDate == existing().reportDate
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && isBusinessOwner(existing().businessId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'pushDelivered', 'title', 'message', 'severity', 'route', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidCompositeId(notificationId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /fcm_tokens/{tokenId} {
+      allow get: if isValidCompositeId(tokenId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(tokenId)
+        && isValidFcmDeviceToken(incoming(), tokenId)
+        && incoming().ownerId == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidCompositeId(tokenId)
+        && isValidFcmDeviceToken(incoming(), tokenId)
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && isBusinessOwner(incoming().businessId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['businessId', 'token', 'platform', 'userAgent', 'enabled', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidCompositeId(tokenId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
   }
 }

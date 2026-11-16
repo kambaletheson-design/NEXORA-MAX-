@@ -10,16 +10,17 @@ import {
   CheckCheck,
   Package,
   Settings,
+  Sparkles,
   Sprout,
   Truck,
   Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { DEFAULT_BUSINESS_NOTIFICATIONS } from '../../types/domain';
+import { DEFAULT_BUSINESS_NOTIFICATIONS, type BusinessNotification } from '../../types/domain';
 
 type AlertCategory = 'inventory' | 'payments' | 'operations';
-type AlertFilterTab = 'all' | AlertCategory;
+type AlertFilterTab = 'all' | 'daily' | AlertCategory;
 type AlertSeverity = 'critical' | 'warning' | 'upcoming';
 
 interface OperationalAlert {
@@ -80,12 +81,17 @@ export function NotificationCenter() {
     fmtMoney,
     fmtNum,
     fmtDate,
+    fmtDateTime,
     products,
     sales,
     purchases,
     shipments,
     marketplaceOrders,
     crops,
+    businessNotifications,
+    unreadBusinessNotifCount,
+    markBusinessNotificationRead,
+    markAllBusinessNotificationsRead,
   } = useAuth();
 
   const [open, setOpen] = useState(false);
@@ -335,17 +341,24 @@ export function NotificationCenter() {
 
   const filteredAlerts = useMemo(() => {
     if (filterTab === 'all') return activeAlerts;
+    if (filterTab === 'daily') return [];
     return activeAlerts.filter((a) => a.category === filterTab);
   }, [activeAlerts, filterTab]);
 
+  const recentDailyNotifications = useMemo<BusinessNotification[]>(
+    () => businessNotifications.slice(0, 20),
+    [businessNotifications],
+  );
+
   const countsByTab = useMemo(
     () => ({
-      all: activeAlerts.length,
+      all: activeAlerts.length + recentDailyNotifications.length,
+      daily: recentDailyNotifications.length,
       inventory: activeAlerts.filter((a) => a.category === 'inventory').length,
       payments: activeAlerts.filter((a) => a.category === 'payments').length,
       operations: activeAlerts.filter((a) => a.category === 'operations').length,
     }),
-    [activeAlerts],
+    [activeAlerts, recentDailyNotifications.length],
   );
 
   const markRead = (id: string) => {
@@ -371,6 +384,9 @@ export function NotificationCenter() {
       ...prev,
       readIds: Array.from(new Set([...prev.readIds, ...activeIds])).slice(-250),
     }));
+    if (unreadBusinessNotifCount > 0) {
+      void markAllBusinessNotificationsRead();
+    }
   };
 
   const restoreDismissed = () => {
@@ -381,7 +397,7 @@ export function NotificationCenter() {
   };
 
   const dismissedActiveCount = allAlerts.length - activeAlerts.length;
-  const unreadCount = unreadAlerts.length;
+  const unreadCount = unreadAlerts.length + unreadBusinessNotifCount;
 
   return (
     <div ref={containerRef} className="relative">
@@ -418,7 +434,7 @@ export function NotificationCenter() {
               </h2>
               <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
                 {fmtNum(unreadCount)} {t('notificationCenter.unreadLabel')} ·{' '}
-                {fmtNum(activeAlerts.length)} {t('notificationCenter.activeLabel')}
+                {fmtNum(activeAlerts.length + recentDailyNotifications.length)} {t('notificationCenter.activeLabel')}
               </div>
             </div>
 
@@ -437,7 +453,7 @@ export function NotificationCenter() {
                 type="button"
                 onClick={() => {
                   setOpen(false);
-                  navigate('/settings');
+                  navigate('/notifications?tab=settings');
                 }}
                 aria-label={t('notificationCenter.settingsLink')}
                 title={t('notificationCenter.settingsLink')}
@@ -450,13 +466,13 @@ export function NotificationCenter() {
 
           {/* Filter Tabs */}
           <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
-            <div className="grid grid-cols-4 gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg">
-              {(['all', 'inventory', 'payments', 'operations'] as AlertFilterTab[]).map((tab) => (
+            <div className="flex items-center gap-1 overflow-x-auto p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg">
+              {(['all', 'daily', 'inventory', 'payments', 'operations'] as AlertFilterTab[]).map((tab) => (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => setFilterTab(tab)}
-                  className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap truncate ${
+                  className={`flex-1 min-w-fit px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
                     filterTab === tab
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -469,7 +485,11 @@ export function NotificationCenter() {
           </div>
 
           {/* Alert List */}
-          {filteredAlerts.length === 0 ? (
+          {((filterTab === 'daily' && recentDailyNotifications.length === 0) ||
+            (filterTab === 'all' &&
+              filteredAlerts.length === 0 &&
+              recentDailyNotifications.length === 0) ||
+            (filterTab !== 'daily' && filterTab !== 'all' && filteredAlerts.length === 0)) ? (
             <div className="px-5 py-8 text-center space-y-2">
               <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
                 {t('notificationCenter.emptyTitle')}
@@ -489,6 +509,91 @@ export function NotificationCenter() {
             </div>
           ) : (
             <div className="max-h-[360px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+              {/* Saved AI Daily Business Notifications */}
+              {(filterTab === 'daily' || filterTab === 'all') &&
+                (filterTab === 'all'
+                  ? recentDailyNotifications.slice(0, 4)
+                  : recentDailyNotifications
+                ).map((notif) => {
+                  const sevClass =
+                    notif.severity === 'critical'
+                      ? 'text-red-700 dark:text-red-400'
+                      : notif.severity === 'warning'
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-teal-700 dark:text-teal-400';
+
+                  return (
+                    <div
+                      key={notif.id}
+                      className={`group px-4 py-3 flex items-start gap-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
+                        notif.isRead ? 'opacity-70' : ''
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!notif.isRead) {
+                            void markBusinessNotificationRead(notif);
+                          }
+                          setOpen(false);
+                          navigate(
+                            notif.reportId
+                              ? `/notifications?tab=reports&report=${notif.reportId}`
+                              : notif.route || '/notifications',
+                          );
+                        }}
+                        className="flex-1 flex items-start gap-3 text-start min-w-0"
+                      >
+                        <div className="mt-0.5 w-7 h-7 rounded-lg bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 flex items-center justify-center shrink-0 text-teal-700 dark:text-teal-400">
+                          <Sparkles className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className={`font-medium ${sevClass}`}>
+                              {t(`dailyNotifications.categoryLabels.${notif.category}`)}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                              ·
+                            </span>
+                            <span className="text-slate-500 dark:text-slate-400 font-mono-tabular">
+                              {fmtDateTime(notif.createdAt)}
+                            </span>
+                            {!notif.isRead && (
+                              <>
+                                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                                  ·
+                                </span>
+                                <span className="font-semibold text-teal-700 dark:text-teal-400">
+                                  New
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {notif.title}
+                          </div>
+                          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                            {notif.message}
+                          </div>
+                        </div>
+                      </button>
+
+                      {!notif.isRead && (
+                        <button
+                          type="button"
+                          onClick={() => void markBusinessNotificationRead(notif)}
+                          aria-label={t('notificationCenter.markRead')}
+                          title={t('notificationCenter.markRead')}
+                          className="p-1.5 rounded-md text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+
+              {/* Real-time Operational Alerts */}
               {filteredAlerts.map((alert) => {
                 const isRead = readSet.has(alert.id);
                 const CategoryIcon =
@@ -592,27 +697,39 @@ export function NotificationCenter() {
           )}
 
           {/* Footer */}
-          {dismissedActiveCount > 0 && filteredAlerts.length > 0 && (
-            <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex items-center justify-between text-xs">
-              <button
-                type="button"
-                onClick={restoreDismissed}
-                className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 underline"
-              >
-                {t('notificationCenter.restoreDismissed')} ({dismissedActiveCount})
-              </button>
+          <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex items-center justify-between gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                navigate('/notifications');
+              }}
+              className="font-medium text-teal-700 dark:text-teal-400 hover:underline truncate"
+            >
+              {t('notificationCenter.viewAllHistory')}
+            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              {dismissedActiveCount > 0 && (
+                <button
+                  type="button"
+                  onClick={restoreDismissed}
+                  className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 underline"
+                >
+                  {t('notificationCenter.restoreDismissed')} ({dismissedActiveCount})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   setOpen(false);
-                  navigate('/settings');
+                  navigate('/notifications?tab=settings');
                 }}
-                className="font-medium text-teal-700 dark:text-teal-400 hover:underline"
+                className="font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:underline"
               >
                 {t('notificationCenter.settingsLink')}
               </button>
             </div>
-          )}
+          </div>
         </div>
       )}
     </div>

@@ -3,6 +3,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   BarChart3,
+  Bell,
   Bot,
   Building2,
   ChevronDown,
@@ -25,6 +26,7 @@ import {
   Truck,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { CurrencySelector } from '../ui/CurrencySelector';
@@ -49,6 +51,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     language,
     changeLanguage,
     logout,
+    foregroundPushToast,
+    dismissForegroundPushToast,
   } = useAuth();
   const [bizMenuOpen, setBizMenuOpen] = useState(false);
   const bizMenuRef = useRef<HTMLDivElement | null>(null);
@@ -109,7 +113,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     {
       id: 'intelligence',
       label: t('more.categories.intelligence'),
-      items: [{ to: '/ai', label: t('nav.ai'), icon: Bot }],
+      items: [
+        { to: '/ai', label: t('nav.ai'), icon: Bot },
+        { to: '/notifications', label: t('nav.notifications'), icon: Bell },
+      ],
     },
   ];
 
@@ -417,6 +424,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto min-w-0">
+          {foregroundPushToast && (
+            <div
+              role="status"
+              className="mb-4 p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-teal-500/50 dark:border-teal-500/40 shadow-sm flex items-start justify-between gap-3"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  const target = foregroundPushToast.route || '/notifications';
+                  dismissForegroundPushToast();
+                  navigate(target);
+                }}
+                className="flex-1 flex items-start gap-3 text-start min-w-0"
+              >
+                <div className="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 flex items-center justify-center shrink-0 text-teal-700 dark:text-teal-400">
+                  <Bell className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {foregroundPushToast.title}
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 line-clamp-2">
+                    {foregroundPushToast.body}
+                  </div>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={dismissForegroundPushToast}
+                aria-label={t('notificationCenter.dismiss')}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           {children}
         </main>
       </div>

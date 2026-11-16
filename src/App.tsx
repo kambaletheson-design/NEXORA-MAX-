@@ -29,6 +29,7 @@ import { MorePage } from './pages/MorePage';
 import { CommunityPage } from './pages/CommunityPage';
 import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { DailyNotificationsPage } from './pages/DailyNotificationsPage';
 
 const queryClient = new QueryClient();
 
@@ -246,6 +247,14 @@ function AppRoutes() {
         element={
           <AppShell>
             <AiAssistantPage />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/notifications"
+        element={
+          <AppShell>
+            <DailyNotificationsPage />
           </AppShell>
         }
       />

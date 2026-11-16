@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
-import { AlertCircle, Bell, CheckCircle2, Clock, LogOut, Shield } from 'lucide-react';
+import { AlertCircle, ArrowUpRight, Bell, CheckCircle2, Clock, LogOut, Shield } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { CurrencySelector } from '../components/ui/CurrencySelector';
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
@@ -13,6 +13,7 @@ import { updateBusinessWorkspace, upsertUserProfile } from '../services/firestor
 import {
   DATE_FORMATS,
   DEFAULT_BUSINESS_NOTIFICATIONS,
+  DEFAULT_NOTIFICATION_CATEGORIES,
   GLOBAL_COUNTRIES,
   LANGUAGE_OPTIONS,
   NUMBER_FORMATS,
@@ -72,6 +73,7 @@ type SettingsSection =
 
 export function ProfileSettingsPage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
     user,
@@ -81,6 +83,8 @@ export function ProfileSettingsPage() {
     language,
     changeLanguage,
     updateActiveBusinessSettings,
+    notificationPreferences,
+    saveNotificationPreferences,
     logout,
   } = useAuth();
 
@@ -266,6 +270,22 @@ export function ProfileSettingsPage() {
         [key]: !notifications[key],
       };
       await updateActiveBusinessSettings({ notifications: updated });
+      if (notificationPreferences) {
+        const nextCats = {
+          ...DEFAULT_NOTIFICATION_CATEGORIES,
+          ...notificationPreferences.categories,
+          lowStock: updated.lowStock,
+          payments: updated.debts,
+          dailySummary: updated.dailyDigest,
+          salesReports: updated.dailyDigest,
+        };
+        await saveNotificationPreferences({
+          enabled: notificationPreferences.enabled,
+          preferredTime: notificationPreferences.preferredTime || '08:00',
+          pushEnabled: notificationPreferences.pushEnabled,
+          categories: nextCats,
+        });
+      }
       setNotifSaved(true);
     } catch (err) {
       setNotifError(err instanceof Error ? err.message : t('common.errorOccurred'));
@@ -677,6 +697,20 @@ export function ProfileSettingsPage() {
               </div>
             );
           })}
+        </div>
+
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            {t('dailyNotifications.settingsSubtitle')}
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/notifications?tab=settings')}
+            className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+          >
+            <span>{t('dailyNotifications.tabs.settings')}</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 

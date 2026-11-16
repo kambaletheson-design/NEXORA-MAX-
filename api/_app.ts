@@ -1,9 +1,17 @@
 import express from 'express';
 import type { Express, Request, Response } from 'express';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  buildFallbackDailyAiInsights,
+  buildNotificationPayloadsFromReport,
+  computeDailyBusinessMetrics,
+  isScheduleDue,
+  type ComputedDailyReportMetrics,
+} from '../shared/dailyReportCalculator.js';
 
 interface FirebaseConfigFile {
   projectId: string;
@@ -963,6 +971,569 @@ export function createApiApp(): Express {
       res.status(500).json({ error: message });
     }
   });
+
+  async function generateGroundedDailyInsights(
+    metrics: ComputedDailyReportMetrics,
+    langCode: string,
+  ): Promise<{
+    aiInsights: {
+      headline: string;
+      dailyInsight: string;
+      salesAnalysis: string;
+      expenseAnalysis: string;
+      stockRecommendations: string[];
+      suggestions: string[];
+    };
+    model: string;
+  }> {
+    const targetLanguage = LANGUAGE_NAMES[langCode] || 'English';
+    const ai = getGeminiClient();
+    if (!ai) {
+      return {
+        aiInsights: buildFallbackDailyAiInsights(metrics, langCode),
+        model: 'deterministic-ledger-engine',
+      };
+    }
+
+    try {
+      const systemInstruction = [
+        'You are the NEXORA MAX AI Business Assistant generating a Daily Business Report.',
+        `LANGUAGE REQUIREMENT: Write every field in clear, natural ${targetLanguage}.`,
+        'CRITICAL GROUNDING RULE: ONLY cite numbers, currency amounts, SKU names, and percentages present in the provided JSON businessMetrics.',
+        'NEVER invent, fabricate, or guess any sales figure, expense amount, stock count, or customer debt not explicitly present in the input.',
+        'Keep every recommendation practical, specific to the recorded data, and easy to act on today.',
+      ].join(' ');
+
+      const response = await runGeminiGenerateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Daily business metrics JSON for ${metrics.businessName} on ${metrics.reportDate}:\n${JSON.stringify(metrics)}\nRespond in ${targetLanguage}.`,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              headline: { type: Type.STRING },
+              dailyInsight: { type: Type.STRING },
+              salesAnalysis: { type: Type.STRING },
+              expenseAnalysis: { type: Type.STRING },
+              stockRecommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
+              suggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: [
+              'headline',
+              'dailyInsight',
+              'salesAnalysis',
+              'expenseAnalysis',
+              'stockRecommendations',
+              'suggestions',
+            ],
+          },
+        },
+      });
+
+      const rawText = (response.text || '').trim();
+      const parsed = JSON.parse(rawText) as {
+        headline?: string;
+        dailyInsight?: string;
+        salesAnalysis?: string;
+        expenseAnalysis?: string;
+        stockRecommendations?: string[];
+        suggestions?: string[];
+      };
+
+      const fallback = buildFallbackDailyAiInsights(metrics, langCode);
+      return {
+        aiInsights: {
+          headline: String(parsed.headline || fallback.headline).slice(0, 200),
+          dailyInsight: String(parsed.dailyInsight || fallback.dailyInsight).slice(0, 1500),
+          salesAnalysis: String(parsed.salesAnalysis || fallback.salesAnalysis).slice(0, 1500),
+          expenseAnalysis: String(parsed.expenseAnalysis || fallback.expenseAnalysis).slice(0, 1500),
+          stockRecommendations: Array.isArray(parsed.stockRecommendations) && parsed.stockRecommendations.length > 0
+            ? parsed.stockRecommendations.slice(0, 10).map((s) => String(s).slice(0, 300))
+            : fallback.stockRecommendations,
+          suggestions: Array.isArray(parsed.suggestions) && parsed.suggestions.length > 0
+            ? parsed.suggestions.slice(0, 10).map((s) => String(s).slice(0, 300))
+            : fallback.suggestions,
+        },
+        model: 'gemini-4-hydrogen',
+      };
+    } catch (err) {
+      console.warn('Gemini daily insights fallback activated:', err);
+      return {
+        aiInsights: buildFallbackDailyAiInsights(metrics, langCode),
+        model: 'deterministic-ledger-engine',
+      };
+    }
+  }
+
+  async function mintGoogleServiceAccessToken(serviceAccountJson: string): Promise<string | null> {
+    try {
+      const sa = JSON.parse(serviceAccountJson) as {
+        client_email?: string;
+        private_key?: string;
+        token_uri?: string;
+      };
+      if (!sa.client_email || !sa.private_key) return null;
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+      const payload = Buffer.from(
+        JSON.stringify({
+          iss: sa.client_email,
+          sub: sa.client_email,
+          aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
+          scope:
+            'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging',
+          iat: nowSec,
+          exp: nowSec + 3600,
+        }),
+      ).toString('base64url');
+
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(`${header}.${payload}`);
+      const signature = signer.sign(sa.private_key, 'base64url');
+      const assertion = `${header}.${payload}.${signature}`;
+
+      const tokenRes = await fetch(sa.token_uri || 'https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion,
+        }),
+      });
+      if (!tokenRes.ok) return null;
+      const json = (await tokenRes.json()) as { access_token?: string };
+      return json.access_token || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function fromFirestoreValue(val: Record<string, unknown> | undefined): unknown {
+    if (!val) return undefined;
+    if ('stringValue' in val) return val.stringValue;
+    if ('integerValue' in val) return Number(val.integerValue);
+    if ('doubleValue' in val) return Number(val.doubleValue);
+    if ('booleanValue' in val) return val.booleanValue;
+    if ('nullValue' in val) return null;
+    if ('mapValue' in val) {
+      const fields = ((val.mapValue as { fields?: Record<string, Record<string, unknown>> })?.fields) || {};
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(fields)) {
+        out[k] = fromFirestoreValue(v);
+      }
+      return out;
+    }
+    if ('arrayValue' in val) {
+      const values = ((val.arrayValue as { values?: Array<Record<string, unknown>> })?.values) || [];
+      return values.map((v) => fromFirestoreValue(v));
+    }
+    return undefined;
+  }
+
+  function toFirestoreValue(val: unknown): Record<string, unknown> {
+    if (val === null || val === undefined) return { nullValue: null };
+    if (typeof val === 'boolean') return { booleanValue: val };
+    if (typeof val === 'number') {
+      return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+    }
+    if (typeof val === 'string') return { stringValue: val };
+    if (Array.isArray(val)) {
+      return { arrayValue: { values: val.map((item) => toFirestoreValue(item)) } };
+    }
+    if (typeof val === 'object') {
+      const fields: Record<string, Record<string, unknown>> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        if (v !== undefined) {
+          fields[k] = toFirestoreValue(v);
+        }
+      }
+      return { mapValue: { fields } };
+    }
+    return { stringValue: String(val) };
+  }
+
+  function decodeFirestoreFields(fields: Record<string, Record<string, unknown>> | undefined): Record<string, unknown> {
+    if (!fields) return {};
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
+
+  app.post('/api/notifications/generate-daily', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required to generate daily business reports.' });
+        return;
+      }
+
+      const token = authHeader.slice(7).trim();
+      const verifiedAccount = await verifyFirebaseIdToken(token);
+      if (!verifiedAccount) {
+        res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        return;
+      }
+      if (verifiedAccount.disabled) {
+        res.status(403).json({ error: 'Account has been disabled.' });
+        return;
+      }
+      if (!verifiedAccount.emailVerified) {
+        res.status(403).json({ error: 'Please verify your email address before generating daily reports.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        language?: string;
+        metrics?: ComputedDailyReportMetrics;
+      };
+
+      const metrics = body.metrics;
+      if (!metrics || !metrics.businessId || !metrics.businessName) {
+        res.status(400).json({ error: 'Missing grounded business metrics.' });
+        return;
+      }
+
+      if (metrics.ownerId !== verifiedAccount.uid) {
+        res.status(403).json({ error: 'Forbidden: Reports can only be generated for your own business.' });
+        return;
+      }
+
+      const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : 'en';
+      const result = await generateGroundedDailyInsights(metrics, langCode);
+
+      res.json({
+        aiInsights: result.aiInsights,
+        model: result.model,
+        language: langCode,
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('Daily Notification Report Error:', error);
+      const { statusCode, message } = formatGeminiErrorResponse(
+        error,
+        'Unable to generate daily business report right now.',
+      );
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  const handleCronRun = async (req: Request, res: Response) => {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const authHeader = req.headers.authorization || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+    let authorized = false;
+    if (cronSecret && bearer && bearer === cronSecret) {
+      authorized = true;
+    } else if (!cronSecret) {
+      const adminCheck = await verifyAdminAccount(authHeader);
+      if (adminCheck.ok) {
+        authorized = true;
+      }
+    }
+
+    if (!authorized) {
+      res.status(401).json({ error: 'Unauthorized: Valid CRON_SECRET or admin Bearer token required.' });
+      return;
+    }
+
+    const saJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+    if (!saJson) {
+      res.json({
+        ok: true,
+        mode: 'cloud_functions_primary',
+        processed: 0,
+        message:
+          'FIREBASE_SERVICE_ACCOUNT_JSON is not set on this Node host; scheduled automation runs via Firebase Cloud Functions.',
+        checkedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    const accessToken = await mintGoogleServiceAccessToken(saJson);
+    if (!accessToken) {
+      res.status(500).json({ error: 'Failed to authenticate Firebase Admin service account.' });
+      return;
+    }
+
+    try {
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+      const baseDocPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId || '(default)'}/documents`;
+      const queryUrl = `https://firestore.googleapis.com/v1/${baseDocPath}:runQuery`;
+
+      const runStructuredQuery = async (structuredQuery: Record<string, unknown>) => {
+        const r = await fetch(queryUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({ structuredQuery }),
+        });
+        if (!r.ok) return [] as Array<{ id: string; data: Record<string, unknown> }>;
+        const rows = (await r.json()) as Array<{
+          document?: { name?: string; fields?: Record<string, Record<string, unknown>> };
+        }>;
+        return rows
+          .filter((row) => row.document?.name)
+          .map((row) => ({
+            id: row.document!.name!.split('/').pop() || '',
+            data: decodeFirestoreFields(row.document!.fields),
+          }));
+      };
+
+      const prefsDocs = await runStructuredQuery({
+        from: [{ collectionId: 'notification_preferences' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'enabled' },
+            op: 'EQUAL',
+            value: { booleanValue: true },
+          },
+        },
+      });
+
+      const now = new Date();
+      let processed = 0;
+      let pushesSent = 0;
+
+      for (const prefItem of prefsDocs) {
+        const pref = prefItem.data;
+        const ownerId = String(pref.ownerId || '');
+        const businessId = String(pref.businessId || '');
+        const timezone = String(pref.timezone || 'UTC');
+        const preferredTime = String(pref.preferredTime || '08:00');
+        const lastSentDate = typeof pref.lastSentDate === 'string' ? pref.lastSentDate : undefined;
+
+        if (!ownerId || !businessId || !isScheduleDue(preferredTime, timezone, lastSentDate, now)) {
+          continue;
+        }
+
+        const ownerFilter = {
+          compositeFilter: {
+            op: 'AND',
+            filters: [
+              { fieldFilter: { field: { fieldPath: 'ownerId' }, op: 'EQUAL', value: { stringValue: ownerId } } },
+              { fieldFilter: { field: { fieldPath: 'businessId' }, op: 'EQUAL', value: { stringValue: businessId } } },
+            ],
+          },
+        };
+
+        const [productsDocs, salesDocs, expensesDocs, incomesDocs, purchasesDocs] = await Promise.all([
+          runStructuredQuery({ from: [{ collectionId: 'products' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'sales' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'expenses' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'incomes' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'purchases' }], where: ownerFilter }),
+        ]);
+
+        const metrics = computeDailyBusinessMetrics({
+          businessId,
+          businessName: String(pref.businessName || 'NEXORA Business'),
+          ownerId,
+          currency: String(pref.currency || 'USD'),
+          timezone,
+          products: productsDocs.map((d) => d.data as unknown as Parameters<typeof computeDailyBusinessMetrics>[0]['products'][number]),
+          sales: salesDocs.map((d) => d.data as unknown as Parameters<typeof computeDailyBusinessMetrics>[0]['sales'][number]),
+          expenses: expensesDocs.map((d) => d.data as unknown as Parameters<typeof computeDailyBusinessMetrics>[0]['expenses'][number]),
+          incomes: incomesDocs.map((d) => d.data as unknown as NonNullable<Parameters<typeof computeDailyBusinessMetrics>[0]['incomes']>[number]),
+          purchases: purchasesDocs.map((d) => d.data as unknown as NonNullable<Parameters<typeof computeDailyBusinessMetrics>[0]['purchases']>[number]),
+        });
+
+        const langCode = String(pref.language || 'en');
+        const { aiInsights, model } = await generateGroundedDailyInsights(metrics, langCode);
+        const dateCompact = metrics.reportDate.replace(/-/g, '');
+        const reportId = `rep_${businessId}_${dateCompact}`;
+
+        const categories = (pref.categories as {
+          dailySummary: boolean;
+          salesReports: boolean;
+          lowStock: boolean;
+          expenseAlerts: boolean;
+          payments: boolean;
+        }) || {
+          dailySummary: true,
+          salesReports: true,
+          lowStock: true,
+          expenseAlerts: true,
+          payments: true,
+        };
+
+        const notifCandidates = buildNotificationPayloadsFromReport(
+          metrics,
+          reportId,
+          categories,
+          langCode,
+          now,
+        );
+
+        const writes: Array<Record<string, unknown>> = [
+          {
+            update: {
+              name: `${baseDocPath}/daily_business_reports/${reportId}`,
+              fields: toFirestoreValue({
+                id: reportId,
+                businessId,
+                ownerId,
+                reportDate: metrics.reportDate,
+                timezone: metrics.timezone,
+                currency: metrics.currency,
+                totalDailySales: metrics.totalDailySales,
+                salesCount: metrics.salesCount,
+                otherDailyIncome: metrics.otherDailyIncome,
+                dailyCogs: metrics.dailyCogs,
+                totalDailyExpenses: metrics.totalDailyExpenses,
+                expensesCount: metrics.expensesCount,
+                dailyProfitOrLoss: metrics.dailyProfitOrLoss,
+                productsSold: metrics.productsSold,
+                lowStockProducts: metrics.lowStockProducts,
+                totalRemainingStockUnits: metrics.totalRemainingStockUnits,
+                activeProductCount: metrics.activeProductCount,
+                outOfStockCount: metrics.outOfStockCount,
+                baselineDailyExpenseAvg: metrics.baselineDailyExpenseAvg,
+                expenseChangePct: metrics.expenseChangePct,
+                outstandingDebts: metrics.outstandingDebts,
+                unpaidSalesCount: metrics.unpaidSalesCount,
+                importantChanges: metrics.importantChanges,
+                aiInsights,
+                model,
+                generationSource: 'scheduled_cron',
+              }).mapValue as { fields: Record<string, unknown> },
+            },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          },
+          {
+            update: {
+              name: `${baseDocPath}/notification_preferences/${prefItem.id}`,
+              fields: {
+                lastSentDate: { stringValue: metrics.reportDate },
+              },
+            },
+            updateMask: { fieldPaths: ['lastSentDate'] },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ];
+
+        for (const notif of notifCandidates) {
+          writes.push({
+            update: {
+              name: `${baseDocPath}/business_notifications/${notif.id}`,
+              fields: (
+                toFirestoreValue({
+                  id: notif.id,
+                  ownerId,
+                  businessId,
+                  reportId,
+                  reportDate: metrics.reportDate,
+                  category: notif.category,
+                  severity: notif.severity,
+                  title: notif.title.slice(0, 180),
+                  message: notif.message.slice(0, 600),
+                  route: notif.route,
+                  isRead: false,
+                  pushDelivered: Boolean(pref.pushEnabled),
+                }).mapValue as { fields: Record<string, unknown> }
+              ).fields,
+            },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          });
+        }
+
+        // Fix report fields spread cleanly
+        const reportMapFields = (writes[0].update as { fields: { fields?: Record<string, unknown> } }).fields;
+        if (reportMapFields && reportMapFields.fields) {
+          (writes[0].update as { fields: Record<string, unknown> }).fields = reportMapFields.fields;
+        }
+
+        const commitRes = await fetch(
+          `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents:commit`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({ writes }),
+          },
+        );
+
+        if (commitRes.ok) {
+          processed += 1;
+          if (pref.pushEnabled && notifCandidates[0]) {
+            const tokenDocs = await runStructuredQuery({
+              from: [{ collectionId: 'fcm_tokens' }],
+              where: {
+                compositeFilter: {
+                  op: 'AND',
+                  filters: [
+                    { fieldFilter: { field: { fieldPath: 'ownerId' }, op: 'EQUAL', value: { stringValue: ownerId } } },
+                    { fieldFilter: { field: { fieldPath: 'enabled' }, op: 'EQUAL', value: { booleanValue: true } } },
+                  ],
+                },
+              },
+            });
+
+            const leadNotif = notifCandidates[0];
+            for (const tokDoc of tokenDocs) {
+              const fcmToken = String(tokDoc.data.token || '');
+              if (fcmToken.length < 10) continue;
+              const fcmRes = await fetch(
+                `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+                {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${accessToken}`,
+                  },
+                  body: JSON.stringify({
+                    message: {
+                      token: fcmToken,
+                      notification: {
+                        title: leadNotif.title,
+                        body: leadNotif.message,
+                      },
+                      data: {
+                        title: leadNotif.title,
+                        body: leadNotif.message,
+                        route: leadNotif.route,
+                        notificationId: leadNotif.id,
+                      },
+                    },
+                  }),
+                },
+              );
+              if (fcmRes.ok) pushesSent += 1;
+            }
+          }
+        }
+      }
+
+      res.json({
+        ok: true,
+        processed,
+        pushesSent,
+        checkedAt: now.toISOString(),
+      });
+    } catch (error) {
+      console.error('Notification Cron Error:', error);
+      res.status(500).json({ error: 'Scheduled notification cron execution failed.' });
+    }
+  };
+
+  app.get('/api/notifications/cron', handleCronRun);
+  app.post('/api/notifications/cron', handleCronRun);
 
   return app;
 }

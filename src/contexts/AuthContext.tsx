@@ -21,22 +21,42 @@ import {
 } from '../services/firestoreService';
 import { checkIsAdminUser } from '../services/communityService';
 import {
+  disablePushTokensForUser,
+  generateAndPersistDailyReport,
+  getPreferenceDocId,
+  markAllBusinessNotificationsAsRead,
+  markBusinessNotificationAsRead,
+  registerWebPushDevice,
+  showBrowserNotificationSafe,
+  subscribeForegroundPushMessages,
+  upsertNotificationPreferences,
+  type EnablePushResult,
+} from '../services/dailyNotificationService';
+import { isScheduleDue } from '../../shared/dailyReportCalculator';
+import {
+  DEFAULT_NOTIFICATION_CATEGORIES,
   USER_ROLES,
   type AiReport,
   AuditLog,
   Business,
+  BusinessNotification,
   BusinessNotifications,
   Crop,
   Customer,
+  DailyBusinessReport,
+  DailyReportGenerationSource,
   DateFormatOption,
   Driver,
   Employee,
   Expense,
   Farm,
+  FcmDeviceToken,
   Harvest,
   Income,
   MarketplaceListing,
   MarketplaceOrder,
+  NotificationCategoriesConfig,
+  NotificationPreferences,
   NumberFormatLocale,
   Product,
   Purchase,
@@ -88,6 +108,28 @@ interface AuthContextValue {
   aiReports: AiReport[];
   auditLogs: AuditLog[];
   workspaceDataLoading: boolean;
+  notificationPreferences: NotificationPreferences | null;
+  dailyReports: DailyBusinessReport[];
+  businessNotifications: BusinessNotification[];
+  fcmTokens: FcmDeviceToken[];
+  unreadBusinessNotifCount: number;
+  generatingDailyReport: boolean;
+  pushPermissionState: NotificationPermission | 'unsupported';
+  foregroundPushToast: { title: string; body: string; route: string } | null;
+  saveNotificationPreferences: (patch: {
+    enabled: boolean;
+    preferredTime: string;
+    pushEnabled: boolean;
+    categories: NotificationCategoriesConfig;
+  }) => Promise<void>;
+  generateDailyReportNow: (
+    source?: DailyReportGenerationSource,
+  ) => Promise<{ report: DailyBusinessReport; notifications: BusinessNotification[] } | null>;
+  markBusinessNotificationRead: (notif: BusinessNotification) => Promise<void>;
+  markAllBusinessNotificationsRead: () => Promise<void>;
+  enablePushNotifications: () => Promise<EnablePushResult>;
+  disablePushNotifications: () => Promise<void>;
+  dismissForegroundPushToast: () => void;
   theme: 'light' | 'dark';
   toggleTheme: () => void;
   language: SupportedLanguage;
@@ -150,6 +192,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [marketplaceOrders, setMarketplaceOrders] = useState<MarketplaceOrder[]>([]);
   const [aiReports, setAiReports] = useState<AiReport[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [notificationPreferences, setNotificationPreferences] =
+    useState<NotificationPreferences | null>(null);
+  const [notificationPrefLoaded, setNotificationPrefLoaded] = useState(false);
+  const [dailyReports, setDailyReports] = useState<DailyBusinessReport[]>([]);
+  const [businessNotifications, setBusinessNotifications] = useState<BusinessNotification[]>([]);
+  const [fcmTokens, setFcmTokens] = useState<FcmDeviceToken[]>([]);
+  const [generatingDailyReport, setGeneratingDailyReport] = useState(false);
+  const [pushPermissionState, setPushPermissionState] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => {
+    if (typeof window === 'undefined' || typeof Notification === 'undefined') return 'unsupported';
+    return Notification.permission;
+  });
+  const [foregroundPushToast, setForegroundPushToast] = useState<{
+    title: string;
+    body: string;
+    route: string;
+  } | null>(null);
+  const autoCatchupRunKeyRef = useRef<string>('');
+  const seededPrefBizRef = useRef<string>('');
   const [workspaceDataLoading, setWorkspaceDataLoading] = useState(false);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -211,6 +273,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setMarketplaceOrders([]);
         setAiReports([]);
         setAuditLogs([]);
+        setNotificationPreferences(null);
+        setNotificationPrefLoaded(false);
+        setDailyReports([]);
+        setBusinessNotifications([]);
+        setFcmTokens([]);
       }
     });
     return () => unsub();
@@ -423,12 +490,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setMarketplaceOrders([]);
       setAiReports([]);
       setAuditLogs([]);
+      setNotificationPreferences(null);
+      setNotificationPrefLoaded(false);
+      setDailyReports([]);
+      setBusinessNotifications([]);
+      setFcmTokens([]);
       setWorkspaceDataLoading(false);
       return;
     }
 
     setWorkspaceDataLoading(true);
-    let pending = 19;
+    setNotificationPrefLoaded(false);
+    let pending = 23;
     const markLoaded = () => {
       pending -= 1;
       if (pending <= 0) setWorkspaceDataLoading(false);
@@ -546,10 +619,279 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ),
     );
 
+    listenBizCollection<DailyBusinessReport>(
+      'daily_business_reports',
+      setDailyReports,
+      (a, b) => b.reportDate.localeCompare(a.reportDate),
+      60,
+    );
+    listenBizCollection<BusinessNotification>(
+      'business_notifications',
+      setBusinessNotifications,
+      (a, b) => b.reportDate.localeCompare(a.reportDate) || b.id.localeCompare(a.id),
+      150,
+    );
+    listenBizCollection<FcmDeviceToken>(
+      'fcm_tokens',
+      setFcmTokens,
+      (a, b) => b.id.localeCompare(a.id),
+      20,
+    );
+
+    const prefDocId = getPreferenceDocId(ownerId, bizId);
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'notification_preferences', prefDocId),
+        (snap) => {
+          setNotificationPreferences(snap.exists() ? (snap.data() as NotificationPreferences) : null);
+          setNotificationPrefLoaded(true);
+          markLoaded();
+        },
+        (error) => {
+          console.warn('Firestore read fallback for notification_preferences:', error);
+          setNotificationPreferences(null);
+          setNotificationPrefLoaded(true);
+          markLoaded();
+        },
+      ),
+    );
+
     return () => {
       unsubs.forEach((fn) => fn());
     };
   }, [authReady, user, emailVerified, activeBusiness?.id]);
+
+  // Listen for FCM foreground messages
+  useEffect(() => {
+    let cleanup = () => {};
+    let active = true;
+    void subscribeForegroundPushMessages((payload) => {
+      if (!active) return;
+      setForegroundPushToast(payload);
+      showBrowserNotificationSafe(payload.title, payload.body, payload.route);
+    }).then((unsub) => {
+      if (active) cleanup = unsub;
+      else unsub();
+    });
+    return () => {
+      active = false;
+      cleanup();
+    };
+  }, []);
+
+  const unreadBusinessNotifCount = useMemo(
+    () => businessNotifications.filter((n) => !n.isRead).length,
+    [businessNotifications],
+  );
+
+  const saveNotificationPreferences = async (patch: {
+    enabled: boolean;
+    preferredTime: string;
+    pushEnabled: boolean;
+    categories: NotificationCategoriesConfig;
+  }) => {
+    if (!user || !activeBusiness) return;
+    await upsertNotificationPreferences({
+      ownerId: user.uid,
+      business: activeBusiness,
+      language,
+      enabled: patch.enabled,
+      preferredTime: patch.preferredTime,
+      pushEnabled: patch.pushEnabled,
+      categories: patch.categories,
+      lastSentDate: notificationPreferences?.lastSentDate,
+    });
+  };
+
+  const generateDailyReportNow = async (source: DailyReportGenerationSource = 'manual') => {
+    if (!user || !emailVerified || !activeBusiness) return null;
+    setGeneratingDailyReport(true);
+    try {
+      const idToken = await user.getIdToken();
+      const result = await generateAndPersistDailyReport({
+        idToken,
+        ownerId: user.uid,
+        business: activeBusiness,
+        language,
+        preferences: notificationPreferences,
+        source,
+        products,
+        sales,
+        expenses,
+        incomes,
+        purchases,
+        shipments,
+        crops,
+      });
+
+      const leadNotif = result.notifications[0];
+      if (
+        leadNotif &&
+        (notificationPreferences?.pushEnabled ?? false) &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        showBrowserNotificationSafe(leadNotif.title, leadNotif.message, leadNotif.route);
+      }
+
+      if (leadNotif) {
+        setForegroundPushToast({
+          title: leadNotif.title,
+          body: leadNotif.message,
+          route: leadNotif.route,
+        });
+      }
+
+      return result;
+    } finally {
+      setGeneratingDailyReport(false);
+    }
+  };
+
+  // Seed default notification preferences for a newly opened workspace
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !emailVerified ||
+      !activeBusiness ||
+      workspaceDataLoading ||
+      !notificationPrefLoaded ||
+      notificationPreferences
+    ) {
+      return;
+    }
+    if (seededPrefBizRef.current === activeBusiness.id) return;
+    seededPrefBizRef.current = activeBusiness.id;
+    const bizNotifs = activeBusiness.notifications;
+    void upsertNotificationPreferences({
+      ownerId: user.uid,
+      business: activeBusiness,
+      language,
+      enabled: bizNotifs?.dailyDigest ?? true,
+      preferredTime: '08:00',
+      pushEnabled: false,
+      categories: {
+        dailySummary: bizNotifs?.dailyDigest ?? true,
+        salesReports: true,
+        lowStock: bizNotifs?.lowStock ?? true,
+        expenseAlerts: true,
+        payments: bizNotifs?.debts ?? true,
+      },
+    }).catch(() => {
+      seededPrefBizRef.current = '';
+    });
+  }, [
+    authReady,
+    user,
+    emailVerified,
+    activeBusiness,
+    workspaceDataLoading,
+    notificationPrefLoaded,
+    notificationPreferences,
+    language,
+  ]);
+
+  // Automatic catch-up execution when user opens app past their preferred daily schedule time
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !emailVerified ||
+      !activeBusiness ||
+      workspaceDataLoading ||
+      !notificationPrefLoaded ||
+      !notificationPreferences ||
+      !notificationPreferences.enabled ||
+      generatingDailyReport
+    ) {
+      return;
+    }
+    if (profile?.accountStatus === 'suspended') return;
+
+    const tz = notificationPreferences.timezone || activeBusiness.timezone || 'UTC';
+    const due = isScheduleDue(
+      notificationPreferences.preferredTime || '08:00',
+      tz,
+      notificationPreferences.lastSentDate,
+    );
+    if (!due) return;
+
+    const runKey = `${activeBusiness.id}:${todayBizDate}`;
+    if (autoCatchupRunKeyRef.current === runKey) return;
+    autoCatchupRunKeyRef.current = runKey;
+
+    void generateDailyReportNow('auto_catchup').catch((err) => {
+      console.warn('Auto daily catch-up report skipped:', err);
+    });
+  }, [
+    authReady,
+    user,
+    emailVerified,
+    activeBusiness,
+    workspaceDataLoading,
+    notificationPrefLoaded,
+    notificationPreferences,
+    generatingDailyReport,
+    profile?.accountStatus,
+    todayBizDate,
+  ]);
+
+  const markBusinessNotificationRead = async (notif: BusinessNotification) => {
+    await markBusinessNotificationAsRead(notif);
+  };
+
+  const markAllBusinessNotificationsRead = async () => {
+    await markAllBusinessNotificationsAsRead(businessNotifications);
+  };
+
+  const enablePushNotifications = async () => {
+    if (!user || !activeBusiness) {
+      return {
+        permission: pushPermissionState,
+        fcmToken: null,
+        vapidConfigured: false,
+        message: 'Sign in with a verified workspace first.',
+      };
+    }
+    const res = await registerWebPushDevice({
+      ownerId: user.uid,
+      businessId: activeBusiness.id,
+    });
+    setPushPermissionState(res.permission);
+    if (res.permission === 'granted') {
+      await upsertNotificationPreferences({
+        ownerId: user.uid,
+        business: activeBusiness,
+        language,
+        enabled: notificationPreferences?.enabled ?? true,
+        preferredTime: notificationPreferences?.preferredTime || '08:00',
+        pushEnabled: true,
+        categories: notificationPreferences?.categories || DEFAULT_NOTIFICATION_CATEGORIES,
+        lastSentDate: notificationPreferences?.lastSentDate,
+      });
+    }
+    return res;
+  };
+
+  const disablePushNotifications = async () => {
+    if (!user || !activeBusiness) return;
+    await disablePushTokensForUser(fcmTokens);
+    await upsertNotificationPreferences({
+      ownerId: user.uid,
+      business: activeBusiness,
+      language,
+      enabled: notificationPreferences?.enabled ?? true,
+      preferredTime: notificationPreferences?.preferredTime || '08:00',
+      pushEnabled: false,
+      categories: notificationPreferences?.categories || DEFAULT_NOTIFICATION_CATEGORIES,
+      lastSentDate: notificationPreferences?.lastSentDate,
+    });
+  };
+
+  const dismissForegroundPushToast = () => {
+    setForegroundPushToast(null);
+  };
 
   const changeLanguage = async (lang: SupportedLanguage) => {
     setLanguage(lang);
@@ -648,6 +990,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         aiReports,
         auditLogs,
         workspaceDataLoading,
+        notificationPreferences,
+        dailyReports,
+        businessNotifications,
+        fcmTokens,
+        unreadBusinessNotifCount,
+        generatingDailyReport,
+        pushPermissionState,
+        foregroundPushToast,
+        saveNotificationPreferences,
+        generateDailyReportNow,
+        markBusinessNotificationRead,
+        markAllBusinessNotificationsRead,
+        enablePushNotifications,
+        disablePushNotifications,
+        dismissForegroundPushToast,
         theme,
         toggleTheme,
         language,

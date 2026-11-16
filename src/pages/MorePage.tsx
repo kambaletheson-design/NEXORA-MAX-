@@ -110,6 +110,7 @@ export function MorePage() {
         title: t('more.categories.intelligence'),
         items: [
           { id: 'nexoraAi', label: t('more.items.nexoraAi'), to: '/ai', icon: Bot },
+          { id: 'dailyNotifications', label: t('nav.notifications'), to: '/notifications', icon: Bell },
           { id: 'businessAnalytics', label: t('more.items.businessAnalytics'), to: '/dashboard', icon: BarChart3 },
           { id: 'aiReports', label: t('more.items.aiReports'), to: '/ai?section=reports', icon: FileBarChart },
         ],

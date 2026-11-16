@@ -908,3 +908,140 @@ export interface AdminDashboardStats {
   totalBusinesses: number;
   suspendedUsers: number;
 }
+
+export interface NotificationCategoriesConfig {
+  dailySummary: boolean;
+  salesReports: boolean;
+  lowStock: boolean;
+  expenseAlerts: boolean;
+  payments: boolean;
+}
+
+export const DEFAULT_NOTIFICATION_CATEGORIES: NotificationCategoriesConfig = {
+  dailySummary: true,
+  salesReports: true,
+  lowStock: true,
+  expenseAlerts: true,
+  payments: true,
+};
+
+export interface NotificationPreferences {
+  id: string;
+  ownerId: string;
+  businessId: string;
+  businessName: string;
+  timezone: string;
+  language: SupportedLanguage;
+  currency: SupportedCurrency;
+  enabled: boolean;
+  preferredTime: string; // HH:MM 24h in business timezone
+  pushEnabled: boolean;
+  categories: NotificationCategoriesConfig;
+  lastSentDate?: string; // YYYY-MM-DD in business timezone
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DailyProductSoldSummary {
+  productId: string;
+  name: string;
+  sku: string;
+  unitsSold: number;
+  revenue: number;
+  remainingStock: number;
+  unit: string;
+}
+
+export interface DailyLowStockItem {
+  productId: string;
+  name: string;
+  sku: string;
+  quantity: number;
+  minStockLevel: number;
+  unit: string;
+}
+
+export interface DailyBusinessAiInsights {
+  headline: string;
+  dailyInsight: string;
+  salesAnalysis: string;
+  expenseAnalysis: string;
+  stockRecommendations: string[];
+  suggestions: string[];
+}
+
+export type DailyReportGenerationSource =
+  | 'manual'
+  | 'auto_catchup'
+  | 'scheduled_cloud_function'
+  | 'scheduled_cron';
+
+export interface DailyBusinessReport {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  reportDate: string; // YYYY-MM-DD
+  timezone: string;
+  currency: SupportedCurrency;
+  totalDailySales: number;
+  salesCount: number;
+  otherDailyIncome: number;
+  dailyCogs: number;
+  totalDailyExpenses: number;
+  expensesCount: number;
+  dailyProfitOrLoss: number;
+  productsSold: DailyProductSoldSummary[];
+  lowStockProducts: DailyLowStockItem[];
+  totalRemainingStockUnits: number;
+  activeProductCount: number;
+  outOfStockCount: number;
+  baselineDailyExpenseAvg: number;
+  expenseChangePct: number;
+  outstandingDebts: number;
+  unpaidSalesCount: number;
+  importantChanges: string[];
+  aiInsights: DailyBusinessAiInsights;
+  model: string;
+  generationSource: DailyReportGenerationSource;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type BusinessNotificationCategory =
+  | 'daily_summary'
+  | 'sales_report'
+  | 'low_stock'
+  | 'expense_alert'
+  | 'payment_alert';
+
+export type BusinessNotificationSeverity = 'info' | 'warning' | 'critical';
+
+export interface BusinessNotification {
+  id: string;
+  ownerId: string;
+  businessId: string;
+  reportId: string;
+  reportDate: string;
+  category: BusinessNotificationCategory;
+  severity: BusinessNotificationSeverity;
+  title: string;
+  message: string;
+  route: string;
+  isRead: boolean;
+  pushDelivered: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FcmDeviceToken {
+  id: string;
+  ownerId: string;
+  businessId: string;
+  token: string;
+  platform: 'web' | 'mobile_web';
+  userAgent?: string;
+  enabled: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

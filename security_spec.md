@@ -61,5 +61,19 @@
 4. **Self-Status Tampering**: Normal user attempting `update /users/{uid}` setting `accountStatus: "active"` or `"suspended"` -> `PERMISSION_DENIED`.
 5. **Client Admin Escalation**: Normal user attempting `create /admins/{uid}` -> `PERMISSION_DENIED`.
 
+# NEXORA MAX AI Daily Business Notification System Security Specification (Phase 4)
 
+## 1. Notification & Report Invariants
+1. **Strict Tenant Isolation**: `notification_preferences`, `daily_business_reports`, `business_notifications`, and `fcm_tokens` MUST have `ownerId == request.auth.uid` and reference an owned `/businesses/{businessId}` document (`isBusinessOwner(businessId)`).
+2. **Verified Email Required**: All reads/writes on preferences, reports, notifications, and FCM tokens require `isVerifiedUser()`.
+3. **Immutable Ownership & Temporal Integrity**: `createdAt == request.time` on creation and immutable `id`, `ownerId`, `businessId`, and `createdAt` on updates.
+4. **Controlled Field Mutability**: Users can update `isRead` on their own `business_notifications` without altering report metrics or other fields; updates to `notification_preferences` strictly validate `preferredTime` (`^([01]\\d|2[0-3]):[0-5]\\d$`), boolean category flags, and `timezone`.
+5. **Protected Scheduled Cron Endpoint**: `GET`/`POST /api/notifications/cron` requires `Authorization: Bearer <CRON_SECRET>` when triggered externally; user-triggered `POST /api/notifications/generate-daily` requires a valid verified Firebase ID token.
+6. **Zero Cross-User Token Hijacking**: Users can only read/write/delete their own `/fcm_tokens/{tokenId}` documents (`ownerId == request.auth.uid`).
+
+## 2. Notification Adversarial Checks
+1. **Cross-Tenant Report Read/Write**: User A attempting to read or create a `daily_business_reports` or `business_notifications` doc for User B's `businessId` -> `PERMISSION_DENIED`.
+2. **Invalid Schedule Time Injection**: Setting `preferredTime: "99:99"` in `notification_preferences` -> `PERMISSION_DENIED`.
+3. **Unauthenticated Cron Invocation**: Calling `/api/notifications/cron` without valid `CRON_SECRET` Bearer header -> HTTP `401`/`403`.
+4. **FCM Token Theft**: User A reading or overwriting `/fcm_tokens/{userB_token}` -> `PERMISSION_DENIED`.
 
