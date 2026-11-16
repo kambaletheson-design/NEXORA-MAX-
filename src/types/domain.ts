@@ -648,6 +648,35 @@ export interface AuditLog {
 
 export type DateRangePreset = '7d' | '30d' | '90d' | 'all';
 
+export type DailyAiFocusArea = 'all' | 'cashflow' | 'inventory' | 'operations';
+
+export interface DailyAiFinancialTrend {
+  title: string;
+  metricSummary: string;
+  direction: 'up' | 'down' | 'stable' | 'attention';
+  insight: string;
+}
+
+export interface DailyAiOperationalSuggestion {
+  priority: 'high' | 'medium' | 'low';
+  area: 'inventory' | 'sales' | 'cashflow' | 'expenses' | 'logistics' | 'agriculture';
+  action: string;
+  expectedImpact: string;
+}
+
+export interface DailyAiSummaryResult {
+  headline: string;
+  executiveOverview: string;
+  financialTrends: DailyAiFinancialTrend[];
+  operationalSuggestions: DailyAiOperationalSuggestion[];
+  watchouts: string[];
+  model: string;
+  language: string;
+  todayDate: string;
+  focusArea: DailyAiFocusArea;
+  generatedAt: string;
+}
+
 // ---------------------------------------------------------------------------
 // NEXORA MAX COMMUNITY — GLOBAL BUSINESS NETWORK
 // ---------------------------------------------------------------------------
