@@ -103,14 +103,14 @@ export function AiAssistantPage() {
         }),
       });
 
-      const payload = (await res.json()) as {
+      const payload = (await res.json().catch(() => null)) as {
         summary?: string;
         model?: string;
         error?: string;
-      };
+      } | null;
 
-      if (!res.ok || !payload.summary) {
-        throw new Error(payload.error || t('common.errorOccurred'));
+      if (!res.ok || !payload?.summary) {
+        throw new Error(payload?.error || t('common.errorOccurred'));
       }
 
       await saveAiReport({

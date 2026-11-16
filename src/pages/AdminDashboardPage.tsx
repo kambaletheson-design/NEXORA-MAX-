@@ -86,7 +86,22 @@ export function AdminDashboardPage() {
       setServerVerified(true);
       const payload = await fetchAdminDashboardData();
       setData(payload);
+      if (payload.error) {
+        setLoadError(payload.error);
+      }
     } catch (err) {
+      setData({
+        stats: {
+          totalUsers: 0,
+          newUsersToday: 0,
+          newUsersThisMonth: 0,
+          activeUsers: 0,
+          totalBusinesses: 0,
+          suspendedUsers: 0,
+        },
+        users: [],
+        businesses: [],
+      });
       setLoadError(err instanceof Error ? err.message : t('common.errorOccurred'));
     } finally {
       setLoading(false);

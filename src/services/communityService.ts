@@ -822,28 +822,36 @@ export async function callCommunityAi(payload: {
   if (!token) {
     throw new Error('Authentication session expired. Please sign in again.');
   }
-  const res = await fetch('/api/ai/community', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  const data = (await res.json()) as {
-    reply?: string;
-    suggestedTitle?: string;
-    suggestedContent?: string;
-    model?: string;
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(data.error || 'Community AI request failed.');
+  try {
+    const res = await fetch('/api/ai/community', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => null)) as {
+      reply?: string;
+      suggestedTitle?: string;
+      suggestedContent?: string;
+      model?: string;
+      error?: string;
+    } | null;
+    if (!res.ok || !data) {
+      throw new Error(data?.error || 'Community AI service is currently unavailable.');
+    }
+    return {
+      reply: data.reply || '',
+      suggestedTitle: data.suggestedTitle,
+      suggestedContent: data.suggestedContent,
+      model: data.model || 'gemini-4-hydrogen',
+    };
+  } catch (err) {
+    if (err instanceof Error) throw err;
+    return {
+      reply: '',
+      model: 'gemini-4-hydrogen',
+    };
   }
-  return {
-    reply: data.reply || '',
-    suggestedTitle: data.suggestedTitle,
-    suggestedContent: data.suggestedContent,
-    model: data.model || 'gemini-4-hydrogen',
-  };
 }

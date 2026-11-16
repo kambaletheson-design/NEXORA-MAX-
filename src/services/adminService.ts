@@ -1,5 +1,13 @@
-import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  serverTimestamp,
+  updateDoc,
+} from 'firebase/firestore';
+import { auth, db } from '../lib/firebase';
+import { checkIsAdminUser } from './communityService';
 import type {
   AdminDashboardStats,
   AdminUserRecord,
@@ -11,6 +19,15 @@ import type {
 } from '../types/domain';
 
 export const OWNER_ADMIN_EMAIL = 'nexora.apphp@gmail.com';
+
+export const EMPTY_ADMIN_STATS: AdminDashboardStats = {
+  totalUsers: 0,
+  newUsersToday: 0,
+  newUsersThisMonth: 0,
+  activeUsers: 0,
+  totalBusinesses: 0,
+  suspendedUsers: 0,
+};
 
 export interface AdminSessionCheckResult {
   authorized: boolean;
@@ -26,6 +43,7 @@ export interface AdminDashboardPayload {
   stats: AdminDashboardStats;
   users: AdminUserRecord[];
   businesses: Business[];
+  error?: string;
 }
 
 function toTimestampMs(val: unknown): number | null {
@@ -59,29 +77,35 @@ export async function verifyAdminSessionServer(): Promise<AdminSessionCheckResul
   }
 
   try {
-    const token = await currentUser.getIdToken();
-    const res = await fetch('/api/admin/session', {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    const payload = (await res.json().catch(() => ({}))) as {
-      authorized?: boolean;
-      uid?: string;
-      email?: string;
-      lastLoginAt?: string | null;
-      checkedAt?: string;
-      error?: string;
-    };
+    await currentUser.reload();
+    if (!currentUser.emailVerified) {
+      return {
+        authorized: false,
+        uid: currentUser.uid,
+        email: currentUser.email || undefined,
+        status: 403,
+        error: 'Verified email address required for administrator access.',
+      };
+    }
+
+    const allowed = await checkIsAdminUser(currentUser.uid, currentUser.email);
+    if (!allowed) {
+      return {
+        authorized: false,
+        uid: currentUser.uid,
+        email: currentUser.email || undefined,
+        status: 403,
+        error: 'Forbidden: Authorized NEXORA MAX administrator access only.',
+      };
+    }
+
     return {
-      authorized: res.ok && Boolean(payload.authorized),
-      uid: payload.uid,
-      email: payload.email,
-      lastLoginAt: payload.lastLoginAt,
-      checkedAt: payload.checkedAt,
-      error: payload.error,
-      status: res.status,
+      authorized: true,
+      uid: currentUser.uid,
+      email: currentUser.email || undefined,
+      lastLoginAt: currentUser.metadata.lastSignInTime || null,
+      checkedAt: new Date().toISOString(),
+      status: 200,
     };
   } catch (error) {
     return {
@@ -123,23 +147,37 @@ async function fetchPrivateUserMap(uids: string[]): Promise<Map<string, UserPriv
 export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> {
   const sessionCheck = await verifyAdminSessionServer();
   if (!sessionCheck.authorized) {
-    throw new Error(sessionCheck.error || `Unauthorized (${sessionCheck.status})`);
+    return {
+      stats: { ...EMPTY_ADMIN_STATS },
+      users: [],
+      businesses: [],
+      error: sessionCheck.error || `Unauthorized (${sessionCheck.status})`,
+    };
   }
 
   try {
-    const [usersSnap, businessesSnap, suspensionsSnap] = await Promise.all([
+    const [usersResult, businessesResult, suspensionsResult] = await Promise.allSettled([
       getDocs(collection(db, 'users')),
       getDocs(collection(db, 'businesses')),
       getDocs(collection(db, 'community_suspensions')),
     ]);
 
-    const userDocs = usersSnap.docs.map((d) => d.data() as UserPublic);
-    const businesses = businessesSnap.docs
-      .map((d) => d.data() as Business)
-      .sort((a, b) => (toTimestampMs(b.createdAt) || 0) - (toTimestampMs(a.createdAt) || 0));
+    const userDocs =
+      usersResult.status === 'fulfilled'
+        ? usersResult.value.docs.map((d) => d.data() as UserPublic)
+        : [];
+
+    const businesses =
+      businessesResult.status === 'fulfilled'
+        ? businessesResult.value.docs
+            .map((d) => d.data() as Business)
+            .sort((a, b) => (toTimestampMs(b.createdAt) || 0) - (toTimestampMs(a.createdAt) || 0))
+        : [];
 
     const suspendedSet = new Set(
-      suspensionsSnap.docs.map((d) => (d.data() as CommunitySuspension).uid || d.id),
+      suspensionsResult.status === 'fulfilled'
+        ? suspensionsResult.value.docs.map((d) => (d.data() as CommunitySuspension).uid || d.id)
+        : [],
     );
 
     const privateMap = await fetchPrivateUserMap(userDocs.map((u) => u.uid));
@@ -203,6 +241,10 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
       }
     }
 
+    const partialFailures = [usersResult, businessesResult, suspensionsResult].filter(
+      (r) => r.status === 'rejected',
+    );
+
     return {
       stats: {
         totalUsers: records.length,
@@ -214,9 +256,19 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
       },
       users: records,
       businesses,
+      error:
+        partialFailures.length > 0
+          ? 'Some Firestore records could not be loaded. Displaying available data.'
+          : undefined,
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'admin_dashboard/users');
+    console.warn('Admin dashboard load warning:', error);
+    return {
+      stats: { ...EMPTY_ADMIN_STATS },
+      users: [],
+      businesses: [],
+      error: error instanceof Error ? error.message : 'Unable to load admin records.',
+    };
   }
 }
 
@@ -229,30 +281,39 @@ export async function updateUserAccountStatusAdmin(
     throw new Error('Authentication required.');
   }
 
-  const token = await currentUser.getIdToken();
-  const res = await fetch(`/api/admin/users/${encodeURIComponent(targetUid)}/status`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ accountStatus }),
-  });
-
-  const data = (await res.json().catch(() => ({}))) as {
-    uid?: string;
-    accountStatus?: UserAccountStatus;
-    updatedAt?: string;
-    error?: string;
-  };
-
-  if (!res.ok) {
-    throw new Error(data.error || `Request failed with status ${res.status}`);
+  const allowed = await checkIsAdminUser(currentUser.uid, currentUser.email);
+  if (!allowed) {
+    throw new Error('Forbidden: Authorized NEXORA MAX administrator access only.');
   }
 
+  if (targetUid === currentUser.uid) {
+    throw new Error('Administrators cannot suspend or modify their own active status.');
+  }
+
+  try {
+    const privateSnap = await getDoc(doc(db, 'users', targetUid, 'private', 'info'));
+    if (privateSnap.exists()) {
+      const targetEmail = String((privateSnap.data() as UserPrivate).email || '')
+        .trim()
+        .toLowerCase();
+      if (targetEmail === OWNER_ADMIN_EMAIL && accountStatus === 'suspended') {
+        throw new Error('The authorized owner account cannot be suspended.');
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('owner account cannot be suspended')) {
+      throw err;
+    }
+  }
+
+  await updateDoc(doc(db, 'users', targetUid), {
+    accountStatus,
+    updatedAt: serverTimestamp(),
+  });
+
   return {
-    uid: data.uid || targetUid,
-    accountStatus: data.accountStatus || accountStatus,
-    updatedAt: data.updatedAt || new Date().toISOString(),
+    uid: targetUid,
+    accountStatus,
+    updatedAt: new Date().toISOString(),
   };
 }

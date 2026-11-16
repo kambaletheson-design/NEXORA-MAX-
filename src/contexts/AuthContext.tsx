@@ -3,7 +3,7 @@ import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import { useQueryClient } from '@tanstack/react-query';
 import i18n, { isSupportedLanguage, syncDocumentDirection } from '../lib/i18n';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import {
   formatCurrency,
   formatDateShort,
@@ -310,7 +310,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfileLoaded(true);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, userPath);
+        console.warn(`Firestore read fallback for ${userPath}:`, error);
+        setProfile(null);
+        setProfileLoaded(true);
       },
     );
 
@@ -321,7 +323,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setPrivateInfo(snap.exists() ? (snap.data() as UserPrivate) : null);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, privatePath);
+        console.warn(`Firestore read fallback for ${privatePath}:`, error);
+        setPrivateInfo(null);
       },
     );
 
@@ -334,7 +337,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setBusinessesLoaded(true);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'businesses');
+        console.warn('Firestore read fallback for businesses:', error);
+        setBusinesses([]);
+        setBusinessesLoaded(true);
       },
     );
 
@@ -450,7 +455,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setter(limitCount ? list.slice(0, limitCount) : list);
           markLoaded();
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, colName),
+        (error) => {
+          console.warn(`Firestore read fallback for ${colName}:`, error);
+          setter([]);
+          markLoaded();
+        },
       );
       unsubs.push(unsub);
     };
@@ -511,7 +520,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setActivePublicListings(snap.docs.map((d) => d.data() as MarketplaceListing));
           markLoaded();
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'marketplace_listings'),
+        (error) => {
+          console.warn('Firestore read fallback for active marketplace_listings:', error);
+          setActivePublicListings([]);
+          markLoaded();
+        },
       ),
     );
     unsubs.push(
@@ -525,7 +538,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           );
           markLoaded();
         },
-        (error) => handleFirestoreError(error, OperationType.LIST, 'marketplace_listings'),
+        (error) => {
+          console.warn('Firestore read fallback for own marketplace_listings:', error);
+          setOwnListings([]);
+          markLoaded();
+        },
       ),
     );
 

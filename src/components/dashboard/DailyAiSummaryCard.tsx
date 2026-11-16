@@ -171,12 +171,14 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
           }),
         });
 
-        const payload = (await res.json()) as Partial<DailyAiSummaryResult> & { error?: string };
+        const payload = (await res.json().catch(() => null)) as
+          | (Partial<DailyAiSummaryResult> & { error?: string })
+          | null;
 
         if (reqId !== requestSeqRef.current) return;
 
-        if (!res.ok || !payload.headline) {
-          throw new Error(payload.error || t('common.errorOccurred'));
+        if (!res.ok || !payload?.headline) {
+          throw new Error(payload?.error || t('common.errorOccurred'));
         }
 
         const result: DailyAiSummaryResult = {
