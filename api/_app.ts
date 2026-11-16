@@ -1,4 +1,3 @@
-import 'dotenv/config';
 import express from 'express';
 import type { Express, Request, Response } from 'express';
 import path from 'node:path';
@@ -6,26 +5,59 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 interface FirebaseConfigFile {
   projectId: string;
   apiKey: string;
   firestoreDatabaseId?: string;
 }
 
+const DEFAULT_FIREBASE_CONFIG: FirebaseConfigFile = {
+  projectId: 'nexora-max',
+  apiKey: 'AIzaSyBys3ZDl3l4dYpzhF0bBLAtsNn3S2hsPTE',
+  firestoreDatabaseId: 'ai-studio-68bedab8-3aba-4d9e-9578-e9742d015323',
+};
+
 function loadFirebaseConfig(): FirebaseConfigFile {
-  const candidates = [
-    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+  const candidates: string[] = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), '..', 'firebase-applet-config.json'),
   ];
+
+  try {
+    if (typeof import.meta !== 'undefined' && import.meta.url) {
+      const currentDir = path.dirname(fileURLToPath(import.meta.url));
+      candidates.unshift(
+        path.resolve(currentDir, '..', 'firebase-applet-config.json'),
+        path.resolve(currentDir, 'firebase-applet-config.json'),
+      );
+    }
+  } catch {
+    // Ignore when compiled to CJS without import.meta.url
+  }
+
   for (const candidate of candidates) {
-    if (existsSync(candidate)) {
-      return JSON.parse(readFileSync(candidate, 'utf8')) as FirebaseConfigFile;
+    try {
+      if (existsSync(candidate)) {
+        const parsed = JSON.parse(readFileSync(candidate, 'utf8')) as Partial<FirebaseConfigFile>;
+        if (parsed.projectId && parsed.apiKey) {
+          return {
+            projectId: parsed.projectId,
+            apiKey: parsed.apiKey,
+            firestoreDatabaseId: parsed.firestoreDatabaseId || DEFAULT_FIREBASE_CONFIG.firestoreDatabaseId,
+          };
+        }
+      }
+    } catch {
+      // Try next candidate or fallback
     }
   }
-  throw new Error('Unable to locate firebase-applet-config.json.');
+
+  return {
+    projectId: process.env.FIREBASE_PROJECT_ID?.trim() || DEFAULT_FIREBASE_CONFIG.projectId,
+    apiKey: process.env.FIREBASE_API_KEY?.trim() || DEFAULT_FIREBASE_CONFIG.apiKey,
+    firestoreDatabaseId:
+      process.env.FIREBASE_FIRESTORE_DATABASE_ID?.trim() || DEFAULT_FIREBASE_CONFIG.firestoreDatabaseId,
+  };
 }
 
 const firebaseConfig = loadFirebaseConfig();
