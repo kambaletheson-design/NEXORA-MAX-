@@ -36,6 +36,8 @@ export function DashboardPage() {
     purchases,
     expenses,
     workspaceDataLoading,
+    language,
+    changeLanguage,
   } = useAuth();
   const [range, setRange] = useState<DateRangePreset>('30d');
   const [selectedSale, setSelectedSale] = useState<Sale | null>(null);
@@ -90,6 +92,32 @@ export function DashboardPage() {
                 {t(`dashboard.ranges.${preset}`)}
               </button>
             ))}
+          </div>
+
+          {/* Instant Bilingual Language Switcher (Kiswahili / English) */}
+          <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+            <button
+              type="button"
+              onClick={() => void changeLanguage('sw')}
+              className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                language === 'sw'
+                  ? 'bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              Kiswahili
+            </button>
+            <button
+              type="button"
+              onClick={() => void changeLanguage('en')}
+              className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                language === 'en'
+                  ? 'bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              English
+            </button>
           </div>
 
           <button

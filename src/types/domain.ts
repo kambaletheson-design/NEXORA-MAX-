@@ -61,16 +61,8 @@ export interface LanguageOption {
 }
 
 export const LANGUAGE_OPTIONS: LanguageOption[] = [
-  { code: 'en', nativeName: 'English', englishName: 'English', dir: 'ltr' },
   { code: 'sw', nativeName: 'Kiswahili', englishName: 'Swahili', dir: 'ltr' },
-  { code: 'fr', nativeName: 'Français', englishName: 'French', dir: 'ltr' },
-  { code: 'ar', nativeName: 'العربية', englishName: 'Arabic', dir: 'rtl' },
-  { code: 'es', nativeName: 'Español', englishName: 'Spanish', dir: 'ltr' },
-  { code: 'pt', nativeName: 'Português', englishName: 'Portuguese', dir: 'ltr' },
-  { code: 'de', nativeName: 'Deutsch', englishName: 'German', dir: 'ltr' },
-  { code: 'zh', nativeName: '中文', englishName: 'Chinese', dir: 'ltr' },
-  { code: 'hi', nativeName: 'हिन्दी', englishName: 'Hindi', dir: 'ltr' },
-  { code: 'it', nativeName: 'Italiano', englishName: 'Italian', dir: 'ltr' },
+  { code: 'en', nativeName: 'English', englishName: 'English', dir: 'ltr' },
 ];
 
 export type SupportedCurrency =

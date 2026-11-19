@@ -680,7 +680,7 @@ export function SecurityDashboardPage() {
             onClick={() => setBanner(null)}
             className="text-xs underline shrink-0"
           >
-            Dismiss
+            {t('guard.modal.dismiss')}
           </button>
         </div>
       )}
@@ -693,7 +693,7 @@ export function SecurityDashboardPage() {
             {openAlertsCount}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            {alerts.length} total recorded
+            {alerts.length} {t('guard.kpiSub.totalRecorded')}
           </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
@@ -702,7 +702,7 @@ export function SecurityDashboardPage() {
             {stockAlertsCount}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            {stockMovements.length} permanent movements
+            {stockMovements.length} {t('guard.kpiSub.permanentMovements')}
           </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
@@ -711,7 +711,7 @@ export function SecurityDashboardPage() {
             {financeAlertsCount}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            {transactions.length} tracked transactions
+            {transactions.length} {t('guard.kpiSub.trackedTransactions')}
           </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
@@ -720,7 +720,7 @@ export function SecurityDashboardPage() {
             {unauthorizedAlertsCount}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            {accessControls.length} staff profiles
+            {accessControls.length} {t('guard.kpiSub.staffProfiles')}
           </div>
         </div>
         <div className="col-span-2 lg:col-span-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
@@ -729,7 +729,7 @@ export function SecurityDashboardPage() {
             {activeDeliveriesCount} / {trackingLogs.length}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            Active · Total checkpoints
+            {t('guard.kpiSub.activeCheckpoints')}
           </div>
         </div>
       </div>
@@ -1495,11 +1495,11 @@ export function SecurityDashboardPage() {
                 }
                 className="px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
-                <option value="all">All Records ({historicalReportRows.length})</option>
-                <option value="alert">Security Alerts</option>
-                <option value="stock">Stock Movements</option>
-                <option value="finance">Financial Transactions</option>
-                <option value="delivery">Delivery Checkpoints</option>
+                <option value="all">{t('guard.reportsFilter.allRecords')} ({historicalReportRows.length})</option>
+                <option value="alert">{t('guard.reportsFilter.alerts')}</option>
+                <option value="stock">{t('guard.reportsFilter.stock')}</option>
+                <option value="finance">{t('guard.reportsFilter.finance')}</option>
+                <option value="delivery">{t('guard.reportsFilter.delivery')}</option>
               </select>
               <input
                 type="search"
@@ -1522,19 +1522,19 @@ export function SecurityDashboardPage() {
 
           {historicalReportRows.length === 0 ? (
             <div className="px-5 py-10 text-center text-xs text-slate-500">
-              No historical security records match your current search filter.
+              {t('guard.reportsFilter.empty')}
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-2.5 font-medium">Type</th>
-                    <th className="px-4 py-2.5 font-medium">Reference</th>
-                    <th className="px-4 py-2.5 font-medium">Summary</th>
-                    <th className="px-4 py-2.5 font-medium">Actor</th>
-                    <th className="px-4 py-2.5 font-medium">Status</th>
-                    <th className="px-4 py-2.5 font-medium">Timestamp</th>
+                    <th className="px-4 py-2.5 font-medium">{t('guard.reportsFilter.colType')}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('guard.reportsFilter.colRef')}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('guard.reportsFilter.colSummary')}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('guard.reportsFilter.colActor')}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('guard.reportsFilter.colStatus')}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('guard.reportsFilter.colTime')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1574,7 +1574,7 @@ export function SecurityDashboardPage() {
               <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
               <div>
                 <h3 className="text-base font-display font-bold text-slate-900 dark:text-slate-100">
-                  Investigate Security Alert
+                  {t('guard.modal.title')}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {resolvingAlert.title}
@@ -1585,28 +1585,28 @@ export function SecurityDashboardPage() {
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Investigation Status
+                  {t('guard.modal.statusLabel')}
                 </label>
                 <select
                   value={resolutionStatus}
                   onChange={(e) => setResolutionStatus(e.target.value as SecurityAlertStatus)}
                   className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 >
-                  <option value="investigating">Investigating</option>
-                  <option value="resolved">Resolved</option>
-                  <option value="dismissed">Dismissed (Verified Legitimate)</option>
+                  <option value="investigating">{t('guard.modal.statusInvestigating')}</option>
+                  <option value="resolved">{t('guard.modal.statusResolved')}</option>
+                  <option value="dismissed">{t('guard.modal.statusDismissed')}</option>
                 </select>
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Resolution / Verification Notes
+                  {t('guard.modal.notesLabel')}
                 </label>
                 <textarea
                   value={resolutionNotes}
                   onChange={(e) => setResolutionNotes(e.target.value)}
                   rows={3}
                   required
-                  placeholder="Document findings, physical count verification, or manager sign-off..."
+                  placeholder={t('guard.modal.notesPlaceholder')}
                   className="w-full p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 />
               </div>
@@ -1618,7 +1618,7 @@ export function SecurityDashboardPage() {
                 onClick={() => setResolvingAlert(null)}
                 className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
               >
-                Cancel
+                {t('guard.modal.cancel')}
               </button>
               <button
                 type="submit"
@@ -1626,7 +1626,7 @@ export function SecurityDashboardPage() {
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{savingResolution ? 'Saving...' : 'Save Decision'}</span>
+                <span>{savingResolution ? t('guard.modal.saving') : t('guard.modal.save')}</span>
               </button>
             </div>
           </form>

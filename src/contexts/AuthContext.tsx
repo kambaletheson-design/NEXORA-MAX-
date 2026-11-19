@@ -222,7 +222,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   });
 
   const [language, setLanguage] = useState<SupportedLanguage>(() => {
-    return isSupportedLanguage(i18n.language) ? i18n.language : 'en';
+    return isSupportedLanguage(i18n.language) ? i18n.language : 'sw';
   });
 
   useEffect(() => {

@@ -49,7 +49,7 @@ const resources = {
 };
 
 const rawSavedLang = typeof window !== 'undefined' ? localStorage.getItem('nexora_lang') : null;
-const initialLang: SupportedLanguage = isSupportedLanguage(rawSavedLang) ? rawSavedLang : 'en';
+const initialLang: SupportedLanguage = isSupportedLanguage(rawSavedLang) ? rawSavedLang : 'sw';
 
 syncDocumentDirection(initialLang);
 
