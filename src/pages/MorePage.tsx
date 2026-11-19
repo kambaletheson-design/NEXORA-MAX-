@@ -115,6 +115,7 @@ export function MorePage() {
             ? [{ id: 'nexoraAi', label: t('more.items.nexoraAi'), to: '/ai', icon: Bot }]
             : []),
           { id: 'dailyNotifications', label: t('nav.notifications'), to: '/notifications', icon: Bell },
+          { id: 'securityHub', label: t('guard.brand'), to: '/security', icon: ShieldCheck },
           { id: 'businessAnalytics', label: t('more.items.businessAnalytics'), to: '/dashboard', icon: BarChart3 },
           ...(aiStatus === 'available'
             ? [{ id: 'aiReports', label: t('more.items.aiReports'), to: '/ai?section=reports', icon: FileBarChart }]

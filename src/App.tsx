@@ -30,6 +30,7 @@ import { CommunityPage } from './pages/CommunityPage';
 import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { DailyNotificationsPage } from './pages/DailyNotificationsPage';
+import { SecurityDashboardPage } from './pages/SecurityDashboardPage';
 
 const queryClient = new QueryClient();
 
@@ -271,6 +272,14 @@ function AppRoutes() {
         element={
           <AppShell>
             <AuditLogsPage />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/security"
+        element={
+          <AppShell>
+            <SecurityDashboardPage />
           </AppShell>
         }
       />

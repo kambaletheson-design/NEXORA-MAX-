@@ -15,6 +15,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { computeBusinessAnalytics } from '../lib/analytics';
 import { DailyAiSummaryCard } from '../components/dashboard/DailyAiSummaryCard';
+import { NexoraGuardOverviewCard } from '../components/dashboard/NexoraGuardOverviewCard';
 import { InvoiceModal } from '../components/ui/InvoiceModal';
 import { DashboardSkeleton } from '../components/ui/LoadingSkeleton';
 import { RevenueTrendChart } from '../components/ui/RevenueTrendChart';
@@ -197,6 +198,9 @@ export function DashboardPage() {
 
       {/* Gemini Daily Financial Trends & Operational Suggestions */}
       <DailyAiSummaryCard analytics={analytics} range={range} />
+
+      {/* NEXORA GUARD – Smart Security & Tracking Overview */}
+      <NexoraGuardOverviewCard />
 
       {/* Trend Chart */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6">

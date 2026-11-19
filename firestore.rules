@@ -1504,5 +1504,200 @@ service cloud.firestore {
         );
       allow delete: if isVerifiedUser() && isValidCompositeId(tokenId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
+
+    // -------------------------------------------------------------------------
+    // Security, Tracking & Anti-Fraud Module Rules
+    // -------------------------------------------------------------------------
+    function isValidStockMovement(data, movementId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'productId', 'productName', 'sku', 'movementType', 'previousQuantity', 'quantityChange', 'newQuantity', 'reason', 'actorUid', 'actorName', 'requiresApproval', 'createdAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'productId', 'productName', 'sku', 'movementType', 'previousQuantity', 'quantityChange', 'newQuantity', 'reason', 'actorUid', 'actorName', 'requiresApproval', 'approvedBy', 'createdAt'])
+        && data.id == movementId && isValidCompositeId(data.id)
+        && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.productId) && isValidId(data.actorUid)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
+        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
+        && data.movementType in ['add', 'edit', 'transfer', 'remove', 'adjustment', 'sale', 'purchase']
+        && (data.previousQuantity is int || data.previousQuantity is float) && data.previousQuantity >= 0
+        && (data.quantityChange is int || data.quantityChange is float)
+        && (data.newQuantity is int || data.newQuantity is float) && data.newQuantity >= 0
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 300
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.requiresApproval is bool
+        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 128))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFinancialTransaction(data, txId) {
+      return data.keys().hasAll(['id', 'transactionCode', 'businessId', 'ownerId', 'txType', 'amount', 'currency', 'counterparty', 'actorUid', 'actorName', 'status', 'txDate', 'createdAt'])
+        && data.keys().hasOnly(['id', 'transactionCode', 'businessId', 'ownerId', 'txType', 'amount', 'currency', 'counterparty', 'referenceId', 'actorUid', 'actorName', 'status', 'txDate', 'notes', 'createdAt'])
+        && data.id == txId && isValidCompositeId(data.id)
+        && data.transactionCode is string && data.transactionCode.size() >= 6 && data.transactionCode.size() <= 64
+        && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.actorUid)
+        && data.txType in ['sale', 'expense', 'payment', 'refund', 'cancellation', 'failed_attempt']
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 1000000000
+        && isSupportedCurrency(data.currency)
+        && data.counterparty is string && data.counterparty.size() >= 1 && data.counterparty.size() <= 140
+        && (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 128))
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.status in ['completed', 'failed', 'cancelled', 'pending_approval']
+        && isValidTimestampString(data.txDate)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSecurityAlert(data, alertId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'fingerprint', 'category', 'severity', 'title', 'explanation', 'evidence', 'relatedEntityType', 'relatedEntityId', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'fingerprint', 'category', 'severity', 'title', 'explanation', 'evidence', 'relatedEntityType', 'relatedEntityId', 'actorUid', 'actorName', 'status', 'resolutionNotes', 'resolvedBy', 'resolvedAt', 'createdAt', 'updatedAt'])
+        && data.id == alertId && isValidCompositeId(data.id)
+        && isValidId(data.businessId) && isValidId(data.ownerId)
+        && data.fingerprint is string && data.fingerprint.size() >= 3 && data.fingerprint.size() <= 160
+        && data.category in ['stock_discrepancy', 'duplicate_transaction', 'unusual_cancellation', 'price_change', 'failed_transactions', 'unauthorized_attempt']
+        && data.severity in ['info', 'warning', 'high', 'critical']
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 200
+        && data.explanation is string && data.explanation.size() >= 5 && data.explanation.size() <= 1000
+        && data.evidence is string && data.evidence.size() >= 1 && data.evidence.size() <= 800
+        && data.relatedEntityType in ['product', 'sale', 'expense', 'transaction', 'stock_movement', 'employee']
+        && data.relatedEntityId is string && data.relatedEntityId.size() >= 1 && data.relatedEntityId.size() <= 128
+        && (!('actorUid' in data) || (data.actorUid is string && data.actorUid.size() <= 128))
+        && (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 120))
+        && data.status in ['open', 'investigating', 'resolved', 'dismissed']
+        && (!('resolutionNotes' in data) || (data.resolutionNotes is string && data.resolutionNotes.size() <= 600))
+        && (!('resolvedBy' in data) || (data.resolvedBy is string && data.resolvedBy.size() <= 128))
+        && (!('resolvedAt' in data) || data.resolvedAt is timestamp)
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployeeAccess(data, accessId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'employeeName', 'employeeEmail', 'role', 'permissions', 'requireApprovalForHighRisk', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'employeeName', 'employeeEmail', 'role', 'permissions', 'requireApprovalForHighRisk', 'status', 'lastActivityAt', 'createdAt', 'updatedAt'])
+        && data.id == accessId && isValidCompositeId(data.id)
+        && isValidId(data.businessId) && isValidId(data.ownerId)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120
+        && data.employeeEmail is string && data.employeeEmail.size() >= 3 && data.employeeEmail.size() <= 254
+        && data.role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'driver', 'auditor']
+        && data.permissions is map
+        && data.permissions.keys().hasAll(['adjust_stock', 'void_sale', 'issue_refund', 'edit_price', 'resolve_alert', 'manage_access', 'view_audit_logs', 'track_delivery'])
+        && data.permissions.keys().hasOnly(['adjust_stock', 'void_sale', 'issue_refund', 'edit_price', 'resolve_alert', 'manage_access', 'view_audit_logs', 'track_delivery'])
+        && data.requireApprovalForHighRisk is bool
+        && data.status in ['active', 'suspended']
+        && (!('lastActivityAt' in data) || data.lastActivityAt is timestamp)
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryTrackingLog(data, logId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'shipmentId', 'trackingCode', 'driverName', 'eventType', 'consentGranted', 'consentTimestamp', 'locationNote', 'actorUid', 'actorName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'shipmentId', 'trackingCode', 'vehicleId', 'vehiclePlate', 'driverName', 'eventType', 'consentGranted', 'consentTimestamp', 'latitude', 'longitude', 'accuracyMeters', 'locationNote', 'actorUid', 'actorName', 'createdAt'])
+        && data.id == logId && isValidCompositeId(data.id)
+        && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.shipmentId) && isValidId(data.actorUid)
+        && data.trackingCode is string && data.trackingCode.size() >= 2 && data.trackingCode.size() <= 64
+        && (!('vehicleId' in data) || (data.vehicleId is string && data.vehicleId.size() <= 128))
+        && (!('vehiclePlate' in data) || (data.vehiclePlate is string && data.vehiclePlate.size() <= 40))
+        && data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 120
+        && data.eventType in ['consent_granted', 'departure', 'checkpoint', 'arrival', 'delivery_confirmed']
+        && data.consentGranted is bool
+        && isValidTimestampString(data.consentTimestamp)
+        // Strict anti-covert-tracking enforcement: GPS coordinates require explicit consentGranted == true
+        && (!('latitude' in data) || (data.consentGranted == true && (data.latitude is int || data.latitude is float) && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || (data.consentGranted == true && (data.longitude is int || data.longitude is float) && data.longitude >= -180 && data.longitude <= 180))
+        && (!('accuracyMeters' in data) || ((data.accuracyMeters is int || data.accuracyMeters is float) && data.accuracyMeters >= 0 && data.accuracyMeters <= 100000))
+        && data.locationNote is string && data.locationNote.size() >= 1 && data.locationNote.size() <= 300
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    match /stock_movements/{movementId} {
+      allow get: if isValidCompositeId(movementId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(movementId)
+        && isValidStockMovement(incoming(), movementId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().actorUid == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /financial_transactions/{txId} {
+      allow get: if isValidCompositeId(txId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(txId)
+        && isValidFinancialTransaction(incoming(), txId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().actorUid == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /security_alerts/{alertId} {
+      allow get: if isValidCompositeId(alertId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(alertId)
+        && isValidSecurityAlert(incoming(), alertId)
+        && incoming().ownerId == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidCompositeId(alertId)
+        && isValidSecurityAlert(incoming(), alertId)
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().businessId == existing().businessId
+            && incoming().fingerprint == existing().fingerprint
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && isBusinessOwner(existing().businessId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNotes', 'resolvedBy', 'resolvedAt', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /employee_access_controls/{accessId} {
+      allow get: if isValidCompositeId(accessId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(accessId)
+        && isValidEmployeeAccess(incoming(), accessId)
+        && incoming().ownerId == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidCompositeId(accessId)
+        && isValidEmployeeAccess(incoming(), accessId)
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().businessId == existing().businessId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && isBusinessOwner(existing().businessId)
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidCompositeId(accessId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /delivery_tracking_logs/{logId} {
+      allow get: if isValidCompositeId(logId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(logId)
+        && isValidDeliveryTrackingLog(incoming(), logId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().actorUid == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
   }
 }

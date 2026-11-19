@@ -118,6 +118,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       items: [
         ...(aiStatus === 'available' ? [{ to: '/ai', label: t('nav.ai'), icon: Bot }] : []),
         { to: '/notifications', label: t('nav.notifications'), icon: Bell },
+        { to: '/security', label: t('guard.brand'), icon: ShieldCheck },
       ],
     },
   ];

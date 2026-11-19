@@ -921,6 +921,35 @@ export const en = {
     vapidHint: 'Add VITE_FIREBASE_VAPID_KEY in environment settings to register background FCM tokens.',
     savedPrefsToast: 'Notification schedule and preferences saved.',
   },
+  guard: {
+    brand: 'NEXORA GUARD',
+    fullTitle: 'NEXORA GUARD – Smart Security & Tracking System',
+    subtitle: 'Prevent theft, inventory manipulation, financial discrepancies, and unauthorized activities with business-isolated controls.',
+    openModule: 'Open NEXORA GUARD',
+    runScan: 'Run Security Scan',
+    scanning: 'Scanning Records...',
+    kpis: {
+      totalAlerts: 'Total Security Alerts',
+      stockDiscrepancies: 'Stock Discrepancies',
+      suspiciousTx: 'Suspicious Transactions',
+      unauthorizedAttempts: 'Unauthorized Access',
+      deliveryStatus: 'Delivery Tracking',
+    },
+    tabs: {
+      alerts: 'Security Alerts',
+      inventory: 'Inventory Tracking',
+      finance: 'Financial Monitoring',
+      access: 'Employee Accountability',
+      delivery: 'GPS Delivery Tracking',
+      reports: 'Security Reports',
+      audit: 'Audit Logs',
+    },
+    reportsTitle: 'Searchable Security Reports & Historical Records',
+    reportsSubtitle: 'Search across security alerts, permanent stock movements, financial events, and delivery checkpoints.',
+    exportCsv: 'Export CSV Report',
+    searchPlaceholder: 'Search alerts, SKUs, transaction IDs, drivers, or reasons...',
+    disclaimer: 'Alerts highlight objective anomalies for authorized human review and never automatically label any person as fraudulent.',
+  },
 } as const;
 export type TranslationSchema = typeof en;
 

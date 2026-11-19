@@ -1045,3 +1045,157 @@ export interface FcmDeviceToken {
   updatedAt?: unknown;
 }
 
+// ---------------------------------------------------------------------------
+// SECURITY, TRACKING & ANTI-FRAUD MODULE
+// ---------------------------------------------------------------------------
+
+export type SecurityRole =
+  | 'owner'
+  | 'manager'
+  | 'cashier'
+  | 'inventory_clerk'
+  | 'driver'
+  | 'auditor';
+
+export interface SecurityPermissionMap {
+  adjust_stock: boolean;
+  void_sale: boolean;
+  issue_refund: boolean;
+  edit_price: boolean;
+  resolve_alert: boolean;
+  manage_access: boolean;
+  view_audit_logs: boolean;
+  track_delivery: boolean;
+}
+
+export type StockMovementType =
+  | 'add'
+  | 'edit'
+  | 'transfer'
+  | 'remove'
+  | 'adjustment'
+  | 'sale'
+  | 'purchase';
+
+export interface StockMovementRecord {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  movementType: StockMovementType;
+  previousQuantity: number;
+  quantityChange: number;
+  newQuantity: number;
+  reason: string;
+  actorUid: string;
+  actorName: string;
+  requiresApproval: boolean;
+  approvedBy?: string;
+  createdAt?: unknown;
+}
+
+export type FinancialTxType =
+  | 'sale'
+  | 'expense'
+  | 'payment'
+  | 'refund'
+  | 'cancellation'
+  | 'failed_attempt';
+
+export interface FinancialTransactionRecord {
+  id: string;
+  transactionCode: string;
+  businessId: string;
+  ownerId: string;
+  txType: FinancialTxType;
+  amount: number;
+  currency: SupportedCurrency;
+  counterparty: string;
+  referenceId?: string;
+  actorUid: string;
+  actorName: string;
+  status: 'completed' | 'failed' | 'cancelled' | 'pending_approval';
+  txDate: string;
+  notes?: string;
+  createdAt?: unknown;
+}
+
+export type SecurityAlertCategory =
+  | 'stock_discrepancy'
+  | 'duplicate_transaction'
+  | 'unusual_cancellation'
+  | 'price_change'
+  | 'failed_transactions'
+  | 'unauthorized_attempt';
+
+export type SecurityAlertSeverity = 'info' | 'warning' | 'high' | 'critical';
+export type SecurityAlertStatus = 'open' | 'investigating' | 'resolved' | 'dismissed';
+
+export interface SecurityAlertRecord {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  fingerprint: string;
+  category: SecurityAlertCategory;
+  severity: SecurityAlertSeverity;
+  title: string;
+  explanation: string;
+  evidence: string;
+  relatedEntityType: 'product' | 'sale' | 'expense' | 'transaction' | 'stock_movement' | 'employee';
+  relatedEntityId: string;
+  actorUid?: string;
+  actorName?: string;
+  status: SecurityAlertStatus;
+  resolutionNotes?: string;
+  resolvedBy?: string;
+  resolvedAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface EmployeeAccessRecord {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  employeeName: string;
+  employeeEmail: string;
+  role: SecurityRole;
+  permissions: SecurityPermissionMap;
+  requireApprovalForHighRisk: boolean;
+  status: 'active' | 'suspended';
+  lastActivityAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type DeliveryTrackingEventType =
+  | 'consent_granted'
+  | 'departure'
+  | 'checkpoint'
+  | 'arrival'
+  | 'delivery_confirmed';
+
+export interface DeliveryTrackingLog {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  shipmentId: string;
+  trackingCode: string;
+  vehicleId?: string;
+  vehiclePlate?: string;
+  driverName: string;
+  eventType: DeliveryTrackingEventType;
+  consentGranted: boolean;
+  consentTimestamp: string;
+  latitude?: number;
+  longitude?: number;
+  accuracyMeters?: number;
+  locationNote: string;
+  actorUid: string;
+  actorName: string;
+  createdAt?: unknown;
+}
+
+

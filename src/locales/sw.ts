@@ -921,6 +921,35 @@ export const sw = {
     vapidHint: 'Ongeza VITE_FIREBASE_VAPID_KEY kwenye mipangilio ya mazingira ili kusajili tokeni za FCM za chinichini.',
     savedPrefsToast: 'Ratiba ya arifa na mapendeleo yamehifadhiwa.',
   },
+  guard: {
+    brand: 'NEXORA GUARD',
+    fullTitle: 'NEXORA GUARD – Mfumo Mahiri wa Usalama na Ufuatiliaji',
+    subtitle: 'Linda biashara dhidi ya wizi, udanganyifu wa stoo, kasoro za kifedha, na vitendo visivyoidhinishwa.',
+    openModule: 'Fungua NEXORA GUARD',
+    runScan: 'Kagua Usalama Sasa',
+    scanning: 'Inakagua Rekodi...',
+    kpis: {
+      totalAlerts: 'Jumla ya Tahadhari',
+      stockDiscrepancies: 'Kasoro za Stoo',
+      suspiciousTx: 'Miamala yenye Mashaka',
+      unauthorizedAttempts: 'Jaribio Lisiloidhinishwa',
+      deliveryStatus: 'Ufuatiliaji wa Usafirishaji',
+    },
+    tabs: {
+      alerts: 'Tahadhari za Usalama',
+      inventory: 'Ufuatiliaji wa Stoo',
+      finance: 'Ufuatiliaji wa Fedha',
+      access: 'Uwajibikaji wa Wafanyakazi',
+      delivery: 'Ufuatiliaji wa GPS',
+      reports: 'Ripoti za Usalama',
+      audit: 'Kumbukumbu za Ukaguzi',
+    },
+    reportsTitle: 'Ripoti za Usalama na Kumbukumbu za Kihistoria',
+    reportsSubtitle: 'Tafuta tahadhari za usalama, miondoko ya stoo, miamala ya fedha, na vituo vya usafirishaji.',
+    exportCsv: 'Pakua Ripoti (CSV)',
+    searchPlaceholder: 'Tafuta tahadhari, SKU, namba ya muamala, dereva, au sababu...',
+    disclaimer: 'Tahadhari huonyesha kasoro za takwimu kwa ukaguzi wa msimamizi pekee na hazimtaji mtu yeyote kama mdanganyifu moja kwa moja.',
+  },
 };
 export type TranslationSchema = typeof sw;
 

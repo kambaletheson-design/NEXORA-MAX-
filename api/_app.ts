@@ -13,6 +13,18 @@ import {
   isScheduleDue,
   type ComputedDailyReportMetrics,
 } from '../shared/dailyReportCalculator.js';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  evaluateSecurityAnomalies,
+  validateSensitiveOperation,
+  type EvalFinancialTxInput,
+  type EvalProductCatalogInput,
+  type EvalSalePriceInput,
+  type EvalStockMovementInput,
+  type RolePermissionMatrix,
+  type SecurityPermission,
+  type SecurityRole,
+} from '../shared/securityEngine.js';
 
 interface FirebaseConfigFile {
   projectId: string;
@@ -1568,6 +1580,103 @@ export function createApiApp(): Express {
 
   app.get('/api/notifications/cron', handleCronRun);
   app.post('/api/notifications/cron', handleCronRun);
+
+  app.post('/api/security/evaluate', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required for security evaluation.' });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified) {
+        res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: 'Verified active account required.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        ownerId?: string;
+        products?: EvalProductCatalogInput[];
+        sales?: EvalSalePriceInput[];
+        stockMovements?: EvalStockMovementInput[];
+        financialTransactions?: EvalFinancialTxInput[];
+      };
+
+      if (body.ownerId && body.ownerId !== verified.uid) {
+        res.status(403).json({ error: 'Forbidden: Business-level isolation enforced.' });
+        return;
+      }
+
+      const alerts = evaluateSecurityAnomalies({
+        products: Array.isArray(body.products) ? body.products.slice(0, 500) : [],
+        sales: Array.isArray(body.sales) ? body.sales.slice(0, 500) : [],
+        stockMovements: Array.isArray(body.stockMovements) ? body.stockMovements.slice(0, 500) : [],
+        financialTransactions: Array.isArray(body.financialTransactions)
+          ? body.financialTransactions.slice(0, 500)
+          : [],
+      });
+
+      res.json({
+        alerts,
+        evaluatedAt: new Date().toISOString(),
+        disclaimer:
+          'Security alerts highlight objective anomalies for authorized human review and never automatically label any person as fraudulent.',
+      });
+    } catch (err) {
+      console.error('Security evaluation error:', err);
+      res.status(500).json({ error: 'Unable to evaluate security records right now.' });
+    }
+  });
+
+  app.post('/api/security/validate-action', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified || verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: 'Verified active account required.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        role?: SecurityRole;
+        permissions?: RolePermissionMatrix;
+        requireApprovalForHighRisk?: boolean;
+        action?: SecurityPermission;
+        reason?: string;
+        amount?: number;
+        quantityChange?: number;
+      };
+
+      const role: SecurityRole = body.role && body.role in DEFAULT_ROLE_PERMISSIONS ? body.role : 'owner';
+      const permissions = body.permissions || DEFAULT_ROLE_PERMISSIONS[role];
+      const action: SecurityPermission = body.action || 'adjust_stock';
+
+      const result = validateSensitiveOperation({
+        role,
+        permissions,
+        requireApprovalForHighRisk: body.requireApprovalForHighRisk !== false,
+        action,
+        reason: body.reason,
+        amount: body.amount,
+        quantityChange: body.quantityChange,
+      });
+
+      res.status(result.allowed ? 200 : 403).json(result);
+    } catch (err) {
+      console.error('Security action validation error:', err);
+      res.status(500).json({ error: 'Unable to validate operation right now.' });
+    }
+  });
 
   return app;
 }
