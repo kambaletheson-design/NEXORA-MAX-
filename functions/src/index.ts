@@ -119,22 +119,28 @@ function isDueNow(pref: PrefDoc, now: Date): { due: boolean; reportDate: string;
 }
 
 async function generateAiInsightsServer(metrics: Record<string, unknown>, language: string) {
-  const apiKey = (
-    process.env.GEMINI_API_KEY ||
-    process.env.VITE_GEMINI_API_KEY ||
-    process.env.GOOGLE_API_KEY ||
-    ''
-  ).trim();
-  if (!apiKey) return null;
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.VITE_GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+  ];
+  const keys: string[] = [];
+  for (const c of candidates) {
+    const cleaned = (c || '').trim().replace(/^['"]|['"]$/g, '');
+    if (cleaned && cleaned !== 'MY_GEMINI_API_KEY' && cleaned !== 'MY_VITE_GEMINI_API_KEY' && !keys.includes(cleaned)) {
+      keys.push(cleaned);
+    }
+  }
+  if (keys.length === 0) return null;
 
-  const tryClient = async (vertexai: boolean) => {
+  const tryClient = async (apiKey: string, vertexai: boolean) => {
     const ai = new GoogleGenAI({ apiKey, ...(vertexai ? { vertexai: true } : {}) });
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: `Analyze this daily business report JSON strictly and respond in language code "${language}":\n${JSON.stringify(metrics)}`,
       config: {
         systemInstruction:
-          'You are the NEXORA MAX AI Business Assistant. NEVER invent, estimate, or alter any business figure not present in the JSON metrics. Provide factual daily insights, sales performance analysis, expense analysis, stock recommendations, and practical improvement suggestions.',
+          'You are the NEXORA MAX AI Business Assistant. NEVER invent, estimate, or alter any business figure not present in the JSON metrics. Even if sales and expenses are 0, NEVER say unavailable; warmly explain that the business is at an early stage (e.g. "Biashara yako iko mwanzoni, hivi ndivyo vya kufanya..." in Swahili) and provide practical first-step recommendations alongside factual daily insights, sales performance analysis, expense analysis, and stock recommendations.',
         thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
@@ -162,18 +168,23 @@ async function generateAiInsightsServer(metrics: Record<string, unknown>, langua
     return raw ? JSON.parse(raw) : null;
   };
 
-  try {
-    return await tryClient(false);
-  } catch {
-    if (apiKey.startsWith('AQ.')) {
-      try {
-        return await tryClient(true);
-      } catch {
-        return null;
+  for (const apiKey of keys) {
+    try {
+      const result = await tryClient(apiKey, false);
+      if (result) return result;
+    } catch {
+      if (apiKey.startsWith('AQ.')) {
+        try {
+          const vertexResult = await tryClient(apiKey, true);
+          if (vertexResult) return vertexResult;
+        } catch {
+          // Try next configured key
+        }
       }
     }
-    return null;
   }
+
+  return null;
 }
 
 async function sendPushToOwner(

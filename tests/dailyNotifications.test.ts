@@ -3,13 +3,14 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
   buildFallbackDailyAiInsights,
+  buildGroundedDailySummaryBrief,
   buildNotificationPayloadsFromReport,
   computeDailyBusinessMetrics,
   getBusinessDateAndTime,
   isScheduleDue,
   isValidPreferredTime,
 } from '../shared/dailyReportCalculator.js';
-import { createApiApp } from '../api/_app.js';
+import { createApiApp, getResolvedGeminiApiKeys } from '../api/_app.js';
 
 async function runTests() {
   let passed = 0;
@@ -366,6 +367,55 @@ async function runTests() {
 
       await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
     }
+  });
+
+  await test('getResolvedGeminiApiKeys returns both GEMINI_API_KEY and VITE_GEMINI_API_KEY in fallback order', () => {
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevVite = process.env.VITE_GEMINI_API_KEY;
+    const prevGoogle = process.env.GOOGLE_API_KEY;
+
+    try {
+      process.env.GEMINI_API_KEY = 'primary-gemini-key';
+      process.env.VITE_GEMINI_API_KEY = 'secondary-vite-key';
+      delete process.env.GOOGLE_API_KEY;
+      assert.deepEqual(getResolvedGeminiApiKeys(), ['primary-gemini-key', 'secondary-vite-key']);
+
+      process.env.GEMINI_API_KEY = 'same-key';
+      process.env.VITE_GEMINI_API_KEY = 'same-key';
+      assert.deepEqual(getResolvedGeminiApiKeys(), ['same-key']);
+    } finally {
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGemini;
+      if (prevVite === undefined) delete process.env.VITE_GEMINI_API_KEY;
+      else process.env.VITE_GEMINI_API_KEY = prevVite;
+      if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY;
+      else process.env.GOOGLE_API_KEY = prevGoogle;
+    }
+  });
+
+  await test('buildGroundedDailySummaryBrief produces helpful starter summary with 0 sales in Swahili and English', () => {
+    const zeroSnapshot = {
+      businessName: 'Mwangaza Shop',
+      currency: 'TZS',
+      totals: {
+        revenue: 0,
+        expenses: 0,
+        netProfit: 0,
+        outstandingDebts: 0,
+        salesCount: 0,
+        productCount: 0,
+        lowStockCount: 0,
+      },
+    };
+
+    const swBrief = buildGroundedDailySummaryBrief(zeroSnapshot, 'sw', '2026-11-19', 'all');
+    assert.ok(swBrief.headline.includes('Biashara yako iko mwanzoni'));
+    assert.ok(swBrief.executiveOverview.includes('Hivi ndivyo vya kufanya'));
+    assert.ok(swBrief.operationalSuggestions.length >= 2);
+
+    const enBrief = buildGroundedDailySummaryBrief(zeroSnapshot, 'en', '2026-11-19', 'all');
+    assert.ok(enBrief.headline.includes('getting started'));
+    assert.ok(enBrief.operationalSuggestions.length >= 2);
   });
 
   console.log(`\nALL DAILY NOTIFICATION TESTS PASSED (${passed} suites).`);

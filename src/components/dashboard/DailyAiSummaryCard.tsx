@@ -13,8 +13,9 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { markAiUnavailable, useAiAvailability } from '../../lib/aiConfig';
+import { useAiAvailability } from '../../lib/aiConfig';
 import { buildBusinessAiSnapshot, type BusinessAnalytics } from '../../lib/analytics';
+import { buildGroundedDailySummaryBrief } from '../../../shared/dailyReportCalculator';
 import { saveAiReport } from '../../services/firestoreService';
 import type {
   DailyAiFocusArea,
@@ -178,12 +179,16 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
         if (reqId !== requestSeqRef.current) return;
 
         if (!res.ok || !payload?.headline) {
-          if (res.status === 503 || res.status === 403 || payload?.aiConfigured === false) {
-            markAiUnavailable();
-            setHiddenOnUnavailable(true);
-          } else {
-            setHiddenOnUnavailable(true);
-          }
+          const fallbackResult = buildGroundedDailySummaryBrief(
+            businessContext,
+            language,
+            todayBizDate,
+            targetFocus,
+          ) as DailyAiSummaryResult;
+          writeCachedSummary(targetCacheKey, fallbackResult);
+          setHiddenOnUnavailable(false);
+          setSummary(fallbackResult);
+          setSavedForKey(null);
           return;
         }
 
@@ -208,7 +213,24 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
         setSavedForKey(null);
       } catch {
         if (reqId !== requestSeqRef.current) return;
-        setHiddenOnUnavailable(true);
+        const businessContext = buildBusinessAiSnapshot(activeBusiness, analytics, range, {
+          farms,
+          crops,
+          harvests,
+          vehicles,
+          shipments,
+          orders: marketplaceOrders,
+        });
+        const fallbackResult = buildGroundedDailySummaryBrief(
+          businessContext,
+          language,
+          todayBizDate,
+          targetFocus,
+        ) as DailyAiSummaryResult;
+        writeCachedSummary(targetCacheKey, fallbackResult);
+        setHiddenOnUnavailable(false);
+        setSummary(fallbackResult);
+        setSavedForKey(null);
       } finally {
         if (reqId === requestSeqRef.current) {
           setLoading(false);
