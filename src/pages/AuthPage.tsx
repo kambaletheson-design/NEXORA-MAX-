@@ -177,7 +177,13 @@ function mapFirebaseAuthError(
 export function AuthPage() {
   const { t } = useTranslation();
   const { theme, toggleTheme, language, changeLanguage } = useAuth();
-  const [mode, setMode] = useState<AuthMode>('signin');
+  const [mode, setMode] = useState<AuthMode>(() => {
+    if (typeof window !== 'undefined') {
+      const param = new URLSearchParams(window.location.search).get('mode');
+      if (param === 'signup') return 'signup';
+    }
+    return 'signin';
+  });
   const [authError, setAuthError] = useState<AuthErrorState | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [showSignInPassword, setShowSignInPassword] = useState(false);

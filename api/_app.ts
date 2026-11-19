@@ -538,31 +538,53 @@ export function createApiApp(): Express {
         .filter(Boolean)
         .join('\n');
 
-      const response = await runGeminiGenerateContent({
-        model: 'gemini-4-hydrogen',
-        contents: fullPrompt,
-        config: {
-          systemInstruction,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
+      const buildAnalyzeFallback = () => {
+        const ctx = businessContext as unknown as Record<string, unknown>;
+        const fin = (ctx.financials || {}) as Record<string, unknown>;
+        const biz = (ctx.business || {}) as Record<string, unknown>;
+        const rev = Number(fin.revenue || 0);
+        const exp = Number(fin.expensesTotal || 0);
+        const profit = Number(fin.netProfit || 0);
+        const cur = String(biz.currency || '');
+        const bizName = String(biz.name || 'NEXORA MAX');
+        if (langCode === 'sw') {
+          return rev === 0
+            ? `Muhtasari wa ${bizName} (${reportType}):\n• Mapato ya mauzo: 0 ${cur}\n• Matumizi yaliyorekodiwa: ${exp.toLocaleString()} ${cur}\n• Hatua inayofuata: Biashara yako iko mwanzoni — anza kurekodi mauzo ya kila siku na viwango vya stoo ili kupata uchambuzi wa kina zaidi. Hakuna takwimu zilizobuniwa.`
+            : `Muhtasari wa ${bizName} (${reportType}):\n• Mapato ya mauzo (Halisi): ${rev.toLocaleString()} ${cur}\n• Matumizi (Halisi): ${exp.toLocaleString()} ${cur}\n• Faida halisi (Halisi): ${profit.toLocaleString()} ${cur}\n• Pendekezo: Kagua bidhaa zenye stoo ndogo na uwiano wa matumizi kabla ya kufanya mabadiliko yoyote ya kifedha.`;
+        }
+        return rev === 0
+          ? `${bizName} Summary (${reportType}):\n• Recorded sales revenue: 0 ${cur}\n• Recorded expenses: ${exp.toLocaleString()} ${cur}\n• Next step: Start logging daily sales and inventory quantities to unlock deeper trend analysis. No figures were invented.`
+          : `${bizName} Summary (${reportType}):\n• Sales revenue (Actual): ${rev.toLocaleString()} ${cur}\n• Expenses (Actual): ${exp.toLocaleString()} ${cur}\n• Net profit (Actual): ${profit.toLocaleString()} ${cur}\n• Recommendation: Review low-stock products and expense ratios before approving any financial or stock changes.`;
+      };
+
+      try {
+        const response = await runGeminiGenerateContent({
+          model: 'gemini-4-hydrogen',
+          contents: fullPrompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
           },
-        },
-      });
+        });
 
-      const summaryText = (response.text || '').trim();
-      if (!summaryText) {
-        res.status(502).json({ error: 'NEXORA AI returned an empty response. Please try again.' });
-        return;
+        const summaryText = (response.text || '').trim() || buildAnalyzeFallback();
+        res.json({
+          summary: summaryText,
+          model: 'gemini-4-hydrogen',
+          language: langCode,
+          generatedAt: new Date().toISOString(),
+        });
+      } catch {
+        res.json({
+          summary: buildAnalyzeFallback(),
+          model: 'grounded-fallback',
+          language: langCode,
+          generatedAt: new Date().toISOString(),
+        });
       }
-
-      res.json({
-        summary: summaryText,
-        model: 'gemini-4-hydrogen',
-        language: langCode,
-        generatedAt: new Date().toISOString(),
-      });
     } catch (error) {
-      console.error('NEXORA AI Error:', error);
       const { statusCode, message } = formatGeminiErrorResponse(
         error,
         'Unexpected server error while generating AI analysis.',
