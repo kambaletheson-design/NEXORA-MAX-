@@ -103,6 +103,7 @@ export function SecurityDashboardPage() {
   const [trackingLogs, setTrackingLogs] = useState<DeliveryTrackingLog[]>([]);
 
   const [scanning, setScanning] = useState(false);
+  const [guardMode, setGuardMode] = useState<'production' | 'training'>('production');
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Alert resolution modal state
@@ -611,15 +612,58 @@ export function SecurityDashboardPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={scanning}
-          onClick={() => void handleRunSecurityScan()}
-          className="inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60 transition-opacity whitespace-nowrap shrink-0"
-        >
-          <RefreshCw className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
-          <span>{scanning ? t('guard.scanning') : t('guard.runScan')}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setGuardMode('production')}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                guardMode === 'production'
+                  ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {t('guard.mode.production')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setGuardMode('training')}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                guardMode === 'training'
+                  ? 'bg-white dark:bg-slate-800 text-amber-700 dark:text-amber-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {t('guard.mode.training')}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={scanning || guardMode === 'training'}
+            onClick={() => void handleRunSecurityScan()}
+            className="inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60 transition-opacity whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
+            <span>{scanning ? t('guard.scanning') : t('guard.runScan')}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Mode Clarity Banner */}
+      <div
+        className={`px-4 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+          guardMode === 'production'
+            ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
+            : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+        }`}
+      >
+        <span className="font-medium">
+          {guardMode === 'production' ? t('guard.mode.productionDesc') : t('guard.mode.trainingDesc')}
+        </span>
+        <span className="font-mono text-[11px] uppercase tracking-wider font-semibold">
+          {guardMode === 'production' ? 'LIVE · FIREBASE' : 'SANDBOX · NO WRITE'}
+        </span>
       </div>
 
       {banner && (
@@ -662,7 +706,7 @@ export function SecurityDashboardPage() {
           </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">{t('guard.kpis.suspiciousTransactions')}</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">{t('guard.kpis.suspiciousTx')}</div>
           <div className="text-2xl font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-1">
             {financeAlertsCount}
           </div>

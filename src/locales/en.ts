@@ -949,6 +949,12 @@ export const en = {
     exportCsv: 'Export CSV Report',
     searchPlaceholder: 'Search alerts, SKUs, transaction IDs, drivers, or reasons...',
     disclaimer: 'Alerts highlight objective anomalies for authorized human review and never automatically label any person as fraudulent.',
+    mode: {
+      production: 'Production Mode (Live Firebase)',
+      training: 'Training / Test Mode (Sandbox)',
+      productionDesc: 'All security records, audit logs, and checkpoints are persisted live to Firebase for this business.',
+      trainingDesc: 'Sandbox mode active: actions are simulated locally for staff training and never written to production Firebase.',
+    },
   },
 } as const;
 export type TranslationSchema = typeof en;

@@ -949,6 +949,12 @@ export const sw = {
     exportCsv: 'Pakua Ripoti (CSV)',
     searchPlaceholder: 'Tafuta tahadhari, SKU, namba ya muamala, dereva, au sababu...',
     disclaimer: 'Tahadhari huonyesha kasoro za takwimu kwa ukaguzi wa msimamizi pekee na hazimtaji mtu yeyote kama mdanganyifu moja kwa moja.',
+    mode: {
+      production: 'Hali ya Uzalishaji (Firebase Halisi)',
+      training: 'Hali ya Mafunzo / Majaribio',
+      productionDesc: 'Rekodi zote za usalama, kumbukumbu za ukaguzi, na vituo vinahifadhiwa moja kwa moja kwenye Firebase ya biashara hii.',
+      trainingDesc: 'Hali ya mafunzo imewashwa: majaribio hayahifadhiwi kwenye data halisi ya uzalishaji ya Firebase.',
+    },
   },
 };
 export type TranslationSchema = typeof sw;
