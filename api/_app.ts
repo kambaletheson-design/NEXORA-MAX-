@@ -222,9 +222,23 @@ export function getResolvedGeminiApiKey(): string | null {
   return getResolvedGeminiApiKeys()[0] || null;
 }
 
-function buildGeminiClientForKey(apiKey: string, forceVertexExpress = false): GoogleGenAI {
+function buildGeminiClientForKey(
+  apiKey: string,
+  mode: 'auto' | 'developer' | 'vertex' = 'auto',
+): GoogleGenAI {
   const explicitFlag = process.env.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase();
-  const useVertex = explicitFlag === 'true' || (forceVertexExpress && explicitFlag !== 'false');
+  let useVertex = false;
+  if (mode === 'vertex') {
+    useVertex = true;
+  } else if (mode === 'developer') {
+    useVertex = false;
+  } else if (apiKey.startsWith('AQ.')) {
+    useVertex = true;
+  } else if (apiKey.startsWith('AIza')) {
+    useVertex = false;
+  } else {
+    useVertex = explicitFlag === 'true';
+  }
   return new GoogleGenAI({
     apiKey,
     ...(useVertex ? { vertexai: true } : {}),
@@ -236,14 +250,6 @@ function buildGeminiClientForKey(apiKey: string, forceVertexExpress = false): Go
   });
 }
 
-function getGeminiClient(forceVertexExpress = false): GoogleGenAI | null {
-  const apiKey = getResolvedGeminiApiKey();
-  if (!apiKey) {
-    return null;
-  }
-  return buildGeminiClientForKey(apiKey, forceVertexExpress);
-}
-
 async function runGeminiGenerateContent(
   params: Parameters<GoogleGenAI['models']['generateContent']>[0],
 ) {
@@ -252,12 +258,14 @@ async function runGeminiGenerateContent(
     throw new Error('No Gemini API key configured.');
   }
 
-  const explicitFlag = process.env.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase();
   let lastError: unknown = null;
 
   for (const apiKey of keys) {
+    const primaryMode: 'developer' | 'vertex' = apiKey.startsWith('AQ.') ? 'vertex' : 'developer';
+    const fallbackMode: 'developer' | 'vertex' = primaryMode === 'vertex' ? 'developer' : 'vertex';
+
     try {
-      const primaryClient = buildGeminiClientForKey(apiKey, false);
+      const primaryClient = buildGeminiClientForKey(apiKey, primaryMode);
       const response = await primaryClient.models.generateContent(params);
       if ((response.text || '').trim()) {
         return response;
@@ -273,17 +281,18 @@ async function runGeminiGenerateContent(
         errObj?.status === 403 ||
         msg.includes('API_KEY_INVALID') ||
         msg.includes('API key not valid') ||
+        msg.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
         msg.includes('PERMISSION_DENIED');
 
-      if (apiKey.startsWith('AQ.') && explicitFlag !== 'true' && explicitFlag !== 'false' && isAuthOrKeyMismatch) {
+      if (isAuthOrKeyMismatch) {
         try {
-          const expressClient = buildGeminiClientForKey(apiKey, true);
-          const vertexResponse = await expressClient.models.generateContent(params);
-          if ((vertexResponse.text || '').trim()) {
-            return vertexResponse;
+          const alternateClient = buildGeminiClientForKey(apiKey, fallbackMode);
+          const altResponse = await alternateClient.models.generateContent(params);
+          if ((altResponse.text || '').trim()) {
+            return altResponse;
           }
-        } catch (vertexErr: unknown) {
-          lastError = vertexErr;
+        } catch (altErr: unknown) {
+          lastError = altErr;
         }
       }
       // Continue cleanly to the next configured key (e.g. GEMINI_API_KEY -> VITE_GEMINI_API_KEY)
@@ -764,8 +773,7 @@ export function createApiApp(): Express {
           focusArea,
           generatedAt: new Date().toISOString(),
         });
-      } catch (geminiErr: unknown) {
-        console.warn('Daily AI Summary grounded fallback activated:', geminiErr);
+      } catch {
         res.json(fallbackBrief);
       }
     } catch (error: unknown) {
@@ -1675,6 +1683,123 @@ export function createApiApp(): Express {
     } catch (err) {
       console.error('Security action validation error:', err);
       res.status(500).json({ error: 'Unable to validate operation right now.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // NEXORA AI — Interactive Grounded Business Chat Assistant
+  // ---------------------------------------------------------------------------
+  app.post('/api/ai/chat', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required to access NEXORA AI Chat.' });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified || verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: 'Verified active account required.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        message?: string;
+        language?: string;
+        history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+        businessContext?: Record<string, unknown>;
+      };
+
+      const message = String(body.message || '').trim().slice(0, 800);
+      if (!message) {
+        res.status(400).json({ error: 'Message is required.' });
+        return;
+      }
+
+      const langCode = body.language === 'sw' ? 'sw' : 'en';
+      const businessContext = body.businessContext || {};
+      const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
+
+      const buildGroundedChatFallback = () => {
+        const fin = (businessContext.financials || {}) as Record<string, unknown>;
+        const rev = Number(fin.revenue || 0);
+        const exp = Number(fin.expensesTotal || 0);
+        const profit = Number(fin.netProfit || 0);
+        const cur = String((businessContext.business as Record<string, unknown> | undefined)?.currency || '');
+        if (langCode === 'sw') {
+          return rev === 0
+            ? `Kulingana na rekodi zako halisi za biashara, mauzo yaliyorekodiwa ni 0 ${cur} na matumizi ni ${exp.toLocaleString()} ${cur}. Anza kwa kurekodi mauzo na stoo yako ya kila siku ili nipate kukupa uchambuzi wa kina zaidi. Kumbuka mabadiliko yoyote ya kifedha au stoo yanahitaji idhini yako.`
+            : `Kulingana na rekodi zako halisi: Mapato ya mauzo ni ${rev.toLocaleString()} ${cur}, matumizi ni ${exp.toLocaleString()} ${cur}, na faida halisi ni ${profit.toLocaleString()} ${cur}. Tafadhali kagua sehemu ya Stoo na NEXORA GUARD kwa hatua za haraka — hakuna mabadiliko yanayofanywa bila idhini yako.`;
+        }
+        return rev === 0
+          ? `Based on your actual business records, recorded sales are 0 ${cur} and expenses are ${exp.toLocaleString()} ${cur}. Start logging daily sales and inventory to unlock deeper trend analysis. All financial and stock changes require your explicit approval.`
+          : `Based on your actual records: Sales revenue is ${rev.toLocaleString()} ${cur}, expenses are ${exp.toLocaleString()} ${cur}, and net profit is ${profit.toLocaleString()} ${cur}. Review Smart Inventory and NEXORA GUARD for prioritized actions — no changes are made without your approval.`;
+      };
+
+      if (getResolvedGeminiApiKeys().length === 0) {
+        res.json({
+          reply: buildGroundedChatFallback(),
+          model: 'grounded-fallback',
+          isEstimateNote: langCode === 'sw'
+            ? 'Takwimu halisi zinatoka kwenye rekodi zako za Firebase; mapendekezo ya AI yanahitaji idhini yako.'
+            : 'Actual figures come from your Firebase records; AI estimates and recommendations require human approval.',
+        });
+        return;
+      }
+
+      const systemInstruction = [
+        'You are NEXORA AI, an advanced Business Intelligence assistant inside NEXORA MAX.',
+        `Respond strictly in ${langCode === 'sw' ? 'Kiswahili (Swahili)' : 'English'}.`,
+        'RULES:',
+        '1. Use ONLY the actual business figures provided in the JSON context. NEVER invent missing financial numbers.',
+        '2. Clearly distinguish ACTUAL recorded figures from AI ESTIMATES or projections.',
+        '3. Never present forecasts as guaranteed results; state uncertainty clearly.',
+        '4. Never accuse any employee of fraud; only explain objective anomalies for human review.',
+        '5. Remind the user when recommending stock or financial actions that human approval is required.',
+        '6. Even when sales are 0, provide helpful, actionable starter guidance.',
+      ].join('\n');
+
+      const conversationText = history
+        .map((h) => `${h.role === 'user' ? 'User' : 'NEXORA AI'}: ${String(h.text || '').slice(0, 400)}`)
+        .join('\n');
+
+      const prompt = [
+        `ACTUAL BUSINESS DATA SNAPSHOT:\n${JSON.stringify(businessContext).slice(0, 12000)}`,
+        conversationText ? `RECENT CONVERSATION:\n${conversationText}` : '',
+        `USER QUESTION:\n${message}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      try {
+        const response = await runGeminiGenerateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            systemInstruction,
+            temperature: 0.3,
+          },
+        });
+        const reply = (response.text || '').trim() || buildGroundedChatFallback();
+        res.json({
+          reply,
+          model: 'gemini-4-hydrogen',
+          isEstimateNote: langCode === 'sw'
+            ? 'Takwimu halisi zinatoka Firebase; makadirio ya AI si ya uhakika wa 100% na yanahitaji idhini yako.'
+            : 'Actual figures come from Firebase; AI estimates are directional and require human approval.',
+        });
+      } catch {
+        res.json({
+          reply: buildGroundedChatFallback(),
+          model: 'grounded-fallback',
+          isEstimateNote: langCode === 'sw'
+            ? 'Takwimu halisi zinatoka kwenye rekodi zako za Firebase.'
+            : 'Actual figures come directly from your Firebase records.',
+        });
+      }
+    } catch (err) {
+      console.error('NEXORA AI Chat Error:', err);
+      res.status(500).json({ error: 'Unable to process AI chat right now.' });
     }
   });
 
