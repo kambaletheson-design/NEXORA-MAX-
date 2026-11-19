@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { ArrowRight, ChevronLeft, ChevronRight, FastForward } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, FastForward, Sparkles } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 
 interface SlideItem {
@@ -13,6 +13,8 @@ interface SlideItem {
   badgeSw: string;
   badgeEn: string;
 }
+
+const SLIDE_INTERVAL_MS = 3000;
 
 const SLIDES: SlideItem[] = [
   {
@@ -63,139 +65,146 @@ const SLIDES: SlideItem[] = [
 ];
 
 function SlideIllustration({ index, reduced }: { index: number; reduced: boolean }) {
-  const floatAnim = reduced ? {} : { y: [0, -7, 0] };
-  const floatTransition = { duration: 4, repeat: Infinity, ease: 'easeInOut' as const };
+  const floatAnim = reduced ? {} : { y: [0, -8, 0] };
+  const floatTransition = { duration: 3.2, repeat: Infinity, ease: 'easeInOut' as const };
 
   if (index === 0) {
-    // Modern business owner managing a growing business
+    // 3D-style modern business owner & rising gold/electric-blue growth bars
     return (
-      <svg viewBox="0 0 360 260" className="w-full max-w-[340px] h-auto" fill="none" aria-hidden="true">
-        <rect x="24" y="28" width="312" height="204" rx="22" className="fill-white dark:fill-slate-900 stroke-slate-200 dark:stroke-slate-800" strokeWidth="2" />
-        <rect x="48" y="54" width="120" height="14" rx="7" className="fill-teal-100 dark:fill-teal-950" />
-        <rect x="48" y="78" width="84" height="10" rx="5" className="fill-slate-200 dark:fill-slate-800" />
-        {/* Growth Bars */}
-        <motion.rect x="52" y="164" width="26" height="44" rx="6" className="fill-teal-200 dark:fill-teal-900" initial={{ scaleY: 0 }} animate={{ scaleY: 1 }} transition={{ duration: 0.5 }} style={{ transformOrigin: '65px 208px' }} />
-        <motion.rect x="88" y="142" width="26" height="66" rx="6" className="fill-teal-400 dark:fill-teal-700" initial={{ scaleY: 0 }} animate={{ scaleY: 1 }} transition={{ duration: 0.6, delay: 0.1 }} style={{ transformOrigin: '101px 208px' }} />
-        <motion.rect x="124" y="116" width="26" height="92" rx="6" className="fill-teal-600 dark:fill-teal-500" initial={{ scaleY: 0 }} animate={{ scaleY: 1 }} transition={{ duration: 0.7, delay: 0.2 }} style={{ transformOrigin: '137px 208px' }} />
-        {/* Business Owner Avatar Card */}
+      <svg viewBox="0 0 380 280" className="w-full max-w-[360px] h-auto drop-shadow-[0_18px_36px_rgba(37,99,235,0.28)]" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="navyCard" x1="0" y1="0" x2="380" y2="280" gradientUnits="userSpaceOnUse">
+            <stop stopColor="#102145" />
+            <stop offset="1" stopColor="#09132A" />
+          </linearGradient>
+          <linearGradient id="goldBar" x1="0" y1="0" x2="0" y2="1">
+            <stop stopColor="#FDE047" />
+            <stop offset="1" stopColor="#D97706" />
+          </linearGradient>
+          <linearGradient id="blueBar" x1="0" y1="0" x2="0" y2="1">
+            <stop stopColor="#38BDF8" />
+            <stop offset="1" stopColor="#2563EB" />
+          </linearGradient>
+        </defs>
+        <rect x="20" y="24" width="340" height="232" rx="26" fill="url(#navyCard)" stroke="rgba(245,197,66,0.35)" strokeWidth="2" />
+        {/* 3D Isometric Shadow Bars */}
+        <motion.rect x="52" y="168" width="28" height="56" rx="8" fill="url(#blueBar)" opacity="0.65" initial={{ scaleY: 0 }} animate={{ scaleY: 1 }} transition={{ duration: 0.45 }} style={{ transformOrigin: '66px 224px' }} />
+        <motion.rect x="92" y="138" width="28" height="86" rx="8" fill="url(#blueBar)" initial={{ scaleY: 0 }} animate={{ scaleY: 1 }} transition={{ duration: 0.55, delay: 0.08 }} style={{ transformOrigin: '106px 224px' }} />
+        <motion.rect x="132" y="102" width="28" height="122" rx="8" fill="url(#goldBar)" initial={{ scaleY: 0 }} animate={{ scaleY: 1 }} transition={{ duration: 0.65, delay: 0.16 }} style={{ transformOrigin: '146px 224px' }} />
+        {/* Floating Executive Card */}
         <motion.g animate={floatAnim} transition={floatTransition}>
-          <rect x="184" y="64" width="130" height="144" rx="16" className="fill-slate-50 dark:fill-slate-800 stroke-slate-200 dark:stroke-slate-700" strokeWidth="1.5" />
-          <circle cx="249" cy="108" r="22" className="fill-teal-600" />
-          <circle cx="249" cy="102" r="9" className="fill-white" />
-          <path d="M234 123c3-8 10-11 15-11s12 3 15 11" className="fill-white" />
-          <rect x="206" y="144" width="86" height="10" rx="5" className="fill-slate-300 dark:fill-slate-600" />
-          <rect x="218" y="162" width="62" height="8" rx="4" className="fill-teal-500/80" />
-          <rect x="206" y="180" width="86" height="14" rx="7" className="fill-emerald-100 dark:fill-emerald-950" />
+          <rect x="190" y="58" width="144" height="166" rx="20" fill="#132957" stroke="rgba(56,189,248,0.45)" strokeWidth="1.5" />
+          <circle cx="262" cy="108" r="26" fill="url(#goldBar)" />
+          <circle cx="262" cy="101" r="10" fill="#09132A" />
+          <path d="M244 125c4-10 12-13 18-13s14 3 18 13" fill="#09132A" />
+          <rect x="214" y="150" width="96" height="10" rx="5" fill="#E2E8F0" opacity="0.9" />
+          <rect x="228" y="168" width="68" height="8" rx="4" fill="#38BDF8" />
+          <rect x="214" y="188" width="96" height="18" rx="9" fill="rgba(245,197,66,0.18)" stroke="rgba(245,197,66,0.5)" />
+          <text x="234" y="201" fill="#FDE047" fontSize="10" fontWeight="700">GROWTH +38%</text>
         </motion.g>
       </svg>
     );
   }
 
   if (index === 1) {
-    // Animated financial dashboard with charts and money icons
+    // 3D-style Financial Dashboard with glowing electric-blue & gold chart
     return (
-      <svg viewBox="0 0 360 260" className="w-full max-w-[340px] h-auto" fill="none" aria-hidden="true">
-        <rect x="20" y="26" width="320" height="208" rx="22" className="fill-white dark:fill-slate-900 stroke-slate-200 dark:stroke-slate-800" strokeWidth="2" />
-        <rect x="40" y="48" width="90" height="52" rx="12" className="fill-emerald-50 dark:fill-emerald-950/50 stroke-emerald-200 dark:stroke-emerald-900" strokeWidth="1.5" />
-        <rect x="138" y="48" width="90" height="52" rx="12" className="fill-amber-50 dark:fill-amber-950/50 stroke-amber-200 dark:stroke-amber-900" strokeWidth="1.5" />
-        <rect x="236" y="48" width="84" height="52" rx="12" className="fill-teal-50 dark:fill-teal-950/50 stroke-teal-200 dark:stroke-teal-900" strokeWidth="1.5" />
-        <text x="54" y="79" className="fill-emerald-700 dark:fill-emerald-400 font-bold" fontSize="16">+24%</text>
-        <text x="154" y="79" className="fill-amber-700 dark:fill-amber-400 font-bold" fontSize="16">TZS</text>
-        <text x="256" y="79" className="fill-teal-700 dark:fill-teal-400 font-bold" fontSize="16">USD</text>
-        {/* Trend Line */}
+      <svg viewBox="0 0 380 280" className="w-full max-w-[360px] h-auto drop-shadow-[0_18px_36px_rgba(37,99,235,0.28)]" fill="none" aria-hidden="true">
+        <rect x="18" y="24" width="344" height="232" rx="26" fill="#0C1B3A" stroke="rgba(56,189,248,0.4)" strokeWidth="2" />
+        <motion.g animate={floatAnim} transition={floatTransition}>
+          <rect x="38" y="46" width="96" height="56" rx="14" fill="#132957" stroke="rgba(245,197,66,0.45)" strokeWidth="1.5" />
+          <rect x="142" y="46" width="96" height="56" rx="14" fill="#132957" stroke="rgba(56,189,248,0.45)" strokeWidth="1.5" />
+          <rect x="246" y="46" width="96" height="56" rx="14" fill="#132957" stroke="rgba(16,185,129,0.45)" strokeWidth="1.5" />
+          <text x="54" y="79" fill="#FDE047" fontSize="16" fontWeight="800">TZS</text>
+          <text x="158" y="79" fill="#38BDF8" fontSize="16" fontWeight="800">USD</text>
+          <text x="262" y="79" fill="#34D399" fontSize="16" fontWeight="800">+29%</text>
+        </motion.g>
         <motion.path
-          d="M46 196 L96 172 L148 180 L204 140 L258 148 L312 114"
-          stroke="#0d9488"
-          strokeWidth="4"
+          d="M44 214 L102 184 L162 192 L222 144 L278 154 L334 118"
+          stroke="#38BDF8"
+          strokeWidth="5"
           strokeLinecap="round"
           strokeLinejoin="round"
           initial={{ pathLength: 0 }}
           animate={{ pathLength: 1 }}
-          transition={{ duration: 0.9 }}
+          transition={{ duration: 0.75 }}
         />
-        <circle cx="312" cy="114" r="7" fill="#0d9488" />
-        <circle cx="204" cy="140" r="5" fill="#14b8a6" />
-        <circle cx="96" cy="172" r="5" fill="#14b8a6" />
+        <circle cx="334" cy="118" r="8" fill="#FDE047" />
+        <circle cx="222" cy="144" r="6" fill="#38BDF8" />
+        <circle cx="102" cy="184" r="6" fill="#38BDF8" />
       </svg>
     );
   }
 
   if (index === 2) {
-    // Boxes, warehouse and inventory graphics
+    // 3D-style Warehouse & Gold/Blue Inventory Cubes
     return (
-      <svg viewBox="0 0 360 260" className="w-full max-w-[340px] h-auto" fill="none" aria-hidden="true">
-        <rect x="24" y="28" width="312" height="204" rx="22" className="fill-white dark:fill-slate-900 stroke-slate-200 dark:stroke-slate-800" strokeWidth="2" />
-        {/* Warehouse Roof */}
-        <path d="M54 96 L180 48 L306 96" stroke="#0f766e" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
-        {/* Inventory Boxes */}
+      <svg viewBox="0 0 380 280" className="w-full max-w-[360px] h-auto drop-shadow-[0_18px_36px_rgba(245,197,66,0.2)]" fill="none" aria-hidden="true">
+        <rect x="20" y="24" width="340" height="232" rx="26" fill="#0C1B3A" stroke="rgba(245,197,66,0.35)" strokeWidth="2" />
+        <path d="M54 96 L190 46 L326 96" stroke="#FDE047" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
         <motion.g animate={floatAnim} transition={floatTransition}>
-          <rect x="74" y="138" width="64" height="64" rx="10" className="fill-amber-100 dark:fill-amber-900/60 stroke-amber-500" strokeWidth="2" />
-          <line x1="106" y1="138" x2="106" y2="164" stroke="#d97706" strokeWidth="3" />
-          <rect x="148" y="122" width="64" height="80" rx="10" className="fill-teal-100 dark:fill-teal-900/60 stroke-teal-600" strokeWidth="2" />
-          <line x1="180" y1="122" x2="180" y2="150" stroke="#0d9488" strokeWidth="3" />
-          <rect x="222" y="148" width="64" height="54" rx="10" className="fill-slate-100 dark:fill-slate-800 stroke-slate-400" strokeWidth="2" />
+          <rect x="70" y="140" width="70" height="70" rx="14" fill="#1E3A8A" stroke="#38BDF8" strokeWidth="2" />
+          <line x1="105" y1="140" x2="105" y2="168" stroke="#38BDF8" strokeWidth="3" />
+          <rect x="155" y="120" width="70" height="90" rx="14" fill="#B45309" stroke="#FDE047" strokeWidth="2" />
+          <line x1="190" y1="120" x2="190" y2="152" stroke="#FDE047" strokeWidth="3" />
+          <rect x="240" y="150" width="70" height="60" rx="14" fill="#132957" stroke="#60A5FA" strokeWidth="2" />
         </motion.g>
-        {/* Checkmark badge */}
-        <circle cx="278" cy="108" r="18" fill="#10b981" />
-        <path d="M270 108 l5 5 l11 -11" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="294" cy="108" r="20" fill="#10B981" />
+        <path d="M285 108 l6 6 l12 -12" stroke="white" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     );
   }
 
   if (index === 3) {
-    // Shield, security badge and tracking graphics (NEXORA GUARD)
+    // NEXORA GUARD Glowing Shield & Radar Tracking
     return (
-      <svg viewBox="0 0 360 260" className="w-full max-w-[340px] h-auto" fill="none" aria-hidden="true">
-        <rect x="24" y="28" width="312" height="204" rx="22" className="fill-white dark:fill-slate-900 stroke-slate-200 dark:stroke-slate-800" strokeWidth="2" />
-        {/* Radar rings */}
+      <svg viewBox="0 0 380 280" className="w-full max-w-[360px] h-auto drop-shadow-[0_18px_36px_rgba(37,99,235,0.32)]" fill="none" aria-hidden="true">
+        <rect x="20" y="24" width="340" height="232" rx="26" fill="#0C1B3A" stroke="rgba(56,189,248,0.4)" strokeWidth="2" />
         <motion.circle
-          cx="180"
-          cy="130"
-          r="74"
-          className="stroke-teal-500/30"
+          cx="190"
+          cy="140"
+          r="82"
+          stroke="rgba(56,189,248,0.35)"
           strokeWidth="2"
-          animate={reduced ? {} : { scale: [0.95, 1.05, 0.95], opacity: [0.4, 0.9, 0.4] }}
-          transition={{ duration: 3, repeat: Infinity }}
-          style={{ transformOrigin: '180px 130px' }}
+          animate={reduced ? {} : { scale: [0.94, 1.06, 0.94], opacity: [0.4, 0.95, 0.4] }}
+          transition={{ duration: 2.8, repeat: Infinity }}
+          style={{ transformOrigin: '190px 140px' }}
         />
-        <circle cx="180" cy="130" r="52" className="stroke-teal-500/40" strokeWidth="1.5" strokeDasharray="5 5" />
-        {/* Shield */}
+        <circle cx="190" cy="140" r="58" stroke="rgba(245,197,66,0.45)" strokeWidth="1.5" strokeDasharray="6 6" />
         <motion.g animate={floatAnim} transition={floatTransition}>
           <path
-            d="M180 68 L228 86 V132 C228 164 208 188 180 198 C152 188 132 164 132 132 V86 L180 68 Z"
-            className="fill-teal-600 dark:fill-teal-500"
+            d="M190 72 L244 92 V142 C244 178 222 204 190 216 C158 204 136 178 136 142 V92 L190 72 Z"
+            fill="#2563EB"
+            stroke="#FDE047"
+            strokeWidth="2.5"
           />
-          <path d="M164 132 l11 11 l22 -24" stroke="white" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M172 142 l13 13 l25 -28" stroke="#FDE047" strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round" />
         </motion.g>
-        {/* Tracking Pin */}
-        <circle cx="282" cy="84" r="14" className="fill-emerald-100 dark:fill-emerald-950 stroke-emerald-500" strokeWidth="2" />
-        <circle cx="282" cy="84" r="5" fill="#10b981" />
+        <circle cx="298" cy="86" r="14" fill="rgba(16,185,129,0.2)" stroke="#34D399" strokeWidth="2" />
+        <circle cx="298" cy="86" r="5" fill="#34D399" />
       </svg>
     );
   }
 
-  // Slide 5: Friendly AI robot, digital brain and analytics graphics (NEXORA AI)
+  // Slide 5: NEXORA AI Glowing Robot & Neural Analytics
   return (
-    <svg viewBox="0 0 360 260" className="w-full max-w-[340px] h-auto" fill="none" aria-hidden="true">
-      <rect x="24" y="28" width="312" height="204" rx="22" className="fill-white dark:fill-slate-900 stroke-slate-200 dark:stroke-slate-800" strokeWidth="2" />
+    <svg viewBox="0 0 380 280" className="w-full max-w-[360px] h-auto drop-shadow-[0_18px_36px_rgba(56,189,248,0.3)]" fill="none" aria-hidden="true">
+      <rect x="20" y="24" width="340" height="232" rx="26" fill="#0C1B3A" stroke="rgba(245,197,66,0.4)" strokeWidth="2" />
       <motion.g animate={floatAnim} transition={floatTransition}>
-        {/* Robot Head */}
-        <line x1="180" y1="54" x2="180" y2="74" stroke="#0d9488" strokeWidth="4" strokeLinecap="round" />
-        <circle cx="180" cy="50" r="7" fill="#14b8a6" />
-        <rect x="122" y="74" width="116" height="86" rx="22" className="fill-slate-900 dark:fill-teal-600" />
-        <rect x="138" y="92" width="84" height="44" rx="12" className="fill-slate-800 dark:fill-slate-950" />
-        <circle cx="162" cy="114" r="7" fill="#2dd4bf" />
-        <circle cx="198" cy="114" r="7" fill="#2dd4bf" />
-        <path d="M166 146 Q180 156 194 146" stroke="#2dd4bf" strokeWidth="3" strokeLinecap="round" />
+        <line x1="190" y1="52" x2="190" y2="74" stroke="#FDE047" strokeWidth="4" strokeLinecap="round" />
+        <circle cx="190" cy="48" r="8" fill="#FDE047" />
+        <rect x="128" y="74" width="124" height="92" rx="24" fill="#1D4ED8" stroke="#38BDF8" strokeWidth="2" />
+        <rect x="146" y="94" width="88" height="46" rx="14" fill="#09132A" />
+        <circle cx="171" cy="117" r="7.5" fill="#38BDF8" />
+        <circle cx="209" cy="117" r="7.5" fill="#38BDF8" />
+        <path d="M174 152 Q190 163 206 152" stroke="#FDE047" strokeWidth="3.5" strokeLinecap="round" />
       </motion.g>
-      {/* Neural Nodes */}
-      <circle cx="76" cy="108" r="8" className="fill-teal-500/30 stroke-teal-600" strokeWidth="2" />
-      <circle cx="284" cy="108" r="8" className="fill-teal-500/30 stroke-teal-600" strokeWidth="2" />
-      <line x1="84" y1="108" x2="122" y2="114" className="stroke-teal-500/50" strokeWidth="2" strokeDasharray="4 4" />
-      <line x1="238" y1="114" x2="276" y2="108" className="stroke-teal-500/50" strokeWidth="2" strokeDasharray="4 4" />
-      {/* Mini Analytics Pill */}
-      <rect x="108" y="178" width="144" height="32" rx="10" className="fill-teal-50 dark:fill-teal-950/60 stroke-teal-200 dark:stroke-teal-800" strokeWidth="1.5" />
-      <text x="136" y="199" className="fill-teal-800 dark:fill-teal-300 font-semibold" fontSize="12">NEXORA AI READY</text>
+      <circle cx="76" cy="114" r="9" fill="rgba(56,189,248,0.25)" stroke="#38BDF8" strokeWidth="2" />
+      <circle cx="304" cy="114" r="9" fill="rgba(245,197,66,0.25)" stroke="#FDE047" strokeWidth="2" />
+      <line x1="85" y1="114" x2="128" y2="118" stroke="#38BDF8" strokeWidth="2" strokeDasharray="4 4" />
+      <line x1="252" y1="118" x2="295" y2="114" stroke="#FDE047" strokeWidth="2" strokeDasharray="4 4" />
+      <rect x="108" y="188" width="164" height="36" rx="12" fill="rgba(37,99,235,0.22)" stroke="rgba(245,197,66,0.5)" strokeWidth="1.5" />
+      <text x="135" y="211" fill="#FDE047" fontSize="12" fontWeight="800" letterSpacing="1">NEXORA AI ACTIVE</text>
     </svg>
   );
 }
@@ -208,12 +217,14 @@ export function WelcomePage() {
   const [paused, setPaused] = useState(false);
 
   const isSw = language === 'sw';
+  const isFinalSlide = activeSlide === SLIDES.length - 1;
 
+  // Automatically transition every EXACTLY 3 seconds
   useEffect(() => {
     if (paused) return;
     const timer = window.setInterval(() => {
       setActiveSlide((prev) => (prev + 1) % SLIDES.length);
-    }, 5000);
+    }, SLIDE_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [paused]);
 
@@ -230,61 +241,57 @@ export function WelcomePage() {
   }, []);
 
   const current = SLIDES[activeSlide];
-
   const handlePrev = () => setActiveSlide((prev) => (prev - 1 + SLIDES.length) % SLIDES.length);
   const handleNext = () => setActiveSlide((prev) => (prev + 1) % SLIDES.length);
 
   return (
-    <div className="min-h-screen relative overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
-      {/* Subtle Animated Ambient Background */}
+    <div className="min-h-screen relative overflow-hidden bg-[#060D1F] text-white flex flex-col selection:bg-amber-400 selection:text-slate-950">
+      {/* Subtle Glowing Animated Background (Dark Navy + Electric Blue + Gold) */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
         <motion.div
-          animate={reducedMotion ? {} : { x: [0, 30, 0], y: [0, -20, 0] }}
-          transition={{ duration: 14, repeat: Infinity, ease: 'easeInOut' }}
-          className="absolute -top-24 -left-24 w-96 h-96 rounded-full bg-teal-500/10 blur-3xl"
+          animate={reducedMotion ? {} : { x: [0, 36, 0], y: [0, -24, 0], scale: [1, 1.08, 1] }}
+          transition={{ duration: 12, repeat: Infinity, ease: 'easeInOut' }}
+          className="absolute -top-32 -left-24 w-[28rem] h-[28rem] rounded-full bg-blue-600/20 blur-3xl"
         />
         <motion.div
-          animate={reducedMotion ? {} : { x: [0, -25, 0], y: [0, 25, 0] }}
-          transition={{ duration: 16, repeat: Infinity, ease: 'easeInOut' }}
-          className="absolute -bottom-24 -right-24 w-[28rem] h-[28rem] rounded-full bg-emerald-500/10 blur-3xl"
+          animate={reducedMotion ? {} : { x: [0, -30, 0], y: [0, 28, 0], scale: [1, 1.1, 1] }}
+          transition={{ duration: 14, repeat: Infinity, ease: 'easeInOut' }}
+          className="absolute -bottom-32 -right-24 w-[30rem] h-[30rem] rounded-full bg-amber-400/15 blur-3xl"
         />
       </div>
 
-      {/* Top Navigation Bar */}
-      <header className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-3">
-        {/* Animated Premium NEXORA MAX Logo */}
+      {/* Prominent Header with Animated NEXORA MAX Logo */}
+      <header className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-6 py-5 flex items-center justify-between gap-3">
         <motion.div
-          initial={reducedMotion ? false : { opacity: 0, y: -8 }}
+          initial={reducedMotion ? false : { opacity: 0, y: -10 }}
           animate={{ opacity: 1, y: 0 }}
-          className="flex items-center gap-2.5"
+          className="flex items-center gap-3"
         >
           <motion.div
-            animate={reducedMotion ? {} : { rotate: [0, 4, -4, 0] }}
-            transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }}
-            className="w-9 h-9 rounded-xl bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center font-display font-bold text-base shadow-sm"
+            animate={reducedMotion ? {} : { boxShadow: ['0 0 14px rgba(245,197,66,0.35)', '0 0 26px rgba(56,189,248,0.55)', '0 0 14px rgba(245,197,66,0.35)'] }}
+            transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
+            className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-600 via-blue-500 to-amber-400 text-slate-950 flex items-center justify-center font-display font-black text-xl shadow-lg"
           >
             N
           </motion.div>
           <div>
-            <div className="font-display font-bold text-base tracking-tight leading-none">
-              NEXORA MAX
+            <div className="font-display font-extrabold text-lg sm:text-xl tracking-tight leading-none text-white">
+              NEXORA <span className="text-amber-400">MAX</span>
             </div>
-            <div className="text-[10px] font-mono uppercase tracking-widest text-teal-700 dark:text-teal-400 mt-0.5">
-              SMART BUSINESS OS
+            <div className="text-[10px] font-mono uppercase tracking-[0.2em] text-sky-300 mt-1">
+              RUN SMARTER · GROW FASTER
             </div>
           </div>
         </motion.div>
 
         <div className="flex items-center gap-2">
-          {/* Kiswahili / English Switcher */}
-          <div className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+          {/* Kiswahili / English Toggle */}
+          <div className="inline-flex items-center p-0.5 rounded-lg border border-white/15 bg-white/5 backdrop-blur-sm">
             <button
               type="button"
               onClick={() => void changeLanguage('sw')}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                isSw
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors ${
+                isSw ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
               }`}
             >
               SW
@@ -292,10 +299,8 @@ export function WelcomePage() {
             <button
               type="button"
               onClick={() => void changeLanguage('en')}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                !isSw
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+              className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors ${
+                !isSw ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
               }`}
             >
               EN
@@ -306,93 +311,140 @@ export function WelcomePage() {
           <button
             type="button"
             onClick={() => navigate('/auth?mode=signin')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-semibold text-white transition-colors whitespace-nowrap"
           >
-            <FastForward className="w-3.5 h-3.5" />
+            <FastForward className="w-3.5 h-3.5 text-amber-400" />
             <span>{isSw ? 'Ruka Utangulizi' : 'Skip Intro'}</span>
           </button>
         </div>
       </header>
 
-      {/* Main Animated Showcase */}
+      {/* Main Animated 5-Slide Showcase */}
       <main
-        className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-8 flex flex-col justify-center gap-8"
+        className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-6 flex flex-col justify-center gap-8"
         onMouseEnter={() => setPaused(true)}
         onMouseLeave={() => setPaused(false)}
       >
-        <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-sm border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-10 shadow-sm">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-center min-h-[300px]">
+        <div className="relative rounded-3xl border border-white/12 bg-gradient-to-br from-[#0F1F44]/90 to-[#081229]/95 backdrop-blur-md p-6 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.45)]">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-center min-h-[320px]">
             {/* Animated Text Column */}
-            <div className="space-y-4 text-center lg:text-left">
+            <div className="space-y-5 text-center lg:text-left">
               <AnimatePresence mode="wait">
                 <motion.div
                   key={`text-${current.id}-${language}`}
-                  initial={reducedMotion ? { opacity: 1 } : { opacity: 0, x: 24 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, x: -24 }}
-                  transition={{ duration: 0.4, ease: 'easeOut' }}
-                  className="space-y-3"
+                  initial={reducedMotion ? { opacity: 1 } : { opacity: 0, y: 18, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -14, scale: 0.98 }}
+                  transition={{ duration: 0.45, ease: 'easeOut' }}
+                  className="space-y-3.5"
                 >
-                  <div className="inline-block text-[11px] font-mono font-semibold uppercase tracking-widest text-teal-700 dark:text-teal-400">
-                    {isSw ? current.badgeSw : current.badgeEn}
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase tracking-[0.18em] text-amber-400">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{isSw ? current.badgeSw : current.badgeEn}</span>
                   </div>
-                  <h1 className="text-3xl sm:text-4xl font-display font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-tight">
+
+                  <h1 className="text-3xl sm:text-5xl font-display font-extrabold tracking-tight text-white leading-[1.12]">
                     {isSw ? current.titleSw : current.titleEn}
                   </h1>
-                  <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl mx-auto lg:mx-0">
+
+                  <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl mx-auto lg:mx-0">
                     {isSw ? current.subtitleSw : current.subtitleEn}
                   </p>
                 </motion.div>
               </AnimatePresence>
 
-              {/* Controls: Previous / Dots / Next */}
-              <div className="pt-4 flex items-center justify-center lg:justify-start gap-3">
+              {/* Animated Final-Slide CTA Buttons */}
+              {isFinalSlide && (
+                <motion.div
+                  initial={reducedMotion ? false : { opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.35 }}
+                  className="pt-2 flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-3"
+                >
+                  <button
+                    type="button"
+                    onClick={() => navigate('/auth?mode=signup')}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 text-sm font-extrabold tracking-wide hover:brightness-105 transition shadow-[0_0_24px_rgba(245,197,66,0.35)]"
+                  >
+                    <span>{isSw ? 'JISAJILI SASA' : 'REGISTER NOW'}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/auth?mode=signin')}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl border border-sky-400/50 bg-blue-600/20 text-white text-sm font-bold tracking-wide hover:bg-blue-600/35 transition"
+                  >
+                    <span>{isSw ? 'INGIA' : 'SIGN IN'}</span>
+                  </button>
+                </motion.div>
+              )}
+
+              {/* Navigation Controls: Previous / Glowing Progress Indicators / Next */}
+              <div className="pt-3 flex items-center justify-center lg:justify-start gap-3">
                 <button
                   type="button"
                   onClick={handlePrev}
                   aria-label={isSw ? 'Slaidi iliyopita' : 'Previous slide'}
-                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  className="p-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/15 text-white transition-colors"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
 
                 <div className="flex items-center gap-2" role="tablist">
-                  {SLIDES.map((s) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeSlide === s.id}
-                      aria-label={`Slide ${s.id + 1}`}
-                      onClick={() => setActiveSlide(s.id)}
-                      className={`h-2 rounded-full transition-all ${
-                        activeSlide === s.id
-                          ? 'w-8 bg-teal-600 dark:bg-teal-400'
-                          : 'w-2 bg-slate-300 dark:bg-slate-700 hover:bg-slate-400'
-                      }`}
-                    />
-                  ))}
+                  {SLIDES.map((s) => {
+                    const isActive = activeSlide === s.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        aria-label={`Slide ${s.id + 1}`}
+                        onClick={() => setActiveSlide(s.id)}
+                        className={`relative h-2.5 rounded-full overflow-hidden transition-all ${
+                          isActive ? 'w-10 bg-white/20' : 'w-2.5 bg-white/25 hover:bg-white/45'
+                        }`}
+                      >
+                        {isActive && (
+                          <motion.span
+                            key={`prog-${activeSlide}-${paused}`}
+                            initial={{ width: '0%' }}
+                            animate={{ width: paused ? '100%' : '100%' }}
+                            transition={{
+                              duration: paused || reducedMotion ? 0 : SLIDE_INTERVAL_MS / 1000,
+                              ease: 'linear',
+                            }}
+                            className="absolute inset-y-0 left-0 bg-gradient-to-r from-sky-400 to-amber-400 rounded-full"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <button
                   type="button"
                   onClick={handleNext}
                   aria-label={isSw ? 'Slaidi inayofuata' : 'Next slide'}
-                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  className="p-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/15 text-white transition-colors"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
+
+                <span className="text-xs font-mono text-slate-400 ml-1">
+                  0{activeSlide + 1} / 0{SLIDES.length}
+                </span>
               </div>
             </div>
 
-            {/* Animated Illustration Column */}
+            {/* Animated 3D-Style Illustration Column */}
             <div className="flex items-center justify-center">
               <AnimatePresence mode="wait">
                 <motion.div
                   key={`ill-${current.id}`}
-                  initial={reducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.94, y: 12 }}
+                  initial={reducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.9, y: 16 }}
                   animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: -12 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 1.05, y: -12 }}
                   transition={{ duration: 0.45, ease: 'easeOut' }}
                   className="w-full flex items-center justify-center"
                 >
@@ -403,19 +455,24 @@ export function WelcomePage() {
           </div>
         </div>
 
-        {/* Final Call To Action */}
+        {/* Final Brand Message & Primary CTA Footer */}
         <section className="text-center space-y-5 pb-4">
-          <h2 className="text-xl sm:text-2xl font-display font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            {isSw
-              ? 'Usiendeshe biashara kwa kubahatisha. Iendeshe kwa akili.'
-              : "Don't run your business by guesswork. Run it with intelligence."}
-          </h2>
+          <div className="space-y-1.5">
+            <h2 className="text-lg sm:text-2xl font-display font-extrabold tracking-tight text-white">
+              {isSw
+                ? 'USIENDESHE BIASHARA KWA KUBAHATISHA. IENDESHE KWA AKILI.'
+                : "DON'T RUN YOUR BUSINESS BY GUESSWORK. RUN IT WITH INTELLIGENCE."}
+            </h2>
+            <p className="text-xs sm:text-sm font-mono uppercase tracking-[0.2em] text-amber-400">
+              NEXORA MAX — Run Smarter. Grow Faster.
+            </p>
+          </div>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
             <button
               type="button"
               onClick={() => navigate('/auth?mode=signup')}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 min-h-[48px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-sm font-bold tracking-wide hover:opacity-90 transition-opacity shadow-sm"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 min-h-[50px] rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 text-sm font-extrabold tracking-wide hover:brightness-105 transition shadow-[0_0_28px_rgba(245,197,66,0.3)]"
             >
               <span>{isSw ? 'JISAJILI SASA' : 'REGISTER NOW'}</span>
               <ArrowRight className="w-4 h-4" />
@@ -424,7 +481,7 @@ export function WelcomePage() {
             <button
               type="button"
               onClick={() => navigate('/auth?mode=signin')}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 min-h-[48px] rounded-xl border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-sm font-bold tracking-wide hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 min-h-[50px] rounded-xl border border-sky-400/50 bg-blue-600/20 text-white text-sm font-bold tracking-wide hover:bg-blue-600/35 transition"
             >
               <span>{isSw ? 'INGIA KWENYE AKAUNTI' : 'SIGN IN TO ACCOUNT'}</span>
             </button>
