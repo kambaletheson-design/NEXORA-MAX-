@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Download, Edit3, Plus, Search, Trash2, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { downloadCsv, roundCurrency } from '../lib/format';
 import { createExpense, deleteExpense, updateExpense } from '../services/firestoreService';
@@ -202,6 +203,7 @@ export function ExpensesPage() {
 
   return (
     <div className="space-y-6">
+      <NexoraAiInsightStrip context="expenses" />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-display font-bold tracking-tight">{t('expenses.title')}</h1>

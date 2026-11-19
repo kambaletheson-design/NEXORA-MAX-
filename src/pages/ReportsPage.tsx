@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { CreditCard, Download, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { computeBusinessAnalytics } from '../lib/analytics';
 import { downloadCsv } from '../lib/format';
 import { recordDebtPaymentAtomic } from '../services/firestoreService';
@@ -110,6 +111,7 @@ export function ReportsPage() {
 
   return (
     <div className="space-y-6">
+      <NexoraAiInsightStrip context="reports" />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-display font-bold tracking-tight">{t('reports.title')}</h1>

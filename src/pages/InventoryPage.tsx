@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { downloadCsv, roundCurrency } from '../lib/format';
 import {
@@ -240,6 +241,7 @@ export function InventoryPage() {
 
   return (
     <div className="space-y-6">
+      <NexoraAiInsightStrip context="inventory" />
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>

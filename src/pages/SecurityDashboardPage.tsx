@@ -18,6 +18,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import {
   DEFAULT_ROLE_PERMISSIONS,
   type SecurityPermission,
@@ -601,6 +602,11 @@ export function SecurityDashboardPage() {
 
   return (
     <div className="space-y-6">
+      <NexoraAiInsightStrip
+        context="guard"
+        securityAlerts={alerts}
+        stockMovements={stockMovements}
+      />
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>

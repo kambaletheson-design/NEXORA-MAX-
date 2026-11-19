@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { InvoiceModal } from '../components/ui/InvoiceModal';
+import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { downloadCsv, roundCurrency } from '../lib/format';
 import { recordDebtPaymentAtomic, recordSaleAtomic } from '../services/firestoreService';
@@ -254,6 +255,7 @@ export function SalesPage() {
 
   return (
     <div className="space-y-6">
+      <NexoraAiInsightStrip context="sales" />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-display font-bold tracking-tight">{t('sales.title')}</h1>
