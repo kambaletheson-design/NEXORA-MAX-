@@ -26,7 +26,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useAiAvailability } from '../lib/aiConfig';
+import { getResolvedVapidPublicKey } from '../lib/firebase';
 import { formatLiveTimezoneClock } from '../lib/format';
+import { removePushToken } from '../services/dailyNotificationService';
 import {
   DEFAULT_NOTIFICATION_CATEGORIES,
   type BusinessNotificationCategory,
@@ -211,8 +213,8 @@ export function DailyNotificationsPage() {
     }
   };
 
-  const envObj = (import.meta as { env?: Record<string, string | undefined> }).env;
-  const vapidConfigured = Boolean(envObj?.VITE_FIREBASE_VAPID_KEY?.trim());
+  const resolvedVapidKey = getResolvedVapidPublicKey();
+  const vapidConfigured = Boolean(resolvedVapidKey);
   const activeTokens = fcmTokens.filter((tok) => tok.enabled);
 
   if (!activeBusiness) return null;
@@ -1068,9 +1070,18 @@ export function DailyNotificationsPage() {
                       <span className="truncate font-mono text-[11px] text-slate-600 dark:text-slate-300">
                         {tok.platform} · {tok.token.slice(0, 16)}…
                       </span>
-                      <span className="text-emerald-600 dark:text-emerald-400 font-medium shrink-0">
-                        Active
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                          Active
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void removePushToken(tok.id)}
+                          className="text-[11px] text-rose-600 dark:text-rose-400 hover:underline"
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

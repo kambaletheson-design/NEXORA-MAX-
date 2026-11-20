@@ -26,6 +26,7 @@ import {
   getPreferenceDocId,
   markAllBusinessNotificationsAsRead,
   markBusinessNotificationAsRead,
+  refreshPushTokenIfGranted,
   registerWebPushDevice,
   showBrowserNotificationSafe,
   subscribeForegroundPushMessages,
@@ -678,6 +679,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       cleanup();
     };
   }, []);
+
+  // Silently refresh FCM token when permission is granted and push notifications are enabled
+  const refreshedTokenBizRef = useRef<string>('');
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !emailVerified ||
+      !activeBusiness ||
+      !notificationPrefLoaded ||
+      !notificationPreferences?.pushEnabled
+    ) {
+      return;
+    }
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const key = `${user.uid}:${activeBusiness.id}`;
+    if (refreshedTokenBizRef.current === key) return;
+    refreshedTokenBizRef.current = key;
+    void refreshPushTokenIfGranted({
+      ownerId: user.uid,
+      businessId: activeBusiness.id,
+    });
+  }, [
+    authReady,
+    user,
+    emailVerified,
+    activeBusiness?.id,
+    notificationPrefLoaded,
+    notificationPreferences?.pushEnabled,
+  ]);
 
   const unreadBusinessNotifCount = useMemo(
     () => businessNotifications.filter((n) => !n.isRead).length,

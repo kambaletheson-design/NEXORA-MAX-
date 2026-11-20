@@ -50,6 +50,15 @@ function resolveFirebaseConfig(): FirebaseOptions {
 const resolvedConfig = resolveFirebaseConfig();
 const app = getApps().length > 0 ? getApp() : initializeApp(resolvedConfig);
 
+export const DEFAULT_FIREBASE_VAPID_KEY =
+  'BIaf4aEmm8mSv-QxuuWajM4CQqNYzWiQRJpkXNJDNwXT28pnynfTjZmoS6i4vMWVS09B-VGTJTpngzB82hERtJ0';
+
+export function getResolvedVapidPublicKey(): string {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const envKey = env?.VITE_FIREBASE_VAPID_KEY?.trim();
+  return envKey || DEFAULT_FIREBASE_VAPID_KEY;
+}
+
 export const firebaseProjectInfo = {
   projectId: EXPECTED_PROJECT_ID,
   authDomain: EXPECTED_AUTH_DOMAIN,

@@ -8,7 +8,12 @@ import {
 } from 'firebase/firestore';
 import { getApp } from 'firebase/app';
 import { getMessaging, getToken, isSupported as isMessagingSupported, onMessage } from 'firebase/messaging';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  db,
+  getResolvedVapidPublicKey,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
 import {
   DEFAULT_NOTIFICATION_CATEGORIES,
   type Business,
@@ -372,14 +377,14 @@ export async function registerWebPushDevice(params: {
     };
   }
 
+  const vapidKey = getResolvedVapidPublicKey();
+
   let permission: NotificationPermission = Notification.permission;
   if (permission === 'denied') {
     return {
       permission: 'denied',
       fcmToken: null,
-      vapidConfigured: Boolean(
-        (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_FIREBASE_VAPID_KEY?.trim(),
-      ),
+      vapidConfigured: Boolean(vapidKey),
       message:
         'Browser notifications are blocked for this site. Please enable notifications in your browser site settings.',
     };
@@ -392,15 +397,10 @@ export async function registerWebPushDevice(params: {
     return {
       permission,
       fcmToken: null,
-      vapidConfigured: Boolean(
-        (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_FIREBASE_VAPID_KEY?.trim(),
-      ),
+      vapidConfigured: Boolean(vapidKey),
       message: 'Notification permission was not granted by the browser.',
     };
   }
-
-  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
-  const vapidKey = env?.VITE_FIREBASE_VAPID_KEY?.trim();
 
   let swRegistration: ServiceWorkerRegistration | undefined;
   if ('serviceWorker' in navigator) {
@@ -488,8 +488,7 @@ export async function refreshPushTokenIfGranted(params: {
 }): Promise<EnablePushResult | null> {
   if (typeof window === 'undefined' || typeof Notification === 'undefined') return null;
   if (Notification.permission !== 'granted') return null;
-  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
-  if (!env?.VITE_FIREBASE_VAPID_KEY?.trim()) return null;
+  if (!getResolvedVapidPublicKey()) return null;
   return registerWebPushDevice(params);
 }
 
