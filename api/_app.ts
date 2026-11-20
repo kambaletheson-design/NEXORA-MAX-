@@ -1825,5 +1825,248 @@ export function createApiApp(): Express {
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // MODULE: AI SMART STOCK SCANNER (Multimodal OCR + Structured Extraction)
+  // ---------------------------------------------------------------------------
+  app.post('/api/ai/scan-stock', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required to scan stock lists.' });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified || verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: 'Verified active account required.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        imageBase64?: string;
+        mimeType?: string;
+        language?: string;
+      };
+
+      const imageBase64 = String(body.imageBase64 || '').trim();
+      const mimeType = String(body.mimeType || 'image/jpeg').trim();
+      if (!imageBase64 || imageBase64.length > 8_000_000) {
+        res.status(400).json({ error: 'Provide a valid image under 6MB.' });
+        return;
+      }
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+        res.status(400).json({ error: 'Supported image formats: JPEG, PNG, WEBP.' });
+        return;
+      }
+
+      if (getResolvedGeminiApiKeys().length === 0) {
+        res.status(503).json({
+          error: 'AI OCR service is not configured on the server. Add GEMINI_API_KEY in server environment settings.',
+          items: [],
+        });
+        return;
+      }
+
+      const extractionPrompt = [
+        'Extract all inventory products visible in this handwritten or printed product list image.',
+        'Return ONLY valid JSON with shape: { "items": [ { "name": string, "quantity": number | null, "costPrice": number | null, "sellingPrice": number | null, "category": string, "unit": string, "confidence": "high" | "medium" | "low", "missingFields": string[] } ] }.',
+        'RULES:',
+        '- NEVER invent prices or quantities that are not visible in the image; set missing numeric fields to null and list them in missingFields.',
+        '- Preserve product names accurately (Swahili or English).',
+      ].join('\n');
+
+      const response = await runGeminiGenerateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: extractionPrompt },
+              { inlineData: { mimeType, data: imageBase64 } },
+            ],
+          },
+        ],
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      });
+
+      const rawText = (response.text || '').trim();
+      const parsed = JSON.parse(rawText) as { items?: unknown[] };
+      const items = Array.isArray(parsed.items) ? parsed.items.slice(0, 100) : [];
+
+      res.json({
+        items,
+        model: 'gemini-4-hydrogen',
+        requiresVerification: true,
+      });
+    } catch (err) {
+      const { statusCode, message } = formatGeminiErrorResponse(
+        err,
+        'Unable to extract products from this image. Please try a clearer photo or enter items manually.',
+      );
+      res.status(statusCode).json({ error: message, items: [] });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // MODULE: OFFICIAL WHATSAPP BUSINESS CLOUD API (META)
+  // ---------------------------------------------------------------------------
+  app.get('/api/whatsapp/status', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const token = authHeader.slice(7).trim();
+    const verified = await verifyFirebaseIdToken(token);
+    if (!verified || verified.disabled) {
+      res.status(403).json({ error: 'Active account required.' });
+      return;
+    }
+
+    const accessToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+    const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+    const verifyTokenConfigured = Boolean((process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim());
+    const configured = Boolean(accessToken && phoneNumberId);
+
+    res.json({
+      configured,
+      phoneNumberIdConfigured: Boolean(phoneNumberId),
+      webhookVerifyTokenConfigured: verifyTokenConfigured,
+      apiVersion: 'v21.0',
+      mode: configured ? 'connected' : 'not_configured',
+    });
+  });
+
+  app.get('/api/whatsapp/webhook', (req: Request, res: Response) => {
+    const mode = req.query['hub.mode'];
+    const token = req.query['hub.verify_token'];
+    const challenge = req.query['hub.challenge'];
+    const expectedToken = (process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim();
+
+    if (mode === 'subscribe' && expectedToken && token === expectedToken) {
+      res.status(200).send(String(challenge || ''));
+      return;
+    }
+    res.sendStatus(403);
+  });
+
+  app.post('/api/whatsapp/webhook', (req: Request, res: Response) => {
+    // Acknowledge official Meta webhook events promptly
+    const body = req.body as { object?: string };
+    if (body?.object === 'whatsapp_business_account') {
+      res.sendStatus(200);
+      return;
+    }
+    res.sendStatus(404);
+  });
+
+  app.post('/api/whatsapp/send', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified || verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: 'Verified active account required.' });
+        return;
+      }
+
+      const accessToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
+      const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+      if (!accessToken || !phoneNumberId) {
+        res.status(503).json({
+          error:
+            'WhatsApp Business Cloud API credentials (WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID) are not configured on the server.',
+          configured: false,
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        to?: string;
+        messageText?: string;
+        templateName?: string;
+        languageCode?: string;
+        customerConsentGranted?: boolean;
+      };
+
+      if (body.customerConsentGranted !== true) {
+        res.status(400).json({
+          error: 'Explicit customer messaging consent is required before sending WhatsApp messages.',
+        });
+        return;
+      }
+
+      const toDigits = String(body.to || '').replace(/[^\d]/g, '');
+      if (toDigits.length < 9 || toDigits.length > 15) {
+        res.status(400).json({ error: 'Enter a valid international WhatsApp phone number (e.g., 255712345678).' });
+        return;
+      }
+
+      const messageText = String(body.messageText || '').trim().slice(0, 1000);
+      const templateName = String(body.templateName || '').trim();
+      if (!messageText && !templateName) {
+        res.status(400).json({ error: 'Message text or approved template name is required.' });
+        return;
+      }
+
+      const metaPayload = templateName
+        ? {
+            messaging_product: 'whatsapp',
+            to: toDigits,
+            type: 'template',
+            template: {
+              name: templateName,
+              language: { code: body.languageCode === 'sw' ? 'sw' : 'en_US' },
+            },
+          }
+        : {
+            messaging_product: 'whatsapp',
+            to: toDigits,
+            type: 'text',
+            text: { preview_url: false, body: messageText },
+          };
+
+      const metaRes = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(metaPayload),
+        },
+      );
+
+      const metaJson = (await metaRes.json().catch(() => null)) as {
+        messages?: Array<{ id?: string }>;
+        error?: { message?: string };
+      } | null;
+
+      if (!metaRes.ok) {
+        res.status(metaRes.status).json({
+          error: metaJson?.error?.message || 'Meta WhatsApp Cloud API rejected the request.',
+        });
+        return;
+      }
+
+      res.json({
+        sent: true,
+        messageId: metaJson?.messages?.[0]?.id || null,
+        status: 'accepted',
+        to: toDigits,
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to communicate with Meta WhatsApp Cloud API.' });
+    }
+  });
+
   return app;
 }

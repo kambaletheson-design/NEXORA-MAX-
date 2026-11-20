@@ -18,9 +18,11 @@ import {
   Globe,
   LogOut,
   MapPin,
+  MessageCircle,
   Package,
   Plus,
   Receipt,
+  ScanLine,
   Search,
   Settings,
   ShieldCheck,
@@ -54,7 +56,7 @@ interface MoreCategory {
 export function MorePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { profile, businesses, activeBusiness, switchBusiness, logout } = useAuth();
+  const { profile, businesses, activeBusiness, switchBusiness, logout, language } = useAuth();
   const aiStatus = useAiAvailability();
   const [search, setSearch] = useState('');
 
@@ -64,6 +66,7 @@ export function MorePage() {
         id: 'business',
         title: t('more.categories.business'),
         items: [
+          { id: 'crm', label: language === 'sw' ? 'Wateja (CRM)' : 'Customers (CRM)', to: '/crm', icon: UserCheck },
           { id: 'purchases', label: t('more.items.purchases'), to: '/purchases', icon: ShoppingBag },
           { id: 'suppliers', label: t('more.items.suppliers'), to: '/partners?tab=suppliers', icon: Building2 },
           { id: 'employees', label: t('more.items.employees'), to: '/partners?tab=employees', icon: Users },
@@ -101,6 +104,7 @@ export function MorePage() {
         title: t('more.categories.trade'),
         items: [
           { id: 'b2bMarketplace', label: t('more.items.b2bMarketplace'), to: '/marketplace?tab=listings', icon: Store },
+          { id: 'whatsappBusiness', label: 'WhatsApp Business', to: '/whatsapp', icon: MessageCircle },
           { id: 'community', label: t('more.items.community'), to: '/community', icon: Globe },
           { id: 'productListings', label: t('more.items.productListings'), to: '/marketplace?tab=listings', icon: ShoppingCart },
           { id: 'buyers', label: t('more.items.buyers'), to: '/marketplace?tab=buyers', icon: Briefcase },
@@ -112,6 +116,7 @@ export function MorePage() {
         title: t('more.categories.intelligence'),
         items: [
           { id: 'nexoraAi', label: t('more.items.nexoraAi'), to: '/ai', icon: Bot },
+          { id: 'stockScanner', label: 'AI Stock Scanner', to: '/scanner', icon: ScanLine },
           { id: 'dailyNotifications', label: t('nav.notifications'), to: '/notifications', icon: Bell },
           { id: 'securityHub', label: t('guard.brand'), to: '/security', icon: ShieldCheck },
           { id: 'businessAnalytics', label: t('more.items.businessAnalytics'), to: '/dashboard', icon: BarChart3 },

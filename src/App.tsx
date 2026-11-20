@@ -32,6 +32,9 @@ import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { DailyNotificationsPage } from './pages/DailyNotificationsPage';
 import { SecurityDashboardPage } from './pages/SecurityDashboardPage';
+import { CrmPage } from './pages/CrmPage';
+import { StockScannerPage } from './pages/StockScannerPage';
+import { WhatsAppPage } from './pages/WhatsAppPage';
 
 const queryClient = new QueryClient();
 
@@ -236,6 +239,30 @@ function AppRoutes() {
         element={
           <AppShell>
             <MarketplacePage />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/crm"
+        element={
+          <AppShell>
+            <CrmPage />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/scanner"
+        element={
+          <AppShell>
+            <StockScannerPage />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/whatsapp"
+        element={
+          <AppShell>
+            <WhatsAppPage />
           </AppShell>
         }
       />
