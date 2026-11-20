@@ -496,6 +496,19 @@ service cloud.firestore {
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
 
+    function isValidWhatsAppTemplate(data, templateId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'category', 'language', 'approvalStatus', 'body', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'category', 'language', 'approvalStatus', 'body', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == templateId && isValidId(data.id)
+        && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.createdBy)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.category is string && data.category in ['receipt', 'order_update', 'outreach', 'invoice']
+        && isSupportedLanguage(data.language)
+        && data.approvalStatus is string && data.approvalStatus in ['pre_approved', 'draft', 'pending_meta']
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1000
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
     function isValidCompositeId(id) {
       return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -1698,6 +1711,35 @@ service cloud.firestore {
         && isBusinessOwner(incoming().businessId)
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    match /whatsapp_templates/{templateId} {
+      allow get: if isValidId(templateId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(templateId)
+        && isValidWhatsAppTemplate(incoming(), templateId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdBy == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(templateId)
+        && isValidWhatsAppTemplate(incoming(), templateId)
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().ownerId == existing().ownerId
+            && incoming().businessId == existing().businessId
+            && incoming().createdBy == existing().createdBy
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && isBusinessOwner(existing().businessId)
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(templateId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
   }
 }
