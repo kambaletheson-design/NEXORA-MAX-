@@ -373,6 +373,17 @@ export async function registerWebPushDevice(params: {
   }
 
   let permission: NotificationPermission = Notification.permission;
+  if (permission === 'denied') {
+    return {
+      permission: 'denied',
+      fcmToken: null,
+      vapidConfigured: Boolean(
+        (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_FIREBASE_VAPID_KEY?.trim(),
+      ),
+      message:
+        'Browser notifications are blocked for this site. Please enable notifications in your browser site settings.',
+    };
+  }
   if (permission === 'default') {
     permission = await Notification.requestPermission();
   }
@@ -381,7 +392,9 @@ export async function registerWebPushDevice(params: {
     return {
       permission,
       fcmToken: null,
-      vapidConfigured: false,
+      vapidConfigured: Boolean(
+        (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_FIREBASE_VAPID_KEY?.trim(),
+      ),
       message: 'Notification permission was not granted by the browser.',
     };
   }
@@ -469,6 +482,17 @@ export async function registerWebPushDevice(params: {
   };
 }
 
+export async function refreshPushTokenIfGranted(params: {
+  ownerId: string;
+  businessId: string;
+}): Promise<EnablePushResult | null> {
+  if (typeof window === 'undefined' || typeof Notification === 'undefined') return null;
+  if (Notification.permission !== 'granted') return null;
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  if (!env?.VITE_FIREBASE_VAPID_KEY?.trim()) return null;
+  return registerWebPushDevice(params);
+}
+
 export async function disablePushTokensForUser(tokens: FcmDeviceToken[]): Promise<void> {
   const active = tokens.filter((t) => t.enabled);
   if (active.length === 0) return;
@@ -483,6 +507,17 @@ export async function disablePushTokensForUser(tokens: FcmDeviceToken[]): Promis
     await batch.commit();
   } catch (error) {
     console.warn('Could not disable FCM tokens:', error);
+  }
+}
+
+export async function removePushToken(tokenId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'fcm_tokens', tokenId), {
+      enabled: false,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `fcm_tokens/${tokenId}`);
   }
 }
 

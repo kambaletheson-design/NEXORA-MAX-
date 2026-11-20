@@ -15,25 +15,38 @@ firebase.initializeApp({
 const messaging = firebase.messaging();
 
 messaging.onBackgroundMessage(function (payload) {
-  const title =
-    (payload && payload.notification && payload.notification.title) ||
-    (payload && payload.data && payload.data.title) ||
-    'NEXORA MAX Daily Business Update';
-  const body =
-    (payload && payload.notification && payload.notification.body) ||
-    (payload && payload.data && payload.data.body) ||
-    'Your daily business report is available.';
-  const targetRoute =
-    (payload && payload.data && payload.data.route) ||
-    (payload && payload.fcmOptions && payload.fcmOptions.link) ||
-    '/notifications';
+  // If FCM already includes a `notification` block, the browser displays it automatically.
+  // Only manually show notifications for data-only payloads to prevent duplicates.
+  if (payload && payload.notification) {
+    return;
+  }
 
-  self.registration.showNotification(title, {
-    body,
-    tag: (payload && payload.data && payload.data.notificationId) || 'nexora-daily-report',
-    data: { route: targetRoute },
-    requireInteraction: false,
-  });
+  const data = (payload && payload.data) || {};
+  const title = data.title || 'NEXORA MAX Business Update';
+  const body = data.body || 'You have a new update in your NEXORA MAX workspace.';
+  const targetRoute = data.route || (payload && payload.fcmOptions && payload.fcmOptions.link) || '/notifications';
+  const tag = data.notificationId || data.category || 'nexora-push-update';
+  const icon = data.icon || '/favicon.svg';
+
+  return clients
+    .matchAll({ type: 'window', includeUncontrolled: true })
+    .then(function (clientList) {
+      const hasFocusedClient = clientList.some(function (client) {
+        return client.focused === true || client.visibilityState === 'visible';
+      });
+      // Avoid duplicate notification if the app is actively focused in foreground
+      if (hasFocusedClient) {
+        return undefined;
+      }
+      return self.registration.showNotification(title, {
+        body,
+        icon,
+        badge: icon,
+        tag,
+        data: { route: targetRoute, category: data.category || 'business' },
+        requireInteraction: false,
+      });
+    });
 });
 
 self.addEventListener('notificationclick', function (event) {

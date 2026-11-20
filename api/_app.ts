@@ -1611,6 +1611,209 @@ export function createApiApp(): Express {
   app.get('/api/notifications/cron', handleCronRun);
   app.post('/api/notifications/cron', handleCronRun);
 
+  app.get('/api/notifications/push-status', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const verified = await verifyFirebaseIdToken(authHeader.slice(7).trim());
+      if (!verified) {
+        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+        return;
+      }
+
+      const rawSa =
+        process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';
+      const configured = Boolean(rawSa.trim());
+
+      res.json({
+        configured,
+        projectId: firebaseConfig.projectId,
+        mode: configured ? 'fcm_v1_ready' : 'missing_service_account',
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to inspect push delivery status.' });
+    }
+  });
+
+  app.post('/api/notifications/send-push', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required for push delivery.' });
+        return;
+      }
+      const verified = await verifyFirebaseIdToken(authHeader.slice(7).trim());
+      if (!verified) {
+        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        title?: string;
+        body?: string;
+        category?: string;
+        route?: string;
+        tokens?: Array<{ id: string; token: string }>;
+      };
+
+      const title = String(body.title || '').trim().slice(0, 140);
+      const messageBody = String(body.body || '').trim().slice(0, 500);
+      const category = ['business', 'inventory', 'customers', 'marketplace', 'system'].includes(
+        String(body.category || ''),
+      )
+        ? String(body.category)
+        : 'business';
+      const route =
+        typeof body.route === 'string' && body.route.startsWith('/')
+          ? body.route.slice(0, 120)
+          : '/notifications';
+      const tokens = Array.isArray(body.tokens)
+        ? body.tokens
+            .filter(
+              (t) =>
+                t &&
+                typeof t.id === 'string' &&
+                typeof t.token === 'string' &&
+                t.token.trim().length >= 10,
+            )
+            .slice(0, 20)
+        : [];
+
+      if (!title || !messageBody) {
+        res.status(400).json({ error: 'Notification title and body are required.' });
+        return;
+      }
+      if (tokens.length === 0) {
+        res.status(400).json({ error: 'No active FCM device tokens provided for delivery.' });
+        return;
+      }
+
+      const rawSa =
+        process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';
+      if (!rawSa.trim()) {
+        res.status(503).json({
+          sentCount: 0,
+          failedCount: tokens.length,
+          invalidTokenIds: [],
+          error:
+            'Server-side FCM delivery is not configured yet. Set FIREBASE_SERVICE_ACCOUNT_JSON in server environment variables.',
+        });
+        return;
+      }
+
+      const sa = JSON.parse(rawSa) as {
+        client_email?: string;
+        private_key?: string;
+        token_uri?: string;
+      };
+      if (!sa.client_email || !sa.private_key) {
+        res.status(503).json({
+          sentCount: 0,
+          failedCount: tokens.length,
+          invalidTokenIds: [],
+          error: 'FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key.',
+        });
+        return;
+      }
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const jwtHeader = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+      const jwtClaim = Buffer.from(
+        JSON.stringify({
+          iss: sa.client_email,
+          scope: 'https://www.googleapis.com/auth/firebase.messaging',
+          aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
+          iat: nowSec,
+          exp: nowSec + 3600,
+        }),
+      ).toString('base64url');
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(`${jwtHeader}.${jwtClaim}`);
+      const jwtSig = signer.sign(sa.private_key).toString('base64url');
+
+      const tokenRes = await fetch(sa.token_uri || 'https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion: `${jwtHeader}.${jwtClaim}.${jwtSig}`,
+        }),
+      });
+      const tokenData = (await tokenRes.json().catch(() => ({}))) as { access_token?: string };
+      if (!tokenRes.ok || !tokenData.access_token) {
+        res.status(502).json({
+          sentCount: 0,
+          failedCount: tokens.length,
+          invalidTokenIds: [],
+          error: 'Could not obtain Google OAuth access token for FCM v1.',
+        });
+        return;
+      }
+
+      let sentCount = 0;
+      let failedCount = 0;
+      const invalidTokenIds: string[] = [];
+
+      for (const entry of tokens) {
+        const fcmRes = await fetch(
+          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${tokenData.access_token}`,
+            },
+            body: JSON.stringify({
+              message: {
+                token: entry.token.trim(),
+                data: {
+                  title,
+                  body: messageBody,
+                  category,
+                  route,
+                  notificationId: `push_${Date.now()}_${entry.id.slice(-6)}`,
+                },
+                webpush: {
+                  fcm_options: {
+                    link: route,
+                  },
+                },
+              },
+            }),
+          },
+        );
+
+        if (fcmRes.ok) {
+          sentCount += 1;
+        } else {
+          failedCount += 1;
+          const errText = await fcmRes.text().catch(() => '');
+          if (
+            fcmRes.status === 404 ||
+            errText.includes('UNREGISTERED') ||
+            errText.includes('INVALID_ARGUMENT')
+          ) {
+            invalidTokenIds.push(entry.id);
+          }
+        }
+      }
+
+      res.json({
+        ok: sentCount > 0,
+        sentCount,
+        failedCount,
+        invalidTokenIds,
+        deliveredAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('Send Push Error:', error);
+      res.status(500).json({ error: 'Failed to process FCM push delivery.' });
+    }
+  });
+
   app.post('/api/security/evaluate', async (req: Request, res: Response) => {
     try {
       const authHeader = req.headers.authorization;
