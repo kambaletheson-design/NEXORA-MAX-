@@ -69,16 +69,31 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     function isValidUserPublic(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'language', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'role', 'language', 'activeBusinessId', 'accountStatus', 'lastLoginAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'language', 'activeBusinessId', 'accountStatus', 'idleTimeoutMinutes', 'mfaEnrolled', 'lastLoginAt', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid == userId && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
         && data.role is string && data.role in ['business_owner', 'employee', 'farmer', 'buyer', 'supplier', 'driver', 'logistics_manager']
         && isSupportedLanguage(data.language)
         && (!('activeBusinessId' in data) || (data.activeBusinessId is string && data.activeBusinessId.size() <= 128 && data.activeBusinessId.matches('^[a-zA-Z0-9_\\-]*$')))
         && (!('accountStatus' in data) || (data.accountStatus is string && data.accountStatus in ['active', 'suspended']))
+        && (!('idleTimeoutMinutes' in data) || (data.idleTimeoutMinutes is int && data.idleTimeoutMinutes >= 0 && data.idleTimeoutMinutes <= 240))
+        && (!('mfaEnrolled' in data) || data.mfaEnrolled is bool)
         && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidLoginActivity(data, activityId) {
+      return data.keys().hasAll(['id', 'ownerId', 'eventType', 'deviceLabel', 'timezone', 'language', 'timestampIso', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'eventType', 'deviceLabel', 'timezone', 'language', 'timestampIso', 'createdAt'])
+        && data.id is string && data.id == activityId && isValidCompositeId(data.id)
+        && isValidId(data.ownerId)
+        && data.eventType is string && data.eventType in ['login', 'session_resumed', 'mfa_verified', 'logout']
+        && data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 140
+        && data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 80
+        && isSupportedLanguage(data.language)
+        && data.timestampIso is string && data.timestampIso.size() >= 8 && data.timestampIso.size() <= 40
+        && data.createdAt is timestamp;
     }
 
     function isValidUserPrivate(data, userId) {
@@ -791,10 +806,10 @@ service cloud.firestore {
             && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
             && (!('lastLoginAt' in incoming().diff(existing()).affectedKeys()) || incoming().lastLoginAt == request.time)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'language', 'activeBusinessId', 'lastLoginAt', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'language', 'activeBusinessId', 'idleTimeoutMinutes', 'mfaEnrolled', 'lastLoginAt', 'updatedAt'])
           )
         );
-      allow delete: if isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
 
       match /private/{docId} {
         allow get: if isValidId(userId) && isValidId(docId) && docId == 'info' && (isOwner(userId) || isAdmin());
@@ -818,8 +833,20 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt'])
             )
           );
-        allow delete: if isAdmin();
+        allow delete: if isVerifiedUser() && isValidId(userId) && docId == 'info' && (isOwner(userId) || isAdmin());
       }
+    }
+
+    match /login_activity/{activityId} {
+      allow get: if isValidCompositeId(activityId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(activityId)
+        && isValidLoginActivity(incoming(), activityId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidCompositeId(activityId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /businesses/{businessId} {
@@ -1209,7 +1236,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'country', 'businessName', 'bio', 'expertise', 'updatedAt'])
           )
         );
-      allow delete: if isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
     }
 
     match /community_posts/{postId} {
@@ -2015,7 +2042,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['selectedPlan', 'defaultGpsIntervalSec', 'gpsStaleThresholdSec', 'notifyOnMilestones', 'autoPublishPublicTracking', 'defaultOriginHub', 'updatedAt'])
           )
         );
-      allow delete: if isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(businessId) && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /tracking_plan_configs/{tierId} {

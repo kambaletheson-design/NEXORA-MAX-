@@ -34,6 +34,7 @@ import {
 } from '../lib/firebase';
 import { useAuth } from '../contexts/AuthContext';
 import { upsertUserProfile } from '../services/firestoreService';
+import { validatePasswordStrength } from '../../shared/securityHardening';
 import {
   LANGUAGE_OPTIONS,
   USER_ROLES,
@@ -58,7 +59,14 @@ const signInSchema = z.object({
 const signUpSchema = z.object({
   fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(100),
   email: z.string().trim().email('Please enter a valid email address.'),
-  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .max(128)
+    .refine(
+      (val) => validatePasswordStrength(val).valid,
+      'Include uppercase, lowercase, number, symbol, and avoid common passwords.',
+    ),
   role: z.enum([
     'business_owner',
     'employee',
@@ -189,6 +197,15 @@ export function AuthPage() {
   const [showSignInPassword, setShowSignInPassword] = useState(false);
   const [showSignUpPassword, setShowSignUpPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [resetCooldownSec, setResetCooldownSec] = useState(0);
+
+  useEffect(() => {
+    if (resetCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setResetCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resetCooldownSec]);
 
   const signInForm = useForm<z.infer<typeof signInSchema>>({
     resolver: zodResolver(signInSchema),
@@ -356,6 +373,7 @@ export function AuthPage() {
   };
 
   const handlePasswordReset = async (values: z.infer<typeof resetSchema>) => {
+    if (resetCooldownSec > 0) return;
     const email = values.email.trim();
     setAuthError(null);
     setAuthNotice(null);
@@ -363,6 +381,7 @@ export function AuthPage() {
     try {
       await sendPasswordResetEmail(auth, email);
       setAuthNotice(t('auth.resetSent'));
+      setResetCooldownSec(45);
     } catch (err) {
       setAuthError(mapFirebaseAuthError(err, t('common.errorOccurred'), email));
     } finally {
@@ -715,6 +734,57 @@ export function AuthPage() {
                     {signUpForm.formState.errors.password.message || t('common.errorOccurred')}
                   </p>
                 )}
+                {(() => {
+                  const watchedPw = signUpForm.watch('password') || '';
+                  if (!watchedPw) return null;
+                  const strength = validatePasswordStrength(watchedPw);
+                  const barColor =
+                    strength.level === 'strong'
+                      ? 'bg-emerald-500'
+                      : strength.level === 'good'
+                        ? 'bg-teal-500'
+                        : strength.level === 'fair'
+                          ? 'bg-amber-500'
+                          : 'bg-rose-500';
+                  return (
+                    <div className="mt-2.5 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-600 dark:text-slate-300 font-medium">
+                          {t('securityPrivacy.passwordStrengthLabel')}
+                        </span>
+                        <span className="font-semibold capitalize text-slate-800 dark:text-slate-100">
+                          {t(`securityPrivacy.strength_${strength.level}`)}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-200 ${barColor}`}
+                          style={{ width: `${strength.score}%` }}
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                        <span className={strength.checks.minLength ? 'text-emerald-700 dark:text-emerald-400' : ''}>
+                          {strength.checks.minLength ? '✓' : '○'} {t('securityPrivacy.pwRuleLength')}
+                        </span>
+                        <span className={strength.checks.hasUpper ? 'text-emerald-700 dark:text-emerald-400' : ''}>
+                          {strength.checks.hasUpper ? '✓' : '○'} {t('securityPrivacy.pwRuleUpper')}
+                        </span>
+                        <span className={strength.checks.hasLower ? 'text-emerald-700 dark:text-emerald-400' : ''}>
+                          {strength.checks.hasLower ? '✓' : '○'} {t('securityPrivacy.pwRuleLower')}
+                        </span>
+                        <span className={strength.checks.hasDigit ? 'text-emerald-700 dark:text-emerald-400' : ''}>
+                          {strength.checks.hasDigit ? '✓' : '○'} {t('securityPrivacy.pwRuleDigit')}
+                        </span>
+                        <span className={strength.checks.hasSymbol ? 'text-emerald-700 dark:text-emerald-400' : ''}>
+                          {strength.checks.hasSymbol ? '✓' : '○'} {t('securityPrivacy.pwRuleSymbol')}
+                        </span>
+                        <span className={strength.checks.notCommon ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                          {strength.checks.notCommon ? '✓' : '✕'} {t('securityPrivacy.pwRuleUnique')}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -797,10 +867,14 @@ export function AuthPage() {
 
               <button
                 type="submit"
-                disabled={busy}
+                disabled={busy || resetCooldownSec > 0}
                 className="w-full py-2.5 px-4 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50"
               >
-                {busy ? '...' : t('auth.resetBtn')}
+                {busy
+                  ? '...'
+                  : resetCooldownSec > 0
+                    ? `${t('auth.resetBtn')} (${resetCooldownSec}s)`
+                    : t('auth.resetBtn')}
               </button>
 
               <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-2">

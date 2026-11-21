@@ -1,0 +1,328 @@
+import crypto from 'node:crypto';
+import type { NextFunction, Request, Response } from 'express';
+import { z } from 'zod';
+
+/**
+ * Constant-time secret comparison hashed to fixed 256-bit digests so length never leaks.
+ */
+export function timingSafeSecretEqual(provided: string, expected: string): boolean {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  if (expected.length === 0) return false;
+  const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Security headers compatible with AI Studio iframe embedding while enforcing MIME & privacy hardening.
+ */
+export function securityHeadersMiddleware(req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+  res.removeHeader('X-Powered-By');
+
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+  }
+
+  next();
+}
+
+export function extractClientIp(req: Request): string {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim().slice(0, 64);
+  }
+  if (Array.isArray(xff) && xff[0]) {
+    return xff[0].split(',')[0].trim().slice(0, 64);
+  }
+  return (req.socket?.remoteAddress || 'unknown').slice(0, 64);
+}
+
+interface RateBucket {
+  timestamps: number[];
+}
+
+export class SlidingWindowRateLimiter {
+  private readonly buckets = new Map<string, RateBucket>();
+  private readonly windowMs: number;
+  private readonly maxRequests: number;
+  private readonly prefix: string;
+  private lastPruneAt = 0;
+
+  constructor(options: { windowMs: number; maxRequests: number; prefix: string }) {
+    this.windowMs = options.windowMs;
+    this.maxRequests = options.maxRequests;
+    this.prefix = options.prefix;
+  }
+
+  check(key: string, nowMs = Date.now()): {
+    allowed: boolean;
+    remaining: number;
+    retryAfterSec: number;
+    limit: number;
+  } {
+    const bucketKey = `${this.prefix}:${key}`;
+    const cutoff = nowMs - this.windowMs;
+
+    if (nowMs - this.lastPruneAt > Math.max(this.windowMs, 30_000)) {
+      this.prune(cutoff);
+      this.lastPruneAt = nowMs;
+    }
+
+    const existing = this.buckets.get(bucketKey);
+    const active = existing ? existing.timestamps.filter((ts) => ts > cutoff) : [];
+
+    if (active.length >= this.maxRequests) {
+      const oldest = active[0] ?? nowMs;
+      const retryAfterMs = Math.max(1000, this.windowMs - (nowMs - oldest));
+      this.buckets.set(bucketKey, { timestamps: active });
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSec: Math.ceil(retryAfterMs / 1000),
+        limit: this.maxRequests,
+      };
+    }
+
+    active.push(nowMs);
+    this.buckets.set(bucketKey, { timestamps: active });
+    return {
+      allowed: true,
+      remaining: Math.max(0, this.maxRequests - active.length),
+      retryAfterSec: 0,
+      limit: this.maxRequests,
+    };
+  }
+
+  middleware() {
+    return (req: Request, res: Response, next: NextFunction): void => {
+      const ip = extractClientIp(req);
+      const authHeader = req.headers.authorization || '';
+      const tokenHash = authHeader.startsWith('Bearer ')
+        ? crypto.createHash('sha256').update(authHeader.slice(7, 64)).digest('hex').slice(0, 12)
+        : 'anon';
+      const result = this.check(`${ip}:${tokenHash}`);
+
+      res.setHeader('X-RateLimit-Limit', String(result.limit));
+      res.setHeader('X-RateLimit-Remaining', String(result.remaining));
+
+      if (!result.allowed) {
+        res.setHeader('Retry-After', String(result.retryAfterSec));
+        res.status(429).json({
+          error: 'Too many requests. Please wait a moment before trying again.',
+          retryAfterSec: result.retryAfterSec,
+        });
+        return;
+      }
+
+      next();
+    };
+  }
+
+  reset(): void {
+    this.buckets.clear();
+  }
+
+  private prune(cutoff: number): void {
+    for (const [k, bucket] of this.buckets.entries()) {
+      const kept = bucket.timestamps.filter((ts) => ts > cutoff);
+      if (kept.length === 0) {
+        this.buckets.delete(k);
+      } else {
+        bucket.timestamps = kept;
+      }
+    }
+  }
+}
+
+export class IdempotencyGuard {
+  private readonly cache = new Map<string, number>();
+  private readonly ttlMs: number;
+
+  constructor(ttlMs = 60_000) {
+    this.ttlMs = ttlMs;
+  }
+
+  checkAndMark(scope: string, key: string | undefined, nowMs = Date.now()): boolean {
+    if (!key || !key.trim()) return true;
+    const normalized = key.trim().slice(0, 160);
+    if (!/^[a-zA-Z0-9_.:-]{4,160}$/.test(normalized)) {
+      return false;
+    }
+
+    for (const [k, exp] of this.cache.entries()) {
+      if (exp <= nowMs) this.cache.delete(k);
+    }
+
+    const composite = `${scope}:${normalized}`;
+    const existingExp = this.cache.get(composite);
+    if (existingExp && existingExp > nowMs) {
+      return false;
+    }
+
+    this.cache.set(composite, nowMs + this.ttlMs);
+    return true;
+  }
+
+  middleware(scope: string) {
+    return (req: Request, res: Response, next: NextFunction): void => {
+      const rawKey = req.header('x-idempotency-key');
+      if (!rawKey) {
+        next();
+        return;
+      }
+      if (!this.checkAndMark(scope, rawKey)) {
+        res.status(409).json({
+          error: 'Duplicate request suppressed. This action was already submitted.',
+          duplicate: true,
+        });
+        return;
+      }
+      next();
+    };
+  }
+
+  reset(): void {
+    this.cache.clear();
+  }
+}
+
+const businessSnapshotSchema = z
+  .object({
+    businessName: z.string().trim().min(1).max(160),
+    industry: z.string().max(100).optional(),
+    country: z.string().max(100).optional(),
+    currency: z.string().max(12).optional(),
+    timezone: z.string().max(64).optional(),
+    dateRangeLabel: z.string().max(120).optional(),
+  })
+  .passthrough();
+
+export const analyzeRequestSchema = z.object({
+  reportType: z.string().max(64).optional(),
+  language: z.string().max(16).optional(),
+  prompt: z.string().max(1000).optional(),
+  businessContext: businessSnapshotSchema,
+});
+
+export const dailySummaryRequestSchema = z.object({
+  language: z.string().max(16).optional(),
+  todayDate: z.string().max(32).optional(),
+  focusArea: z.enum(['all', 'cashflow', 'inventory', 'operations']).optional(),
+  businessContext: businessSnapshotSchema,
+});
+
+export const communityAiRequestSchema = z.object({
+  action: z
+    .enum([
+      'ask',
+      'growth_strategy',
+      'solve_challenge',
+      'business_ideas',
+      'summarize_feed',
+      'draft_post',
+      'partnership_pitch',
+      'qa_advice',
+    ])
+    .optional(),
+  language: z.string().max(16).optional(),
+  category: z.string().max(100).optional(),
+  country: z.string().max(100).optional(),
+  prompt: z.string().max(1500).optional(),
+  contextText: z.string().max(10000).optional(),
+});
+
+export const aiChatRequestSchema = z.object({
+  message: z.string().trim().min(1).max(1200),
+  language: z.string().max(16).optional(),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        text: z.string().max(1000),
+      }),
+    )
+    .max(20)
+    .optional(),
+  businessContext: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const scanStockRequestSchema = z.object({
+  language: z.string().max(16).optional(),
+  imageBase64: z.string().min(20).max(8_000_000),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).optional(),
+  currency: z.string().max(12).optional(),
+});
+
+export const generateDailyRequestSchema = z.object({
+  language: z.string().max(16).optional(),
+  metrics: z
+    .object({
+      businessId: z.string().trim().min(1).max(128),
+      businessName: z.string().trim().min(1).max(160),
+      ownerId: z.string().trim().min(1).max(128),
+    })
+    .passthrough(),
+});
+
+const pushTokenObjectSchema = z.object({
+  id: z.string().max(160).optional(),
+  token: z.string().trim().min(10).max(512),
+});
+
+export const sendPushRequestSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  body: z.string().trim().min(1).max(1000),
+  route: z.string().max(300).optional(),
+  category: z.string().max(64).optional(),
+  tokens: z.array(z.union([z.string().trim().min(10).max(512), pushTokenObjectSchema])).min(1).max(100),
+});
+
+export const securityEvaluateRequestSchema = z.object({
+  ownerId: z.string().trim().min(1).max(128).optional(),
+  products: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+  sales: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+  stockMovements: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+  financialTransactions: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+});
+
+export const securityValidateActionRequestSchema = z.object({
+  role: z.enum(['owner', 'manager', 'cashier', 'inventory_clerk', 'driver', 'auditor']).optional(),
+  permissions: z
+    .object({
+      adjust_stock: z.boolean().optional(),
+      void_sale: z.boolean().optional(),
+      issue_refund: z.boolean().optional(),
+      edit_price: z.boolean().optional(),
+      resolve_alert: z.boolean().optional(),
+      manage_access: z.boolean().optional(),
+      view_audit_logs: z.boolean().optional(),
+      track_delivery: z.boolean().optional(),
+    })
+    .optional(),
+  requireApprovalForHighRisk: z.boolean().optional(),
+  action: z
+    .enum([
+      'adjust_stock',
+      'void_sale',
+      'issue_refund',
+      'edit_price',
+      'resolve_alert',
+      'manage_access',
+      'view_audit_logs',
+      'track_delivery',
+    ])
+    .optional(),
+  reason: z.string().max(400).optional(),
+  amount: z.number().finite().optional(),
+  quantityChange: z.number().finite().optional(),
+});
+
+export const adminUserStatusSchema = z.object({
+  accountStatus: z.enum(['active', 'suspended']),
+});

@@ -1,5 +1,5 @@
 import express from 'express';
-import type { Express, Request, Response } from 'express';
+import type { Express, NextFunction, Request, Response } from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
@@ -25,6 +25,22 @@ import {
   type SecurityPermission,
   type SecurityRole,
 } from '../shared/securityEngine.js';
+import {
+  adminUserStatusSchema,
+  aiChatRequestSchema,
+  analyzeRequestSchema,
+  communityAiRequestSchema,
+  dailySummaryRequestSchema,
+  generateDailyRequestSchema,
+  IdempotencyGuard,
+  scanStockRequestSchema,
+  securityEvaluateRequestSchema,
+  securityHeadersMiddleware,
+  securityValidateActionRequestSchema,
+  sendPushRequestSchema,
+  SlidingWindowRateLimiter,
+  timingSafeSecretEqual,
+} from './_securityMiddleware.js';
 
 interface FirebaseConfigFile {
   projectId: string;
@@ -442,9 +458,42 @@ async function verifyAdminAccount(authHeader: string | undefined): Promise<
   return { ok: false, status: 403, error: 'Forbidden: Authorized NEXORA MAX administrator access only.' };
 }
 
-export function createApiApp(): Express {
+export interface CreateApiAppOptions {
+  rateLimits?: {
+    generalMaxPerMin?: number;
+    aiMaxPerMin?: number;
+    sensitiveMaxPerMin?: number;
+  };
+}
+
+export function createApiApp(options?: CreateApiAppOptions): Express {
   const app = express();
+  app.disable('x-powered-by');
+  app.use(securityHeadersMiddleware);
   app.use(express.json({ limit: '1mb' }));
+
+  const generalApiLimiter = new SlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: options?.rateLimits?.generalMaxPerMin ?? 240,
+    prefix: 'api-general',
+  });
+  const aiRateLimiter = new SlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: options?.rateLimits?.aiMaxPerMin ?? 30,
+    prefix: 'api-ai',
+  });
+  const sensitiveRateLimiter = new SlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: options?.rateLimits?.sensitiveMaxPerMin ?? 40,
+    prefix: 'api-sensitive',
+  });
+  const idempotencyGuard = new IdempotencyGuard(60_000);
+
+  app.use('/api', generalApiLimiter.middleware());
+  app.use('/api/ai', aiRateLimiter.middleware());
+  app.use('/api/admin', sensitiveRateLimiter.middleware());
+  app.use('/api/security', sensitiveRateLimiter.middleware());
+  app.use('/api/notifications', sensitiveRateLimiter.middleware());
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const resolvedKey = getResolvedGeminiApiKey();
@@ -481,7 +530,13 @@ export function createApiApp(): Express {
         return;
       }
 
-      const body = req.body as AnalyzeRequestBody;
+      const parsedBody = analyzeRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Invalid request payload for AI analysis.' });
+        return;
+      }
+
+      const body = parsedBody.data as AnalyzeRequestBody;
       const reportType = body.reportType || 'daily_brief';
       const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : 'en';
       const targetLanguage = LANGUAGE_NAMES[langCode];
@@ -616,7 +671,13 @@ export function createApiApp(): Express {
         return;
       }
 
-      const body = req.body as DailySummaryRequestBody;
+      const parsedBody = dailySummaryRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Invalid request payload for daily business summary.' });
+        return;
+      }
+
+      const body = parsedBody.data as DailySummaryRequestBody;
       const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : 'en';
       const targetLanguage = LANGUAGE_NAMES[langCode];
       const todayDate = (body.todayDate || new Date().toISOString().slice(0, 10)).slice(0, 20);
@@ -827,7 +888,13 @@ export function createApiApp(): Express {
         return;
       }
 
-      const body = req.body as CommunityAiRequestBody;
+      const parsedBody = communityAiRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Invalid request payload for Community AI.' });
+        return;
+      }
+
+      const body = parsedBody.data as CommunityAiRequestBody;
       const action = body.action || 'ask';
       const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : 'en';
       const targetLanguage = LANGUAGE_NAMES[langCode];
@@ -964,11 +1031,12 @@ export function createApiApp(): Express {
       return;
     }
 
-    const body = (req.body || {}) as { accountStatus?: string };
-    if (body.accountStatus !== 'active' && body.accountStatus !== 'suspended') {
+    const parsedStatus = adminUserStatusSchema.safeParse(req.body);
+    if (!parsedStatus.success) {
       res.status(400).json({ error: 'accountStatus must be "active" or "suspended".' });
       return;
     }
+    const body = parsedStatus.data;
 
     if (targetUid === check.account.uid) {
       res.status(400).json({ error: 'Administrators cannot suspend or modify their own active status.' });
@@ -1029,10 +1097,8 @@ export function createApiApp(): Express {
       });
 
       if (!commitRes.ok) {
-        const errBody = await commitRes.text();
-        res.status(commitRes.status === 403 ? 403 : 500).json({
+        res.status(commitRes.status === 403 ? 403 : 502).json({
           error: 'Failed to update user account status.',
-          details: errBody.slice(0, 300),
         });
         return;
       }
@@ -1043,8 +1109,8 @@ export function createApiApp(): Express {
         updatedAt: new Date().toISOString(),
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unexpected server error updating user status.';
-      res.status(500).json({ error: message });
+      console.error('Admin user status update error:', error);
+      res.status(500).json({ error: 'Unexpected server error updating user status.' });
     }
   });
 
@@ -1264,7 +1330,13 @@ export function createApiApp(): Express {
         return;
       }
 
-      const body = (req.body || {}) as {
+      const parsedBody = generateDailyRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Invalid or missing business metrics payload.' });
+        return;
+      }
+
+      const body = parsedBody.data as {
         language?: string;
         metrics?: ComputedDailyReportMetrics;
       };
@@ -1305,7 +1377,7 @@ export function createApiApp(): Express {
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 
     let authorized = false;
-    if (cronSecret && bearer && bearer === cronSecret) {
+    if (cronSecret && bearer && timingSafeSecretEqual(bearer, cronSecret)) {
       authorized = true;
     } else if (!cronSecret) {
       const adminCheck = await verifyAdminAccount(authHeader);
@@ -1638,7 +1710,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/notifications/send-push', async (req: Request, res: Response) => {
+  const handleSendPush = async (req: Request, res: Response) => {
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -1650,37 +1722,37 @@ export function createApiApp(): Express {
         res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
         return;
       }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: 'Verified active account required for push delivery.' });
+        return;
+      }
 
-      const body = (req.body || {}) as {
-        title?: string;
-        body?: string;
-        category?: string;
-        route?: string;
-        tokens?: Array<{ id: string; token: string }>;
-      };
+      const parsedBody = sendPushRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Invalid push notification payload.' });
+        return;
+      }
 
-      const title = String(body.title || '').trim().slice(0, 140);
-      const messageBody = String(body.body || '').trim().slice(0, 500);
-      const category = ['business', 'inventory', 'customers', 'marketplace', 'system'].includes(
+      const body = parsedBody.data;
+      const title = body.title.trim().slice(0, 140);
+      const messageBody = body.body.trim().slice(0, 500);
+      const category = ['business', 'inventory', 'customers', 'marketplace', 'system', 'shipment_update'].includes(
         String(body.category || ''),
       )
         ? String(body.category)
         : 'business';
       const route =
         typeof body.route === 'string' && body.route.startsWith('/')
-          ? body.route.slice(0, 120)
+          ? body.route.slice(0, 140)
           : '/notifications';
-      const tokens = Array.isArray(body.tokens)
-        ? body.tokens
-            .filter(
-              (t) =>
-                t &&
-                typeof t.id === 'string' &&
-                typeof t.token === 'string' &&
-                t.token.trim().length >= 10,
-            )
-            .slice(0, 20)
-        : [];
+      const tokens = body.tokens
+        .map((entry, idx) =>
+          typeof entry === 'string'
+            ? { id: `tok_${idx}`, token: entry.trim() }
+            : { id: (entry.id || `tok_${idx}`).trim(), token: entry.token.trim() },
+        )
+        .filter((t) => t.token.length >= 10)
+        .slice(0, 20);
 
       if (!title || !messageBody) {
         res.status(400).json({ error: 'Notification title and body are required.' });
@@ -1696,6 +1768,7 @@ export function createApiApp(): Express {
       if (!rawSa.trim()) {
         res.status(503).json({
           sentCount: 0,
+          successCount: 0,
           failedCount: tokens.length,
           invalidTokenIds: [],
           error:
@@ -1712,6 +1785,7 @@ export function createApiApp(): Express {
       if (!sa.client_email || !sa.private_key) {
         res.status(503).json({
           sentCount: 0,
+          successCount: 0,
           failedCount: tokens.length,
           invalidTokenIds: [],
           error: 'FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key.',
@@ -1746,6 +1820,7 @@ export function createApiApp(): Express {
       if (!tokenRes.ok || !tokenData.access_token) {
         res.status(502).json({
           sentCount: 0,
+          successCount: 0,
           failedCount: tokens.length,
           invalidTokenIds: [],
           error: 'Could not obtain Google OAuth access token for FCM v1.',
@@ -1768,7 +1843,7 @@ export function createApiApp(): Express {
             },
             body: JSON.stringify({
               message: {
-                token: entry.token.trim(),
+                token: entry.token,
                 data: {
                   title,
                   body: messageBody,
@@ -1804,6 +1879,7 @@ export function createApiApp(): Express {
       res.json({
         ok: sentCount > 0,
         sentCount,
+        successCount: sentCount,
         failedCount,
         invalidTokenIds,
         deliveredAt: new Date().toISOString(),
@@ -1812,9 +1888,12 @@ export function createApiApp(): Express {
       console.error('Send Push Error:', error);
       res.status(500).json({ error: 'Failed to process FCM push delivery.' });
     }
-  });
+  };
 
-  app.post('/api/security/evaluate', async (req: Request, res: Response) => {
+  app.post('/api/notifications/send-push', idempotencyGuard.middleware('push'), handleSendPush);
+  app.post('/api/notifications/send', idempotencyGuard.middleware('push'), handleSendPush);
+
+  app.post('/api/security/evaluate', idempotencyGuard.middleware('security-evaluate'), async (req: Request, res: Response) => {
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -1832,7 +1911,13 @@ export function createApiApp(): Express {
         return;
       }
 
-      const body = (req.body || {}) as {
+      const parsedBody = securityEvaluateRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Invalid security evaluation payload.' });
+        return;
+      }
+
+      const body = parsedBody.data as {
         ownerId?: string;
         products?: EvalProductCatalogInput[];
         sales?: EvalSalePriceInput[];
@@ -1875,12 +1960,22 @@ export function createApiApp(): Express {
       }
       const token = authHeader.slice(7).trim();
       const verified = await verifyFirebaseIdToken(token);
-      if (!verified || verified.disabled || !verified.emailVerified) {
+      if (!verified) {
+        res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
         res.status(403).json({ error: 'Verified active account required.' });
         return;
       }
 
-      const body = (req.body || {}) as {
+      const parsedBody = securityValidateActionRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Invalid operation validation request.' });
+        return;
+      }
+
+      const body = parsedBody.data as {
         role?: SecurityRole;
         permissions?: RolePermissionMatrix;
         requireApprovalForHighRisk?: boolean;
@@ -1923,17 +2018,22 @@ export function createApiApp(): Express {
       }
       const token = authHeader.slice(7).trim();
       const verified = await verifyFirebaseIdToken(token);
-      if (!verified || verified.disabled || !verified.emailVerified) {
+      if (!verified) {
+        res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
         res.status(403).json({ error: 'Verified active account required.' });
         return;
       }
 
-      const body = (req.body || {}) as {
-        message?: string;
-        language?: string;
-        history?: Array<{ role: 'user' | 'assistant'; text: string }>;
-        businessContext?: Record<string, unknown>;
-      };
+      const parsedBody = aiChatRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Message is required and must be valid.' });
+        return;
+      }
+
+      const body = parsedBody.data;
 
       const message = String(body.message || '').trim().slice(0, 800);
       if (!message) {
@@ -2040,27 +2140,24 @@ export function createApiApp(): Express {
       }
       const token = authHeader.slice(7).trim();
       const verified = await verifyFirebaseIdToken(token);
-      if (!verified || verified.disabled || !verified.emailVerified) {
+      if (!verified) {
+        res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
         res.status(403).json({ error: 'Verified active account required.' });
         return;
       }
 
-      const body = (req.body || {}) as {
-        imageBase64?: string;
-        mimeType?: string;
-        language?: string;
-      };
+      const parsedBody = scanStockRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Provide a valid image under 6MB (JPEG, PNG, or WEBP).' });
+        return;
+      }
 
-      const imageBase64 = String(body.imageBase64 || '').trim();
-      const mimeType = String(body.mimeType || 'image/jpeg').trim();
-      if (!imageBase64 || imageBase64.length > 8_000_000) {
-        res.status(400).json({ error: 'Provide a valid image under 6MB.' });
-        return;
-      }
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
-        res.status(400).json({ error: 'Supported image formats: JPEG, PNG, WEBP.' });
-        return;
-      }
+      const body = parsedBody.data;
+      const imageBase64 = body.imageBase64.trim();
+      const mimeType = body.mimeType || 'image/jpeg';
 
       if (getResolvedGeminiApiKeys().length === 0) {
         res.status(503).json({
@@ -2131,6 +2228,16 @@ export function createApiApp(): Express {
       configured: Boolean(apiKey),
       apiKey,
     });
+  });
+
+  // Sanitized error handler preventing raw stack trace exposure
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Malformed JSON request body.' });
+      return;
+    }
+    console.error('Unhandled API Error:', err);
+    res.status(500).json({ error: 'Unexpected internal server error.' });
   });
 
   return app;

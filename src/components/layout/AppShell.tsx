@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   CreditCard,
   Globe,
   Home,
@@ -36,6 +37,7 @@ import {
   UserCheck,
   Users,
   Wallet,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
@@ -70,6 +72,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     toggleTheme,
     language,
     changeLanguage,
+    isOnline,
+    idleWarningSecondsLeft,
+    extendActiveSession,
     logout,
     foregroundPushToast,
     dismissForegroundPushToast,
@@ -706,6 +711,53 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Main Workspace Container */}
         <main className="flex-1 p-3 sm:p-5 lg:p-6 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto min-w-0">
+          {!isOnline && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex items-center gap-3 text-xs text-amber-900 dark:text-amber-200"
+            >
+              <WifiOff className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-300" />
+              <div className="min-w-0 flex-1">
+                <span className="font-semibold">{t('offline.bannerTitle')}</span>{' '}
+                <span>{t('offline.bannerSubtitle')}</span>
+              </div>
+            </div>
+          )}
+
+          {idleWarningSecondsLeft !== null && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="mb-4 p-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-teal-500/60 shadow-sm flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2.5 text-xs">
+                <Clock className="w-4 h-4 text-teal-400 shrink-0" />
+                <span>
+                  {t('securityPrivacy.sessionExpiringWarning', {
+                    seconds: idleWarningSecondsLeft,
+                  })}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={extendActiveSession}
+                  className="px-3.5 min-h-[38px] rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors"
+                >
+                  {t('securityPrivacy.staySignedIn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  className="px-3 min-h-[38px] rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-colors"
+                >
+                  {t('common.signOut')}
+                </button>
+              </div>
+            </div>
+          )}
+
           {foregroundPushToast && (
             <div
               role="status"

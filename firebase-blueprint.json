@@ -11,6 +11,8 @@
         "language": { "type": "string", "enum": ["en", "sw", "fr", "ar", "es", "pt", "de", "zh", "hi", "it"] },
         "activeBusinessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
         "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "idleTimeoutMinutes": { "type": "integer" },
+        "mfaEnrolled": { "type": "boolean" },
         "lastLoginAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -956,12 +958,29 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "tier", "name", "monthlyUsd", "maxMonthlyShipments", "liveGpsAllowed", "carrierIntegrationAllowed", "qrScannerAllowed", "podAllowed", "paymentCollectionEnabled", "description"]
+    },
+    "LoginActivity": {
+      "title": "LoginActivity",
+      "description": "Owner-scoped sign-in and session verification audit trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "eventType": { "type": "string", "enum": ["login", "session_resumed", "mfa_verified", "logout"] },
+        "deviceLabel": { "type": "string" },
+        "timezone": { "type": "string" },
+        "language": { "type": "string" },
+        "timestampIso": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "eventType", "deviceLabel", "timezone", "language", "timestampIso", "createdAt"]
     }
   },
   "firestore": {
     "/admins/{adminId}": { "schema": { "$ref": "#/entities/Admin" }, "description": "Read-only admin authorization marker documents." },
     "/users/{userId}": { "schema": { "$ref": "#/entities/UserPublic" }, "description": "Operational user profile indexed by Auth UID." },
     "/users/{userId}/private/info": { "schema": { "$ref": "#/entities/UserPrivate" }, "description": "Isolated PII document for user email and phone." },
+    "/login_activity/{activityId}": { "schema": { "$ref": "#/entities/LoginActivity" }, "description": "Owner-only login & session activity history." },
     "/businesses/{businessId}": { "schema": { "$ref": "#/entities/Business" }, "description": "Private business workspace owned by a user." },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Business inventory product catalog and stock levels." },
     "/sales/{saleId}": { "schema": { "$ref": "#/entities/Sale" }, "description": "Business sales invoices, line items, and debt balances." },

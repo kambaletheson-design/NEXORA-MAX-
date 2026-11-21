@@ -35,6 +35,14 @@ import {
 } from '../services/dailyNotificationService';
 import { isScheduleDue } from '../../shared/dailyReportCalculator';
 import {
+  clearAllNexoraDrafts,
+} from '../lib/draftStorage';
+import {
+  recordLoginActivity,
+  subscribeLoginActivity,
+  updateUserIdleTimeout,
+} from '../services/privacyService';
+import {
   DEFAULT_NOTIFICATION_CATEGORIES,
   USER_ROLES,
   type AiReport,
@@ -54,6 +62,7 @@ import {
   FcmDeviceToken,
   Harvest,
   Income,
+  LoginActivityRecord,
   MarketplaceListing,
   MarketplaceOrder,
   NotificationCategoriesConfig,
@@ -151,6 +160,12 @@ interface AuthContextValue {
       notifications: BusinessNotifications;
     }>,
   ) => Promise<void>;
+  isOnline: boolean;
+  idleTimeoutMinutes: number;
+  idleWarningSecondsLeft: number | null;
+  setIdleTimeoutMinutes: (minutes: number) => Promise<void>;
+  extendActiveSession: () => void;
+  loginActivity: LoginActivityRecord[];
   logout: () => Promise<void>;
   refreshAuthUser: () => Promise<boolean>;
 }
@@ -211,6 +226,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     body: string;
     route: string;
   } | null>(null);
+  const [loginActivity, setLoginActivity] = useState<LoginActivityRecord[]>([]);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+  const [idleTimeoutMinutesState, setIdleTimeoutMinutesState] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = Number(localStorage.getItem('nexora_idle_timeout_min'));
+      if (Number.isFinite(saved) && saved >= 0 && saved <= 240) return saved;
+    }
+    return 30;
+  });
+  const [idleWarningSecondsLeft, setIdleWarningSecondsLeft] = useState<number | null>(null);
+  const lastActivityAtRef = useRef<number>(Date.now());
   const autoCatchupRunKeyRef = useRef<string>('');
   const seededPrefBizRef = useRef<string>('');
   const [workspaceDataLoading, setWorkspaceDataLoading] = useState(false);
@@ -234,6 +262,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     syncDocumentDirection(language);
   }, [language]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const toggleTheme = () => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
@@ -279,6 +319,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setDailyReports([]);
         setBusinessNotifications([]);
         setFcmTokens([]);
+        setLoginActivity([]);
+        setIdleWarningSecondsLeft(null);
       }
     });
     return () => unsub();
@@ -345,6 +387,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (loginRecordedUidRef.current !== user.uid) {
       loginRecordedUidRef.current = user.uid;
       void recordUserLogin(user.uid);
+      const sessionKey = `nexora_login_logged_${user.uid}`;
+      const alreadyLoggedSession =
+        typeof window !== 'undefined' && window.sessionStorage.getItem(sessionKey) === '1';
+      if (!alreadyLoggedSession) {
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.setItem(sessionKey, '1');
+        }
+        void recordLoginActivity({
+          uid: user.uid,
+          eventType: 'login',
+          language,
+        });
+      }
     }
   }, [authReady, user, emailVerified, profileLoaded, profile, language]);
 
@@ -356,6 +411,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setProfileLoaded(false);
       setBusinesses([]);
       setBusinessesLoaded(false);
+      setLoginActivity([]);
       return;
     }
 
@@ -366,6 +422,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (snap.exists()) {
           const data = snap.data() as UserPublic;
           setProfile(data);
+          if (typeof data.idleTimeoutMinutes === 'number') {
+            setIdleTimeoutMinutesState(data.idleTimeoutMinutes);
+            localStorage.setItem('nexora_idle_timeout_min', String(data.idleTimeoutMinutes));
+          }
           if (data.language && isSupportedLanguage(data.language)) {
             setLanguage(data.language);
             syncDocumentDirection(data.language);
@@ -411,10 +471,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       },
     );
 
+    const unsubLoginActivity = subscribeLoginActivity(user.uid, setLoginActivity);
+
     return () => {
       unsubProfile();
       unsubPrivate();
       unsubBusinesses();
+      unsubLoginActivity();
     };
   }, [authReady, user, emailVerified]);
 
@@ -838,7 +901,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     ) {
       return;
     }
-    if (profile?.accountStatus === 'suspended') return;
+    if (!isOnline || profile?.accountStatus === 'suspended') return;
 
     const tz = notificationPreferences.timezone || activeBusiness.timezone || 'UTC';
     const due = isScheduleDue(
@@ -965,12 +1028,76 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const setIdleTimeoutMinutes = async (minutes: number) => {
+    const clamped = Math.max(0, Math.min(240, Math.round(minutes)));
+    setIdleTimeoutMinutesState(clamped);
+    lastActivityAtRef.current = Date.now();
+    setIdleWarningSecondsLeft(null);
+    localStorage.setItem('nexora_idle_timeout_min', String(clamped));
+    if (user && emailVerified && profile) {
+      await updateUserIdleTimeout(user.uid, clamped);
+    }
+  };
+
+  const extendActiveSession = () => {
+    lastActivityAtRef.current = Date.now();
+    setIdleWarningSecondsLeft(null);
+  };
+
   const logout = async () => {
-    localStorage.removeItem('nexora_pending_role');
-    localStorage.removeItem('nexora_pending_name');
+    if (user && typeof window !== 'undefined') {
+      window.sessionStorage.removeItem(`nexora_login_logged_${user.uid}`);
+    }
+    clearAllNexoraDrafts();
+    setIdleWarningSecondsLeft(null);
     queryClient.clear();
     await signOut(auth);
   };
+
+  // Automatic inactivity timeout & 60-second pre-expiry warning countdown
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authReady || !user || !emailVerified || idleTimeoutMinutesState <= 0) {
+      setIdleWarningSecondsLeft(null);
+      return;
+    }
+
+    lastActivityAtRef.current = Date.now();
+    let lastEventUpdate = 0;
+
+    const recordActivity = () => {
+      const now = Date.now();
+      if (now - lastEventUpdate < 1000) return;
+      lastEventUpdate = now;
+      lastActivityAtRef.current = now;
+      setIdleWarningSecondsLeft((prev) => (prev !== null ? null : prev));
+    };
+
+    const events = ['mousemove', 'keydown', 'mousedown', 'touchstart', 'scroll'] as const;
+    for (const ev of events) {
+      window.addEventListener(ev, recordActivity, { passive: true });
+    }
+
+    const timeoutMs = idleTimeoutMinutesState * 60 * 1000;
+    const timer = window.setInterval(() => {
+      const elapsed = Date.now() - lastActivityAtRef.current;
+      const remaining = timeoutMs - elapsed;
+      if (remaining <= 0) {
+        setIdleWarningSecondsLeft(null);
+        void logout();
+      } else if (remaining <= 60_000) {
+        setIdleWarningSecondsLeft(Math.ceil(remaining / 1000));
+      } else {
+        setIdleWarningSecondsLeft(null);
+      }
+    }, 1000);
+
+    return () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, recordActivity);
+      }
+      window.clearInterval(timer);
+    };
+  }, [authReady, user, emailVerified, idleTimeoutMinutesState]);
 
   const refreshAuthUser = async (): Promise<boolean> => {
     if (!auth.currentUser) return false;
@@ -1042,6 +1169,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         changeLanguage,
         switchBusiness,
         updateActiveBusinessSettings,
+        isOnline,
+        idleTimeoutMinutes: idleTimeoutMinutesState,
+        idleWarningSecondsLeft,
+        setIdleTimeoutMinutes,
+        extendActiveSession,
+        loginActivity,
         logout,
         refreshAuthUser,
       }}

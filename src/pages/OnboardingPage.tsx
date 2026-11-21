@@ -1,14 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
-import { Building2, Globe, LogOut } from 'lucide-react';
+import { Building2, Globe, LogOut, Sparkles } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { CurrencySelector } from '../components/ui/CurrencySelector';
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
 import { createBusinessWorkspace, upsertUserProfile } from '../services/firestoreService';
+import { suggestCurrencyForCountry } from '../../shared/securityHardening';
+import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
 import {
   DATE_FORMATS,
   GLOBAL_COUNTRIES,
@@ -72,6 +74,10 @@ export function OnboardingPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const draftKey = user ? `onboarding_${user.uid}` : 'onboarding_guest';
+  const savedDraft = loadFormDraft<Partial<OnboardingFormValues>>(draftKey);
+  const [currencyOverridden, setCurrencyOverridden] = useState(false);
+
   const pendingRole = (localStorage.getItem('nexora_pending_role') as UserRole) || 'business_owner';
   const pendingName = localStorage.getItem('nexora_pending_name') || '';
 
@@ -79,23 +85,47 @@ export function OnboardingPage() {
     resolver: zodResolver(onboardingSchema),
     defaultValues: {
       displayName:
+        savedDraft?.data?.displayName ||
         profile?.displayName ||
         user?.displayName ||
         pendingName ||
         user?.email?.split('@')[0] ||
         '',
-      role: profile?.role || (USER_ROLES.includes(pendingRole) ? pendingRole : 'business_owner'),
-      businessName: '',
-      industry: 'Retail & Wholesale Trade',
-      country: 'Kenya',
-      currency: 'USD',
-      timezone: 'UTC',
-      dateFormat: 'YYYY-MM-DD',
-      numberFormat: 'en-US',
-      taxRate: 16,
-      lowStockThreshold: 10,
+      role:
+        savedDraft?.data?.role ||
+        profile?.role ||
+        (USER_ROLES.includes(pendingRole) ? pendingRole : 'business_owner'),
+      businessName: savedDraft?.data?.businessName || '',
+      industry: savedDraft?.data?.industry || 'Retail & Wholesale Trade',
+      country: savedDraft?.data?.country || 'Kenya',
+      currency: savedDraft?.data?.currency || 'KES',
+      timezone: savedDraft?.data?.timezone || 'UTC',
+      dateFormat: savedDraft?.data?.dateFormat || 'YYYY-MM-DD',
+      numberFormat: savedDraft?.data?.numberFormat || 'en-US',
+      taxRate: typeof savedDraft?.data?.taxRate === 'number' ? savedDraft.data.taxRate : 16,
+      lowStockThreshold:
+        typeof savedDraft?.data?.lowStockThreshold === 'number'
+          ? savedDraft.data.lowStockThreshold
+          : 10,
     },
   });
+
+  const watchedCountry = form.watch('country');
+  const watchedCurrency = form.watch('currency');
+  const suggestedCurrency = suggestCurrencyForCountry(watchedCountry || '');
+
+  useEffect(() => {
+    if (!currencyOverridden && watchedCountry && suggestedCurrency !== watchedCurrency) {
+      form.setValue('currency', suggestedCurrency, { shouldValidate: true });
+    }
+  }, [watchedCountry, suggestedCurrency, currencyOverridden, watchedCurrency, form]);
+
+  useEffect(() => {
+    const subscription = form.watch((values) => {
+      saveFormDraft(draftKey, values);
+    });
+    return () => subscription.unsubscribe();
+  }, [form, draftKey]);
 
   const onSubmit = async (values: OnboardingFormValues) => {
     if (!user) return;
@@ -129,6 +159,7 @@ export function OnboardingPage() {
         lowStockThreshold: values.lowStockThreshold,
       });
 
+      clearFormDraft(draftKey);
       navigate('/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.errorOccurred'));
@@ -188,6 +219,24 @@ export function OnboardingPage() {
             >
               <LogOut className="w-4 h-4" />
             </button>
+          </div>
+        </div>
+
+        <div className="mb-6 grid grid-cols-3 gap-2 text-[11px]">
+          <div className="p-2.5 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800/70">
+            <div className="font-semibold text-teal-800 dark:text-teal-300">
+              1. {t('onboarding.stepIdentity')}
+            </div>
+          </div>
+          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+            <div className="font-semibold text-slate-700 dark:text-slate-200">
+              2. {t('onboarding.stepCurrency')}
+            </div>
+          </div>
+          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+            <div className="font-semibold text-slate-700 dark:text-slate-200">
+              3. {t('onboarding.stepLaunch')}
+            </div>
           </div>
         </div>
 
@@ -289,10 +338,28 @@ export function OnboardingPage() {
               </label>
               <CurrencySelector
                 value={form.watch('currency')}
-                onChange={(cur) => form.setValue('currency', cur, { shouldValidate: true })}
+                onChange={(cur) => {
+                  setCurrencyOverridden(true);
+                  form.setValue('currency', cur, { shouldValidate: true });
+                }}
                 ariaLabel={t('onboarding.currency')}
                 searchPlaceholder={t('settings.searchCurrency')}
               />
+              {suggestedCurrency !== watchedCurrency && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrencyOverridden(false);
+                    form.setValue('currency', suggestedCurrency, { shouldValidate: true });
+                  }}
+                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>
+                    {t('onboarding.useSuggestedCurrency', { currency: suggestedCurrency })}
+                  </span>
+                </button>
+              )}
             </div>
 
             <div>

@@ -85,6 +85,8 @@ export type SupportedCurrency =
   | 'CHF'
   | 'MXN';
 
+export type CurrencyCode = SupportedCurrency;
+
 export const SUPPORTED_CURRENCIES: SupportedCurrency[] = [
   'TZS',
   'USD',
@@ -263,6 +265,8 @@ export interface UserPublic {
   language: SupportedLanguage;
   activeBusinessId?: string;
   accountStatus?: UserAccountStatus;
+  idleTimeoutMinutes?: number;
+  mfaEnrolled?: boolean;
   lastLoginAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -1387,4 +1391,14 @@ export interface TrackingPlanConfig {
   updatedAt?: unknown;
 }
 
+export interface LoginActivityRecord {
+  id: string;
+  ownerId: string;
+  eventType: 'login' | 'session_resumed' | 'mfa_verified' | 'logout';
+  deviceLabel: string;
+  timezone: string;
+  language: string;
+  timestampIso: string;
+  createdAt?: unknown;
+}
 
