@@ -1,7 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
-  MessageCircle,
   Plus,
   Search,
   Trash2,
@@ -21,7 +19,6 @@ import type { Customer } from '../types/domain';
 type CustomerSegment = 'all' | 'new' | 'regular' | 'high_value' | 'inactive';
 
 export function CrmPage() {
-  const navigate = useNavigate();
   const {
     user,
     activeBusiness,
@@ -242,8 +239,8 @@ export function CrmPage() {
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
             {isSw
-              ? 'Dhibiti wateja, makundi, historia ya manunuzi, madeni na mawasiliano ya WhatsApp.'
-              : 'Manage customer profiles, segmentation, purchase history, balances, and WhatsApp engagement.'}
+              ? 'Dhibiti wateja, makundi, historia ya manunuzi na madeni.'
+              : 'Manage customer profiles, segmentation, purchase history, and balances.'}
           </p>
         </div>
 
@@ -421,18 +418,6 @@ export function CrmPage() {
                     {selectedCustomer.phone || '—'} · {selectedCustomer.email || '—'}
                   </p>
                 </div>
-                {selectedCustomer.phone && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      navigate(`/whatsapp?phone=${encodeURIComponent(selectedCustomer.phone || '')}&name=${encodeURIComponent(selectedCustomer.name)}`)
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    <span>WhatsApp</span>
-                  </button>
-                )}
               </div>
 
               {selectedCustomer.location && (
@@ -496,7 +481,7 @@ export function CrmPage() {
               <input
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder={isSw ? 'Namba ya Simu / WhatsApp (mf. +255712345678)' : 'Phone / WhatsApp (e.g. +255712345678)'}
+                placeholder={isSw ? 'Namba ya Simu (mf. +255712345678)' : 'Phone (e.g. +255712345678)'}
                 className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               />
               <input

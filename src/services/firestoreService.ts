@@ -1857,6 +1857,19 @@ export async function deleteDriver(driver: Driver, actorUid: string) {
   }
 }
 
+function isValidLatLng(lat: unknown, lng: unknown): lat is number {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
 export async function createShipment(params: {
   businessId: string;
   ownerId: string;
@@ -1865,6 +1878,12 @@ export async function createShipment(params: {
   weightKg: number;
   origin: string;
   destination: string;
+  originLat?: number;
+  originLng?: number;
+  destinationLat?: number;
+  destinationLng?: number;
+  currentLat?: number;
+  currentLng?: number;
   vehicleReg?: string;
   driverName?: string;
   deliveryFee: number;
@@ -1895,6 +1914,18 @@ export async function createShipment(params: {
   if (params.currency) payload.currency = params.currency;
   if (params.vehicleReg && params.vehicleReg.trim()) payload.vehicleReg = clampStr(params.vehicleReg, 40);
   if (params.driverName && params.driverName.trim()) payload.driverName = clampStr(params.driverName, 120);
+  if (isValidLatLng(params.originLat, params.originLng)) {
+    payload.originLat = Number(params.originLat.toFixed(6));
+    payload.originLng = Number((params.originLng as number).toFixed(6));
+  }
+  if (isValidLatLng(params.destinationLat, params.destinationLng)) {
+    payload.destinationLat = Number(params.destinationLat.toFixed(6));
+    payload.destinationLng = Number((params.destinationLng as number).toFixed(6));
+  }
+  if (isValidLatLng(params.currentLat, params.currentLng)) {
+    payload.currentLat = Number(params.currentLat.toFixed(6));
+    payload.currentLng = Number((params.currentLng as number).toFixed(6));
+  }
 
   batch.set(doc(db, 'shipments', id), payload);
   batch.set(doc(db, 'audit_logs', logId), {
@@ -1914,6 +1945,59 @@ export async function createShipment(params: {
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `shipments/${id}`);
+  }
+}
+
+export async function updateShipmentCoordinates(
+  shipment: Shipment,
+  coords: {
+    originLat?: number;
+    originLng?: number;
+    destinationLat?: number;
+    destinationLng?: number;
+    currentLat?: number;
+    currentLng?: number;
+  },
+  actorUid: string,
+) {
+  if (shipment.status === 'delivered') {
+    throw new Error('Delivered shipments cannot be modified.');
+  }
+  const updates: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (isValidLatLng(coords.originLat, coords.originLng)) {
+    updates.originLat = Number(coords.originLat.toFixed(6));
+    updates.originLng = Number((coords.originLng as number).toFixed(6));
+  }
+  if (isValidLatLng(coords.destinationLat, coords.destinationLng)) {
+    updates.destinationLat = Number(coords.destinationLat.toFixed(6));
+    updates.destinationLng = Number((coords.destinationLng as number).toFixed(6));
+  }
+  if (isValidLatLng(coords.currentLat, coords.currentLng)) {
+    updates.currentLat = Number(coords.currentLat.toFixed(6));
+    updates.currentLng = Number((coords.currentLng as number).toFixed(6));
+  }
+
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'shipments', shipment.id), updates);
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: shipment.businessId,
+    ownerId: shipment.ownerId,
+    actorUid,
+    action: 'SHIPMENT_ROUTE_UPDATED',
+    entityType: 'shipment',
+    entityId: shipment.id,
+    details: clampStr(`Updated route coordinates for shipment ${shipment.trackingCode}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `shipments/${shipment.id}`);
   }
 }
 

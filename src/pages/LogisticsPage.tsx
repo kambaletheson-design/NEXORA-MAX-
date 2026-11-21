@@ -1,36 +1,123 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Plus, Trash2, Truck, X } from 'lucide-react';
+import {
+  Activity,
+  ClipboardList,
+  Clock,
+  ExternalLink,
+  LayoutDashboard,
+  Map as MapIcon,
+  MapPin,
+  Navigation,
+  Package,
+  PackageCheck,
+  Plus,
+  QrCode,
+  Radio,
+  ScanLine,
+  Search,
+  Settings,
+  Trash2,
+  Truck,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createDriver,
-  createShipment,
   createVehicle,
   deleteDriver,
-  deleteShipment,
   deleteVehicle,
   updateDriverStatus,
-  updateShipmentStatus,
+  updateShipmentCoordinates,
   updateVehicleStatus,
 } from '../services/firestoreService';
+import {
+  completeProofOfDeliveryAtomic,
+  createTrackedShipmentAtomic,
+  deleteCarrierIntegration,
+  deleteTrackedShipmentAtomic,
+  recordConsentedGpsPingAtomic,
+  saveCarrierIntegration,
+  saveDeliveryAssignment,
+  saveTrackingSettings,
+  subscribeCarrierIntegrations,
+  subscribeDeliveryAssignments,
+  subscribeShipmentEvents,
+  subscribeTrackingPlanConfigs,
+  subscribeTrackingSettings,
+  syncShipmentPublicRecord,
+  toggleLiveGpsTracking,
+  transitionShipmentStatusAtomic,
+} from '../services/nexoraTrackService';
+import { subscribeDeliveryTrackingLogs } from '../services/securityService';
 import { roundCurrency } from '../lib/format';
+import { useGoogleMapsApiKey } from '../lib/useGoogleMapsApiKey';
+import {
+  hasAnyCoordinate,
+  isValidLat,
+  isValidLng,
+  parseOptionalCoord,
+  resolveShipmentCoordinates,
+} from '../lib/shipmentGeo';
+import {
+  computeLogisticsDashboardKpis,
+  DEFAULT_GPS_STALE_THRESHOLD_SEC,
+  DEFAULT_TRACKING_PLANS,
+  evaluateGpsSignal,
+  getStatusMeta,
+  isTerminalShipmentStatus,
+  NX_SHIPMENT_STATUS_LIST,
+} from '../../shared/nexoraTrackEngine';
+import { TransitRouteMap } from '../components/logistics/TransitRouteMap';
+import { CoordinateFieldGroup } from '../components/logistics/PlaceCoordPicker';
+import { ShipmentQrModal, ShipmentQrScanner } from '../components/logistics/ShipmentQrTools';
+import { ProofOfDeliveryModal } from '../components/logistics/ProofOfDeliveryModal';
+import { CarrierAndSettingsPanel } from '../components/logistics/CarrierAndSettingsPanel';
+import { ShipmentDetailDrawer } from '../components/logistics/ShipmentDetailDrawer';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
-import type { Driver, Shipment, Vehicle } from '../types/domain';
+import type {
+  CarrierIntegration,
+  DeliveryAssignment,
+  DeliveryAssignmentStatus,
+  DeliveryTrackingLog,
+  Driver,
+  NxShipmentStatus,
+  Shipment,
+  ShipmentEvent,
+  TrackingPlanConfig,
+  TrackingSettings,
+  Vehicle,
+} from '../types/domain';
+
+type MainTab = 'dashboard' | 'shipments' | 'map' | 'scanner' | 'deliveries' | 'settings';
+type FleetSubTab = 'assignments' | 'vehicles' | 'drivers';
 
 const shipmentSchema = z.object({
   cargoDescription: z.string().trim().min(1).max(140),
   weightKg: z.number().positive().max(10000000),
+  lengthCm: z.number().min(0).max(10000).optional(),
+  widthCm: z.number().min(0).max(10000).optional(),
+  heightCm: z.number().min(0).max(10000).optional(),
+  senderName: z.string().max(120).optional(),
+  senderPhone: z.string().max(40).optional(),
+  senderAddress: z.string().max(200).optional(),
+  recipientName: z.string().max(120).optional(),
+  recipientPhone: z.string().max(40).optional(),
+  recipientAddress: z.string().max(200).optional(),
   origin: z.string().trim().min(1).max(120),
   destination: z.string().trim().min(1).max(120),
   vehicleReg: z.string().max(40).optional(),
   driverName: z.string().max(120).optional(),
+  carrierId: z.string().max(128).optional(),
+  externalTrackingNumber: z.string().max(80).optional(),
   deliveryFee: z.number().min(0).max(1000000000),
   scheduledDate: z.string().min(8).max(32),
+  estimatedDeliveryDate: z.string().max(32).optional(),
 });
 
 const vehicleSchema = z.object({
@@ -45,41 +132,195 @@ const driverSchema = z.object({
   licenseNo: z.string().trim().min(2).max(60),
 });
 
+interface CoordInputState {
+  originLat: string;
+  originLng: string;
+  destinationLat: string;
+  destinationLng: string;
+  currentLat: string;
+  currentLng: string;
+}
+
+const EMPTY_COORDS: CoordInputState = {
+  originLat: '',
+  originLng: '',
+  destinationLat: '',
+  destinationLng: '',
+  currentLat: '',
+  currentLng: '',
+};
+
+function validateCoordInputState(state: CoordInputState): {
+  valid: boolean;
+  error?: string;
+  parsed: {
+    originLat?: number;
+    originLng?: number;
+    destinationLat?: number;
+    destinationLng?: number;
+    currentLat?: number;
+    currentLng?: number;
+  };
+} {
+  const oLat = parseOptionalCoord(state.originLat);
+  const oLng = parseOptionalCoord(state.originLng);
+  const dLat = parseOptionalCoord(state.destinationLat);
+  const dLng = parseOptionalCoord(state.destinationLng);
+  const cLat = parseOptionalCoord(state.currentLat);
+  const cLng = parseOptionalCoord(state.currentLng);
+
+  const checkPair = (
+    rawA: string,
+    rawB: string,
+    lat: number | undefined,
+    lng: number | undefined,
+    label: string,
+  ): string | null => {
+    const hasA = Boolean(rawA.trim());
+    const hasB = Boolean(rawB.trim());
+    if (!hasA && !hasB) return null;
+    if (hasA !== hasB) return `${label}: provide both latitude and longitude.`;
+    if (!isValidLat(lat) || !isValidLng(lng)) {
+      return `${label}: latitude must be -90..90 and longitude -180..180.`;
+    }
+    return null;
+  };
+
+  const err =
+    checkPair(state.originLat, state.originLng, oLat, oLng, 'Origin') ||
+    checkPair(state.destinationLat, state.destinationLng, dLat, dLng, 'Destination') ||
+    checkPair(state.currentLat, state.currentLng, cLat, cLng, 'Current Checkpoint');
+
+  if (err) {
+    return { valid: false, error: err, parsed: {} };
+  }
+
+  return {
+    valid: true,
+    parsed: {
+      originLat: oLat,
+      originLng: oLng,
+      destinationLat: dLat,
+      destinationLng: dLng,
+      currentLat: cLat,
+      currentLng: cLng,
+    },
+  };
+}
+
 export function LogisticsPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const {
     user,
+    profile,
     activeBusiness,
     shipments,
     vehicles,
     drivers,
     workspaceDataLoading,
+    notificationPreferences,
+    fcmTokens,
     fmtMoney,
     fmtNum,
     fmtDate,
     todayBizDate,
+    language,
   } = useAuth();
 
+  const { apiKey, loading: apiKeyLoading } = useGoogleMapsApiKey();
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab = searchParams.get('tab');
-  const [tab, setTab] = useState<'shipments' | 'deliveries' | 'vehicles' | 'drivers'>(
-    initialTab === 'vehicles' || initialTab === 'drivers' || initialTab === 'deliveries'
-      ? initialTab
-      : 'shipments',
-  );
+
+  const parseTabParam = (qp: string | null): { main: MainTab; fleet: FleetSubTab } => {
+    if (qp === 'dashboard' || qp === 'shipments' || qp === 'map' || qp === 'scanner' || qp === 'settings') {
+      return { main: qp, fleet: 'assignments' };
+    }
+    if (qp === 'vehicles') return { main: 'deliveries', fleet: 'vehicles' };
+    if (qp === 'drivers') return { main: 'deliveries', fleet: 'drivers' };
+    if (qp === 'deliveries') return { main: 'deliveries', fleet: 'assignments' };
+    return { main: 'dashboard', fleet: 'assignments' };
+  };
+
+  const initial = parseTabParam(searchParams.get('tab'));
+  const [tab, setTab] = useState<MainTab>(initial.main);
+  const [fleetSubTab, setFleetSubTab] = useState<FleetSubTab>(initial.fleet);
 
   useEffect(() => {
-    const qp = searchParams.get('tab');
-    if (qp === 'shipments' || qp === 'deliveries' || qp === 'vehicles' || qp === 'drivers') {
-      setTab(qp);
+    const parsed = parseTabParam(searchParams.get('tab'));
+    if (searchParams.get('tab')) {
+      setTab(parsed.main);
+      setFleetSubTab(parsed.fleet);
     }
   }, [searchParams]);
 
-  const selectTab = (next: 'shipments' | 'deliveries' | 'vehicles' | 'drivers') => {
+  const selectTab = (next: MainTab, nextFleet?: FleetSubTab) => {
     setTab(next);
-    setSearchParams({ tab: next }, { replace: true });
+    if (nextFleet) setFleetSubTab(nextFleet);
+    setSearchParams({ tab: nextFleet && next === 'deliveries' && nextFleet !== 'assignments' ? nextFleet : next }, { replace: true });
   };
-  const [modalOpen, setModalOpen] = useState(false);
+
+  // NEXORA TRACK subscriptions
+  const [trackingLogs, setTrackingLogs] = useState<DeliveryTrackingLog[]>([]);
+  const [shipmentEvents, setShipmentEvents] = useState<ShipmentEvent[]>([]);
+  const [deliveryAssignments, setDeliveryAssignments] = useState<DeliveryAssignment[]>([]);
+  const [carriers, setCarriers] = useState<CarrierIntegration[]>([]);
+  const [trackingSettings, setTrackingSettings] = useState<TrackingSettings | null>(null);
+  const [trackingPlans, setTrackingPlans] = useState<TrackingPlanConfig[]>(DEFAULT_TRACKING_PLANS);
+
+  useEffect(() => {
+    if (!user || !activeBusiness) {
+      setTrackingLogs([]);
+      setShipmentEvents([]);
+      setDeliveryAssignments([]);
+      setCarriers([]);
+      setTrackingSettings(null);
+      return;
+    }
+    const ownerId = activeBusiness.ownerId || user.uid;
+    const u1 = subscribeDeliveryTrackingLogs(ownerId, activeBusiness.id, setTrackingLogs);
+    const u2 = subscribeShipmentEvents(ownerId, activeBusiness.id, setShipmentEvents);
+    const u3 = subscribeDeliveryAssignments(ownerId, activeBusiness.id, setDeliveryAssignments);
+    const u4 = subscribeCarrierIntegrations(ownerId, activeBusiness.id, setCarriers);
+    const u5 = subscribeTrackingSettings(ownerId, activeBusiness.id, setTrackingSettings);
+    const u6 = subscribeTrackingPlanConfigs(setTrackingPlans);
+    return () => {
+      u1();
+      u2();
+      u3();
+      u4();
+      u5();
+      u6();
+    };
+  }, [user, activeBusiness]);
+
+  // Filters & Selections
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [selectedShipmentId, setSelectedShipmentId] = useState<string | null>(null);
+
+  // Modals & Drawers
+  const [createModalKind, setCreateModalKind] = useState<'shipment' | 'vehicle' | 'driver' | null>(null);
+  const [createCoords, setCreateCoords] = useState<CoordInputState>(EMPTY_COORDS);
+  const [createGpsConsent, setCreateGpsConsent] = useState(false);
+  const [coordModalShipment, setCoordModalShipment] = useState<Shipment | null>(null);
+  const [editCoords, setEditCoords] = useState<CoordInputState>(EMPTY_COORDS);
+  const [coordError, setCoordError] = useState<string | null>(null);
+
+  const [detailShipmentId, setDetailShipmentId] = useState<string | null>(null);
+  const [qrModalShipment, setQrModalShipment] = useState<Shipment | null>(null);
+  const [podModalShipment, setPodModalShipment] = useState<Shipment | null>(null);
+
+  // Delivery Assignment Modal
+  const [assignModalOpen, setAssignModalOpen] = useState(false);
+  const [editingAssignment, setEditingAssignment] = useState<DeliveryAssignment | undefined>(undefined);
+  const [assignShipmentId, setAssignShipmentId] = useState('');
+  const [assignDriverName, setAssignDriverName] = useState('');
+  const [assignVehicleReg, setAssignVehicleReg] = useState('');
+  const [assignWindowStart, setAssignWindowStart] = useState(todayBizDate);
+  const [assignStatus, setAssignStatus] = useState<DeliveryAssignmentStatus>('scheduled');
+  const [assignNotes, setAssignNotes] = useState('');
+
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
@@ -90,6 +331,24 @@ export function LogisticsPage() {
     | null
   >(null);
 
+  // Handle ?track=NXR-... deep links from notifications
+  useEffect(() => {
+    const trackParam = searchParams.get('track');
+    if (trackParam && shipments.length > 0) {
+      const found = shipments.find(
+        (s) => s.trackingCode.toUpperCase() === trackParam.trim().toUpperCase(),
+      );
+      if (found) {
+        setDetailShipmentId(found.id);
+      }
+    }
+  }, [searchParams, shipments]);
+
+  const detailShipment = useMemo(
+    () => shipments.find((s) => s.id === detailShipmentId) || null,
+    [shipments, detailShipmentId],
+  );
+
   const shpForm = useForm<z.infer<typeof shipmentSchema>>({
     resolver: zodResolver(shipmentSchema),
     defaultValues: {
@@ -99,8 +358,11 @@ export function LogisticsPage() {
       destination: '',
       vehicleReg: '',
       driverName: '',
+      carrierId: '',
+      externalTrackingNumber: '',
       deliveryFee: 0,
       scheduledDate: todayBizDate,
+      estimatedDeliveryDate: todayBizDate,
     },
   });
 
@@ -114,60 +376,202 @@ export function LogisticsPage() {
     defaultValues: { fullName: '', phone: '', licenseNo: '' },
   });
 
-  const stats = useMemo(() => {
-    const active = shipments.filter((s) => s.status === 'pending' || s.status === 'in_transit').length;
-    const totalFees = roundCurrency(shipments.reduce((a, s) => a + s.deliveryFee, 0));
-    return { active, totalFees };
-  }, [shipments]);
+  const kpis = useMemo(
+    () => computeLogisticsDashboardKpis(shipments, vehicles, todayBizDate.slice(0, 7)),
+    [shipments, vehicles, todayBizDate],
+  );
 
-  const visibleShipments = useMemo(() => {
-    if (tab === 'deliveries') {
-      return shipments.filter((s) => s.status !== 'cancelled');
-    }
-    return shipments;
-  }, [shipments, tab]);
+  const totalFees = useMemo(
+    () => roundCurrency(shipments.reduce((acc, s) => acc + s.deliveryFee, 0)),
+    [shipments],
+  );
 
-  const openModal = () => {
+  const filteredShipments = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return shipments.filter((s) => {
+      const meta = getStatusMeta(s.status);
+      if (statusFilter !== 'all') {
+        if (statusFilter === 'group_transit' && meta.group !== 'transit') return false;
+        else if (statusFilter === 'group_pending' && meta.group !== 'pending') return false;
+        else if (statusFilter === 'group_delivered' && meta.group !== 'delivered') return false;
+        else if (statusFilter === 'group_exception' && meta.group !== 'exception') return false;
+        else if (
+          !statusFilter.startsWith('group_') &&
+          meta.code !== statusFilter
+        ) {
+          return false;
+        }
+      }
+      if (dateFrom && s.scheduledDate < dateFrom) return false;
+      if (dateTo && s.scheduledDate > dateTo) return false;
+      if (q) {
+        const hay = [
+          s.trackingCode,
+          s.cargoDescription,
+          s.origin,
+          s.destination,
+          s.senderName || '',
+          s.recipientName || '',
+          s.driverName || '',
+          s.vehicleReg || '',
+          s.carrierName || '',
+          s.latestLocation || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [shipments, searchQuery, statusFilter, dateFrom, dateTo]);
+
+  const notifyCtx = useMemo(
+    () => ({
+      language,
+      notificationPreferences,
+      fcmTokens,
+      notifyOnMilestones: trackingSettings?.notifyOnMilestones ?? true,
+    }),
+    [language, notificationPreferences, fcmTokens, trackingSettings?.notifyOnMilestones],
+  );
+
+  const actorDisplayName = profile?.displayName || user?.displayName || user?.email || 'NEXORA Staff';
+
+  const openCreateModal = (kind: 'shipment' | 'vehicle' | 'driver') => {
     setFormError(null);
-    if (tab === 'shipments' || tab === 'deliveries') {
+    setCreateCoords(EMPTY_COORDS);
+    setCreateGpsConsent(false);
+    if (kind === 'shipment') {
       shpForm.reset({
         cargoDescription: '',
-        weightKg: 500,
-        origin: '',
+        weightKg: 250,
+        origin: trackingSettings?.defaultOriginHub || '',
         destination: '',
         vehicleReg: vehicles[0]?.registration || '',
         driverName: drivers[0]?.fullName || '',
+        carrierId: '',
+        externalTrackingNumber: '',
         deliveryFee: 0,
         scheduledDate: todayBizDate,
+        estimatedDeliveryDate: todayBizDate,
       });
-    } else if (tab === 'vehicles') {
+    } else if (kind === 'vehicle') {
       vehForm.reset({ registration: '', vehicleType: 'Box Truck', capacityKg: 5000 });
     } else {
       drvForm.reset({ fullName: '', phone: '', licenseNo: '' });
     }
-    setModalOpen(true);
+    setCreateModalKind(kind);
+  };
+
+  const openEditCoordsModal = (shipment: Shipment) => {
+    setCoordError(null);
+    setCoordModalShipment(shipment);
+    setEditCoords({
+      originLat: typeof shipment.originLat === 'number' ? String(shipment.originLat) : '',
+      originLng: typeof shipment.originLng === 'number' ? String(shipment.originLng) : '',
+      destinationLat:
+        typeof shipment.destinationLat === 'number' ? String(shipment.destinationLat) : '',
+      destinationLng:
+        typeof shipment.destinationLng === 'number' ? String(shipment.destinationLng) : '',
+      currentLat: typeof shipment.currentLat === 'number' ? String(shipment.currentLat) : '',
+      currentLng: typeof shipment.currentLng === 'number' ? String(shipment.currentLng) : '',
+    });
+  };
+
+  const handleSaveEditCoords = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !coordModalShipment) return;
+    const validation = validateCoordInputState(editCoords);
+    if (!validation.valid) {
+      setCoordError(validation.error || t('common.errorOccurred'));
+      return;
+    }
+    setCoordError(null);
+    setBusy(true);
+    try {
+      await updateShipmentCoordinates(coordModalShipment, validation.parsed, user.uid);
+      await syncShipmentPublicRecord(
+        { ...coordModalShipment, ...validation.parsed },
+        shipmentEvents,
+      );
+      setSelectedShipmentId(coordModalShipment.id);
+      setCoordModalShipment(null);
+    } catch (err) {
+      setCoordError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const onCreateShipment = async (vals: z.infer<typeof shipmentSchema>) => {
     if (!user || !activeBusiness) return;
+    const coordCheck = validateCoordInputState(createCoords);
+    if (!coordCheck.valid) {
+      setFormError(coordCheck.error || t('common.errorOccurred'));
+      return;
+    }
     setFormError(null);
     setBusy(true);
     try {
-      await createShipment({
+      const selectedCarrier = carriers.find((c) => c.id === vals.carrierId);
+      const hasDims =
+        typeof vals.lengthCm === 'number' &&
+        vals.lengthCm > 0 &&
+        typeof vals.widthCm === 'number' &&
+        vals.widthCm > 0 &&
+        typeof vals.heightCm === 'number' &&
+        vals.heightCm > 0;
+
+      const { shipmentId } = await createTrackedShipmentAtomic({
         businessId: activeBusiness.id,
         ownerId: activeBusiness.ownerId,
         actorUid: user.uid,
+        actorName: actorDisplayName,
+        existingShipments: shipments,
         cargoDescription: vals.cargoDescription,
         weightKg: vals.weightKg,
+        ...(hasDims
+          ? {
+              dimensionsCm: {
+                lengthCm: vals.lengthCm as number,
+                widthCm: vals.widthCm as number,
+                heightCm: vals.heightCm as number,
+              },
+            }
+          : {}),
+        senderName: vals.senderName,
+        senderPhone: vals.senderPhone,
+        senderAddress: vals.senderAddress,
+        recipientName: vals.recipientName,
+        recipientPhone: vals.recipientPhone,
+        recipientAddress: vals.recipientAddress,
         origin: vals.origin,
         destination: vals.destination,
+        ...coordCheck.parsed,
         vehicleReg: vals.vehicleReg,
         driverName: vals.driverName,
+        carrierId: selectedCarrier?.id,
+        carrierName: selectedCarrier?.carrierName,
+        externalTrackingNumber: vals.externalTrackingNumber,
         deliveryFee: vals.deliveryFee,
         currency: activeBusiness.currency,
         scheduledDate: vals.scheduledDate,
+        estimatedDeliveryDate: vals.estimatedDeliveryDate,
+        gpsConsentGranted: createGpsConsent,
+        liveGpsEnabled: createGpsConsent && coordCheck.parsed.currentLat !== undefined,
+        publishPublicTracking: trackingSettings?.autoPublishPublicTracking ?? true,
+        notifyCtx,
       });
-      setModalOpen(false);
+
+      if (
+        coordCheck.parsed.originLat !== undefined ||
+        coordCheck.parsed.destinationLat !== undefined ||
+        coordCheck.parsed.currentLat !== undefined
+      ) {
+        setSelectedShipmentId(shipmentId);
+      }
+      setCreateModalKind(null);
+      setDetailShipmentId(shipmentId);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : t('common.errorOccurred'));
     } finally {
@@ -188,7 +592,7 @@ export function LogisticsPage() {
         vehicleType: vals.vehicleType,
         capacityKg: vals.capacityKg,
       });
-      setModalOpen(false);
+      setCreateModalKind(null);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : t('common.errorOccurred'));
     } finally {
@@ -209,7 +613,7 @@ export function LogisticsPage() {
         phone: vals.phone,
         licenseNo: vals.licenseNo,
       });
-      setModalOpen(false);
+      setCreateModalKind(null);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : t('common.errorOccurred'));
     } finally {
@@ -217,12 +621,24 @@ export function LogisticsPage() {
     }
   };
 
-  const handleShipmentStatusChange = async (s: Shipment, status: Shipment['status']) => {
+  const handleQuickStatusChange = async (s: Shipment, nextStatus: NxShipmentStatus) => {
     if (!user) return;
     setPageError(null);
     setBusy(true);
     try {
-      await updateShipmentStatus(s, status, user.uid);
+      const loc = s.latestLocation || (nextStatus === 'delivered' ? s.destination : s.origin);
+      await transitionShipmentStatusAtomic({
+        shipment: s,
+        existingEvents: shipmentEvents,
+        nextStatus,
+        location: loc,
+        description: `${getStatusMeta(nextStatus).enLabel} (${loc})`,
+        source: 'manual',
+        actorUid: user.uid,
+        actorName: actorDisplayName,
+        publishPublicTracking: trackingSettings?.autoPublishPublicTracking ?? true,
+        notifyCtx,
+      });
     } catch (err) {
       setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
     } finally {
@@ -230,23 +646,48 @@ export function LogisticsPage() {
     }
   };
 
-  const handleVehicleStatusChange = async (v: Vehicle, status: Vehicle['status']) => {
-    setPageError(null);
-    setBusy(true);
-    try {
-      await updateVehicleStatus(v, status);
-    } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
-    } finally {
-      setBusy(false);
-    }
+  const openAssignmentModal = (existing?: DeliveryAssignment) => {
+    setEditingAssignment(existing);
+    setAssignShipmentId(existing?.shipmentId || shipments[0]?.id || '');
+    setAssignDriverName(existing?.driverName || drivers[0]?.fullName || '');
+    setAssignVehicleReg(existing?.vehicleReg || vehicles[0]?.registration || '');
+    setAssignWindowStart(existing?.scheduledWindowStart || todayBizDate);
+    setAssignStatus(existing?.status || 'scheduled');
+    setAssignNotes(existing?.lastAttemptNotes || '');
+    setAssignModalOpen(true);
   };
 
-  const handleDriverStatusChange = async (d: Driver, status: Driver['status']) => {
-    setPageError(null);
+  const handleSaveAssignment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !activeBusiness) return;
+    const shipment = shipments.find((s) => s.id === assignShipmentId);
+    if (!shipment || !assignDriverName.trim()) {
+      setPageError(t('common.required'));
+      return;
+    }
+    const matchedDriver = drivers.find((d) => d.fullName === assignDriverName.trim());
+    const matchedVehicle = vehicles.find((v) => v.registration === assignVehicleReg.trim());
     setBusy(true);
+    setPageError(null);
     try {
-      await updateDriverStatus(d, status);
+      await saveDeliveryAssignment({
+        existing: editingAssignment,
+        businessId: activeBusiness.id,
+        ownerId: activeBusiness.ownerId,
+        actorUid: user.uid,
+        shipment,
+        driverId: matchedDriver?.id,
+        driverName: assignDriverName.trim(),
+        vehicleId: matchedVehicle?.id,
+        vehicleReg: assignVehicleReg.trim() || undefined,
+        scheduledWindowStart: assignWindowStart,
+        status: assignStatus,
+        lastAttemptNotes: assignNotes.trim() || undefined,
+        incrementAttempt:
+          Boolean(editingAssignment) &&
+          (assignStatus === 'attempted' || assignStatus === 'failed'),
+      });
+      setAssignModalOpen(false);
     } catch (err) {
       setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
     } finally {
@@ -259,7 +700,11 @@ export function LogisticsPage() {
     setPageError(null);
     setBusy(true);
     try {
-      if (deleteTarget.kind === 'shipment') await deleteShipment(deleteTarget.item, user.uid);
+      if (deleteTarget.kind === 'shipment') {
+        await deleteTrackedShipmentAtomic(deleteTarget.item, user.uid);
+        if (selectedShipmentId === deleteTarget.item.id) setSelectedShipmentId(null);
+        if (detailShipmentId === deleteTarget.item.id) setDetailShipmentId(null);
+      }
       if (deleteTarget.kind === 'vehicle') await deleteVehicle(deleteTarget.item, user.uid);
       if (deleteTarget.kind === 'driver') await deleteDriver(deleteTarget.item, user.uid);
       setDeleteTarget(null);
@@ -271,33 +716,145 @@ export function LogisticsPage() {
     }
   };
 
+  const focusShipmentOnMap = (shipmentId: string) => {
+    setSelectedShipmentId(shipmentId);
+    selectTab('map');
+  };
+
+  const renderStatusBadge = (s: Shipment) => {
+    const meta = getStatusMeta(s.status);
+    const label = i18n.language === 'sw' ? meta.swLabel : meta.enLabel;
+    const cls =
+      meta.group === 'delivered'
+        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-900'
+        : meta.group === 'exception'
+          ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-900'
+          : meta.group === 'transit'
+            ? 'bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 border-teal-200 dark:border-teal-900'
+            : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-900';
+
+    return (
+      <span className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${cls}`}>
+        {label}
+      </span>
+    );
+  };
+
+  const renderSearchFilterBar = () => (
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 flex flex-col lg:flex-row lg:items-center gap-2.5">
+      <div className="relative flex-1 min-w-[200px]">
+        <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder={t('logistics.nx.searchPlaceholder')}
+          className="w-full ps-9 pe-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
+        />
+      </div>
+
+      <select
+        value={statusFilter}
+        onChange={(e) => setStatusFilter(e.target.value)}
+        className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-medium"
+      >
+        <option value="all">{t('logistics.nx.allStatusesFilter')}</option>
+        <option value="group_pending">{t('logistics.nx.groupPending')}</option>
+        <option value="group_transit">{t('logistics.nx.groupTransit')}</option>
+        <option value="group_delivered">{t('logistics.nx.groupDelivered')}</option>
+        <option value="group_exception">{t('logistics.nx.groupException')}</option>
+        {NX_SHIPMENT_STATUS_LIST.map((st) => (
+          <option key={st.code} value={st.code}>
+            {st.stage}. {i18n.language === 'sw' ? st.swLabel : st.enLabel}
+          </option>
+        ))}
+      </select>
+
+      <div className="flex items-center gap-2">
+        <input
+          type="date"
+          value={dateFrom}
+          onChange={(e) => setDateFrom(e.target.value)}
+          aria-label="From date"
+          className="px-2.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
+        />
+        <span className="text-xs text-slate-400">–</span>
+        <input
+          type="date"
+          value={dateTo}
+          onChange={(e) => setDateTo(e.target.value)}
+          aria-label="To date"
+          className="px-2.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs"
+        />
+        {(searchQuery || statusFilter !== 'all' || dateFrom || dateTo) && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery('');
+              setStatusFilter('all');
+              setDateFrom('');
+              setDateTo('');
+            }}
+            className="px-2.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300"
+          >
+            {t('common.cancel')}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-display font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-            {t('logistics.title')}
-          </h1>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-2xl font-display font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+              NEXORA TRACK
+            </h1>
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300 font-semibold">
+              {trackingSettings?.selectedPlan || 'FREE'}
+            </span>
+          </div>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {t('logistics.subtitle')}
+            {t('logistics.nx.moduleSubtitle')}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openModal}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold"
-        >
-          <Plus className="w-4 h-4" />
-          {tab === 'shipments' || tab === 'deliveries'
-            ? t('logistics.addShipment')
-            : tab === 'vehicles'
-              ? t('logistics.addVehicle')
-              : t('logistics.addDriver')}
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/track"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>{t('logistics.nx.publicPortalBtn')}</span>
+          </Link>
+
+          <button
+            type="button"
+            onClick={() => selectTab('scanner')}
+            className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            <ScanLine className="w-3.5 h-3.5 text-teal-600" />
+            <span>{t('logistics.nx.tabScanner')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openCreateModal('shipment')}
+            className="inline-flex items-center gap-2 px-4 min-h-[40px] rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{t('logistics.addShipment')}</span>
+          </button>
+        </div>
       </div>
 
       {pageError && (
-        <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+        <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
           <span>{pageError}</span>
           <button type="button" onClick={() => setPageError(null)} className="p-1 hover:opacity-75">
             <X className="w-3.5 h-3.5" />
@@ -305,234 +862,677 @@ export function LogisticsPage() {
         </div>
       )}
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">{t('logistics.in_transit')}</p>
-          <p className="text-xl font-display font-bold tabular-nums mt-1">{fmtNum(stats.active)}</p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">{t('logistics.vehiclesTab')}</p>
-          <p className="text-xl font-display font-bold tabular-nums mt-1">{fmtNum(vehicles.length)}</p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">{t('logistics.deliveryFee')}</p>
-          <p className="text-xl font-display font-bold tabular-nums text-teal-700 dark:text-teal-400 mt-1">
-            {fmtMoney(stats.totalFees)}
-          </p>
-        </div>
-      </div>
-
-      {/* Tabs */}
-      <div className="inline-flex flex-wrap rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
+      {/* 6 Module Tabs */}
+      <div className="flex flex-wrap rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 gap-1">
         {(
           [
-            { key: 'shipments', label: t('logistics.shipmentsTab') },
-            { key: 'deliveries', label: t('more.items.deliveries') },
-            { key: 'vehicles', label: t('logistics.vehiclesTab') },
-            { key: 'drivers', label: t('logistics.driversTab') },
+            { key: 'dashboard', label: t('logistics.nx.tabDashboard'), icon: LayoutDashboard },
+            { key: 'shipments', label: t('logistics.shipmentsTab'), icon: Package },
+            { key: 'map', label: t('logistics.nx.tabMap'), icon: MapIcon },
+            { key: 'scanner', label: t('logistics.nx.tabScanner'), icon: ScanLine },
+            { key: 'deliveries', label: t('logistics.nx.tabDeliveriesFleet'), icon: Truck },
+            { key: 'settings', label: t('logistics.nx.tabSettings'), icon: Settings },
           ] as const
-        ).map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            onClick={() => selectTab(item.key)}
-            className={`px-3.5 min-h-[40px] rounded-md text-xs font-medium transition-colors ${
-              tab === item.key
-                ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => selectTab(item.key)}
+              className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg text-xs font-medium transition-colors ${
+                active
+                  ? 'bg-slate-900 dark:bg-teal-600 text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {workspaceDataLoading ? (
         <TableSkeleton />
-      ) : tab === 'shipments' || tab === 'deliveries' ? (
-        visibleShipments.length === 0 ? (
-          <LogisticsEmpty text={t('common.noData')} />
-        ) : (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
-            <table className="w-full text-start border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  <th className="py-3 px-4 text-start">{t('logistics.trackingCode')}</th>
-                  <th className="py-3 px-4 text-start">{t('common.date')}</th>
-                  <th className="py-3 px-4 text-start">{t('logistics.cargo')}</th>
-                  <th className="py-3 px-4 text-start">{t('logistics.origin')} → {t('logistics.destination')}</th>
-                  <th className="py-3 px-4 text-end">{t('logistics.deliveryFee')}</th>
-                  <th className="py-3 px-4 text-start">{t('common.status')}</th>
-                  <th className="py-3 px-4 text-end">{t('common.actions')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                {visibleShipments.map((s) => (
-                  <tr key={s.id}>
-                    <td className="py-3 px-4 font-mono text-xs font-semibold">{s.trackingCode}</td>
-                    <td className="py-3 px-4 whitespace-nowrap">{fmtDate(s.scheduledDate)}</td>
-                    <td className="py-3 px-4 font-medium">
-                      {s.cargoDescription}{' '}
-                      <span className="text-xs text-slate-400">({fmtNum(s.weightKg)} kg)</span>
-                    </td>
-                    <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
-                      {s.origin} → {s.destination}
-                    </td>
-                    <td className="py-3 px-4 text-end tabular-nums font-semibold">
-                      {fmtMoney(s.deliveryFee, s.currency)}
-                    </td>
-                    <td className="py-3 px-4">
-                      {s.status === 'delivered' ? (
-                        <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                          {t('logistics.delivered')}
-                        </span>
-                      ) : (
+      ) : tab === 'dashboard' ? (
+        <div className="space-y-5">
+          {/* 7 Logistics KPI Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-[11px] text-slate-500">{t('logistics.nx.kpiTotal')}</p>
+              <p className="text-xl font-display font-bold tabular-nums mt-1">
+                {fmtNum(kpis.totalShipments)}
+              </p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-[11px] text-slate-500">{t('logistics.in_transit')}</p>
+              <p className="text-xl font-display font-bold tabular-nums text-teal-700 dark:text-teal-400 mt-1">
+                {fmtNum(kpis.inTransitCount)}
+              </p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-[11px] text-slate-500">{t('logistics.pending')}</p>
+              <p className="text-xl font-display font-bold tabular-nums text-amber-600 mt-1">
+                {fmtNum(kpis.pendingCount)}
+              </p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-[11px] text-slate-500">{t('logistics.delivered')}</p>
+              <p className="text-xl font-display font-bold tabular-nums text-emerald-600 mt-1">
+                {fmtNum(kpis.deliveredCount)}
+              </p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-[11px] text-slate-500">{t('logistics.nx.kpiDelayed')}</p>
+              <p className="text-xl font-display font-bold tabular-nums text-rose-600 mt-1">
+                {fmtNum(kpis.delayedCount)}
+              </p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+              <p className="text-[11px] text-slate-500">{t('logistics.nx.kpiActiveVehicles')}</p>
+              <p className="text-xl font-display font-bold tabular-nums mt-1">
+                {fmtNum(kpis.activeVehiclesCount)}
+              </p>
+              <p className="text-[10px] font-mono text-slate-400 mt-0.5">
+                {fmtMoney(totalFees)}
+              </p>
+            </div>
+          </div>
+
+          {renderSearchFilterBar()}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Filtered Shipments Quick Table */}
+            <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <h2 className="text-sm font-display font-bold">
+                  {t('logistics.shipmentsTab')} ({filteredShipments.length})
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => selectTab('shipments')}
+                  className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline"
+                >
+                  {t('common.viewAll')}
+                </button>
+              </div>
+              {filteredShipments.length === 0 ? (
+                <LogisticsEmpty text={t('common.noData')} />
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredShipments.slice(0, 8).map((s) => (
+                    <div
+                      key={s.id}
+                      onClick={() => setDetailShipmentId(s.id)}
+                      className="p-3.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-bold">{s.trackingCode}</span>
+                          {renderStatusBadge(s)}
+                        </div>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 truncate">
+                          {s.origin} → {s.destination} · {s.cargoDescription}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setQrModalShipment(s);
+                          }}
+                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 hover:text-teal-700"
+                          title={t('logistics.nx.qrLabelBtn')}
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Recent Shipment Activities Timeline */}
+            <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
+                <Activity className="w-4 h-4 text-teal-600" />
+                <h2 className="text-sm font-display font-bold">
+                  {t('logistics.nx.recentActivities')}
+                </h2>
+              </div>
+              {shipmentEvents.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  {t('logistics.nx.noEventsYet')}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[380px] overflow-y-auto">
+                  {shipmentEvents.slice(0, 12).map((ev) => {
+                    const evMeta = getStatusMeta(ev.status);
+                    const evLabel = i18n.language === 'sw' ? evMeta.swLabel : evMeta.enLabel;
+                    return (
+                      <div
+                        key={ev.id}
+                        onClick={() => setDetailShipmentId(ev.shipmentId)}
+                        className="p-3.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer space-y-0.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-teal-700 dark:text-teal-400">
+                            {ev.trackingCode}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            {ev.timestampIso.slice(0, 16).replace('T', ' ')}
+                          </span>
+                        </div>
+                        <p className="font-medium text-slate-800 dark:text-slate-200">
+                          {evLabel} — {ev.location}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">{ev.description}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : tab === 'shipments' ? (
+        <div className="space-y-4">
+          {renderSearchFilterBar()}
+
+          {filteredShipments.length === 0 ? (
+            <LogisticsEmpty text={t('common.noData')} />
+          ) : (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+              <table className="w-full text-start border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="py-3 px-4 text-start">{t('logistics.trackingCode')}</th>
+                    <th className="py-3 px-4 text-start">{t('logistics.cargo')}</th>
+                    <th className="py-3 px-4 text-start">
+                      {t('logistics.origin')} → {t('logistics.destination')}
+                    </th>
+                    <th className="py-3 px-4 text-start">{t('logistics.nx.carrierDriverCol')}</th>
+                    <th className="py-3 px-4 text-end">{t('logistics.deliveryFee')}</th>
+                    <th className="py-3 px-4 text-start">{t('common.status')}</th>
+                    <th className="py-3 px-4 text-end">{t('common.actions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                  {filteredShipments.map((s) => {
+                    const resolvedCoords = resolveShipmentCoordinates(s, trackingLogs);
+                    const hasCoords = hasAnyCoordinate(resolvedCoords);
+                    const terminal = isTerminalShipmentStatus(s.status);
+                    const gpsEval = evaluateGpsSignal({
+                      liveGpsEnabled: s.liveGpsEnabled,
+                      gpsConsentGranted: s.gpsConsentGranted,
+                      lastGpsUpdateAt: s.lastGpsUpdateAt,
+                      hasCurrentCoords: Boolean(resolvedCoords.current),
+                      staleThresholdSec:
+                        trackingSettings?.gpsStaleThresholdSec || DEFAULT_GPS_STALE_THRESHOLD_SEC,
+                    });
+
+                    return (
+                      <tr key={s.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                        <td className="py-3 px-4">
+                          <button
+                            type="button"
+                            onClick={() => setDetailShipmentId(s.id)}
+                            className="font-mono text-xs font-bold text-teal-700 dark:text-teal-400 hover:underline text-start"
+                          >
+                            {s.trackingCode}
+                          </button>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {fmtDate(s.scheduledDate)}
+                            {s.estimatedDeliveryDate ? ` · ETA ${s.estimatedDeliveryDate}` : ''}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4">
+                          <div className="font-medium text-xs sm:text-sm">{s.cargoDescription}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {fmtNum(s.weightKg)} kg
+                            {s.dimensionsCm
+                              ? ` · ${s.dimensionsCm.lengthCm}×${s.dimensionsCm.widthCm}×${s.dimensionsCm.heightCm} cm`
+                              : ''}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
+                          <div className="font-medium">
+                            {s.origin} → {s.destination}
+                          </div>
+                          {s.latestLocation && (
+                            <div className="text-[11px] text-slate-400">{s.latestLocation}</div>
+                          )}
+                          {gpsEval.isLive && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-600 mt-0.5">
+                              <Radio className="w-3 h-3 animate-pulse" />
+                              LIVE GPS
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-300">
+                          <div>{s.carrierName || 'Internal Fleet'}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {[s.vehicleReg, s.driverName].filter(Boolean).join(' • ') || '—'}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 text-end tabular-nums font-semibold text-xs sm:text-sm">
+                          {fmtMoney(s.deliveryFee, s.currency)}
+                        </td>
+
+                        <td className="py-3 px-4">
+                          {terminal ? (
+                            renderStatusBadge(s)
+                          ) : (
+                            <select
+                              value={getStatusMeta(s.status).code}
+                              disabled={busy}
+                              onChange={(e) =>
+                                void handleQuickStatusChange(
+                                  s,
+                                  e.target.value as NxShipmentStatus,
+                                )
+                              }
+                              className="text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 disabled:opacity-50 max-w-[165px]"
+                            >
+                              {NX_SHIPMENT_STATUS_LIST.map((st) => (
+                                <option key={st.code} value={st.code}>
+                                  {st.stage}. {i18n.language === 'sw' ? st.swLabel : st.enLabel}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4 text-end">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              title={t('logistics.nx.viewTimeline')}
+                              onClick={() => setDetailShipmentId(s.id)}
+                              className="p-1.5 rounded-lg text-slate-600 hover:text-teal-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Clock className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              title={t('logistics.nx.qrLabelBtn')}
+                              onClick={() => setQrModalShipment(s)}
+                              className="p-1.5 rounded-lg text-slate-600 hover:text-teal-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <QrCode className="w-4 h-4" />
+                            </button>
+                            {!terminal && (
+                              <button
+                                type="button"
+                                title={t('logistics.nx.capturePodBtn')}
+                                onClick={() => setPodModalShipment(s)}
+                                className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                              >
+                                <PackageCheck className="w-4 h-4" />
+                              </button>
+                            )}
+                            {hasCoords && (
+                              <button
+                                type="button"
+                                title={t('logistics.locateOnMap')}
+                                onClick={() => focusShipmentOnMap(s.id)}
+                                className="p-1.5 rounded-lg text-teal-700 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-950/40"
+                              >
+                                <MapPin className="w-4 h-4" />
+                              </button>
+                            )}
+                            {!terminal && (
+                              <button
+                                type="button"
+                                title={t('logistics.editCoordinates')}
+                                onClick={() => openEditCoordsModal(s)}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-teal-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                <Navigation className="w-4 h-4" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget({ kind: 'shipment', item: s })}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : tab === 'map' ? (
+        <div className="space-y-4">
+          <TransitRouteMap
+            apiKey={apiKey}
+            apiKeyLoading={apiKeyLoading}
+            shipments={shipments}
+            trackingLogs={trackingLogs}
+            selectedShipmentId={selectedShipmentId}
+            onSelectShipment={setSelectedShipmentId}
+            onEditCoordinates={openEditCoordsModal}
+          />
+        </div>
+      ) : tab === 'scanner' ? (
+        <ShipmentQrScanner
+          shipments={shipments}
+          shipmentEvents={shipmentEvents}
+          busy={busy}
+          onCommitScanUpdate={async ({ shipment, nextStatus, location, description }) => {
+            if (!user) return;
+            setBusy(true);
+            try {
+              await transitionShipmentStatusAtomic({
+                shipment,
+                existingEvents: shipmentEvents,
+                nextStatus,
+                location,
+                description,
+                source: 'qr_scan',
+                actorUid: user.uid,
+                actorName: actorDisplayName,
+                publishPublicTracking: trackingSettings?.autoPublishPublicTracking ?? true,
+                notifyCtx,
+              });
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onOpenShipmentDetail={(s) => setDetailShipmentId(s.id)}
+        />
+      ) : tab === 'deliveries' ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
+              {(
+                [
+                  { key: 'assignments', label: t('more.items.deliveries') },
+                  { key: 'vehicles', label: t('logistics.vehiclesTab') },
+                  { key: 'drivers', label: t('logistics.driversTab') },
+                ] as const
+              ).map((sub) => (
+                <button
+                  key={sub.key}
+                  type="button"
+                  onClick={() => setFleetSubTab(sub.key)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                    fleetSubTab === sub.key
+                      ? 'bg-slate-900 dark:bg-teal-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+
+            {fleetSubTab === 'assignments' ? (
+              <button
+                type="button"
+                onClick={() => openAssignmentModal()}
+                disabled={shipments.length === 0}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t('logistics.nx.assignDeliveryBtn')}</span>
+              </button>
+            ) : fleetSubTab === 'vehicles' ? (
+              <button
+                type="button"
+                onClick={() => openCreateModal('vehicle')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t('logistics.addVehicle')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => openCreateModal('driver')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t('logistics.addDriver')}</span>
+              </button>
+            )}
+          </div>
+
+          {fleetSubTab === 'assignments' ? (
+            deliveryAssignments.length === 0 ? (
+              <LogisticsEmpty text={t('logistics.nx.noAssignmentsYet')} />
+            ) : (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+                <table className="w-full text-start border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      <th className="py-3 px-4 text-start">{t('logistics.trackingCode')}</th>
+                      <th className="py-3 px-4 text-start">{t('logistics.driversTab')}</th>
+                      <th className="py-3 px-4 text-start">{t('common.date')}</th>
+                      <th className="py-3 px-4 text-start">{t('logistics.nx.attemptsCol')}</th>
+                      <th className="py-3 px-4 text-start">{t('common.status')}</th>
+                      <th className="py-3 px-4 text-end">{t('common.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {deliveryAssignments.map((a) => {
+                      const linkedShipment = shipments.find((s) => s.id === a.shipmentId);
+                      return (
+                        <tr key={a.id}>
+                          <td className="py-3 px-4 font-mono text-xs font-bold">{a.trackingCode}</td>
+                          <td className="py-3 px-4 text-xs">
+                            <div className="font-semibold">{a.driverName}</div>
+                            {a.vehicleReg && <div className="text-slate-400">{a.vehicleReg}</div>}
+                          </td>
+                          <td className="py-3 px-4 text-xs">{fmtDate(a.scheduledWindowStart)}</td>
+                          <td className="py-3 px-4 text-xs font-mono">
+                            {a.attemptCount} {a.podCompleted ? '· POD ✓' : ''}
+                          </td>
+                          <td className="py-3 px-4 text-xs capitalize">{a.status.replace(/_/g, ' ')}</td>
+                          <td className="py-3 px-4 text-end">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openAssignmentModal(a)}
+                                className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px] font-medium"
+                              >
+                                {t('common.edit')}
+                              </button>
+                              {linkedShipment && !isTerminalShipmentStatus(linkedShipment.status) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPodModalShipment(linkedShipment)}
+                                  className="px-2.5 py-1 rounded bg-emerald-700 text-white text-[11px] font-semibold"
+                                >
+                                  POD
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : fleetSubTab === 'vehicles' ? (
+            vehicles.length === 0 ? (
+              <LogisticsEmpty text={t('common.noData')} />
+            ) : (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+                <table className="w-full text-start border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      <th className="py-3 px-4 text-start">{t('logistics.registration')}</th>
+                      <th className="py-3 px-4 text-start">{t('logistics.vehicleType')}</th>
+                      <th className="py-3 px-4 text-end">{t('logistics.capacityKg')}</th>
+                      <th className="py-3 px-4 text-start">{t('common.status')}</th>
+                      <th className="py-3 px-4 text-end">{t('common.actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                    {vehicles.map((v) => (
+                      <tr key={v.id}>
+                        <td className="py-3 px-4 font-mono font-semibold">{v.registration}</td>
+                        <td className="py-3 px-4">{v.vehicleType}</td>
+                        <td className="py-3 px-4 text-end tabular-nums">{fmtNum(v.capacityKg)} kg</td>
+                        <td className="py-3 px-4">
+                          <select
+                            value={v.status}
+                            disabled={busy}
+                            onChange={(e) =>
+                              void updateVehicleStatus(v, e.target.value as Vehicle['status'])
+                            }
+                            className="text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1"
+                          >
+                            <option value="available">{t('logistics.available')}</option>
+                            <option value="in_transit">{t('logistics.in_transit')}</option>
+                            <option value="maintenance">{t('logistics.maintenance')}</option>
+                          </select>
+                        </td>
+                        <td className="py-3 px-4 text-end">
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget({ kind: 'vehicle', item: v })}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : drivers.length === 0 ? (
+            <LogisticsEmpty text={t('common.noData')} />
+          ) : (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+              <table className="w-full text-start border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="py-3 px-4 text-start">{t('auth.fullName')}</th>
+                    <th className="py-3 px-4 text-start">{t('sales.customerPhone')}</th>
+                    <th className="py-3 px-4 text-start">{t('logistics.licenseNo')}</th>
+                    <th className="py-3 px-4 text-start">{t('common.status')}</th>
+                    <th className="py-3 px-4 text-end">{t('common.actions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                  {drivers.map((d) => (
+                    <tr key={d.id}>
+                      <td className="py-3 px-4 font-semibold">{d.fullName}</td>
+                      <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{d.phone}</td>
+                      <td className="py-3 px-4 font-mono text-xs">{d.licenseNo}</td>
+                      <td className="py-3 px-4">
                         <select
-                          value={s.status}
+                          value={d.status}
                           disabled={busy}
                           onChange={(e) =>
-                            void handleShipmentStatusChange(s, e.target.value as Shipment['status'])
+                            void updateDriverStatus(d, e.target.value as Driver['status'])
                           }
-                          className="text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 disabled:opacity-50"
+                          className="text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1"
                         >
-                          <option value="pending">{t('logistics.pending')}</option>
-                          <option value="in_transit">{t('logistics.in_transit')}</option>
-                          <option value="delivered">{t('logistics.delivered')}</option>
-                          <option value="cancelled">{t('logistics.cancelled')}</option>
+                          <option value="active">{t('partners.active')}</option>
+                          <option value="on_route">{t('logistics.in_transit')}</option>
+                          <option value="off_duty">{t('partners.inactive')}</option>
                         </select>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-end">
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTarget({ kind: 'shipment', item: s })}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )
-      ) : tab === 'vehicles' ? (
-        vehicles.length === 0 ? (
-          <LogisticsEmpty text={t('common.noData')} />
-        ) : (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
-            <table className="w-full text-start border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  <th className="py-3 px-4 text-start">{t('logistics.registration')}</th>
-                  <th className="py-3 px-4 text-start">{t('logistics.vehicleType')}</th>
-                  <th className="py-3 px-4 text-end">{t('logistics.capacityKg')}</th>
-                  <th className="py-3 px-4 text-start">{t('common.status')}</th>
-                  <th className="py-3 px-4 text-end">{t('common.actions')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                {vehicles.map((v) => (
-                  <tr key={v.id}>
-                    <td className="py-3 px-4 font-mono font-semibold">{v.registration}</td>
-                    <td className="py-3 px-4">{v.vehicleType}</td>
-                    <td className="py-3 px-4 text-end tabular-nums">{fmtNum(v.capacityKg)} kg</td>
-                    <td className="py-3 px-4">
-                      <select
-                        value={v.status}
-                        disabled={busy}
-                        onChange={(e) =>
-                          void handleVehicleStatusChange(v, e.target.value as Vehicle['status'])
-                        }
-                        className="text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 disabled:opacity-50"
-                      >
-                        <option value="available">{t('logistics.available')}</option>
-                        <option value="in_transit">{t('logistics.in_transit')}</option>
-                        <option value="maintenance">{t('logistics.maintenance')}</option>
-                      </select>
-                    </td>
-                    <td className="py-3 px-4 text-end">
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTarget({ kind: 'vehicle', item: v })}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )
-      ) : drivers.length === 0 ? (
-        <LogisticsEmpty text={t('common.noData')} />
-      ) : (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
-          <table className="w-full text-start border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <th className="py-3 px-4 text-start">{t('auth.fullName')}</th>
-                <th className="py-3 px-4 text-start">{t('sales.customerPhone')}</th>
-                <th className="py-3 px-4 text-start">{t('logistics.licenseNo')}</th>
-                <th className="py-3 px-4 text-start">{t('common.status')}</th>
-                <th className="py-3 px-4 text-end">{t('common.actions')}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-              {drivers.map((d) => (
-                <tr key={d.id}>
-                  <td className="py-3 px-4 font-semibold">{d.fullName}</td>
-                  <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{d.phone}</td>
-                  <td className="py-3 px-4 font-mono text-xs">{d.licenseNo}</td>
-                  <td className="py-3 px-4">
-                    <select
-                      value={d.status}
-                      disabled={busy}
-                      onChange={(e) =>
-                        void handleDriverStatusChange(d, e.target.value as Driver['status'])
-                      }
-                      className="text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 disabled:opacity-50"
-                    >
-                      <option value="active">{t('partners.active')}</option>
-                      <option value="on_route">{t('logistics.in_transit')}</option>
-                      <option value="off_duty">{t('partners.inactive')}</option>
-                    </select>
-                  </td>
-                  <td className="py-3 px-4 text-end">
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget({ kind: 'driver', item: d })}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      </td>
+                      <td className="py-3 px-4 text-end">
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget({ kind: 'driver', item: d })}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
+      ) : (
+        <CarrierAndSettingsPanel
+          settings={trackingSettings}
+          plans={trackingPlans}
+          carriers={carriers}
+          monthlyShipmentsCount={kpis.monthlyShipmentsCount}
+          busy={busy}
+          onSaveSettings={async (payload) => {
+            if (!user || !activeBusiness) return;
+            setBusy(true);
+            try {
+              await saveTrackingSettings({
+                existing: trackingSettings,
+                businessId: activeBusiness.id,
+                ownerId: activeBusiness.ownerId,
+                actorUid: user.uid,
+                ...payload,
+              });
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onSaveCarrier={async (payload) => {
+            if (!user || !activeBusiness) return;
+            setBusy(true);
+            try {
+              await saveCarrierIntegration({
+                businessId: activeBusiness.id,
+                ownerId: activeBusiness.ownerId,
+                actorUid: user.uid,
+                ...payload,
+              });
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onDeleteCarrier={async (carrier) => {
+            if (!user) return;
+            setBusy(true);
+            try {
+              await deleteCarrierIntegration(carrier, user.uid);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
       )}
 
-      {/* Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl">
+      {/* Create Shipment / Vehicle / Driver Modal */}
+      {createModalKind && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl my-auto max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-lg font-display font-bold">
-                {tab === 'shipments' || tab === 'deliveries'
+                {createModalKind === 'shipment'
                   ? t('logistics.addShipment')
-                  : tab === 'vehicles'
+                  : createModalKind === 'vehicle'
                     ? t('logistics.addVehicle')
                     : t('logistics.addDriver')}
               </h2>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={() => setCreateModalKind(null)}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
               >
                 <X className="w-4 h-4" />
@@ -540,13 +1540,13 @@ export function LogisticsPage() {
             </div>
 
             {formError && (
-              <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+              <div className="mb-4 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
                 {formError}
               </div>
             )}
 
-            {(tab === 'shipments' || tab === 'deliveries') && (
-              <form onSubmit={shpForm.handleSubmit(onCreateShipment)} className="space-y-3">
+            {createModalKind === 'shipment' && (
+              <form onSubmit={shpForm.handleSubmit(onCreateShipment)} className="space-y-3.5">
                 <div>
                   <label className="block text-xs font-medium mb-1">{t('logistics.cargo')}</label>
                   <input
@@ -554,10 +1554,8 @@ export function LogisticsPage() {
                     {...shpForm.register('cargoDescription')}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
-                  {shpForm.formState.errors.cargoDescription && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                  )}
                 </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium mb-1">{t('logistics.origin')}</label>
@@ -566,46 +1564,143 @@ export function LogisticsPage() {
                       {...shpForm.register('origin')}
                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
-                    {shpForm.formState.errors.origin && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                    )}
                   </div>
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('logistics.destination')}</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('logistics.destination')}
+                    </label>
                     <input
                       type="text"
                       {...shpForm.register('destination')}
                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
-                    {shpForm.formState.errors.destination && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                    )}
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+
+                {/* Private Sender & Recipient Details (Never leaked on public portal) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-semibold uppercase text-slate-500">
+                      {t('logistics.nx.senderDetails')}
+                    </p>
+                    <input
+                      type="text"
+                      placeholder="Sender name"
+                      {...shpForm.register('senderName')}
+                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Sender phone"
+                      {...shpForm.register('senderPhone')}
+                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-semibold uppercase text-slate-500">
+                      {t('logistics.nx.recipientDetails')}
+                    </p>
+                    <input
+                      type="text"
+                      placeholder="Recipient name"
+                      {...shpForm.register('recipientName')}
+                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Recipient phone"
+                      {...shpForm.register('recipientPhone')}
+                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </div>
+                </div>
+
+                {/* Dimensions & Weight */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div>
                     <label className="block text-xs font-medium mb-1">{t('logistics.weightKg')}</label>
                     <input
                       type="number"
                       step="0.1"
                       {...shpForm.register('weightKg', { valueAsNumber: true })}
-                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
-                    {shpForm.formState.errors.weightKg && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                    )}
                   </div>
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('logistics.deliveryFee')}</label>
+                    <label className="block text-xs font-medium mb-1">L (cm)</label>
+                    <input
+                      type="number"
+                      step="1"
+                      {...shpForm.register('lengthCm', { valueAsNumber: true })}
+                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">W (cm)</label>
+                    <input
+                      type="number"
+                      step="1"
+                      {...shpForm.register('widthCm', { valueAsNumber: true })}
+                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">H (cm)</label>
+                    <input
+                      type="number"
+                      step="1"
+                      {...shpForm.register('heightCm', { valueAsNumber: true })}
+                      className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                </div>
+
+                {/* Coordinates */}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <CoordinateFieldGroup
+                      apiKey={apiKey}
+                      label={t('logistics.originCoords')}
+                      latValue={createCoords.originLat}
+                      lngValue={createCoords.originLng}
+                      searchPlaceholder={t('logistics.searchPlacePlaceholder')}
+                      onLatChange={(val) => setCreateCoords((c) => ({ ...c, originLat: val }))}
+                      onLngChange={(val) => setCreateCoords((c) => ({ ...c, originLng: val }))}
+                      onPlaceNameSelected={(name) => {
+                        if (!shpForm.getValues('origin').trim()) {
+                          shpForm.setValue('origin', name.slice(0, 120));
+                        }
+                      }}
+                    />
+                    <CoordinateFieldGroup
+                      apiKey={apiKey}
+                      label={t('logistics.destinationCoords')}
+                      latValue={createCoords.destinationLat}
+                      lngValue={createCoords.destinationLng}
+                      searchPlaceholder={t('logistics.searchPlacePlaceholder')}
+                      onLatChange={(val) => setCreateCoords((c) => ({ ...c, destinationLat: val }))}
+                      onLngChange={(val) => setCreateCoords((c) => ({ ...c, destinationLng: val }))}
+                      onPlaceNameSelected={(name) => {
+                        if (!shpForm.getValues('destination').trim()) {
+                          shpForm.setValue('destination', name.slice(0, 120));
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Fees & Dates */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('logistics.deliveryFee')}
+                    </label>
                     <input
                       type="number"
                       step="0.01"
                       {...shpForm.register('deliveryFee', { valueAsNumber: true })}
                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
-                    {shpForm.formState.errors.deliveryFee && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">{t('common.date')}</label>
@@ -614,14 +1709,43 @@ export function LogisticsPage() {
                       {...shpForm.register('scheduledDate')}
                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
-                    {shpForm.formState.errors.scheduledDate && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('logistics.nx.etaLabel')}
+                    </label>
+                    <input
+                      type="date"
+                      {...shpForm.register('estimatedDeliveryDate')}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+                {/* Carrier, Vehicle, Driver */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('logistics.registration')}</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('logistics.nx.carrierName')}
+                    </label>
+                    <select
+                      {...shpForm.register('carrierId')}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      <option value="">Internal Fleet</option>
+                      {carriers
+                        .filter((c) => c.status === 'active')
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.carrierName}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('logistics.registration')}
+                    </label>
                     <input
                       type="text"
                       list="logistics-vehicles-list"
@@ -635,7 +1759,9 @@ export function LogisticsPage() {
                     </datalist>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('logistics.driversTab')}</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('logistics.driversTab')}
+                    </label>
                     <input
                       type="text"
                       list="logistics-drivers-list"
@@ -649,10 +1775,23 @@ export function LogisticsPage() {
                     </datalist>
                   </div>
                 </div>
+
+                <label className="flex items-start gap-2 text-xs cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={createGpsConsent}
+                    onChange={(e) => setCreateGpsConsent(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-teal-600"
+                  />
+                  <span className="text-slate-600 dark:text-slate-300">
+                    {t('logistics.nx.gpsConsentLabel')}
+                  </span>
+                </label>
+
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => setModalOpen(false)}
+                    onClick={() => setCreateModalKind(null)}
                     className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
                   >
                     {t('common.cancel')}
@@ -668,47 +1807,44 @@ export function LogisticsPage() {
               </form>
             )}
 
-            {tab === 'vehicles' && (
+            {createModalKind === 'vehicle' && (
               <form onSubmit={vehForm.handleSubmit(onCreateVehicle)} className="space-y-3">
                 <div>
-                  <label className="block text-xs font-medium mb-1">{t('logistics.registration')}</label>
+                  <label className="block text-xs font-medium mb-1">
+                    {t('logistics.registration')}
+                  </label>
                   <input
                     type="text"
                     {...vehForm.register('registration')}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
-                  {vehForm.formState.errors.registration && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                  )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('logistics.vehicleType')}</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('logistics.vehicleType')}
+                    </label>
                     <input
                       type="text"
                       {...vehForm.register('vehicleType')}
                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
-                    {vehForm.formState.errors.vehicleType && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                    )}
                   </div>
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('logistics.capacityKg')}</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('logistics.capacityKg')}
+                    </label>
                     <input
                       type="number"
                       {...vehForm.register('capacityKg', { valueAsNumber: true })}
                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
-                    {vehForm.formState.errors.capacityKg && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                    )}
                   </div>
                 </div>
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => setModalOpen(false)}
+                    onClick={() => setCreateModalKind(null)}
                     className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
                   >
                     {t('common.cancel')}
@@ -724,7 +1860,7 @@ export function LogisticsPage() {
               </form>
             )}
 
-            {tab === 'drivers' && (
+            {createModalKind === 'driver' && (
               <form onSubmit={drvForm.handleSubmit(onCreateDriver)} className="space-y-3">
                 <div>
                   <label className="block text-xs font-medium mb-1">{t('auth.fullName')}</label>
@@ -733,38 +1869,33 @@ export function LogisticsPage() {
                     {...drvForm.register('fullName')}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
-                  {drvForm.formState.errors.fullName && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                  )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('sales.customerPhone')}</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('sales.customerPhone')}
+                    </label>
                     <input
                       type="text"
                       {...drvForm.register('phone')}
                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
-                    {drvForm.formState.errors.phone && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                    )}
                   </div>
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('logistics.licenseNo')}</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('logistics.licenseNo')}
+                    </label>
                     <input
                       type="text"
                       {...drvForm.register('licenseNo')}
                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
-                    {drvForm.formState.errors.licenseNo && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                    )}
                   </div>
                 </div>
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => setModalOpen(false)}
+                    onClick={() => setCreateModalKind(null)}
                     className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
                   >
                     {t('common.cancel')}
@@ -783,24 +1914,324 @@ export function LogisticsPage() {
         </div>
       )}
 
+      {/* Delivery Assignment Modal */}
+      {assignModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-display font-bold flex items-center gap-2">
+                <ClipboardList className="w-4 h-4 text-teal-600" />
+                <span>{t('logistics.nx.assignDeliveryBtn')}</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAssignModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleSaveAssignment(e)} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">{t('logistics.trackingCode')}</label>
+                <select
+                  disabled={Boolean(editingAssignment)}
+                  value={assignShipmentId}
+                  onChange={(e) => setAssignShipmentId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 disabled:opacity-60"
+                >
+                  {shipments.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.trackingCode} — {s.origin} → {s.destination}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('logistics.driversTab')}</label>
+                  <input
+                    type="text"
+                    required
+                    list="logistics-drivers-list"
+                    value={assignDriverName}
+                    onChange={(e) => setAssignDriverName(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('logistics.registration')}</label>
+                  <input
+                    type="text"
+                    list="logistics-vehicles-list"
+                    value={assignVehicleReg}
+                    onChange={(e) => setAssignVehicleReg(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('common.date')}</label>
+                  <input
+                    type="date"
+                    required
+                    value={assignWindowStart}
+                    onChange={(e) => setAssignWindowStart(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('common.status')}</label>
+                  <select
+                    value={assignStatus}
+                    onChange={(e) => setAssignStatus(e.target.value as DeliveryAssignmentStatus)}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="scheduled">Scheduled</option>
+                    <option value="dispatched">Dispatched</option>
+                    <option value="out_for_delivery">Out for Delivery</option>
+                    <option value="attempted">Attempted</option>
+                    <option value="delivered">Delivered</option>
+                    <option value="failed">Failed</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">{t('common.notes')}</label>
+                <input
+                  type="text"
+                  value={assignNotes}
+                  onChange={(e) => setAssignNotes(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAssignModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {busy ? '...' : t('common.save')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Route Coordinates Modal */}
+      {coordModalShipment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl my-auto max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-3">
+              <div>
+                <h2 className="text-base font-display font-bold">
+                  {t('logistics.editCoordinates')} — {coordModalShipment.trackingCode}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {coordModalShipment.origin} → {coordModalShipment.destination}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCoordModalShipment(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {coordError && (
+              <div className="mb-3 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+                {coordError}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleSaveEditCoords(e)} className="space-y-3">
+              <CoordinateFieldGroup
+                apiKey={apiKey}
+                label={t('logistics.originCoords')}
+                latValue={editCoords.originLat}
+                lngValue={editCoords.originLng}
+                searchPlaceholder={t('logistics.searchPlacePlaceholder')}
+                onLatChange={(val) => setEditCoords((c) => ({ ...c, originLat: val }))}
+                onLngChange={(val) => setEditCoords((c) => ({ ...c, originLng: val }))}
+              />
+              <CoordinateFieldGroup
+                apiKey={apiKey}
+                label={t('logistics.destinationCoords')}
+                latValue={editCoords.destinationLat}
+                lngValue={editCoords.destinationLng}
+                searchPlaceholder={t('logistics.searchPlacePlaceholder')}
+                onLatChange={(val) => setEditCoords((c) => ({ ...c, destinationLat: val }))}
+                onLngChange={(val) => setEditCoords((c) => ({ ...c, destinationLng: val }))}
+              />
+              <CoordinateFieldGroup
+                apiKey={apiKey}
+                label={t('logistics.currentCoords')}
+                latValue={editCoords.currentLat}
+                lngValue={editCoords.currentLng}
+                searchPlaceholder={t('logistics.searchPlacePlaceholder')}
+                onLatChange={(val) => setEditCoords((c) => ({ ...c, currentLat: val }))}
+                onLngChange={(val) => setEditCoords((c) => ({ ...c, currentLng: val }))}
+                allowGpsCapture
+                gpsLabel={t('logistics.useCurrentGps')}
+              />
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCoordModalShipment(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {busy ? '...' : t('common.save')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Detail Timeline Drawer */}
+      {detailShipment && (
+        <ShipmentDetailDrawer
+          shipment={detailShipment}
+          events={shipmentEvents}
+          busy={busy}
+          staleThresholdSec={trackingSettings?.gpsStaleThresholdSec}
+          gpsIntervalSec={trackingSettings?.defaultGpsIntervalSec}
+          fmtMoney={fmtMoney}
+          fmtDate={fmtDate}
+          onClose={() => setDetailShipmentId(null)}
+          onOpenQr={(s) => setQrModalShipment(s)}
+          onOpenPod={(s) => setPodModalShipment(s)}
+          onFocusMap={focusShipmentOnMap}
+          onSyncPublic={async (s) => {
+            setBusy(true);
+            try {
+              await syncShipmentPublicRecord(s, shipmentEvents);
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onTransitionStatus={async ({ shipment, nextStatus, location, description }) => {
+            if (!user) return;
+            setBusy(true);
+            try {
+              await transitionShipmentStatusAtomic({
+                shipment,
+                existingEvents: shipmentEvents,
+                nextStatus,
+                location,
+                description,
+                source: 'manual',
+                actorUid: user.uid,
+                actorName: actorDisplayName,
+                publishPublicTracking: trackingSettings?.autoPublishPublicTracking ?? true,
+                notifyCtx,
+              });
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onRecordGpsPing={async ({
+            shipment,
+            latitude,
+            longitude,
+            accuracyMeters,
+            locationNote,
+            gpsConsentGranted,
+          }) => {
+            if (!user) return;
+            await recordConsentedGpsPingAtomic({
+              shipment,
+              existingEvents: shipmentEvents,
+              latitude,
+              longitude,
+              accuracyMeters,
+              locationNote,
+              actorUid: user.uid,
+              actorName: actorDisplayName,
+              gpsConsentGranted,
+              publishPublicTracking: trackingSettings?.autoPublishPublicTracking ?? true,
+            });
+          }}
+          onToggleLiveGps={async ({ shipment, liveGpsEnabled, gpsConsentGranted }) => {
+            if (!user) return;
+            await toggleLiveGpsTracking({
+              shipment,
+              existingEvents: shipmentEvents,
+              liveGpsEnabled,
+              gpsConsentGranted,
+              actorUid: user.uid,
+            });
+          }}
+        />
+      )}
+
+      {/* QR Label Modal */}
+      {qrModalShipment && (
+        <ShipmentQrModal shipment={qrModalShipment} onClose={() => setQrModalShipment(null)} />
+      )}
+
+      {/* Proof of Delivery Modal */}
+      {podModalShipment && (
+        <ProofOfDeliveryModal
+          shipment={podModalShipment}
+          busy={busy}
+          onClose={() => setPodModalShipment(null)}
+          onSubmit={async (payload) => {
+            if (!user) return;
+            setBusy(true);
+            try {
+              await completeProofOfDeliveryAtomic({
+                shipment: podModalShipment,
+                existingEvents: shipmentEvents,
+                linkedAssignments: deliveryAssignments.filter(
+                  (a) => a.shipmentId === podModalShipment.id,
+                ),
+                confirmedByName: payload.confirmedByName,
+                location: payload.location,
+                notes: payload.notes,
+                signatureDataUrl: payload.signatureDataUrl,
+                photoDataUrl: payload.photoDataUrl,
+                photoConsentGranted: payload.photoConsentGranted,
+                actorUid: user.uid,
+                actorName: actorDisplayName,
+                notifyCtx,
+              });
+              setPodModalShipment(null);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      )}
+
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title={t('common.delete')}
-        description={
-          deleteTarget
-            ? deleteTarget.kind === 'shipment'
-              ? deleteTarget.item.trackingCode
-              : deleteTarget.kind === 'vehicle'
-                ? deleteTarget.item.registration
-                : deleteTarget.item.fullName
-            : ''
-        }
+        description={t('common.confirmDelete')}
         confirmLabel={t('common.delete')}
         cancelLabel={t('common.cancel')}
         destructive
         busy={busy}
-        onConfirm={() => void handleDelete()}
         onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleDelete()}
       />
     </div>
   );
@@ -810,7 +2241,7 @@ function LogisticsEmpty({ text }: { text: string }) {
   return (
     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
       <Truck className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
-      <p className="text-sm text-slate-500 dark:text-slate-400">{text}</p>
+      <p className="text-sm text-slate-500">{text}</p>
     </div>
   );
 }

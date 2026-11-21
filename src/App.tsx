@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MotionConfig } from 'motion/react';
@@ -34,7 +35,7 @@ import { DailyNotificationsPage } from './pages/DailyNotificationsPage';
 import { SecurityDashboardPage } from './pages/SecurityDashboardPage';
 import { CrmPage } from './pages/CrmPage';
 import { StockScannerPage } from './pages/StockScannerPage';
-import { WhatsAppPage } from './pages/WhatsAppPage';
+import { PublicTrackPage } from './pages/PublicTrackPage';
 
 const queryClient = new QueryClient();
 
@@ -107,6 +108,8 @@ function AppRoutes() {
         <Route path="/" element={<WelcomePage />} />
         <Route path="/welcome" element={<WelcomePage />} />
         <Route path="/auth" element={<AuthPage />} />
+        <Route path="/track" element={<PublicTrackPage />} />
+        <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
         <Route path="/admin/login" element={<AdminLoginPage />} />
         <Route path="/admin" element={<Navigate to="/admin/login" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
@@ -117,6 +120,8 @@ function AppRoutes() {
   if (!emailVerified) {
     return (
       <Routes>
+        <Route path="/track" element={<PublicTrackPage />} />
+        <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="*" element={<Navigate to="/verify-email" replace />} />
       </Routes>
@@ -134,6 +139,8 @@ function AppRoutes() {
   if (!profile || businesses.length === 0) {
     return (
       <Routes>
+        <Route path="/track" element={<PublicTrackPage />} />
+        <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
         <Route path="/admin/login" element={<AdminLoginPage />} />
         <Route path="/admin" element={<AdminDashboardPage />} />
         <Route path="/onboarding" element={<OnboardingPage />} />
@@ -146,6 +153,8 @@ function AppRoutes() {
     <Routes>
       <Route path="/" element={<Navigate to="/dashboard" replace />} />
       <Route path="/welcome" element={<WelcomePage />} />
+      <Route path="/track" element={<PublicTrackPage />} />
+      <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
       <Route path="/auth" element={<Navigate to="/dashboard" replace />} />
       <Route path="/verify-email" element={<Navigate to="/dashboard" replace />} />
       <Route
@@ -259,14 +268,6 @@ function AppRoutes() {
         }
       />
       <Route
-        path="/whatsapp"
-        element={
-          <AppShell>
-            <WhatsAppPage />
-          </AppShell>
-        }
-      />
-      <Route
         path="/community"
         element={
           <AppShell>
@@ -336,8 +337,32 @@ function AppRoutes() {
 }
 
 export default function App() {
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
+
   return (
     <ErrorBoundary>
+      {gmpQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
       <MotionConfig reducedMotion="user">
         <QueryClientProvider client={queryClient}>
           <BrowserRouter>

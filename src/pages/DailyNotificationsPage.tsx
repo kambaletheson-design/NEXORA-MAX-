@@ -693,6 +693,9 @@ export function DailyNotificationsPage() {
                 <option value="payment_alert">
                   {t('dailyNotifications.categoryLabels.payment_alert')}
                 </option>
+                <option value="shipment_update">
+                  {t('dailyNotifications.categoryLabels.shipment_update')}
+                </option>
               </select>
 
               <label className="inline-flex items-center gap-2 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer">

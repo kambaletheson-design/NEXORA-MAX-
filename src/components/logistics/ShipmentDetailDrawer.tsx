@@ -1,0 +1,589 @@
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  MapPin,
+  Navigation,
+  PackageCheck,
+  QrCode,
+  Radio,
+  RefreshCw,
+  ShieldCheck,
+  Truck,
+  X,
+} from 'lucide-react';
+import {
+  canTransitionShipmentStatus,
+  DEFAULT_GPS_STALE_THRESHOLD_SEC,
+  evaluateGpsSignal,
+  getStatusMeta,
+  getSuggestedNextStatus,
+  isTerminalShipmentStatus,
+  NX_SHIPMENT_STATUS_LIST,
+} from '../../../shared/nexoraTrackEngine';
+import type { NxShipmentStatus, Shipment, ShipmentEvent } from '../../types/domain';
+
+interface ShipmentDetailDrawerProps {
+  shipment: Shipment;
+  events: ShipmentEvent[];
+  busy: boolean;
+  staleThresholdSec?: number;
+  gpsIntervalSec?: 30 | 60 | 180;
+  fmtMoney: (val: number, cur?: Shipment['currency']) => string;
+  fmtDate: (val: string) => string;
+  onClose: () => void;
+  onOpenQr: (shipment: Shipment) => void;
+  onOpenPod: (shipment: Shipment) => void;
+  onFocusMap: (shipmentId: string) => void;
+  onSyncPublic: (shipment: Shipment) => Promise<void>;
+  onTransitionStatus: (params: {
+    shipment: Shipment;
+    nextStatus: NxShipmentStatus;
+    location: string;
+    description: string;
+  }) => Promise<void>;
+  onRecordGpsPing: (params: {
+    shipment: Shipment;
+    latitude: number;
+    longitude: number;
+    accuracyMeters?: number;
+    locationNote?: string;
+    gpsConsentGranted: boolean;
+  }) => Promise<void>;
+  onToggleLiveGps: (params: {
+    shipment: Shipment;
+    liveGpsEnabled: boolean;
+    gpsConsentGranted: boolean;
+  }) => Promise<void>;
+}
+
+export function ShipmentDetailDrawer({
+  shipment,
+  events,
+  busy,
+  staleThresholdSec = DEFAULT_GPS_STALE_THRESHOLD_SEC,
+  gpsIntervalSec = 60,
+  fmtMoney,
+  fmtDate,
+  onClose,
+  onOpenQr,
+  onOpenPod,
+  onFocusMap,
+  onSyncPublic,
+  onTransitionStatus,
+  onRecordGpsPing,
+  onToggleLiveGps,
+}: ShipmentDetailDrawerProps) {
+  const { t, i18n } = useTranslation();
+  const shipmentEvents = events
+    .filter((e) => e.shipmentId === shipment.id)
+    .sort((a, b) => b.timestampIso.localeCompare(a.timestampIso));
+
+  const meta = getStatusMeta(shipment.status);
+  const statusLabel = i18n.language === 'sw' ? meta.swLabel : meta.enLabel;
+  const terminal = isTerminalShipmentStatus(shipment.status);
+
+  const [nextStatus, setNextStatus] = useState<NxShipmentStatus>(
+    getSuggestedNextStatus(shipment.status),
+  );
+  const [locationInput, setLocationInput] = useState(
+    shipment.latestLocation || shipment.origin,
+  );
+  const [descriptionInput, setDescriptionInput] = useState('');
+  const [statusError, setStatusError] = useState<string | null>(null);
+
+  const [consentChecked, setConsentChecked] = useState(Boolean(shipment.gpsConsentGranted));
+  const [autoSharing, setAutoSharing] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [gpsBusy, setGpsBusy] = useState(false);
+  const intervalRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setNextStatus(getSuggestedNextStatus(shipment.status));
+    setLocationInput(shipment.latestLocation || shipment.origin);
+    setConsentChecked(Boolean(shipment.gpsConsentGranted));
+  }, [shipment]);
+
+  useEffect(() => {
+    return () => {
+      if (intervalRef.current !== null) {
+        window.clearInterval(intervalRef.current);
+      }
+    };
+  }, []);
+
+  const gpsEval = evaluateGpsSignal({
+    liveGpsEnabled: shipment.liveGpsEnabled,
+    gpsConsentGranted: shipment.gpsConsentGranted,
+    lastGpsUpdateAt: shipment.lastGpsUpdateAt,
+    hasCurrentCoords:
+      typeof shipment.currentLat === 'number' && typeof shipment.currentLng === 'number',
+    staleThresholdSec,
+  });
+
+  const handleStatusSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStatusError(null);
+    const lastEv = shipmentEvents[0];
+    const check = canTransitionShipmentStatus({
+      currentStatus: shipment.status,
+      nextStatus,
+      lastEventStatus: lastEv?.status,
+      lastEventLocation: lastEv?.location,
+      nextLocation: locationInput,
+    });
+    if (!check.allowed) {
+      setStatusError(check.reason || t('common.errorOccurred'));
+      return;
+    }
+
+    try {
+      await onTransitionStatus({
+        shipment,
+        nextStatus,
+        location: locationInput.trim() || shipment.origin,
+        description:
+          descriptionInput.trim() ||
+          `${getStatusMeta(nextStatus).enLabel} at ${locationInput.trim() || shipment.origin}`,
+      });
+      setDescriptionInput('');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    }
+  };
+
+  const captureBrowserGpsAndSend = async () => {
+    setGpsError(null);
+    if (!consentChecked) {
+      setGpsError(t('logistics.nx.gpsConsentRequired'));
+      return;
+    }
+    if (!navigator.geolocation) {
+      setGpsError('Geolocation is not supported by this browser.');
+      return;
+    }
+
+    setGpsBusy(true);
+    try {
+      const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: 12000,
+          maximumAge: 10000,
+        });
+      });
+
+      await onRecordGpsPing({
+        shipment,
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracyMeters: pos.coords.accuracy,
+        locationNote: `Vehicle GPS (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)})`,
+        gpsConsentGranted: true,
+      });
+    } catch (err) {
+      setGpsError(err instanceof Error ? err.message : 'Unable to obtain browser GPS location.');
+    } finally {
+      setGpsBusy(false);
+    }
+  };
+
+  const toggleContinuousGps = async () => {
+    setGpsError(null);
+    if (autoSharing) {
+      if (intervalRef.current !== null) {
+        window.clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+      setAutoSharing(false);
+      await onToggleLiveGps({
+        shipment,
+        liveGpsEnabled: false,
+        gpsConsentGranted: consentChecked,
+      });
+      return;
+    }
+
+    if (!consentChecked) {
+      setGpsError(t('logistics.nx.gpsConsentRequired'));
+      return;
+    }
+
+    await captureBrowserGpsAndSend();
+    setAutoSharing(true);
+    intervalRef.current = window.setInterval(() => {
+      void captureBrowserGpsAndSend();
+    }, gpsIntervalSec * 1000);
+  };
+
+  const completedStage = Math.min(8, meta.stage);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-end bg-slate-950/60 backdrop-blur-xs">
+      <div className="w-full max-w-2xl h-full bg-white dark:bg-slate-900 border-s border-slate-200 dark:border-slate-800 shadow-2xl overflow-y-auto p-6 space-y-5">
+        {/* Top Header */}
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-mono text-lg font-bold text-slate-900 dark:text-slate-100">
+                {shipment.trackingCode}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-xs font-semibold text-teal-700 dark:text-teal-300">
+                {statusLabel}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
+              {shipment.origin} → {shipment.destination} · {shipment.cargoDescription}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Action Strip */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onOpenQr(shipment)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            <QrCode className="w-3.5 h-3.5 text-teal-600" />
+            <span>{t('logistics.nx.qrLabelBtn')}</span>
+          </button>
+
+          <a
+            href={`/track/${encodeURIComponent(shipment.trackingCode)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>{t('logistics.nx.openPublicPage')}</span>
+          </a>
+
+          <button
+            type="button"
+            onClick={() => {
+              onFocusMap(shipment.id);
+              onClose();
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            <MapPin className="w-3.5 h-3.5 text-indigo-600" />
+            <span>{t('logistics.locateOnMap')}</span>
+          </button>
+
+          {!terminal && (
+            <button
+              type="button"
+              onClick={() => onOpenPod(shipment)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold"
+            >
+              <PackageCheck className="w-3.5 h-3.5" />
+              <span>{t('logistics.nx.capturePodBtn')}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void onSyncPublic(shipment)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+            title="Sync non-PII tracking snapshot to public portal"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{t('logistics.nx.syncPublicBtn')}</span>
+          </button>
+        </div>
+
+        {/* 8-Step Core Progress Visual */}
+        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              {t('logistics.nx.timelineProgress')}
+            </span>
+            <span className="font-mono text-slate-500">Stage {meta.stage} / 12</span>
+          </div>
+          <div className="grid grid-cols-8 gap-1">
+            {NX_SHIPMENT_STATUS_LIST.slice(0, 8).map((step) => {
+              const reached = step.stage <= completedStage;
+              return (
+                <div
+                  key={step.code}
+                  title={i18n.language === 'sw' ? step.swLabel : step.enLabel}
+                  className={`h-2 rounded-sm ${
+                    reached ? 'bg-teal-600' : 'bg-slate-200 dark:bg-slate-800'
+                  }`}
+                />
+              );
+            })}
+          </div>
+          {shipment.estimatedDeliveryDate && (
+            <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5" />
+              <span>
+                {t('logistics.nx.etaLabel')}: {fmtDate(shipment.estimatedDeliveryDate)}
+              </span>
+            </p>
+          )}
+        </div>
+
+        {/* Internal Private Details Grid (NEVER exposed on public tracking) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+            <p className="font-semibold text-slate-500 uppercase tracking-wider text-[10px]">
+              {t('logistics.nx.senderDetails')}
+            </p>
+            <p className="font-medium text-slate-900 dark:text-slate-100">
+              {shipment.senderName || '—'}
+            </p>
+            {shipment.senderPhone && <p className="text-slate-500">{shipment.senderPhone}</p>}
+            {shipment.senderAddress && <p className="text-slate-500">{shipment.senderAddress}</p>}
+          </div>
+
+          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+            <p className="font-semibold text-slate-500 uppercase tracking-wider text-[10px]">
+              {t('logistics.nx.recipientDetails')}
+            </p>
+            <p className="font-medium text-slate-900 dark:text-slate-100">
+              {shipment.recipientName || '—'}
+            </p>
+            {shipment.recipientPhone && <p className="text-slate-500">{shipment.recipientPhone}</p>}
+            {shipment.recipientAddress && (
+              <p className="text-slate-500">{shipment.recipientAddress}</p>
+            )}
+          </div>
+
+          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+            <p className="font-semibold text-slate-500 uppercase tracking-wider text-[10px]">
+              {t('logistics.nx.packageSpecs')}
+            </p>
+            <p className="text-slate-700 dark:text-slate-200">
+              {shipment.weightKg} kg
+              {shipment.dimensionsCm
+                ? ` · ${shipment.dimensionsCm.lengthCm} × ${shipment.dimensionsCm.widthCm} × ${shipment.dimensionsCm.heightCm} cm`
+                : ''}
+            </p>
+            <p className="font-mono font-semibold text-teal-700 dark:text-teal-400">
+              {t('logistics.deliveryFee')}: {fmtMoney(shipment.deliveryFee, shipment.currency)}
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+            <p className="font-semibold text-slate-500 uppercase tracking-wider text-[10px]">
+              {t('logistics.nx.assignmentSpecs')}
+            </p>
+            <p className="text-slate-700 dark:text-slate-200">
+              {[shipment.carrierName, shipment.vehicleReg, shipment.driverName]
+                .filter(Boolean)
+                .join(' • ') || '—'}
+            </p>
+            {shipment.externalTrackingNumber && (
+              <p className="font-mono text-slate-500">Ref: {shipment.externalTrackingNumber}</p>
+            )}
+          </div>
+        </div>
+
+        {/* Proof of Delivery Summary if delivered */}
+        {shipment.proofOfDelivery && (
+          <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 space-y-2 text-xs">
+            <div className="flex items-center gap-2 font-semibold text-emerald-800 dark:text-emerald-300">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{t('logistics.nx.podVerifiedHeading')}</span>
+            </div>
+            <p>
+              {t('logistics.nx.recipientConfirmedBy')}:{' '}
+              <strong>{shipment.proofOfDelivery.confirmedByName}</strong> ·{' '}
+              {shipment.proofOfDelivery.deliveredAt.slice(0, 16).replace('T', ' ')}
+            </p>
+            {shipment.proofOfDelivery.notes && (
+              <p className="text-slate-600 dark:text-slate-300">{shipment.proofOfDelivery.notes}</p>
+            )}
+            <div className="flex flex-wrap gap-3 pt-1">
+              {shipment.proofOfDelivery.signatureDataUrl && (
+                <img
+                  src={shipment.proofOfDelivery.signatureDataUrl}
+                  alt="Recipient Signature"
+                  className="h-14 rounded border border-emerald-200 bg-white p-1"
+                />
+              )}
+              {shipment.proofOfDelivery.photoDataUrl && (
+                <img
+                  src={shipment.proofOfDelivery.photoDataUrl}
+                  alt="Delivery Photo"
+                  className="h-14 rounded border border-emerald-200 object-cover"
+                />
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Consented Live Vehicle GPS Sharing Panel */}
+        {!terminal && (
+          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Radio
+                  className={`w-4 h-4 ${
+                    gpsEval.isLive ? 'text-emerald-600 animate-pulse' : 'text-slate-400'
+                  }`}
+                />
+                <h3 className="text-xs font-bold uppercase tracking-wider">
+                  {t('logistics.nx.liveGpsTitle')}
+                </h3>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500">
+                {gpsEval.isLive
+                  ? `${t('logistics.nx.liveGpsBadge')} (${gpsEval.ageSeconds}s ago)`
+                  : gpsEval.reason === 'stale'
+                    ? `${t('logistics.nx.staleGpsBadge')} (${gpsEval.ageSeconds}s ago)`
+                    : gpsEval.reason === 'no_consent'
+                      ? 'Consent Required'
+                      : 'Paused'}
+              </span>
+            </div>
+
+            <label className="flex items-start gap-2 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={consentChecked}
+                onChange={(e) => setConsentChecked(e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-teal-600"
+              />
+              <span className="text-slate-700 dark:text-slate-300">
+                <ShieldCheck className="w-3.5 h-3.5 inline text-teal-600 me-1" />
+                {t('logistics.nx.gpsConsentLabel')}
+              </span>
+            </label>
+
+            {gpsError && <p className="text-xs text-rose-600">{gpsError}</p>}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={gpsBusy || busy}
+                onClick={() => void captureBrowserGpsAndSend()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Navigation className="w-3.5 h-3.5 text-teal-600" />
+                <span>{gpsBusy ? '...' : t('logistics.nx.sendGpsPingBtn')}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={gpsBusy || busy}
+                onClick={() => void toggleContinuousGps()}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-white disabled:opacity-50 ${
+                  autoSharing
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-slate-900 dark:bg-teal-600 hover:opacity-90'
+                }`}
+              >
+                <Truck className="w-3.5 h-3.5" />
+                <span>
+                  {autoSharing
+                    ? t('logistics.nx.stopLiveGpsBtn')
+                    : t('logistics.nx.startLiveGpsBtn', { sec: gpsIntervalSec })}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Update Status Checkpoint Form */}
+        {!terminal && (
+          <form
+            onSubmit={(e) => void handleStatusSubmit(e)}
+            className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3"
+          >
+            <h3 className="text-xs font-bold uppercase tracking-wider">
+              {t('logistics.nx.recordCheckpointHeading')}
+            </h3>
+            {statusError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400">{statusError}</p>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <select
+                value={nextStatus}
+                onChange={(e) => setNextStatus(e.target.value as NxShipmentStatus)}
+                className="px-3 min-h-[40px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                {NX_SHIPMENT_STATUS_LIST.map((st) => (
+                  <option key={st.code} value={st.code}>
+                    {st.stage}. {i18n.language === 'sw' ? st.swLabel : st.enLabel}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                required
+                value={locationInput}
+                onChange={(e) => setLocationInput(e.target.value)}
+                placeholder={t('logistics.nx.checkpointLocation')}
+                className="px-3 min-h-[40px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={descriptionInput}
+                onChange={(e) => setDescriptionInput(e.target.value)}
+                placeholder={t('logistics.nx.eventNotes')}
+                className="flex-1 px-3 min-h-[40px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 min-h-[40px] rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                {busy ? '...' : t('logistics.nx.addCheckpointBtn')}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Complete Shipment Event History Timeline */}
+        <div className="space-y-3">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            {t('logistics.nx.historyTimelineHeading')} ({shipmentEvents.length})
+          </h3>
+          {shipmentEvents.length === 0 ? (
+            <p className="text-xs text-slate-500">{t('logistics.nx.noEventsYet')}</p>
+          ) : (
+            <div className="space-y-2.5 border-s-2 border-slate-200 dark:border-slate-800 ms-2 ps-4">
+              {shipmentEvents.map((ev) => {
+                const evMeta = getStatusMeta(ev.status);
+                const evLabel = i18n.language === 'sw' ? evMeta.swLabel : evMeta.enLabel;
+                return (
+                  <div key={ev.id} className="relative text-xs space-y-0.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-teal-600 absolute -start-[21px] top-1 ring-2 ring-white dark:ring-slate-900" />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {evLabel}
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-400">
+                        {ev.timestampIso.slice(0, 16).replace('T', ' ')}
+                      </span>
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-300">{ev.description}</p>
+                    <p className="text-[11px] text-slate-400">
+                      {ev.location} · {ev.actorName} ({ev.source})
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

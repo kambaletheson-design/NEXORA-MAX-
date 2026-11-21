@@ -1,0 +1,420 @@
+import type {
+  DeliveryTrackingLog,
+  NxShipmentStatus,
+  PublicShipmentEvent,
+  PublicShipmentRecord,
+  Shipment,
+  ShipmentEvent,
+  ShipmentStatus,
+  TrackingPlanConfig,
+  TrackingPlanTier,
+  Vehicle,
+} from '../src/types/domain';
+
+export interface NxStatusMeta {
+  code: NxShipmentStatus;
+  stage: number;
+  enLabel: string;
+  swLabel: string;
+  group: 'pending' | 'transit' | 'delivered' | 'exception';
+}
+
+export const NX_SHIPMENT_STATUS_LIST: NxStatusMeta[] = [
+  { code: 'shipment_created', stage: 1, enLabel: 'Shipment Created', swLabel: 'Mzigo Umeundwa', group: 'pending' },
+  { code: 'package_received', stage: 2, enLabel: 'Package Received', swLabel: 'Kifurushi Kimepokelewa', group: 'pending' },
+  { code: 'processing', stage: 3, enLabel: 'Processing', swLabel: 'Inachakatwa', group: 'pending' },
+  { code: 'at_origin_warehouse', stage: 4, enLabel: 'At Origin Warehouse', swLabel: 'Ghala la Mwanzo', group: 'pending' },
+  { code: 'dispatched', stage: 5, enLabel: 'Dispatched', swLabel: 'Imetumwa', group: 'transit' },
+  { code: 'in_transit', stage: 6, enLabel: 'In Transit', swLabel: 'Safarini', group: 'transit' },
+  { code: 'arrived_at_facility', stage: 7, enLabel: 'Arrived at Transit Facility', swLabel: 'Imefika Kituo cha Mpito', group: 'transit' },
+  { code: 'out_for_delivery', stage: 8, enLabel: 'Out for Delivery', swLabel: 'Inapelekwa kwa Mpokeaji', group: 'transit' },
+  { code: 'delivered', stage: 9, enLabel: 'Delivered', swLabel: 'Imefikishwa', group: 'delivered' },
+  { code: 'delivery_attempt_failed', stage: 10, enLabel: 'Delivery Attempt Failed', swLabel: 'Jaribio la Uwasilishaji Limeshindwa', group: 'exception' },
+  { code: 'delayed', stage: 11, enLabel: 'Delayed', swLabel: 'Imecheleweshwa', group: 'exception' },
+  { code: 'returned', stage: 12, enLabel: 'Returned', swLabel: 'Imerudishwa', group: 'exception' },
+];
+
+export const NX_MILESTONE_NOTIFICATION_STATUSES = new Set<NxShipmentStatus>([
+  'shipment_created',
+  'dispatched',
+  'arrived_at_facility',
+  'delayed',
+  'out_for_delivery',
+  'delivered',
+]);
+
+export const DEFAULT_GPS_STALE_THRESHOLD_SEC = 300; // 5 minutes
+
+export const DEFAULT_TRACKING_PLANS: TrackingPlanConfig[] = [
+  {
+    id: 'FREE',
+    tier: 'FREE',
+    name: 'Free Track',
+    monthlyUsd: 0,
+    maxMonthlyShipments: 50,
+    liveGpsAllowed: false,
+    carrierIntegrationAllowed: false,
+    qrScannerAllowed: true,
+    podAllowed: true,
+    paymentCollectionEnabled: false,
+    description: 'Core tracking numbers, QR labels, 12-stage timeline & public tracking portal.',
+  },
+  {
+    id: 'PRO',
+    tier: 'PRO',
+    name: 'Pro Track',
+    monthlyUsd: 29,
+    maxMonthlyShipments: 500,
+    liveGpsAllowed: true,
+    carrierIntegrationAllowed: true,
+    qrScannerAllowed: true,
+    podAllowed: true,
+    paymentCollectionEnabled: false,
+    description: 'Consented live GPS vehicle tracking, POD signature/photo capture & notifications.',
+  },
+  {
+    id: 'BUSINESS',
+    tier: 'BUSINESS',
+    name: 'Business Fleet',
+    monthlyUsd: 79,
+    maxMonthlyShipments: 5000,
+    liveGpsAllowed: true,
+    carrierIntegrationAllowed: true,
+    qrScannerAllowed: true,
+    podAllowed: true,
+    paymentCollectionEnabled: false,
+    description: 'Multi-driver delivery dispatch, carrier integrations & high-volume fleet analytics.',
+  },
+  {
+    id: 'ENTERPRISE',
+    tier: 'ENTERPRISE',
+    name: 'Enterprise Global',
+    monthlyUsd: 199,
+    maxMonthlyShipments: 100000,
+    liveGpsAllowed: true,
+    carrierIntegrationAllowed: true,
+    qrScannerAllowed: true,
+    podAllowed: true,
+    paymentCollectionEnabled: false,
+    description: 'International corridor SLA, unlimited fleet capacity & custom carrier API workflows.',
+  },
+];
+
+export function normalizeShipmentStatus(status: ShipmentStatus | string | undefined): NxShipmentStatus {
+  if (status === 'pending') return 'shipment_created';
+  if (status === 'cancelled') return 'returned';
+  const match = NX_SHIPMENT_STATUS_LIST.find((s) => s.code === status);
+  return match ? match.code : 'shipment_created';
+}
+
+export function getStatusMeta(status: ShipmentStatus | string | undefined): NxStatusMeta {
+  const normalized = normalizeShipmentStatus(status);
+  return NX_SHIPMENT_STATUS_LIST.find((s) => s.code === normalized) || NX_SHIPMENT_STATUS_LIST[0];
+}
+
+export function isTerminalShipmentStatus(status: ShipmentStatus | string | undefined): boolean {
+  const normalized = normalizeShipmentStatus(status);
+  return normalized === 'delivered' || normalized === 'returned';
+}
+
+/**
+ * Generates unique NEXORA TRACK numbers formatted as NXR-YYYY-NNNNNN (e.g. NXR-2026-000001).
+ */
+export function generateNxTrackingNumber(
+  existingCodes: string[] = [],
+  year: number = new Date().getFullYear(),
+): string {
+  const prefix = `NXR-${year}-`;
+  const existingSet = new Set(existingCodes.map((c) => c.trim().toUpperCase()));
+  let maxSeq = 0;
+
+  for (const code of existingSet) {
+    if (code.startsWith(prefix)) {
+      const suffix = code.slice(prefix.length);
+      const parsed = Number.parseInt(suffix, 10);
+      if (Number.isFinite(parsed) && parsed > maxSeq) {
+        maxSeq = parsed;
+      }
+    }
+  }
+
+  let candidateSeq = maxSeq + 1;
+  let candidate = `${prefix}${String(candidateSeq).padStart(6, '0')}`;
+  while (existingSet.has(candidate)) {
+    candidateSeq += 1;
+    candidate = `${prefix}${String(candidateSeq).padStart(6, '0')}`;
+  }
+  return candidate;
+}
+
+/**
+ * Extracts a clean uppercase tracking code from a scanned QR value, URL, or manual input.
+ */
+export function extractTrackingCodeFromInput(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+
+  // Support URLs like https://host/track/NXR-2026-000001 or /track/NXR-2026-000001?foo=bar
+  const trackRouteMatch = trimmed.match(/\/track\/([a-zA-Z0-9_-]{2,64})/i);
+  if (trackRouteMatch && trackRouteMatch[1]) {
+    return trackRouteMatch[1].toUpperCase();
+  }
+
+  // Support JSON QR payload fallback { "trackingCode": "NXR-..." }
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { trackingCode?: string; trackingNumber?: string };
+      const code = String(parsed.trackingCode || parsed.trackingNumber || '').trim();
+      if (/^[a-zA-Z0-9_-]{2,64}$/.test(code)) {
+        return code.toUpperCase();
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+
+  const sanitized = trimmed.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return sanitized.toUpperCase();
+}
+
+export interface TransitionCheckResult {
+  allowed: boolean;
+  reason?: string;
+}
+
+export function canTransitionShipmentStatus(params: {
+  currentStatus: ShipmentStatus;
+  nextStatus: NxShipmentStatus;
+  lastEventStatus?: NxShipmentStatus;
+  lastEventLocation?: string;
+  nextLocation?: string;
+}): TransitionCheckResult {
+  const currentNorm = normalizeShipmentStatus(params.currentStatus);
+  if (currentNorm === 'delivered') {
+    return {
+      allowed: false,
+      reason: 'Delivered shipments are finalized and locked against further status updates.',
+    };
+  }
+  if (currentNorm === 'returned' && params.nextStatus === 'returned') {
+    return {
+      allowed: false,
+      reason: 'Shipment is already marked Returned.',
+    };
+  }
+  const cleanNextLoc = (params.nextLocation || '').trim().toLowerCase();
+  const cleanPrevLoc = (params.lastEventLocation || '').trim().toLowerCase();
+  if (
+    params.lastEventStatus === params.nextStatus &&
+    cleanNextLoc &&
+    cleanPrevLoc &&
+    cleanNextLoc === cleanPrevLoc
+  ) {
+    return {
+      allowed: false,
+      reason: 'Duplicate status update blocked: this checkpoint status and location were already recorded.',
+    };
+  }
+  return { allowed: true };
+}
+
+export interface GpsFreshnessEvaluation {
+  isLive: boolean;
+  ageSeconds: number | null;
+  reason: 'active' | 'disabled' | 'no_consent' | 'missing' | 'stale';
+}
+
+/**
+ * Evaluates whether live GPS coordinates are actively shared, consented, and fresh.
+ * Never reports stale/outdated or non-consented coordinates as live.
+ */
+export function evaluateGpsSignal(params: {
+  liveGpsEnabled?: boolean;
+  gpsConsentGranted?: boolean;
+  lastGpsUpdateAt?: string | null;
+  hasCurrentCoords?: boolean;
+  nowMs?: number;
+  staleThresholdSec?: number;
+}): GpsFreshnessEvaluation {
+  if (!params.gpsConsentGranted) {
+    return { isLive: false, ageSeconds: null, reason: 'no_consent' };
+  }
+  if (!params.liveGpsEnabled) {
+    return { isLive: false, ageSeconds: null, reason: 'disabled' };
+  }
+  if (!params.hasCurrentCoords || !params.lastGpsUpdateAt) {
+    return { isLive: false, ageSeconds: null, reason: 'missing' };
+  }
+  const tsMs = Date.parse(params.lastGpsUpdateAt);
+  if (Number.isNaN(tsMs)) {
+    return { isLive: false, ageSeconds: null, reason: 'missing' };
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  const ageSeconds = Math.max(0, Math.round((nowMs - tsMs) / 1000));
+  const maxSec = params.staleThresholdSec ?? DEFAULT_GPS_STALE_THRESHOLD_SEC;
+  if (ageSeconds > maxSec) {
+    return { isLive: false, ageSeconds, reason: 'stale' };
+  }
+  return { isLive: true, ageSeconds, reason: 'active' };
+}
+
+/**
+ * Strips all private customer, sender, recipient, financial, and internal actor PII
+ * before writing or rendering a PublicShipmentRecord.
+ */
+export function sanitizePublicShipmentRecord(params: {
+  shipment: Shipment;
+  events: ShipmentEvent[];
+  trackingLogs?: DeliveryTrackingLog[];
+  nowMs?: number;
+  staleThresholdSec?: number;
+}): PublicShipmentRecord {
+  const { shipment, events } = params;
+  const normalizedStatus = normalizeShipmentStatus(shipment.status);
+  const sortedEvents = [...events]
+    .sort((a, b) => a.timestampIso.localeCompare(b.timestampIso))
+    .slice(-25);
+
+  const publicEvents: PublicShipmentEvent[] = sortedEvents.map((ev) => ({
+    status: normalizeShipmentStatus(ev.status),
+    location: ev.location.trim().slice(0, 120),
+    description: ev.description.trim().slice(0, 240),
+    timestampIso: ev.timestampIso,
+  }));
+
+  const latestEv = publicEvents[publicEvents.length - 1];
+  const latestLocation =
+    (shipment.latestLocation || latestEv?.location || shipment.origin || '').trim().slice(0, 120);
+
+  const hasCoords = typeof shipment.currentLat === 'number' && typeof shipment.currentLng === 'number';
+  const gpsEval = evaluateGpsSignal({
+    liveGpsEnabled: shipment.liveGpsEnabled,
+    gpsConsentGranted: shipment.gpsConsentGranted,
+    lastGpsUpdateAt: shipment.lastGpsUpdateAt,
+    hasCurrentCoords: hasCoords,
+    nowMs: params.nowMs,
+    staleThresholdSec: params.staleThresholdSec,
+  });
+
+  const record: PublicShipmentRecord = {
+    trackingCode: shipment.trackingCode.trim().toUpperCase(),
+    shipmentId: shipment.id,
+    status: normalizedStatus,
+    origin: shipment.origin.trim().slice(0, 120),
+    destination: shipment.destination.trim().slice(0, 120),
+    latestLocation: latestLocation || shipment.origin.trim().slice(0, 120),
+    events: publicEvents,
+    liveGpsActive: gpsEval.isLive,
+    updatedAtIso: new Date(params.nowMs ?? Date.now()).toISOString(),
+  };
+
+  if (shipment.estimatedDeliveryDate) {
+    record.estimatedDeliveryDate = shipment.estimatedDeliveryDate.slice(0, 32);
+  }
+  if (shipment.carrierName) {
+    record.carrierName = shipment.carrierName.slice(0, 120);
+  }
+  if (shipment.externalTrackingNumber) {
+    record.externalTrackingNumber = shipment.externalTrackingNumber.slice(0, 80);
+  }
+  if (typeof shipment.originLat === 'number' && typeof shipment.originLng === 'number') {
+    record.originLat = shipment.originLat;
+    record.originLng = shipment.originLng;
+  }
+  if (typeof shipment.destinationLat === 'number' && typeof shipment.destinationLng === 'number') {
+    record.destinationLat = shipment.destinationLat;
+    record.destinationLng = shipment.destinationLng;
+  }
+  if (hasCoords && shipment.gpsConsentGranted) {
+    record.currentLat = shipment.currentLat;
+    record.currentLng = shipment.currentLng;
+    if (shipment.lastGpsUpdateAt) {
+      record.lastGpsUpdateAt = shipment.lastGpsUpdateAt;
+    }
+  }
+  if (shipment.deliveredAt || shipment.proofOfDelivery?.deliveredAt) {
+    record.deliveredAt = (shipment.deliveredAt || shipment.proofOfDelivery?.deliveredAt || '').slice(0, 32);
+  }
+
+  return record;
+}
+
+export interface LogisticsDashboardKpis {
+  totalShipments: number;
+  inTransitCount: number;
+  pendingCount: number;
+  deliveredCount: number;
+  delayedCount: number;
+  activeVehiclesCount: number;
+  monthlyShipmentsCount: number;
+}
+
+export function computeLogisticsDashboardKpis(
+  shipments: Shipment[],
+  vehicles: Vehicle[],
+  currentMonthPrefix: string = new Date().toISOString().slice(0, 7),
+): LogisticsDashboardKpis {
+  let inTransitCount = 0;
+  let pendingCount = 0;
+  let deliveredCount = 0;
+  let delayedCount = 0;
+  let monthlyShipmentsCount = 0;
+
+  for (const s of shipments) {
+    const meta = getStatusMeta(s.status);
+    if (meta.group === 'transit') inTransitCount += 1;
+    else if (meta.group === 'pending') pendingCount += 1;
+    else if (meta.group === 'delivered') deliveredCount += 1;
+    else if (meta.code === 'delayed' || meta.code === 'delivery_attempt_failed') delayedCount += 1;
+
+    if ((s.scheduledDate || '').startsWith(currentMonthPrefix)) {
+      monthlyShipmentsCount += 1;
+    }
+  }
+
+  const activeVehiclesCount = vehicles.filter((v) => v.status !== 'maintenance').length;
+
+  return {
+    totalShipments: shipments.length,
+    inTransitCount,
+    pendingCount,
+    deliveredCount,
+    delayedCount,
+    activeVehiclesCount,
+    monthlyShipmentsCount,
+  };
+}
+
+export function getSuggestedNextStatus(current: ShipmentStatus): NxShipmentStatus {
+  const norm = normalizeShipmentStatus(current);
+  switch (norm) {
+    case 'shipment_created':
+      return 'package_received';
+    case 'package_received':
+      return 'processing';
+    case 'processing':
+      return 'at_origin_warehouse';
+    case 'at_origin_warehouse':
+      return 'dispatched';
+    case 'dispatched':
+      return 'in_transit';
+    case 'in_transit':
+      return 'arrived_at_facility';
+    case 'arrived_at_facility':
+      return 'out_for_delivery';
+    case 'out_for_delivery':
+    case 'delivery_attempt_failed':
+    case 'delayed':
+      return 'delivered';
+    default:
+      return norm;
+  }
+}
+
+export function getPlanConfigByTier(
+  tier: TrackingPlanTier | undefined,
+  plans: TrackingPlanConfig[],
+): TrackingPlanConfig {
+  const pool = plans.length > 0 ? plans : DEFAULT_TRACKING_PLANS;
+  return pool.find((p) => p.tier === tier) || pool[0];
+}

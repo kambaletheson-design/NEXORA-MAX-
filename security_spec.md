@@ -77,3 +77,18 @@
 3. **Unauthenticated Cron Invocation**: Calling `/api/notifications/cron` without valid `CRON_SECRET` Bearer header -> HTTP `401`/`403`.
 4. **FCM Token Theft**: User A reading or overwriting `/fcm_tokens/{userB_token}` -> `PERMISSION_DENIED`.
 
+# NEXORA MAX NEXORA TRACK Security Specification (Phase 5)
+
+## 1. NEXORA TRACK Invariants
+1. **Zero-PII Public Tracking**: `/public_shipments/{trackingCode}` contains strictly status, non-PII origin/destination cities, latest location, ETA, and timeline checkpoints. No sender/recipient names, phones, addresses, fees, or owner UIDs are permitted in the strict field whitelist (`hasOnly`), and `allow list: if false;` prevents enumeration/scraping.
+2. **Terminal Shipment State Lock**: Once a shipment reaches `status == 'delivered'`, client updates are blocked in `firestore.rules` (`existing().status != 'delivered'`).
+3. **Immutable Shipment History**: `/shipment_events/{eventId}` is append-only (`allow update: if false;`) and tied to verified `actorUid == request.auth.uid` and `isBusinessOwner(businessId)`.
+4. **Anti-Covert GPS & Photo Consent Enforcement**: `liveGpsEnabled == true` on `/shipments/{shipmentId}`, GPS coordinates on `/shipment_events/{eventId}`, and POD photos in `proofOfDelivery` are rejected unless explicit consent flags (`gpsConsentGranted == true` / `photoConsentGranted == true`) are present.
+5. **Admin-Only Tracking Plan Pricing**: `/tracking_plan_configs/{tierId}` rejects all client writes from non-admin users (`allow create, update, delete: if isAdmin();`).
+
+## 2. NEXORA TRACK Adversarial Checks
+1. **Public Tracking Enumeration**: Anonymous or signed-in user calling `list /public_shipments` -> `PERMISSION_DENIED`.
+2. **PII Injection into Public Tracking**: Authenticated owner writing `recipientPhone` or `ownerId` into `/public_shipments/{trackingCode}` -> `PERMISSION_DENIED`.
+3. **Covert GPS Write Without Consent**: Setting `liveGpsEnabled: true` on `/shipments/{id}` with `gpsConsentGranted: false` -> `PERMISSION_DENIED`.
+4. **Post-Delivery Tampering**: Updating status or fee of a `delivered` shipment -> `PERMISSION_DENIED`.
+5. **Plan Price Tampering**: Non-admin attempting `update /tracking_plan_configs/PRO` -> `PERMISSION_DENIED`.

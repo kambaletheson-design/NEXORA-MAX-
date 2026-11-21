@@ -323,22 +323,88 @@ service cloud.firestore {
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
 
+    function isValidShipmentStatus(status) {
+      return status is string && status in [
+        'pending',
+        'in_transit',
+        'delivered',
+        'cancelled',
+        'shipment_created',
+        'package_received',
+        'processing',
+        'at_origin_warehouse',
+        'dispatched',
+        'arrived_at_facility',
+        'out_for_delivery',
+        'delivery_attempt_failed',
+        'delayed',
+        'returned'
+      ];
+    }
+
+    function isValidDimensionsMap(dims) {
+      return dims is map
+        && dims.keys().hasAll(['lengthCm', 'widthCm', 'heightCm'])
+        && dims.keys().hasOnly(['lengthCm', 'widthCm', 'heightCm'])
+        && (dims.lengthCm is int || dims.lengthCm is float) && dims.lengthCm > 0 && dims.lengthCm <= 10000
+        && (dims.widthCm is int || dims.widthCm is float) && dims.widthCm > 0 && dims.widthCm <= 10000
+        && (dims.heightCm is int || dims.heightCm is float) && dims.heightCm > 0 && dims.heightCm <= 10000;
+    }
+
+    function isValidProofOfDelivery(pod) {
+      return pod is map
+        && pod.keys().hasAll(['recipientConfirmed', 'confirmedByName', 'deliveredAt', 'authorizedUserUid', 'authorizedUserName'])
+        && pod.keys().hasOnly(['recipientConfirmed', 'confirmedByName', 'deliveredAt', 'authorizedUserUid', 'authorizedUserName', 'notes', 'signatureDataUrl', 'photoDataUrl', 'photoConsentGranted'])
+        && pod.recipientConfirmed is bool
+        && pod.confirmedByName is string && pod.confirmedByName.size() >= 1 && pod.confirmedByName.size() <= 120
+        && isValidTimestampString(pod.deliveredAt)
+        && isValidId(pod.authorizedUserUid)
+        && pod.authorizedUserName is string && pod.authorizedUserName.size() >= 1 && pod.authorizedUserName.size() <= 120
+        && (!('notes' in pod) || (pod.notes is string && pod.notes.size() <= 500))
+        && (!('signatureDataUrl' in pod) || (pod.signatureDataUrl is string && pod.signatureDataUrl.size() <= 150000))
+        && (!('photoConsentGranted' in pod) || pod.photoConsentGranted is bool)
+        && (!('photoDataUrl' in pod) || (('photoConsentGranted' in pod) && pod.photoConsentGranted == true && pod.photoDataUrl is string && pod.photoDataUrl.size() <= 200000));
+    }
+
     function isValidShipment(data, shipmentId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'cargoDescription', 'weightKg', 'origin', 'destination', 'deliveryFee', 'status', 'scheduledDate', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'cargoDescription', 'weightKg', 'origin', 'destination', 'vehicleReg', 'driverName', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == shipmentId && isValidId(data.id)
         && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.createdBy)
         && data.trackingCode is string && data.trackingCode.size() >= 2 && data.trackingCode.size() <= 64
         && data.cargoDescription is string && data.cargoDescription.size() >= 1 && data.cargoDescription.size() <= 140
         && (data.weightKg is int || data.weightKg is float) && data.weightKg > 0 && data.weightKg <= 10000000
+        && (!('dimensionsCm' in data) || isValidDimensionsMap(data.dimensionsCm))
+        && (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 120))
+        && (!('senderPhone' in data) || (data.senderPhone is string && data.senderPhone.size() <= 40))
+        && (!('senderAddress' in data) || (data.senderAddress is string && data.senderAddress.size() <= 200))
+        && (!('recipientName' in data) || (data.recipientName is string && data.recipientName.size() <= 120))
+        && (!('recipientPhone' in data) || (data.recipientPhone is string && data.recipientPhone.size() <= 40))
+        && (!('recipientAddress' in data) || (data.recipientAddress is string && data.recipientAddress.size() <= 200))
         && data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 120
         && data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 120
+        && (!('originLat' in data) || ((data.originLat is int || data.originLat is float) && data.originLat >= -90 && data.originLat <= 90))
+        && (!('originLng' in data) || ((data.originLng is int || data.originLng is float) && data.originLng >= -180 && data.originLng <= 180))
+        && (!('destinationLat' in data) || ((data.destinationLat is int || data.destinationLat is float) && data.destinationLat >= -90 && data.destinationLat <= 90))
+        && (!('destinationLng' in data) || ((data.destinationLng is int || data.destinationLng is float) && data.destinationLng >= -180 && data.destinationLng <= 180))
+        && (!('currentLat' in data) || ((data.currentLat is int || data.currentLat is float) && data.currentLat >= -90 && data.currentLat <= 90))
+        && (!('currentLng' in data) || ((data.currentLng is int || data.currentLng is float) && data.currentLng >= -180 && data.currentLng <= 180))
+        && (!('latestLocation' in data) || (data.latestLocation is string && data.latestLocation.size() <= 140))
         && (!('vehicleReg' in data) || (data.vehicleReg is string && data.vehicleReg.size() <= 40))
         && (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 120))
+        && (!('carrierId' in data) || (data.carrierId is string && data.carrierId.size() <= 128))
+        && (!('carrierName' in data) || (data.carrierName is string && data.carrierName.size() <= 120))
+        && (!('externalTrackingNumber' in data) || (data.externalTrackingNumber is string && data.externalTrackingNumber.size() <= 80))
         && (data.deliveryFee is int || data.deliveryFee is float) && data.deliveryFee >= 0 && data.deliveryFee <= 1000000000
         && (!('currency' in data) || isSupportedCurrency(data.currency))
-        && data.status is string && data.status in ['pending', 'in_transit', 'delivered', 'cancelled']
+        && isValidShipmentStatus(data.status)
         && isValidTimestampString(data.scheduledDate)
+        && (!('estimatedDeliveryDate' in data) || (data.estimatedDeliveryDate is string && data.estimatedDeliveryDate.size() <= 32))
+        && (!('liveGpsEnabled' in data) || (data.liveGpsEnabled is bool && (data.liveGpsEnabled == false || (('gpsConsentGranted' in data) && data.gpsConsentGranted == true))))
+        && (!('gpsConsentGranted' in data) || data.gpsConsentGranted is bool)
+        && (!('lastGpsUpdateAt' in data) || (data.lastGpsUpdateAt is string && data.lastGpsUpdateAt.size() <= 40))
+        && (!('proofOfDelivery' in data) || isValidProofOfDelivery(data.proofOfDelivery))
+        && (!('deliveredAt' in data) || (data.deliveredAt is string && data.deliveredAt.size() <= 40))
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
 
@@ -398,7 +464,7 @@ service cloud.firestore {
         && data.id is string && data.id == logId && isValidId(data.id)
         && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.actorUid)
         && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
-        && data.entityType is string && data.entityType in ['business', 'product', 'sale', 'purchase', 'income', 'expense', 'customer', 'supplier', 'employee', 'farm', 'crop', 'harvest', 'vehicle', 'driver', 'shipment', 'listing', 'order', 'ai_report', 'user']
+        && data.entityType is string && data.entityType in ['business', 'product', 'sale', 'purchase', 'income', 'expense', 'customer', 'supplier', 'employee', 'farm', 'crop', 'harvest', 'vehicle', 'driver', 'shipment', 'shipment_event', 'delivery_assignment', 'carrier_integration', 'tracking_settings', 'tracking_plan', 'listing', 'order', 'ai_report', 'user']
         && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
         && data.details is string && data.details.size() >= 1 && data.details.size() <= 500
         && data.createdAt is timestamp;
@@ -474,7 +540,7 @@ service cloud.firestore {
         && isValidId(data.ownerId) && isValidId(data.businessId)
         && data.reportId is string && isValidCompositeId(data.reportId)
         && data.reportDate is string && data.reportDate.size() == 10
-        && data.category is string && data.category in ['daily_summary', 'sales_report', 'low_stock', 'expense_alert', 'payment_alert']
+        && data.category is string && data.category in ['daily_summary', 'sales_report', 'low_stock', 'expense_alert', 'payment_alert', 'shipment_update']
         && data.severity is string && data.severity in ['info', 'warning', 'critical']
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 600
@@ -493,19 +559,6 @@ service cloud.firestore {
         && data.platform is string && data.platform in ['web', 'mobile_web']
         && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 300))
         && data.enabled is bool
-        && data.createdAt is timestamp && data.updatedAt is timestamp;
-    }
-
-    function isValidWhatsAppTemplate(data, templateId) {
-      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'category', 'language', 'approvalStatus', 'body', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'category', 'language', 'approvalStatus', 'body', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == templateId && isValidId(data.id)
-        && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.createdBy)
-        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
-        && data.category is string && data.category in ['receipt', 'order_update', 'outreach', 'invoice']
-        && isSupportedLanguage(data.language)
-        && data.approvalStatus is string && data.approvalStatus in ['pre_approved', 'draft', 'pending_meta']
-        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1000
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
 
@@ -1067,9 +1120,10 @@ service cloud.firestore {
             existing().ownerId == request.auth.uid && existing().status != 'delivered'
             && incoming().id == existing().id && incoming().businessId == existing().businessId
             && incoming().ownerId == existing().ownerId && incoming().createdBy == existing().createdBy
+            && incoming().trackingCode == existing().trackingCode
             && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
             && isBusinessOwner(existing().businessId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['vehicleReg', 'driverName', 'status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['vehicleReg', 'driverName', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'status', 'updatedAt'])
           )
         );
       allow delete: if isVerifiedUser() && isValidId(shipmentId) && (existing().ownerId == request.auth.uid || isAdmin());
@@ -1713,33 +1767,261 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    match /whatsapp_templates/{templateId} {
-      allow get: if isValidId(templateId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+    // -------------------------------------------------------------------------
+    // NEXORA TRACK — Global Logistics, 12-Stage Timeline, Public Tracking, POD, Carriers & Plans
+    // -------------------------------------------------------------------------
+    function isValidShipmentEvent(data, eventId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'shipmentId', 'trackingCode', 'status', 'location', 'description', 'source', 'actorUid', 'actorName', 'timestampIso', 'createdAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'shipmentId', 'trackingCode', 'status', 'location', 'description', 'source', 'actorUid', 'actorName', 'latitude', 'longitude', 'consentGranted', 'timestampIso', 'createdAt'])
+        && data.id == eventId && isValidCompositeId(data.id)
+        && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.shipmentId) && isValidId(data.actorUid)
+        && data.trackingCode is string && data.trackingCode.size() >= 2 && data.trackingCode.size() <= 64
+        && data.status is string && data.status in ['shipment_created', 'package_received', 'processing', 'at_origin_warehouse', 'dispatched', 'in_transit', 'arrived_at_facility', 'out_for_delivery', 'delivered', 'delivery_attempt_failed', 'delayed', 'returned']
+        && data.location is string && data.location.size() >= 1 && data.location.size() <= 140
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 400
+        && data.source is string && data.source in ['manual', 'qr_scan', 'gps_update', 'carrier_sync', 'pod']
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && (!('consentGranted' in data) || data.consentGranted is bool)
+        && (!('latitude' in data) || (data.consentGranted == true && (data.latitude is int || data.latitude is float) && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || (data.consentGranted == true && (data.longitude is int || data.longitude is float) && data.longitude >= -180 && data.longitude <= 180))
+        && data.timestampIso is string && data.timestampIso.size() >= 8 && data.timestampIso.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPublicShipment(data, trackingCode) {
+      return data.keys().hasAll(['trackingCode', 'shipmentId', 'status', 'origin', 'destination', 'latestLocation', 'events', 'updatedAtIso', 'updatedAt'])
+        && data.keys().hasOnly(['trackingCode', 'shipmentId', 'status', 'origin', 'destination', 'latestLocation', 'estimatedDeliveryDate', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'liveGpsActive', 'lastGpsUpdateAt', 'deliveredAt', 'events', 'updatedAtIso', 'updatedAt'])
+        && data.trackingCode == trackingCode && isValidCompositeId(data.trackingCode)
+        && isValidId(data.shipmentId)
+        && isValidShipmentStatus(data.status)
+        && data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 120
+        && data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 120
+        && data.latestLocation is string && data.latestLocation.size() >= 1 && data.latestLocation.size() <= 140
+        && (!('estimatedDeliveryDate' in data) || (data.estimatedDeliveryDate is string && data.estimatedDeliveryDate.size() <= 32))
+        && (!('carrierName' in data) || (data.carrierName is string && data.carrierName.size() <= 120))
+        && (!('externalTrackingNumber' in data) || (data.externalTrackingNumber is string && data.externalTrackingNumber.size() <= 80))
+        && (!('originLat' in data) || ((data.originLat is int || data.originLat is float) && data.originLat >= -90 && data.originLat <= 90))
+        && (!('originLng' in data) || ((data.originLng is int || data.originLng is float) && data.originLng >= -180 && data.originLng <= 180))
+        && (!('destinationLat' in data) || ((data.destinationLat is int || data.destinationLat is float) && data.destinationLat >= -90 && data.destinationLat <= 90))
+        && (!('destinationLng' in data) || ((data.destinationLng is int || data.destinationLng is float) && data.destinationLng >= -180 && data.destinationLng <= 180))
+        && (!('currentLat' in data) || ((data.currentLat is int || data.currentLat is float) && data.currentLat >= -90 && data.currentLat <= 90))
+        && (!('currentLng' in data) || ((data.currentLng is int || data.currentLng is float) && data.currentLng >= -180 && data.currentLng <= 180))
+        && (!('liveGpsActive' in data) || data.liveGpsActive is bool)
+        && (!('lastGpsUpdateAt' in data) || (data.lastGpsUpdateAt is string && data.lastGpsUpdateAt.size() <= 40))
+        && (!('deliveredAt' in data) || (data.deliveredAt is string && data.deliveredAt.size() <= 40))
+        && data.events is list && data.events.size() <= 25
+        && data.updatedAtIso is string && data.updatedAtIso.size() >= 8 && data.updatedAtIso.size() <= 40
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryAssignment(data, assignmentId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'shipmentId', 'trackingCode', 'driverName', 'scheduledWindowStart', 'attemptCount', 'status', 'podCompleted', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'shipmentId', 'trackingCode', 'driverId', 'driverName', 'vehicleId', 'vehicleReg', 'scheduledWindowStart', 'scheduledWindowEnd', 'attemptCount', 'status', 'lastAttemptNotes', 'podCompleted', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.id == assignmentId && isValidCompositeId(data.id)
+        && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.shipmentId) && isValidId(data.createdBy)
+        && data.trackingCode is string && data.trackingCode.size() >= 2 && data.trackingCode.size() <= 64
+        && (!('driverId' in data) || (data.driverId is string && data.driverId.size() <= 128))
+        && data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 120
+        && (!('vehicleId' in data) || (data.vehicleId is string && data.vehicleId.size() <= 128))
+        && (!('vehicleReg' in data) || (data.vehicleReg is string && data.vehicleReg.size() <= 40))
+        && isValidTimestampString(data.scheduledWindowStart)
+        && (!('scheduledWindowEnd' in data) || (data.scheduledWindowEnd is string && data.scheduledWindowEnd.size() <= 32))
+        && data.attemptCount is int && data.attemptCount >= 0 && data.attemptCount <= 100
+        && data.status in ['scheduled', 'dispatched', 'out_for_delivery', 'attempted', 'delivered', 'failed']
+        && (!('lastAttemptNotes' in data) || (data.lastAttemptNotes is string && data.lastAttemptNotes.size() <= 500))
+        && data.podCompleted is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidCarrierIntegration(data, carrierId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'carrierCode', 'carrierName', 'mode', 'supportedRegions', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'carrierCode', 'carrierName', 'mode', 'supportedRegions', 'trackingUrlTemplate', 'apiEndpoint', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.id == carrierId && isValidCompositeId(data.id)
+        && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.createdBy)
+        && data.carrierCode is string && data.carrierCode.size() >= 2 && data.carrierCode.size() <= 32
+        && data.carrierName is string && data.carrierName.size() >= 2 && data.carrierName.size() <= 120
+        && data.mode in ['manual_verified', 'api_ready']
+        && data.supportedRegions is string && data.supportedRegions.size() >= 2 && data.supportedRegions.size() <= 200
+        && (!('trackingUrlTemplate' in data) || (data.trackingUrlTemplate is string && data.trackingUrlTemplate.size() <= 300))
+        && (!('apiEndpoint' in data) || (data.apiEndpoint is string && data.apiEndpoint.size() <= 300))
+        && data.status in ['active', 'inactive']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidTrackingSettings(data, businessId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'selectedPlan', 'defaultGpsIntervalSec', 'gpsStaleThresholdSec', 'notifyOnMilestones', 'autoPublishPublicTracking', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'selectedPlan', 'defaultGpsIntervalSec', 'gpsStaleThresholdSec', 'notifyOnMilestones', 'autoPublishPublicTracking', 'defaultOriginHub', 'createdAt', 'updatedAt'])
+        && data.id == businessId && data.businessId == businessId && isValidId(data.businessId) && isValidId(data.ownerId)
+        && data.selectedPlan in ['FREE', 'PRO', 'BUSINESS', 'ENTERPRISE']
+        && data.defaultGpsIntervalSec in [30, 60, 180]
+        && data.gpsStaleThresholdSec is int && data.gpsStaleThresholdSec >= 60 && data.gpsStaleThresholdSec <= 3600
+        && data.notifyOnMilestones is bool
+        && data.autoPublishPublicTracking is bool
+        && (!('defaultOriginHub' in data) || (data.defaultOriginHub is string && data.defaultOriginHub.size() <= 120))
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidTrackingPlanConfig(data, tierId) {
+      return data.keys().hasAll(['id', 'tier', 'name', 'monthlyUsd', 'maxMonthlyShipments', 'liveGpsAllowed', 'carrierIntegrationAllowed', 'qrScannerAllowed', 'podAllowed', 'paymentCollectionEnabled', 'description'])
+        && data.keys().hasOnly(['id', 'tier', 'name', 'monthlyUsd', 'maxMonthlyShipments', 'liveGpsAllowed', 'carrierIntegrationAllowed', 'qrScannerAllowed', 'podAllowed', 'paymentCollectionEnabled', 'description', 'updatedBy', 'updatedAt'])
+        && data.id == tierId && data.tier == tierId && data.tier in ['FREE', 'PRO', 'BUSINESS', 'ENTERPRISE']
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && (data.monthlyUsd is int || data.monthlyUsd is float) && data.monthlyUsd >= 0 && data.monthlyUsd <= 100000
+        && data.maxMonthlyShipments is int && data.maxMonthlyShipments >= 1 && data.maxMonthlyShipments <= 10000000
+        && data.liveGpsAllowed is bool
+        && data.carrierIntegrationAllowed is bool
+        && data.qrScannerAllowed is bool
+        && data.podAllowed is bool
+        && data.paymentCollectionEnabled is bool
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 400
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 128))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    match /shipment_events/{eventId} {
+      allow get: if isValidCompositeId(eventId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser()
-        && isValidId(templateId)
-        && isValidWhatsAppTemplate(incoming(), templateId)
+        && isValidCompositeId(eventId)
+        && isValidShipmentEvent(incoming(), eventId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().actorUid == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    match /public_shipments/{trackingCode} {
+      // Public non-PII single-document lookup by exact tracking number only; collection listing blocked
+      allow get: if isValidCompositeId(trackingCode);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(trackingCode)
+        && isValidPublicShipment(incoming(), trackingCode)
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existsAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
+            && getAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId == request.auth.uid
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isValidCompositeId(trackingCode)
+        && isValidPublicShipment(incoming(), trackingCode)
+        && incoming().shipmentId == existing().shipmentId
+        && incoming().trackingCode == existing().trackingCode
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            exists(/databases/$(database)/documents/shipments/$(existing().shipmentId))
+            && get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data.ownerId == request.auth.uid
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidCompositeId(trackingCode)
+        && (
+          isAdmin() || (
+            exists(/databases/$(database)/documents/shipments/$(existing().shipmentId))
+            && get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data.ownerId == request.auth.uid
+          )
+        );
+    }
+
+    match /delivery_assignments/{assignmentId} {
+      allow get: if isValidCompositeId(assignmentId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(assignmentId)
+        && isValidDeliveryAssignment(incoming(), assignmentId)
         && incoming().ownerId == request.auth.uid
         && incoming().createdBy == request.auth.uid
         && isBusinessOwner(incoming().businessId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
-        && isValidId(templateId)
-        && isValidWhatsAppTemplate(incoming(), templateId)
+        && isValidCompositeId(assignmentId)
+        && isValidDeliveryAssignment(incoming(), assignmentId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid
             && incoming().id == existing().id
-            && incoming().ownerId == existing().ownerId
             && incoming().businessId == existing().businessId
+            && incoming().ownerId == existing().ownerId
+            && incoming().shipmentId == existing().shipmentId
             && incoming().createdBy == existing().createdBy
             && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
             && isBusinessOwner(existing().businessId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'vehicleId', 'vehicleReg', 'scheduledWindowStart', 'scheduledWindowEnd', 'attemptCount', 'status', 'lastAttemptNotes', 'podCompleted', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(templateId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && isValidCompositeId(assignmentId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /carrier_integrations/{carrierId} {
+      allow get: if isValidCompositeId(carrierId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidCompositeId(carrierId)
+        && isValidCarrierIntegration(incoming(), carrierId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdBy == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidCompositeId(carrierId)
+        && isValidCarrierIntegration(incoming(), carrierId)
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().businessId == existing().businessId
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdBy == existing().createdBy
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && isBusinessOwner(existing().businessId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['carrierName', 'mode', 'supportedRegions', 'trackingUrlTemplate', 'apiEndpoint', 'status', 'notes', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidCompositeId(carrierId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /tracking_settings/{businessId} {
+      allow get: if isValidId(businessId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidTrackingSettings(incoming(), businessId)
+        && incoming().ownerId == request.auth.uid
+        && isBusinessOwner(businessId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidTrackingSettings(incoming(), businessId)
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().businessId == existing().businessId
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && isBusinessOwner(businessId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['selectedPlan', 'defaultGpsIntervalSec', 'gpsStaleThresholdSec', 'notifyOnMilestones', 'autoPublishPublicTracking', 'defaultOriginHub', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /tracking_plan_configs/{tierId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isAdmin() && isValidTrackingPlanConfig(incoming(), tierId);
+      allow delete: if isAdmin();
     }
   }
 }

@@ -18,6 +18,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sun,
+  Truck,
   UserCheck,
   UserPlus,
   Users,
@@ -28,15 +29,21 @@ import {
   verifyAdminSessionServer,
   type AdminDashboardPayload,
 } from '../services/adminService';
+import {
+  fetchAllTrackingPlanConfigs,
+  saveTrackingPlanConfigAdmin,
+} from '../services/nexoraTrackService';
+import { DEFAULT_TRACKING_PLANS } from '../../shared/nexoraTrackEngine';
 import { AdminUserDetailModal } from '../components/admin/AdminUserDetailModal';
 import {
   LANGUAGE_OPTIONS,
   type AdminUserRecord,
   type SupportedLanguage,
+  type TrackingPlanConfig,
   type UserAccountStatus,
 } from '../types/domain';
 
-type AdminTab = 'overview' | 'users' | 'businesses';
+type AdminTab = 'overview' | 'users' | 'businesses' | 'tracking_plans';
 type DateFilterPreset = 'all' | 'today' | 'last7days' | 'thisMonth' | 'custom';
 type StatusFilter = 'all' | 'active' | 'suspended';
 
@@ -69,6 +76,9 @@ export function AdminDashboardPage() {
   const [customTo, setCustomTo] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedUser, setSelectedUser] = useState<AdminUserRecord | null>(null);
+  const [trackingPlans, setTrackingPlans] = useState<TrackingPlanConfig[]>(DEFAULT_TRACKING_PLANS);
+  const [savingTier, setSavingTier] = useState<string | null>(null);
+  const [planSavedMsg, setPlanSavedMsg] = useState('');
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -84,8 +94,12 @@ export function AdminDashboardPage() {
         return;
       }
       setServerVerified(true);
-      const payload = await fetchAdminDashboardData();
+      const [payload, plansList] = await Promise.all([
+        fetchAdminDashboardData(),
+        fetchAllTrackingPlanConfigs(),
+      ]);
       setData(payload);
+      setTrackingPlans(plansList);
       if (payload.error) {
         setLoadError(payload.error);
       }
@@ -291,6 +305,7 @@ export function AdminDashboardPage() {
     { id: 'overview', label: t('admin.nav.overview'), icon: LayoutDashboard },
     { id: 'users', label: t('admin.nav.users'), icon: Users },
     { id: 'businesses', label: t('admin.nav.businesses'), icon: Building2 },
+    { id: 'tracking_plans', label: t('admin.nav.trackingPlans'), icon: Truck },
   ];
 
   const stats = data?.stats || {
@@ -347,6 +362,26 @@ export function AdminDashboardPage() {
 
   const showUsersSection = activeTab === 'overview' || activeTab === 'users';
   const showBusinessesSection = activeTab === 'businesses';
+  const showTrackingPlansSection = activeTab === 'tracking_plans';
+
+  const handlePlanFieldChange = (
+    tier: TrackingPlanConfig['tier'],
+    patch: Partial<TrackingPlanConfig>,
+  ) => {
+    setTrackingPlans((prev) => prev.map((p) => (p.tier === tier ? { ...p, ...patch } : p)));
+  };
+
+  const handleSaveTrackingPlan = async (plan: TrackingPlanConfig) => {
+    if (!user) return;
+    setSavingTier(plan.tier);
+    setPlanSavedMsg('');
+    try {
+      await saveTrackingPlanConfigAdmin(plan, user.uid);
+      setPlanSavedMsg(t('admin.trackingPlans.saved'));
+    } finally {
+      setSavingTier(null);
+    }
+  };
 
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -581,7 +616,8 @@ export function AdminDashboardPage() {
           </section>
 
           {/* Search & Filters Toolbar */}
-          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+          {(showUsersSection || showBusinessesSection) && (
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
               <div className={showUsersSection ? 'md:col-span-5' : 'md:col-span-10'}>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
@@ -673,6 +709,7 @@ export function AdminDashboardPage() {
               </div>
             )}
           </section>
+          )}
 
           {/* Users Management Table */}
           {showUsersSection && (
@@ -926,6 +963,148 @@ export function AdminDashboardPage() {
                   </table>
                 </div>
               )}
+            </section>
+          )}
+          {/* NEXORA TRACK Plans Configuration */}
+          {showTrackingPlansSection && (
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-display font-semibold">
+                    {t('admin.trackingPlans.title')}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {t('admin.trackingPlans.subtitle')}
+                  </p>
+                </div>
+                {planSavedMsg && (
+                  <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    {planSavedMsg}
+                  </span>
+                )}
+              </div>
+
+              <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+                {trackingPlans.map((plan) => (
+                  <div
+                    key={plan.tier}
+                    className="border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-display font-bold text-sm">{plan.name}</span>
+                        <span className="ms-2 text-[11px] font-mono text-slate-400">{plan.tier}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingTier === plan.tier}
+                        onClick={() => void handleSaveTrackingPlan(plan)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-teal-700 disabled:opacity-50"
+                      >
+                        {savingTier === plan.tier ? '...' : t('common.save')}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <label className="block text-slate-500 mb-1">
+                          {t('admin.trackingPlans.monthlyUsd')}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={plan.monthlyUsd}
+                          onChange={(e) =>
+                            handlePlanFieldChange(plan.tier, {
+                              monthlyUsd: Number(e.target.value || 0),
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-500 mb-1">
+                          {t('admin.trackingPlans.maxShipments')}
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={plan.maxMonthlyShipments}
+                          onChange={(e) =>
+                            handlePlanFieldChange(plan.tier, {
+                              maxMonthlyShipments: Math.max(1, Number(e.target.value || 1)),
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs text-slate-500 mb-1">
+                        {t('common.notes')}
+                      </label>
+                      <input
+                        type="text"
+                        value={plan.description}
+                        onChange={(e) =>
+                          handlePlanFieldChange(plan.tier, { description: e.target.value })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={plan.liveGpsAllowed}
+                          onChange={(e) =>
+                            handlePlanFieldChange(plan.tier, { liveGpsAllowed: e.target.checked })
+                          }
+                          className="rounded border-slate-300 text-teal-600"
+                        />
+                        <span>Live GPS</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={plan.qrScannerAllowed}
+                          onChange={(e) =>
+                            handlePlanFieldChange(plan.tier, { qrScannerAllowed: e.target.checked })
+                          }
+                          className="rounded border-slate-300 text-teal-600"
+                        />
+                        <span>QR Scanner</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={plan.podAllowed}
+                          onChange={(e) =>
+                            handlePlanFieldChange(plan.tier, { podAllowed: e.target.checked })
+                          }
+                          className="rounded border-slate-300 text-teal-600"
+                        />
+                        <span>POD Capture</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={plan.carrierIntegrationAllowed}
+                          onChange={(e) =>
+                            handlePlanFieldChange(plan.tier, {
+                              carrierIntegrationAllowed: e.target.checked,
+                            })
+                          }
+                          className="rounded border-slate-300 text-teal-600"
+                        />
+                        <span>Carrier Links</span>
+                      </label>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </section>
           )}
         </main>

@@ -538,6 +538,40 @@ export interface Driver {
   updatedAt?: unknown;
 }
 
+export type NxShipmentStatus =
+  | 'shipment_created'
+  | 'package_received'
+  | 'processing'
+  | 'at_origin_warehouse'
+  | 'dispatched'
+  | 'in_transit'
+  | 'arrived_at_facility'
+  | 'out_for_delivery'
+  | 'delivered'
+  | 'delivery_attempt_failed'
+  | 'delayed'
+  | 'returned';
+
+export type ShipmentStatus = NxShipmentStatus | 'pending' | 'cancelled';
+
+export interface ShipmentDimensions {
+  lengthCm: number;
+  widthCm: number;
+  heightCm: number;
+}
+
+export interface ShipmentProofOfDelivery {
+  recipientConfirmed: boolean;
+  confirmedByName: string;
+  deliveredAt: string;
+  authorizedUserUid: string;
+  authorizedUserName: string;
+  notes?: string;
+  signatureDataUrl?: string;
+  photoDataUrl?: string;
+  photoConsentGranted?: boolean;
+}
+
 export interface Shipment {
   id: string;
   businessId: string;
@@ -546,14 +580,37 @@ export interface Shipment {
   trackingCode: string;
   cargoDescription: string;
   weightKg: number;
+  dimensionsCm?: ShipmentDimensions;
+  senderName?: string;
+  senderPhone?: string;
+  senderAddress?: string;
+  recipientName?: string;
+  recipientPhone?: string;
+  recipientAddress?: string;
   origin: string;
   destination: string;
+  originLat?: number;
+  originLng?: number;
+  destinationLat?: number;
+  destinationLng?: number;
+  currentLat?: number;
+  currentLng?: number;
+  latestLocation?: string;
   vehicleReg?: string;
   driverName?: string;
+  carrierId?: string;
+  carrierName?: string;
+  externalTrackingNumber?: string;
   deliveryFee: number;
   currency?: SupportedCurrency;
-  status: 'pending' | 'in_transit' | 'delivered' | 'cancelled';
+  status: ShipmentStatus;
   scheduledDate: string;
+  estimatedDeliveryDate?: string;
+  liveGpsEnabled?: boolean;
+  gpsConsentGranted?: boolean;
+  lastGpsUpdateAt?: string;
+  proofOfDelivery?: ShipmentProofOfDelivery;
+  deliveredAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -633,6 +690,11 @@ export interface AuditLog {
     | 'vehicle'
     | 'driver'
     | 'shipment'
+    | 'shipment_event'
+    | 'delivery_assignment'
+    | 'carrier_integration'
+    | 'tracking_settings'
+    | 'tracking_plan'
     | 'listing'
     | 'order'
     | 'ai_report'
@@ -1004,7 +1066,8 @@ export type BusinessNotificationCategory =
   | 'sales_report'
   | 'low_stock'
   | 'expense_alert'
-  | 'payment_alert';
+  | 'payment_alert'
+  | 'shipment_update';
 
 export type BusinessNotificationSeverity = 'info' | 'warning' | 'critical';
 
@@ -1188,6 +1251,140 @@ export interface DeliveryTrackingLog {
   actorUid: string;
   actorName: string;
   createdAt?: unknown;
+}
+
+// ---------------------------------------------------------------------------
+// NEXORA TRACK — GLOBAL SHIPMENT TRACKING & LOGISTICS ECOSYSTEM
+// ---------------------------------------------------------------------------
+
+export type TrackingPlanTier = 'FREE' | 'PRO' | 'BUSINESS' | 'ENTERPRISE';
+
+export interface ShipmentEvent {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  shipmentId: string;
+  trackingCode: string;
+  status: NxShipmentStatus;
+  location: string;
+  description: string;
+  source: 'manual' | 'qr_scan' | 'gps_update' | 'carrier_sync' | 'pod';
+  actorUid: string;
+  actorName: string;
+  latitude?: number;
+  longitude?: number;
+  consentGranted?: boolean;
+  timestampIso: string;
+  createdAt?: unknown;
+}
+
+export interface PublicShipmentEvent {
+  status: NxShipmentStatus;
+  location: string;
+  description: string;
+  timestampIso: string;
+}
+
+export interface PublicShipmentRecord {
+  trackingCode: string;
+  shipmentId: string;
+  status: NxShipmentStatus;
+  origin: string;
+  destination: string;
+  latestLocation: string;
+  estimatedDeliveryDate?: string;
+  carrierName?: string;
+  externalTrackingNumber?: string;
+  originLat?: number;
+  originLng?: number;
+  destinationLat?: number;
+  destinationLng?: number;
+  currentLat?: number;
+  currentLng?: number;
+  liveGpsActive?: boolean;
+  lastGpsUpdateAt?: string;
+  deliveredAt?: string;
+  events: PublicShipmentEvent[];
+  updatedAtIso: string;
+  updatedAt?: unknown;
+}
+
+export type DeliveryAssignmentStatus =
+  | 'scheduled'
+  | 'dispatched'
+  | 'out_for_delivery'
+  | 'attempted'
+  | 'delivered'
+  | 'failed';
+
+export interface DeliveryAssignment {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  shipmentId: string;
+  trackingCode: string;
+  driverId?: string;
+  driverName: string;
+  vehicleId?: string;
+  vehicleReg?: string;
+  scheduledWindowStart: string;
+  scheduledWindowEnd?: string;
+  attemptCount: number;
+  status: DeliveryAssignmentStatus;
+  lastAttemptNotes?: string;
+  podCompleted: boolean;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type CarrierMode = 'manual_verified' | 'api_ready';
+
+export interface CarrierIntegration {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  carrierCode: string;
+  carrierName: string;
+  mode: CarrierMode;
+  supportedRegions: string;
+  trackingUrlTemplate?: string;
+  apiEndpoint?: string;
+  status: 'active' | 'inactive';
+  notes?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TrackingSettings {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  selectedPlan: TrackingPlanTier;
+  defaultGpsIntervalSec: 30 | 60 | 180;
+  gpsStaleThresholdSec: number;
+  notifyOnMilestones: boolean;
+  autoPublishPublicTracking: boolean;
+  defaultOriginHub?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TrackingPlanConfig {
+  id: TrackingPlanTier;
+  tier: TrackingPlanTier;
+  name: string;
+  monthlyUsd: number;
+  maxMonthlyShipments: number;
+  liveGpsAllowed: boolean;
+  carrierIntegrationAllowed: boolean;
+  qrScannerAllowed: boolean;
+  podAllowed: boolean;
+  paymentCollectionEnabled: boolean;
+  description: string;
+  updatedBy?: string;
+  updatedAt?: unknown;
 }
 
 

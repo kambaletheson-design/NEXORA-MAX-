@@ -18,7 +18,6 @@ import {
   Globe,
   LogOut,
   MapPin,
-  MessageCircle,
   Package,
   Plus,
   Receipt,
@@ -91,12 +90,14 @@ export function MorePage() {
         id: 'logistics',
         title: t('more.categories.logistics'),
         items: [
-          { id: 'fleetManagement', label: t('more.items.fleetManagement'), to: '/logistics?tab=vehicles&view=fleet', icon: Truck },
+          { id: 'nxDashboard', label: 'NEXORA TRACK', to: '/logistics?tab=dashboard', icon: Truck },
+          { id: 'shipments', label: t('more.items.shipments'), to: '/logistics?tab=shipments', icon: FileSpreadsheet },
+          { id: 'qrScanner', label: t('logistics.nx.tabScanner'), to: '/logistics?tab=scanner', icon: ScanLine },
+          { id: 'deliveries', label: t('more.items.deliveries'), to: '/logistics?tab=deliveries', icon: MapPin },
           { id: 'vehicles', label: t('more.items.vehicles'), to: '/logistics?tab=vehicles', icon: Truck },
           { id: 'drivers', label: t('more.items.drivers'), to: '/logistics?tab=drivers', icon: UserCheck },
           { id: 'cargo', label: t('more.items.cargo'), to: '/logistics?tab=shipments&view=cargo', icon: Package },
-          { id: 'shipments', label: t('more.items.shipments'), to: '/logistics?tab=shipments', icon: FileSpreadsheet },
-          { id: 'deliveries', label: t('more.items.deliveries'), to: '/logistics?tab=deliveries', icon: MapPin },
+          { id: 'publicTrack', label: t('logistics.nx.publicPortalBtn'), to: '/track', icon: Globe },
         ],
       },
       {
@@ -104,7 +105,6 @@ export function MorePage() {
         title: t('more.categories.trade'),
         items: [
           { id: 'b2bMarketplace', label: t('more.items.b2bMarketplace'), to: '/marketplace?tab=listings', icon: Store },
-          { id: 'whatsappBusiness', label: 'WhatsApp Business', to: '/whatsapp', icon: MessageCircle },
           { id: 'community', label: t('more.items.community'), to: '/community', icon: Globe },
           { id: 'productListings', label: t('more.items.productListings'), to: '/marketplace?tab=listings', icon: ShoppingCart },
           { id: 'buyers', label: t('more.items.buyers'), to: '/marketplace?tab=buyers', icon: Briefcase },

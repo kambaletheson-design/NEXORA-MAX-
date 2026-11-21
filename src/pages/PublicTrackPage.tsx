@@ -1,0 +1,433 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { APIProvider, AdvancedMarker, Map as GoogleMap, Pin } from '@vis.gl/react-google-maps';
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Globe,
+  MapPin,
+  Package,
+  Radio,
+  Search,
+  ShieldCheck,
+  Truck,
+} from 'lucide-react';
+import { getPublicShipmentByTrackingCode } from '../services/nexoraTrackService';
+import {
+  DEFAULT_GPS_STALE_THRESHOLD_SEC,
+  evaluateGpsSignal,
+  extractTrackingCodeFromInput,
+  getStatusMeta,
+  NX_SHIPMENT_STATUS_LIST,
+} from '../../shared/nexoraTrackEngine';
+import { useGoogleMapsApiKey } from '../lib/useGoogleMapsApiKey';
+import type { PublicShipmentRecord } from '../types/domain';
+
+export function PublicTrackPage() {
+  const { t, i18n } = useTranslation();
+  const { trackingNumber } = useParams<{ trackingNumber?: string }>();
+  const navigate = useNavigate();
+  const { apiKey } = useGoogleMapsApiKey();
+
+  const [queryInput, setQueryInput] = useState(trackingNumber || '');
+  const [loading, setLoading] = useState(false);
+  const [record, setRecord] = useState<PublicShipmentRecord | null>(null);
+  const [notFoundCode, setNotFoundCode] = useState<string | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+
+  const runLookup = async (rawCode: string) => {
+    const cleaned = extractTrackingCodeFromInput(rawCode);
+    if (!cleaned) return;
+    setLoading(true);
+    setLookupError(null);
+    setNotFoundCode(null);
+    try {
+      const res = await getPublicShipmentByTrackingCode(cleaned);
+      if (!res) {
+        setRecord(null);
+        setNotFoundCode(cleaned);
+      } else {
+        setRecord(res);
+      }
+    } catch (err) {
+      setRecord(null);
+      setLookupError(err instanceof Error ? err.message : t('trackPublic.lookupError'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (trackingNumber) {
+      setQueryInput(trackingNumber);
+      void runLookup(trackingNumber);
+    } else {
+      setRecord(null);
+      setNotFoundCode(null);
+    }
+  }, [trackingNumber]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = extractTrackingCodeFromInput(queryInput);
+    if (!cleaned) return;
+    navigate(`/track/${encodeURIComponent(cleaned)}`);
+  };
+
+  const toggleLanguage = () => {
+    const next = i18n.language === 'sw' ? 'en' : 'sw';
+    void i18n.changeLanguage(next);
+  };
+
+  const statusMeta = record ? getStatusMeta(record.status) : null;
+  const statusLabel = statusMeta
+    ? i18n.language === 'sw'
+      ? statusMeta.swLabel
+      : statusMeta.enLabel
+    : '';
+
+  const sortedEvents = useMemo(() => {
+    if (!record) return [];
+    return [...record.events].sort((a, b) => b.timestampIso.localeCompare(a.timestampIso));
+  }, [record]);
+
+  const gpsStatus = useMemo(() => {
+    if (!record) return { isLive: false, reason: 'disabled' as const, ageSeconds: null };
+    return evaluateGpsSignal({
+      liveGpsEnabled: Boolean(record.liveGpsActive),
+      gpsConsentGranted: Boolean(record.liveGpsActive || record.lastGpsUpdateAt),
+      lastGpsUpdateAt: record.lastGpsUpdateAt,
+      hasCurrentCoords:
+        typeof record.currentLat === 'number' && typeof record.currentLng === 'number',
+      staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
+    });
+  }, [record]);
+
+  const hasMapPoints = Boolean(
+    record &&
+      ((typeof record.originLat === 'number' && typeof record.originLng === 'number') ||
+        (typeof record.destinationLat === 'number' && typeof record.destinationLng === 'number') ||
+        (typeof record.currentLat === 'number' && typeof record.currentLng === 'number')),
+  );
+
+  const mapCenter = useMemo(() => {
+    if (!record) return { lat: -6.7924, lng: 39.2083 };
+    if (typeof record.currentLat === 'number' && typeof record.currentLng === 'number') {
+      return { lat: record.currentLat, lng: record.currentLng };
+    }
+    if (typeof record.originLat === 'number' && typeof record.originLng === 'number') {
+      return { lat: record.originLat, lng: record.originLng };
+    }
+    if (typeof record.destinationLat === 'number' && typeof record.destinationLng === 'number') {
+      return { lat: record.destinationLat, lng: record.destinationLng };
+    }
+    return { lat: -6.7924, lng: 39.2083 };
+  }, [record]);
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      {/* Header */}
+      <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <Link to="/" className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center font-display font-bold text-sm">
+              N
+            </div>
+            <div>
+              <span className="font-display font-bold text-sm tracking-tight block leading-none">
+                NEXORA TRACK
+              </span>
+              <span className="text-[11px] text-slate-500">{t('trackPublic.portalTag')}</span>
+            </div>
+          </Link>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleLanguage}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>{i18n.language === 'sw' ? 'English' : 'Kiswahili'}</span>
+            </button>
+            <Link
+              to="/auth"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90"
+            >
+              <span>{t('auth.signIn')}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
+        {/* Search Banner */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-4">
+          <div className="max-w-2xl space-y-1.5">
+            <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight">
+              {t('trackPublic.title')}
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              {t('trackPublic.subtitle')}
+            </p>
+          </div>
+
+          <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2.5 max-w-2xl">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={queryInput}
+                onChange={(e) => setQueryInput(e.target.value)}
+                placeholder="NXR-2026-000001"
+                aria-label={t('logistics.trackingCode')}
+                className="w-full ps-10 pe-3 min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={loading}
+              className="inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold disabled:opacity-60"
+            >
+              <Truck className="w-4 h-4" />
+              <span>{loading ? '...' : t('trackPublic.trackBtn')}</span>
+            </button>
+          </form>
+
+          <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+            <span>{t('trackPublic.privacyNotice')}</span>
+          </p>
+        </div>
+
+        {lookupError && (
+          <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+            {lookupError}
+          </div>
+        )}
+
+        {notFoundCode && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-2">
+            <Package className="w-10 h-10 text-slate-400 mx-auto" />
+            <h2 className="text-base font-display font-bold">
+              {t('trackPublic.notFoundTitle', { code: notFoundCode })}
+            </h2>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              {t('trackPublic.notFoundBody')}
+            </p>
+          </div>
+        )}
+
+        {record && statusMeta && (
+          <div className="space-y-6">
+            {/* Primary Status Card */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+                <div>
+                  <span className="text-[11px] uppercase tracking-wider font-semibold text-slate-500">
+                    {t('logistics.trackingCode')}
+                  </span>
+                  <div className="flex items-center gap-2.5 flex-wrap mt-0.5">
+                    <h2 className="font-mono text-xl font-bold">{record.trackingCode}</h2>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-md text-xs font-semibold ${
+                        statusMeta.group === 'delivered'
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                          : statusMeta.group === 'exception'
+                            ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
+                            : 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300'
+                      }`}
+                    >
+                      {statusLabel}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="text-xs text-slate-500 space-y-0.5 sm:text-end">
+                  {record.estimatedDeliveryDate && (
+                    <div className="flex items-center sm:justify-end gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+                      <Clock className="w-3.5 h-3.5 text-teal-600" />
+                      <span>
+                        {t('logistics.nx.etaLabel')}: {record.estimatedDeliveryDate}
+                      </span>
+                    </div>
+                  )}
+                  {record.deliveredAt && (
+                    <div className="flex items-center sm:justify-end gap-1.5 text-emerald-700 dark:text-emerald-400 font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>
+                        {t('trackPublic.deliveredAtLabel')}: {record.deliveredAt.slice(0, 10)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 4 Non-PII Route Summary Metrics */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <span className="text-slate-500 block">{t('logistics.origin')}</span>
+                  <span className="font-semibold text-sm mt-0.5 block">{record.origin}</span>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <span className="text-slate-500 block">{t('logistics.destination')}</span>
+                  <span className="font-semibold text-sm mt-0.5 block">{record.destination}</span>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <span className="text-slate-500 block">{t('trackPublic.latestLocation')}</span>
+                  <span className="font-semibold text-sm mt-0.5 block">{record.latestLocation}</span>
+                </div>
+              </div>
+
+              {/* 8-Stage Visual Progress */}
+              <div className="space-y-2">
+                <div className="grid grid-cols-8 gap-1">
+                  {NX_SHIPMENT_STATUS_LIST.slice(0, 8).map((step) => (
+                    <div
+                      key={step.code}
+                      title={i18n.language === 'sw' ? step.swLabel : step.enLabel}
+                      className={`h-2 rounded-sm ${
+                        step.stage <= Math.min(8, statusMeta.stage)
+                          ? 'bg-teal-600'
+                          : 'bg-slate-200 dark:bg-slate-800'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                  <span>{i18n.language === 'sw' ? NX_SHIPMENT_STATUS_LIST[0].swLabel : NX_SHIPMENT_STATUS_LIST[0].enLabel}</span>
+                  <span>{i18n.language === 'sw' ? NX_SHIPMENT_STATUS_LIST[8].swLabel : NX_SHIPMENT_STATUS_LIST[8].enLabel}</span>
+                </div>
+              </div>
+
+              {(record.carrierName || record.externalTrackingNumber) && (
+                <div className="text-xs text-slate-500 flex flex-wrap items-center gap-3 pt-1">
+                  {record.carrierName && (
+                    <span>
+                      {t('trackPublic.carrierLabel')}: <strong>{record.carrierName}</strong>
+                    </span>
+                  )}
+                  {record.externalTrackingNumber && (
+                    <span className="font-mono">Ref: {record.externalTrackingNumber}</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Map + Timeline Split */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Public Timeline */}
+              <div
+                className={`${
+                  hasMapPoints && apiKey ? 'lg:col-span-6' : 'lg:col-span-12'
+                } bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4`}
+              >
+                <h3 className="text-sm font-display font-bold">
+                  {t('trackPublic.historyHeading')}
+                </h3>
+                {sortedEvents.length === 0 ? (
+                  <p className="text-xs text-slate-500">{t('logistics.nx.noEventsYet')}</p>
+                ) : (
+                  <div className="space-y-3 border-s-2 border-slate-200 dark:border-slate-800 ms-2 ps-4">
+                    {sortedEvents.map((ev, idx) => {
+                      const evMeta = getStatusMeta(ev.status);
+                      const evLabel = i18n.language === 'sw' ? evMeta.swLabel : evMeta.enLabel;
+                      return (
+                        <div key={`${ev.timestampIso}-${idx}`} className="relative text-xs space-y-0.5">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full absolute -start-[21px] top-1 ring-2 ring-white dark:ring-slate-900 ${
+                              idx === 0 ? 'bg-teal-600' : 'bg-slate-400'
+                            }`}
+                          />
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {evLabel}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-400">
+                              {ev.timestampIso.slice(0, 16).replace('T', ' ')}
+                            </span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300">{ev.description}</p>
+                          <p className="text-[11px] text-slate-400 flex items-center gap-1">
+                            <MapPin className="w-3 h-3" />
+                            <span>{ev.location}</span>
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Optional Non-PII Route Map */}
+              {hasMapPoints && apiKey && (
+                <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col">
+                  <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+                    <span className="font-display font-bold">{t('trackPublic.routeMapLabel')}</span>
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-500">
+                      <Radio
+                        className={`w-3 h-3 ${
+                          gpsStatus.isLive ? 'text-emerald-600 animate-pulse' : 'text-slate-400'
+                        }`}
+                      />
+                      <span>
+                        {gpsStatus.isLive
+                          ? t('logistics.nx.liveGpsBadge')
+                          : t('logistics.checkpointLabel')}
+                      </span>
+                    </span>
+                  </div>
+                  <div className="h-[320px] w-full">
+                    <APIProvider apiKey={apiKey} libraries={['marker']}>
+                      <GoogleMap
+                        defaultCenter={mapCenter}
+                        defaultZoom={6}
+                        mapId="DEMO_MAP_ID"
+                        internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+                        gestureHandling="cooperative"
+                        className="w-full h-full"
+                      >
+                        {typeof record.originLat === 'number' &&
+                          typeof record.originLng === 'number' && (
+                            <AdvancedMarker
+                              position={{ lat: record.originLat, lng: record.originLng }}
+                              title={record.origin}
+                            >
+                              <Pin background="#0f766e" borderColor="#ffffff" glyphColor="#ffffff" glyph="A" />
+                            </AdvancedMarker>
+                          )}
+                        {typeof record.destinationLat === 'number' &&
+                          typeof record.destinationLng === 'number' && (
+                            <AdvancedMarker
+                              position={{ lat: record.destinationLat, lng: record.destinationLng }}
+                              title={record.destination}
+                            >
+                              <Pin background="#0f172a" borderColor="#ffffff" glyphColor="#ffffff" glyph="B" />
+                            </AdvancedMarker>
+                          )}
+                        {typeof record.currentLat === 'number' &&
+                          typeof record.currentLng === 'number' && (
+                            <AdvancedMarker
+                              position={{ lat: record.currentLat, lng: record.currentLng }}
+                              title={record.latestLocation}
+                            >
+                              <div className="w-8 h-8 rounded-full bg-amber-600 border-2 border-white shadow flex items-center justify-center text-white">
+                                <Truck className="w-4 h-4" />
+                              </div>
+                            </AdvancedMarker>
+                          )}
+                      </GoogleMap>
+                    </APIProvider>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

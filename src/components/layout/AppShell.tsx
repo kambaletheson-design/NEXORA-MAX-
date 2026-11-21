@@ -12,7 +12,6 @@ import {
   LayoutDashboard,
   LayoutGrid,
   LogOut,
-  MessageCircle,
   Moon,
   Package,
   Plus,
@@ -113,7 +112,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('more.categories.trade'),
       items: [
         { to: '/marketplace', label: t('nav.marketplace'), icon: ShoppingCart },
-        { to: '/whatsapp', label: 'WhatsApp Business', icon: MessageCircle },
         { to: '/community', label: t('nav.community'), icon: Globe },
       ],
     },

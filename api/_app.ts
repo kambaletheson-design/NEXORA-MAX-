@@ -2114,162 +2114,25 @@ export function createApiApp(): Express {
   });
 
   // ---------------------------------------------------------------------------
-  // MODULE: OFFICIAL WHATSAPP BUSINESS CLOUD API (META)
+  // GOOGLE MAPS PLATFORM RUNTIME CONFIG (Logistics Transit Mapping)
   // ---------------------------------------------------------------------------
-  app.get('/api/whatsapp/status', async (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Authentication required.' });
-      return;
-    }
-    const token = authHeader.slice(7).trim();
-    const verified = await verifyFirebaseIdToken(token);
-    if (!verified || verified.disabled) {
-      res.status(403).json({ error: 'Active account required.' });
-      return;
-    }
-
-    const accessToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
-    const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
-    const verifyTokenConfigured = Boolean((process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim());
-    const configured = Boolean(accessToken && phoneNumberId);
-
+  app.get('/api/maps/config', (_req: Request, res: Response) => {
+    const cleanKey = (raw: string | undefined): string => {
+      if (!raw) return '';
+      const trimmed = raw.trim().replace(/^["']|["']$/g, '');
+      if (!trimmed || trimmed === 'MY_GOOGLE_MAPS_API_KEY') return '';
+      return trimmed;
+    };
+    const apiKey =
+      cleanKey(process.env.VITE_GOOGLE_MAPS_API_KEY) ||
+      cleanKey(process.env.GOOGLE_MAPS_API_KEY);
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
-      configured,
-      phoneNumberIdConfigured: Boolean(phoneNumberId),
-      webhookVerifyTokenConfigured: verifyTokenConfigured,
-      apiVersion: 'v21.0',
-      mode: configured ? 'connected' : 'not_configured',
+      configured: Boolean(apiKey),
+      apiKey,
     });
-  });
-
-  app.get('/api/whatsapp/webhook', (req: Request, res: Response) => {
-    const mode = req.query['hub.mode'];
-    const token = req.query['hub.verify_token'];
-    const challenge = req.query['hub.challenge'];
-    const expectedToken = (process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim();
-
-    if (mode === 'subscribe' && expectedToken && token === expectedToken) {
-      res.status(200).send(String(challenge || ''));
-      return;
-    }
-    res.sendStatus(403);
-  });
-
-  app.post('/api/whatsapp/webhook', (req: Request, res: Response) => {
-    // Acknowledge official Meta webhook events promptly
-    const body = req.body as { object?: string };
-    if (body?.object === 'whatsapp_business_account') {
-      res.sendStatus(200);
-      return;
-    }
-    res.sendStatus(404);
-  });
-
-  app.post('/api/whatsapp/send', async (req: Request, res: Response) => {
-    try {
-      const authHeader = req.headers.authorization;
-      if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        res.status(401).json({ error: 'Authentication required.' });
-        return;
-      }
-      const token = authHeader.slice(7).trim();
-      const verified = await verifyFirebaseIdToken(token);
-      if (!verified || verified.disabled || !verified.emailVerified) {
-        res.status(403).json({ error: 'Verified active account required.' });
-        return;
-      }
-
-      const accessToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim();
-      const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
-      if (!accessToken || !phoneNumberId) {
-        res.status(503).json({
-          error:
-            'WhatsApp Business Cloud API credentials (WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID) are not configured on the server.',
-          configured: false,
-        });
-        return;
-      }
-
-      const body = (req.body || {}) as {
-        to?: string;
-        messageText?: string;
-        templateName?: string;
-        languageCode?: string;
-        customerConsentGranted?: boolean;
-      };
-
-      if (body.customerConsentGranted !== true) {
-        res.status(400).json({
-          error: 'Explicit customer messaging consent is required before sending WhatsApp messages.',
-        });
-        return;
-      }
-
-      const toDigits = String(body.to || '').replace(/[^\d]/g, '');
-      if (toDigits.length < 9 || toDigits.length > 15) {
-        res.status(400).json({ error: 'Enter a valid international WhatsApp phone number (e.g., 255712345678).' });
-        return;
-      }
-
-      const messageText = String(body.messageText || '').trim().slice(0, 1000);
-      const templateName = String(body.templateName || '').trim();
-      if (!messageText && !templateName) {
-        res.status(400).json({ error: 'Message text or approved template name is required.' });
-        return;
-      }
-
-      const metaPayload = templateName
-        ? {
-            messaging_product: 'whatsapp',
-            to: toDigits,
-            type: 'template',
-            template: {
-              name: templateName,
-              language: { code: body.languageCode === 'sw' ? 'sw' : 'en_US' },
-            },
-          }
-        : {
-            messaging_product: 'whatsapp',
-            to: toDigits,
-            type: 'text',
-            text: { preview_url: false, body: messageText },
-          };
-
-      const metaRes = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(metaPayload),
-        },
-      );
-
-      const metaJson = (await metaRes.json().catch(() => null)) as {
-        messages?: Array<{ id?: string }>;
-        error?: { message?: string };
-      } | null;
-
-      if (!metaRes.ok) {
-        res.status(metaRes.status).json({
-          error: metaJson?.error?.message || 'Meta WhatsApp Cloud API rejected the request.',
-        });
-        return;
-      }
-
-      res.json({
-        sent: true,
-        messageId: metaJson?.messages?.[0]?.id || null,
-        status: 'accepted',
-        to: toDigits,
-      });
-    } catch {
-      res.status(500).json({ error: 'Failed to communicate with Meta WhatsApp Cloud API.' });
-    }
   });
 
   return app;
 }
+
