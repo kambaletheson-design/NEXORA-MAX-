@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MotionConfig } from 'motion/react';
@@ -13,29 +13,76 @@ import { WelcomePage } from './pages/WelcomePage';
 import { VerifyEmailPage } from './pages/VerifyEmailPage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { DashboardPage } from './pages/DashboardPage';
-import { InventoryPage } from './pages/InventoryPage';
-import { SalesPage } from './pages/SalesPage';
-import { PurchasesPage } from './pages/PurchasesPage';
-import { IncomePage } from './pages/IncomePage';
-import { ExpensesPage } from './pages/ExpensesPage';
-import { PartnersPage } from './pages/PartnersPage';
-import { ReportsPage } from './pages/ReportsPage';
-import { AgriculturePage } from './pages/AgriculturePage';
-import { LogisticsPage } from './pages/LogisticsPage';
-import { MarketplacePage } from './pages/MarketplacePage';
-import { AiAssistantPage } from './pages/AiAssistantPage';
-import { PlansPage } from './pages/PlansPage';
-import { AuditLogsPage } from './pages/AuditLogsPage';
-import { ProfileSettingsPage } from './pages/ProfileSettingsPage';
-import { MorePage } from './pages/MorePage';
-import { CommunityPage } from './pages/CommunityPage';
-import { AdminLoginPage } from './pages/AdminLoginPage';
-import { AdminDashboardPage } from './pages/AdminDashboardPage';
-import { DailyNotificationsPage } from './pages/DailyNotificationsPage';
-import { SecurityDashboardPage } from './pages/SecurityDashboardPage';
-import { CrmPage } from './pages/CrmPage';
-import { StockScannerPage } from './pages/StockScannerPage';
-import { PublicTrackPage } from './pages/PublicTrackPage';
+
+const InventoryPage = lazy(() =>
+  import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage })),
+);
+const SalesPage = lazy(() =>
+  import('./pages/SalesPage').then((m) => ({ default: m.SalesPage })),
+);
+const PurchasesPage = lazy(() =>
+  import('./pages/PurchasesPage').then((m) => ({ default: m.PurchasesPage })),
+);
+const IncomePage = lazy(() =>
+  import('./pages/IncomePage').then((m) => ({ default: m.IncomePage })),
+);
+const ExpensesPage = lazy(() =>
+  import('./pages/ExpensesPage').then((m) => ({ default: m.ExpensesPage })),
+);
+const PartnersPage = lazy(() =>
+  import('./pages/PartnersPage').then((m) => ({ default: m.PartnersPage })),
+);
+const ReportsPage = lazy(() =>
+  import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
+);
+const AgriculturePage = lazy(() =>
+  import('./pages/AgriculturePage').then((m) => ({ default: m.AgriculturePage })),
+);
+const LogisticsPage = lazy(() =>
+  import('./pages/LogisticsPage').then((m) => ({ default: m.LogisticsPage })),
+);
+const MarketplacePage = lazy(() =>
+  import('./pages/MarketplacePage').then((m) => ({ default: m.MarketplacePage })),
+);
+const AiAssistantPage = lazy(() =>
+  import('./pages/AiAssistantPage').then((m) => ({ default: m.AiAssistantPage })),
+);
+const PlansPage = lazy(() =>
+  import('./pages/PlansPage').then((m) => ({ default: m.PlansPage })),
+);
+const AuditLogsPage = lazy(() =>
+  import('./pages/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })),
+);
+const ProfileSettingsPage = lazy(() =>
+  import('./pages/ProfileSettingsPage').then((m) => ({ default: m.ProfileSettingsPage })),
+);
+const MorePage = lazy(() =>
+  import('./pages/MorePage').then((m) => ({ default: m.MorePage })),
+);
+const CommunityPage = lazy(() =>
+  import('./pages/CommunityPage').then((m) => ({ default: m.CommunityPage })),
+);
+const AdminLoginPage = lazy(() =>
+  import('./pages/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage })),
+);
+const AdminDashboardPage = lazy(() =>
+  import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })),
+);
+const DailyNotificationsPage = lazy(() =>
+  import('./pages/DailyNotificationsPage').then((m) => ({ default: m.DailyNotificationsPage })),
+);
+const SecurityDashboardPage = lazy(() =>
+  import('./pages/SecurityDashboardPage').then((m) => ({ default: m.SecurityDashboardPage })),
+);
+const CrmPage = lazy(() =>
+  import('./pages/CrmPage').then((m) => ({ default: m.CrmPage })),
+);
+const StockScannerPage = lazy(() =>
+  import('./pages/StockScannerPage').then((m) => ({ default: m.StockScannerPage })),
+);
+const PublicTrackPage = lazy(() =>
+  import('./pages/PublicTrackPage').then((m) => ({ default: m.PublicTrackPage })),
+);
 
 const queryClient = new QueryClient();
 
@@ -104,27 +151,31 @@ function AppRoutes() {
 
   if (!user) {
     return (
-      <Routes>
-        <Route path="/" element={<WelcomePage />} />
-        <Route path="/welcome" element={<WelcomePage />} />
-        <Route path="/auth" element={<AuthPage />} />
-        <Route path="/track" element={<PublicTrackPage />} />
-        <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
-        <Route path="/admin/login" element={<AdminLoginPage />} />
-        <Route path="/admin" element={<Navigate to="/admin/login" replace />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      <Suspense fallback={<LoadingScreen />}>
+        <Routes>
+          <Route path="/" element={<WelcomePage />} />
+          <Route path="/welcome" element={<WelcomePage />} />
+          <Route path="/auth" element={<AuthPage />} />
+          <Route path="/track" element={<PublicTrackPage />} />
+          <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
+          <Route path="/admin/login" element={<AdminLoginPage />} />
+          <Route path="/admin" element={<Navigate to="/admin/login" replace />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
     );
   }
 
   if (!emailVerified) {
     return (
-      <Routes>
-        <Route path="/track" element={<PublicTrackPage />} />
-        <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
-        <Route path="/verify-email" element={<VerifyEmailPage />} />
-        <Route path="*" element={<Navigate to="/verify-email" replace />} />
-      </Routes>
+      <Suspense fallback={<LoadingScreen />}>
+        <Routes>
+          <Route path="/track" element={<PublicTrackPage />} />
+          <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
+          <Route path="/verify-email" element={<VerifyEmailPage />} />
+          <Route path="*" element={<Navigate to="/verify-email" replace />} />
+        </Routes>
+      </Suspense>
     );
   }
 
@@ -138,19 +189,22 @@ function AppRoutes() {
 
   if (!profile || businesses.length === 0) {
     return (
-      <Routes>
-        <Route path="/track" element={<PublicTrackPage />} />
-        <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
-        <Route path="/admin/login" element={<AdminLoginPage />} />
-        <Route path="/admin" element={<AdminDashboardPage />} />
-        <Route path="/onboarding" element={<OnboardingPage />} />
-        <Route path="*" element={<Navigate to={isAdmin ? '/admin' : '/onboarding'} replace />} />
-      </Routes>
+      <Suspense fallback={<LoadingScreen />}>
+        <Routes>
+          <Route path="/track" element={<PublicTrackPage />} />
+          <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
+          <Route path="/admin/login" element={<AdminLoginPage />} />
+          <Route path="/admin" element={<AdminDashboardPage />} />
+          <Route path="/onboarding" element={<OnboardingPage />} />
+          <Route path="*" element={<Navigate to={isAdmin ? '/admin' : '/onboarding'} replace />} />
+        </Routes>
+      </Suspense>
     );
   }
 
   return (
-    <Routes>
+    <Suspense fallback={<LoadingScreen />}>
+      <Routes>
       <Route path="/" element={<Navigate to="/dashboard" replace />} />
       <Route path="/welcome" element={<WelcomePage />} />
       <Route path="/track" element={<PublicTrackPage />} />
@@ -332,7 +386,8 @@ function AppRoutes() {
         }
       />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
-    </Routes>
+      </Routes>
+    </Suspense>
   );
 }
 

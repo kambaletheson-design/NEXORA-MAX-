@@ -120,6 +120,28 @@ export function SalesPage() {
     return { subtotal, discount, tax, total };
   }, [lines, discountAmount, applyTax, activeBusiness?.taxRate]);
 
+  useEffect(() => {
+    if (!activeBusiness || !user) return;
+    if (searchParams.get('new') !== '1') return;
+
+    setSaleError(null);
+    setCustomerName('');
+    setCustomerPhone('');
+    setSaleDate(todayBizDate);
+    setDiscountAmount('0');
+    setApplyTax(activeBusiness.taxRate > 0);
+    setPaymentMethod('cash');
+    setAmountPaidInput('');
+    setNotes('');
+    const first = activeProducts[0];
+    setLines(first ? [{ productId: first.id, quantity: 1, unitPrice: first.sellingPrice }] : []);
+    setSaleModalOpen(true);
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('new');
+    setSearchParams(next, { replace: true });
+  }, [activeBusiness, user, searchParams, setSearchParams, todayBizDate, activeProducts]);
+
   if (!activeBusiness || !user) return null;
 
   const openNewSale = () => {

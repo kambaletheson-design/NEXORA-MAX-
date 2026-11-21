@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Plus,
   Search,
@@ -115,6 +116,25 @@ export function CrmPage() {
     () => enrichedCustomers.find((c) => c.id === selectedCustomerId) || null,
     [enrichedCustomers, selectedCustomerId],
   );
+
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  useEffect(() => {
+    if (!user || !activeBusiness) return;
+    if (searchParams.get('new') !== '1') return;
+
+    setEditing(null);
+    setName('');
+    setPhone('');
+    setEmail('');
+    setAddress('');
+    setNotes('');
+    setModalOpen(true);
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('new');
+    setSearchParams(next, { replace: true });
+  }, [user, activeBusiness, searchParams, setSearchParams]);
 
   if (!user || !activeBusiness) return null;
 

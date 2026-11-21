@@ -5,18 +5,26 @@ import {
   BarChart3,
   Bell,
   Bot,
-  Building2,
+  Boxes,
+  Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CreditCard,
   Globe,
+  Home,
   LayoutDashboard,
   LayoutGrid,
   LogOut,
+  Menu,
   Moon,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Receipt,
   ScanLine,
+  Search,
   Settings,
   ShieldCheck,
   ShoppingBag,
@@ -31,20 +39,29 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { useAiAvailability } from '../../lib/aiConfig';
 import { CurrencySelector } from '../ui/CurrencySelector';
 import { NotificationCenter } from './NotificationCenter';
+import { GlobalSearchBar } from './GlobalSearchBar';
 import {
   LANGUAGE_OPTIONS,
   type SupportedCurrency,
   type SupportedLanguage,
 } from '../../types/domain';
 
+function getInitials(name: string | undefined): string {
+  const clean = (name || '').trim();
+  if (!clean) return 'NX';
+  const parts = clean.split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[1][0] || ''}`.toUpperCase();
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation();
   const {
     isAdmin,
     profile,
+    privateInfo,
     businesses,
     activeBusiness,
     switchBusiness,
@@ -57,21 +74,56 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     foregroundPushToast,
     dismissForegroundPushToast,
   } = useAuth();
-  const aiStatus = useAiAvailability();
-  const [bizMenuOpen, setBizMenuOpen] = useState(false);
-  const bizMenuRef = useRef<HTMLDivElement | null>(null);
+
   const location = useLocation();
   const navigate = useNavigate();
 
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return localStorage.getItem('nexora_sidebar_collapsed') === '1';
+  });
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [moreModulesOpen, setMoreModulesOpen] = useState(false);
+  const [bizMenuOpen, setBizMenuOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+
+  const bizMenuRef = useRef<HTMLDivElement | null>(null);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const toggleDesktopCollapse = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('nexora_sidebar_collapsed', next ? '1' : '0');
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
+  };
+
   useEffect(() => {
-    if (!bizMenuOpen) return;
+    setMobileNavOpen(false);
+    setMobileSearchOpen(false);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
       if (bizMenuRef.current && !bizMenuRef.current.contains(e.target as Node)) {
         setBizMenuOpen(false);
       }
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setBizMenuOpen(false);
+      if (e.key === 'Escape') {
+        setBizMenuOpen(false);
+        setProfileMenuOpen(false);
+        setMobileNavOpen(false);
+        setMobileSearchOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
@@ -79,65 +131,102 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [bizMenuOpen]);
+  }, []);
 
-  const navSections = [
+  const searchParams = new URLSearchParams(location.search);
+  const dashView = searchParams.get('view');
+
+  const primarySidebarItems = [
     {
-      id: 'business',
-      label: t('more.categories.business'),
-      items: [
-        { to: '/dashboard', label: t('nav.dashboard'), icon: LayoutDashboard },
-        { to: '/sales', label: t('nav.sales'), icon: Receipt },
-        { to: '/inventory', label: t('nav.inventory'), icon: Package },
-        { to: '/expenses', label: t('nav.expenses'), icon: Wallet },
-        { to: '/partners', label: t('nav.partners'), icon: Users },
-        { to: '/crm', label: language === 'sw' ? 'Wateja (CRM)' : 'Customers (CRM)', icon: UserCheck },
-        { to: '/purchases', label: t('nav.purchases'), icon: ShoppingBag },
-        { to: '/income', label: t('nav.income'), icon: TrendingUp },
-        { to: '/reports', label: t('nav.reports'), icon: BarChart3 },
-      ],
+      id: 'home',
+      to: '/dashboard',
+      label: t('homeFeed.nav.home'),
+      icon: Home,
+      isActive: location.pathname === '/dashboard' && dashView !== 'analytics',
     },
     {
-      id: 'agriculture',
-      label: t('more.categories.agriculture'),
-      items: [{ to: '/agriculture', label: t('nav.agriculture'), icon: Sprout }],
+      id: 'analytics',
+      to: '/dashboard?view=analytics',
+      label: t('homeFeed.nav.businessDashboard'),
+      icon: LayoutDashboard,
+      isActive: location.pathname === '/dashboard' && dashView === 'analytics',
     },
     {
-      id: 'logistics',
-      label: t('more.categories.logistics'),
-      items: [{ to: '/logistics', label: t('nav.logistics'), icon: Truck }],
+      id: 'sales',
+      to: '/sales',
+      label: t('homeFeed.nav.sales'),
+      icon: Receipt,
+      isActive: location.pathname.startsWith('/sales'),
     },
     {
-      id: 'trade',
-      label: t('more.categories.trade'),
-      items: [
-        { to: '/marketplace', label: t('nav.marketplace'), icon: ShoppingCart },
-        { to: '/community', label: t('nav.community'), icon: Globe },
-      ],
+      id: 'inventory',
+      to: '/inventory',
+      label: t('homeFeed.nav.inventory'),
+      icon: Package,
+      isActive: location.pathname.startsWith('/inventory'),
     },
     {
-      id: 'intelligence',
-      label: t('more.categories.intelligence'),
-      items: [
-        { to: '/ai', label: t('nav.ai'), icon: Bot },
-        { to: '/scanner', label: language === 'sw' ? 'AI Stock Scanner' : 'AI Stock Scanner', icon: ScanLine },
-        { to: '/notifications', label: t('nav.notifications'), icon: Bell },
-        { to: '/security', label: t('guard.brand'), icon: ShieldCheck },
-      ],
+      id: 'customers',
+      to: '/crm',
+      label: t('homeFeed.nav.customers'),
+      icon: UserCheck,
+      isActive: location.pathname.startsWith('/crm'),
+    },
+    {
+      id: 'marketplace',
+      to: '/marketplace',
+      label: t('homeFeed.nav.marketplace'),
+      icon: ShoppingCart,
+      isActive: location.pathname.startsWith('/marketplace'),
+    },
+    {
+      id: 'track',
+      to: '/logistics',
+      label: t('homeFeed.nav.nexoraTrack'),
+      icon: Truck,
+      isActive: location.pathname.startsWith('/logistics'),
+    },
+    {
+      id: 'ai',
+      to: '/ai',
+      label: t('homeFeed.nav.aiAssistant'),
+      icon: Bot,
+      isActive: location.pathname.startsWith('/ai'),
+    },
+    {
+      id: 'reports',
+      to: '/reports',
+      label: t('homeFeed.nav.reports'),
+      icon: BarChart3,
+      isActive: location.pathname.startsWith('/reports'),
+    },
+    {
+      id: 'settings',
+      to: '/settings',
+      label: t('homeFeed.nav.settings'),
+      icon: Settings,
+      isActive: location.pathname.startsWith('/settings'),
     },
   ];
 
-  const utilityItems = [
-    { to: '/more', label: t('bottomNav.more'), icon: LayoutGrid },
+  const secondaryModules = [
+    { to: '/purchases', label: t('nav.purchases'), icon: ShoppingBag },
+    { to: '/income', label: t('nav.income'), icon: TrendingUp },
+    { to: '/expenses', label: t('nav.expenses'), icon: Wallet },
+    { to: '/partners', label: t('nav.partners'), icon: Users },
+    { to: '/agriculture', label: t('nav.agriculture'), icon: Sprout },
+    { to: '/community', label: t('nav.community'), icon: Globe },
+    { to: '/scanner', label: 'AI Stock Scanner', icon: ScanLine },
+    { to: '/notifications', label: t('nav.notifications'), icon: Bell },
+    { to: '/security', label: t('guard.brand'), icon: ShieldCheck },
     { to: '/plans', label: t('nav.plans'), icon: CreditCard },
-    { to: '/audit', label: t('nav.audit'), icon: ShieldCheck },
-    { to: '/settings', label: t('nav.settings'), icon: Settings },
+    { to: '/audit', label: t('nav.audit'), icon: Boxes },
     ...(isAdmin ? [{ to: '/admin', label: t('nav.admin'), icon: ShieldCheck }] : []),
   ];
 
-  const allItems = [...navSections.flatMap((s) => s.items), ...utilityItems];
-  const currentNav = allItems.find((item) => location.pathname.startsWith(item.to));
-  const currentTitle = currentNav?.label || t('nav.dashboard');
+  const isSecondaryRouteActive = secondaryModules.some((m) =>
+    location.pathname.startsWith(m.to),
+  );
 
   const handleHeaderCurrencyChange = async (cur: SupportedCurrency) => {
     await updateActiveBusinessSettings({ currency: cur });
@@ -150,24 +239,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const urlParams = new URLSearchParams(location.search);
-  const partnersTab = urlParams.get('tab');
-  const isCustomersActive =
-    location.pathname.startsWith('/partners') &&
-    partnersTab !== 'suppliers' &&
-    partnersTab !== 'employees';
-
-  const primaryBottomPaths = ['/dashboard', '/sales', '/inventory', '/expenses'];
-  const isMoreActive =
-    location.pathname.startsWith('/more') ||
-    (!primaryBottomPaths.some((p) => location.pathname.startsWith(p)) && !isCustomersActive);
-
-  const bottomNavItems = [
+  const mobileBottomItems = [
     {
-      id: 'dashboard',
-      label: t('bottomNav.dashboard'),
+      id: 'home',
+      label: t('homeFeed.nav.home'),
       to: '/dashboard',
-      icon: LayoutDashboard,
+      icon: Home,
       active: location.pathname.startsWith('/dashboard'),
     },
     {
@@ -185,64 +262,50 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       active: location.pathname.startsWith('/inventory'),
     },
     {
-      id: 'expenses',
-      label: t('bottomNav.expenses'),
-      to: '/expenses',
-      icon: Wallet,
-      active: location.pathname.startsWith('/expenses'),
-    },
-    {
-      id: 'customers',
-      label: t('bottomNav.customers'),
-      to: '/partners?tab=customers',
-      icon: Users,
-      active: isCustomersActive,
+      id: 'track',
+      label: 'Track',
+      to: '/logistics',
+      icon: Truck,
+      active: location.pathname.startsWith('/logistics'),
     },
     {
       id: 'more',
       label: t('bottomNav.more'),
       to: '/more',
       icon: LayoutGrid,
-      active: isMoreActive,
+      active:
+        location.pathname.startsWith('/more') ||
+        (!location.pathname.startsWith('/dashboard') &&
+          !location.pathname.startsWith('/sales') &&
+          !location.pathname.startsWith('/inventory') &&
+          !location.pathname.startsWith('/logistics')),
     },
   ];
 
-  const sidebarContent = (
-    <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-e border-slate-200 dark:border-slate-800">
-      {/* Brand */}
-      <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 shrink-0">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-md bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center font-display font-bold text-sm tracking-tight">
-            N
-          </div>
-          <span className="font-display font-bold text-base tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
-            NEXORA MAX
-          </span>
-        </div>
-      </div>
-
-      {/* Business Switcher */}
-      {activeBusiness && (
+  const renderSidebarInner = (compact: boolean) => (
+    <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-e border-slate-200 dark:border-slate-800 select-none">
+      {/* Business Workspace Switcher */}
+      {activeBusiness && !compact && (
         <div ref={bizMenuRef} className="p-3 border-b border-slate-200 dark:border-slate-800 relative">
           <button
             type="button"
             onClick={() => setBizMenuOpen((v) => !v)}
             aria-expanded={bizMenuOpen}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-start hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-start hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
             <div className="min-w-0">
               <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {activeBusiness.name}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {activeBusiness.currency} · {activeBusiness.timezone || 'UTC'}
+                {activeBusiness.currency} · {activeBusiness.country}
               </div>
             </div>
             <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
           </button>
 
           {bizMenuOpen && (
-            <div className="absolute start-3 end-3 top-full mt-1 z-30 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg py-1">
+            <div className="absolute start-3 end-3 top-full mt-1 z-30 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg py-1">
               {businesses.map((biz) => (
                 <button
                   key={biz.id}
@@ -257,7 +320,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       : 'text-slate-700 dark:text-slate-300'
                   }`}
                 >
-                  <span className="truncate">{biz.name}</span>
+                  <span className="truncate flex items-center gap-1.5">
+                    {biz.id === activeBusiness.id && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    <span className="truncate">{biz.name}</span>
+                  </span>
                   <span className="font-mono text-[11px] text-slate-400 shrink-0 ms-2">
                     {biz.currency}
                   </span>
@@ -282,61 +348,87 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
 
       {/* Navigation Links */}
-      <nav className="flex-1 overflow-y-auto p-3 space-y-5">
-        {navSections.map((section) => (
-          <div key={section.id} className="space-y-1">
-            <div className="px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              {section.label}
-            </div>
-            {section.items.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
-                      isActive
-                        ? 'bg-slate-900 text-white dark:bg-teal-600 dark:text-white'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100'
-                    }`
-                  }
-                >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </NavLink>
-              );
-            })}
-          </div>
-        ))}
+      <nav aria-label="Main Navigation" className="flex-1 overflow-y-auto p-2.5 space-y-1">
+        {primarySidebarItems.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => navigate(item.to)}
+              title={compact ? item.label : undefined}
+              aria-current={item.isActive ? 'page' : undefined}
+              className={`w-full flex items-center ${
+                compact ? 'justify-center px-2' : 'gap-3 px-3'
+              } min-h-[42px] rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+                item.isActive
+                  ? 'bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 font-semibold'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <Icon
+                className={`w-4.5 h-4.5 shrink-0 ${
+                  item.isActive
+                    ? 'text-teal-700 dark:text-teal-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              />
+              {!compact && <span className="truncate">{item.label}</span>}
+            </button>
+          );
+        })}
 
-        <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1">
-          {utilityItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'bg-slate-900 text-white dark:bg-teal-600 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`
-                }
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </NavLink>
-            );
-          })}
+        {/* Expandable More Modules */}
+        <div className="pt-2 mt-2 border-t border-slate-200 dark:border-slate-800">
+          {!compact && (
+            <button
+              type="button"
+              onClick={() => setMoreModulesOpen((v) => !v)}
+              aria-expanded={moreModulesOpen || isSecondaryRouteActive}
+              className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
+            >
+              <span>{t('homeFeed.nav.moreOperations')}</span>
+              {moreModulesOpen || isSecondaryRouteActive ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
+              )}
+            </button>
+          )}
+
+          {(moreModulesOpen || isSecondaryRouteActive || compact) && (
+            <div className="mt-1 space-y-0.5">
+              {secondaryModules.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    title={compact ? item.label : undefined}
+                    className={({ isActive }) =>
+                      `flex items-center ${
+                        compact ? 'justify-center px-2' : 'gap-3 px-3'
+                      } min-h-[38px] rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
+                        isActive
+                          ? 'bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 font-semibold'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`
+                    }
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    {!compact && <span className="truncate">{item.label}</span>}
+                  </NavLink>
+                );
+              })}
+            </div>
+          )}
         </div>
       </nav>
 
-      {/* Account Footer */}
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
-        {profile && (
-          <div className="px-2 py-1">
+      {/* Collapse Toggle Footer on Desktop */}
+      <div className="hidden lg:flex items-center justify-between p-2.5 border-t border-slate-200 dark:border-slate-800 shrink-0">
+        {!compact && profile && (
+          <div className="min-w-0 px-1">
             <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
               {profile.displayName}
             </div>
@@ -347,50 +439,67 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
         <button
           type="button"
-          onClick={() => void logout()}
-          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+          onClick={toggleDesktopCollapse}
+          aria-label={compact ? 'Expand sidebar' : 'Collapse sidebar'}
+          className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors ms-auto"
         >
-          <LogOut className="w-4 h-4 shrink-0" />
-          <span>{t('common.signOut')}</span>
+          {compact ? (
+            <PanelLeftOpen className="w-4 h-4" />
+          ) : (
+            <PanelLeftClose className="w-4 h-4" />
+          )}
         </button>
       </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
-        {sidebarContent}
-      </aside>
+    <div className="min-h-screen flex flex-col bg-slate-100/80 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Clean Top Navigation Bar */}
+      <header className="no-print h-12 lg:h-14 px-3 sm:px-5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-40">
+        {/* Left: Hamburger + Brand Logo + Global Search */}
+        <div className="flex items-center gap-2.5 sm:gap-3 flex-1 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen((v) => !v)}
+            aria-label="Toggle navigation menu"
+            className="lg:hidden w-9 h-9 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+          >
+            {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
 
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar Contract: Compact mobile height (48px) + desktop height (64px) */}
-        <header className="no-print h-12 lg:h-16 px-3 sm:px-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => navigate('/dashboard')}
-              className="lg:hidden w-7 h-7 rounded-md bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center font-display font-bold text-xs shrink-0"
-              aria-label={t('nav.dashboard')}
-            >
+          <button
+            type="button"
+            onClick={() => navigate('/dashboard')}
+            className="flex items-center gap-2 shrink-0 text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 rounded-lg py-0.5 pe-1"
+          >
+            <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center font-display font-bold text-sm tracking-tight shrink-0">
               N
-            </button>
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              <Building2 className="w-4 h-4 text-slate-400 hidden sm:block shrink-0" />
-              <span className="text-slate-500 dark:text-slate-400 hidden sm:inline truncate max-w-[160px]">
-                {activeBusiness?.name || 'NEXORA MAX'}
-              </span>
-              <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">/</span>
-              <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {currentTitle}
-              </span>
             </div>
-          </div>
+            <span className="font-display font-bold text-sm sm:text-base tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
+              NEXORA MAX
+            </span>
+          </button>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {activeBusiness && (
+          <div className="hidden md:block flex-1 max-w-md ms-2">
+            <GlobalSearchBar />
+          </div>
+        </div>
+
+        {/* Right Utility Cluster */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* Mobile Search Toggle */}
+          <button
+            type="button"
+            onClick={() => setMobileSearchOpen((v) => !v)}
+            aria-label={t('common.search')}
+            className="md:hidden w-9 h-9 flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            <Search className="w-4.5 h-4.5" />
+          </button>
+
+          {activeBusiness && (
+            <div className="hidden sm:block">
               <CurrencySelector
                 compact
                 align="end"
@@ -399,38 +508,204 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 ariaLabel={t('onboarding.currency')}
                 searchPlaceholder={t('settings.searchCurrency')}
               />
-            )}
-
-            <div className="relative inline-flex items-center">
-              <Globe className="w-3.5 h-3.5 text-slate-500 absolute start-2 pointer-events-none" />
-              <select
-                aria-label={t('common.language')}
-                value={language}
-                onChange={(e) => void handleHeaderLanguageChange(e.target.value as SupportedLanguage)}
-                className="ps-7 pe-2 min-h-[38px] max-w-[88px] sm:max-w-none rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors focus:outline-none focus:ring-2 focus:ring-teal-600"
-              >
-                {LANGUAGE_OPTIONS.map((opt) => (
-                  <option key={opt.code} value={opt.code}>
-                    {opt.nativeName}
-                  </option>
-                ))}
-              </select>
             </div>
+          )}
 
-            {activeBusiness && <NotificationCenter />}
+          <div className="relative hidden sm:inline-flex items-center">
+            <Globe className="w-3.5 h-3.5 text-slate-500 absolute start-2 pointer-events-none" />
+            <select
+              aria-label={t('common.language')}
+              value={language}
+              onChange={(e) => void handleHeaderLanguageChange(e.target.value as SupportedLanguage)}
+              className="ps-7 pe-2 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors focus:outline-none focus:ring-2 focus:ring-teal-600"
+            >
+              {LANGUAGE_OPTIONS.map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {opt.nativeName}
+                </option>
+              ))}
+            </select>
+          </div>
 
+          {activeBusiness && <NotificationCenter />}
+
+          <button
+            type="button"
+            onClick={() => navigate('/settings')}
+            aria-label={t('nav.settings')}
+            className="hidden sm:flex w-9 h-9 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === 'dark' ? t('common.lightMode') : t('common.darkMode')}
+            className="w-9 h-9 flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+
+          {/* User Profile Menu */}
+          <div ref={profileMenuRef} className="relative">
             <button
               type="button"
-              onClick={toggleTheme}
-              className="w-9 h-9 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-              aria-label={theme === 'dark' ? t('common.lightMode') : t('common.darkMode')}
+              onClick={() => setProfileMenuOpen((v) => !v)}
+              aria-expanded={profileMenuOpen}
+              aria-label={profile?.displayName || 'User menu'}
+              className="flex items-center gap-2 ps-1.5 pe-2 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
             >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              <div className="w-6 h-6 rounded-md bg-teal-700 dark:bg-teal-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                {getInitials(profile?.displayName)}
+              </div>
+              <span className="hidden xl:inline text-xs font-medium text-slate-800 dark:text-slate-200 max-w-[110px] truncate">
+                {profile?.displayName || 'Account'}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block shrink-0" />
             </button>
-          </div>
-        </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto min-w-0">
+            {profileMenuOpen && (
+              <div className="absolute end-0 top-full mt-1.5 w-64 z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-2">
+                <div className="px-3.5 py-2 border-b border-slate-100 dark:border-slate-800">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {profile?.displayName}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {privateInfo?.email || t(`roles.${profile?.role || 'business_owner'}`)}
+                  </div>
+                </div>
+
+                {/* Quick Mobile Currency & Language inside menu on tiny phones */}
+                <div className="sm:hidden px-3.5 py-2 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                  {activeBusiness && (
+                    <CurrencySelector
+                      compact
+                      align="start"
+                      value={activeBusiness.currency}
+                      onChange={handleHeaderCurrencyChange}
+                      ariaLabel={t('onboarding.currency')}
+                      searchPlaceholder={t('settings.searchCurrency')}
+                    />
+                  )}
+                  <select
+                    aria-label={t('common.language')}
+                    value={language}
+                    onChange={(e) =>
+                      void handleHeaderLanguageChange(e.target.value as SupportedLanguage)
+                    }
+                    className="px-2 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium"
+                  >
+                    {LANGUAGE_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {opt.nativeName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="py-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      navigate('/settings');
+                    }}
+                    className="w-full px-3.5 py-2 text-start text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                  >
+                    <Settings className="w-4 h-4 text-slate-400" />
+                    <span>{t('nav.settings')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      navigate('/plans');
+                    }}
+                    className="w-full px-3.5 py-2 text-start text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                  >
+                    <CreditCard className="w-4 h-4 text-slate-400" />
+                    <span>{t('nav.plans')}</span>
+                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        navigate('/admin');
+                      }}
+                      className="w-full px-3.5 py-2 text-start text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>{t('nav.admin')}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      void logout();
+                    }}
+                    className="w-full px-3.5 py-2 text-start text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2.5"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>{t('common.signOut')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Expandable Mobile Global Search Bar */}
+      {mobileSearchOpen && (
+        <div className="no-print md:hidden px-3 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 z-30">
+          <GlobalSearchBar compactMobile onResultNavigate={() => setMobileSearchOpen(false)} />
+        </div>
+      )}
+
+      {/* Body Layout: Left Sidebar + Fluid Main Content */}
+      <div className="flex-1 flex min-w-0">
+        {/* Desktop Left Sidebar */}
+        <aside
+          className={`hidden lg:block shrink-0 sticky top-14 h-[calc(100vh-3.5rem)] transition-all duration-150 ${
+            sidebarCollapsed ? 'w-[72px]' : 'w-64'
+          }`}
+        >
+          {renderSidebarInner(sidebarCollapsed)}
+        </aside>
+
+        {/* Mobile / Tablet Slide-Over Left Drawer */}
+        {mobileNavOpen && (
+          <div className="lg:hidden fixed inset-0 z-50 flex">
+            <div
+              className="fixed inset-0 bg-slate-950/50"
+              onClick={() => setMobileNavOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="relative z-10 w-72 max-w-[85vw] h-full flex flex-col bg-white dark:bg-slate-900 shadow-2xl">
+              <div className="h-12 px-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <span className="font-display font-bold text-sm">NEXORA MAX</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileNavOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  aria-label={t('common.close')}
+                >
+                  <ChevronLeft className="w-4 h-4 rtl:rotate-180" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-hidden">{renderSidebarInner(false)}</div>
+            </div>
+          </div>
+        )}
+
+        {/* Main Workspace Container */}
+        <main className="flex-1 p-3 sm:p-5 lg:p-6 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto min-w-0">
           {foregroundPushToast && (
             <div
               role="status"
@@ -471,13 +746,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </main>
       </div>
 
-      {/* Mobile & Tablet Fixed Bottom Navigation Bar */}
+      {/* Mobile Compact Bottom Navigation */}
       <nav
-        aria-label="Mobile Navigation"
+        aria-label="Mobile Bottom Navigation"
         className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe"
       >
-        <div className="grid grid-cols-6 items-center h-14 max-w-2xl mx-auto px-1">
-          {bottomNavItems.map((item) => {
+        <div className="grid grid-cols-5 items-center h-14 max-w-xl mx-auto px-1">
+          {mobileBottomItems.map((item) => {
             const Icon = item.icon;
             return (
               <button

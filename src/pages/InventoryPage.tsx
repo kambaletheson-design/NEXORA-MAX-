@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -111,6 +112,32 @@ export function InventoryPage() {
       lowStockCount: active.filter((p) => p.quantity <= p.minStockLevel).length,
     };
   }, [products]);
+
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  useEffect(() => {
+    if (!activeBusiness || !user) return;
+    if (searchParams.get('new') !== '1') return;
+
+    setEditingProduct(null);
+    setFormError(null);
+    form.reset({
+      sku: `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
+      name: '',
+      category: 'General',
+      unit: 'pcs',
+      costPrice: 0,
+      sellingPrice: 0,
+      quantity: 0,
+      minStockLevel: activeBusiness.lowStockThreshold,
+      supplierName: '',
+    });
+    setModalOpen(true);
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('new');
+    setSearchParams(next, { replace: true });
+  }, [activeBusiness, user, searchParams, setSearchParams, form]);
 
   if (!activeBusiness || !user) return null;
 

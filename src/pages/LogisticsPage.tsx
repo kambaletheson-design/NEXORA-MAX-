@@ -344,6 +344,21 @@ export function LogisticsPage() {
     }
   }, [searchParams, shipments]);
 
+  // Handle ?new=1 quick action deep link from Home Feed
+  useEffect(() => {
+    if (!user || !activeBusiness) return;
+    if (searchParams.get('new') !== '1') return;
+
+    setFormError(null);
+    setCreateCoords(EMPTY_COORDS);
+    setCreateGpsConsent(false);
+    setCreateModalKind('shipment');
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('new');
+    setSearchParams(next, { replace: true });
+  }, [user, activeBusiness, searchParams, setSearchParams]);
+
   const detailShipment = useMemo(
     () => shipments.find((s) => s.id === detailShipmentId) || null,
     [shipments, detailShipmentId],
