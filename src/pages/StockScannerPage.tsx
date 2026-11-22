@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { createProduct } from '../services/firestoreService';
+import { fileToOptimizedBase64 } from '../lib/imageOptimizer';
 
 interface ExtractedItem {
   id: string;
@@ -51,85 +52,86 @@ export function StockScannerPage() {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const dataUrl = String(reader.result || '');
-      setPreviewUrl(dataUrl);
-      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
-      if (!base64) return;
+    setScanning(true);
+    setBanner(null);
+    try {
+      const optimized = await fileToOptimizedBase64(file, {
+        maxDimension: 1400,
+        quality: 0.82,
+      });
+      setPreviewUrl(optimized.dataUrl);
+      if (!optimized.base64) {
+        setScanning(false);
+        return;
+      }
 
-      setScanning(true);
-      setBanner(null);
-      try {
-        const idToken = await user.getIdToken();
-        const res = await fetch('/api/ai/scan-stock', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            imageBase64: base64,
-            mimeType: file.type,
-            language: isSw ? 'sw' : 'en',
-          }),
-        });
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/ai/scan-stock', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          imageBase64: optimized.base64,
+          mimeType: optimized.mimeType,
+          language: isSw ? 'sw' : 'en',
+        }),
+      });
 
-        const payload = (await res.json().catch(() => null)) as {
-          items?: Array<{
-            name?: string;
-            quantity?: number | null;
-            costPrice?: number | null;
-            sellingPrice?: number | null;
-            category?: string;
-            unit?: string;
-            confidence?: 'high' | 'medium' | 'low';
-            missingFields?: string[];
-          }>;
-          error?: string;
-        } | null;
+      const payload = (await res.json().catch(() => null)) as {
+        items?: Array<{
+          name?: string;
+          quantity?: number | null;
+          costPrice?: number | null;
+          sellingPrice?: number | null;
+          category?: string;
+          unit?: string;
+          confidence?: 'high' | 'medium' | 'low';
+          missingFields?: string[];
+        }>;
+        error?: string;
+      } | null;
 
-        if (!res.ok) {
-          setBanner({
-            type: 'err',
-            text: payload?.error || (isSw ? 'Imeshindwa kusoma picha.' : 'Unable to extract items from image.'),
-          });
-          setItems([]);
-          return;
-        }
-
-        const parsed: ExtractedItem[] = (payload?.items || []).map((raw, idx) => ({
-          id: `scan-${Date.now()}-${idx}`,
-          name: String(raw.name || '').trim(),
-          quantity: raw.quantity !== null && raw.quantity !== undefined ? String(raw.quantity) : '',
-          costPrice: raw.costPrice !== null && raw.costPrice !== undefined ? String(raw.costPrice) : '',
-          sellingPrice: raw.sellingPrice !== null && raw.sellingPrice !== undefined ? String(raw.sellingPrice) : '',
-          category: String(raw.category || 'General').trim(),
-          unit: String(raw.unit || 'pcs').trim(),
-          confidence: raw.confidence || 'medium',
-          missingFields: Array.isArray(raw.missingFields) ? raw.missingFields : [],
-          selected: true,
-        }));
-
-        setItems(parsed);
-        if (parsed.length === 0) {
-          setBanner({
-            type: 'err',
-            text: isSw
-              ? 'Hakuna bidhaa zilizotambuliwa kwenye picha hii. Piga picha yenye mwanga mzuri zaidi.'
-              : 'No products were detected in this image. Please try a clearer photo.',
-          });
-        }
-      } catch {
+      if (!res.ok) {
         setBanner({
           type: 'err',
-          text: isSw ? 'Hitilafu ya mtandao wakati wa kusoma picha.' : 'Network error while scanning image.',
+          text: payload?.error || (isSw ? 'Imeshindwa kusoma picha.' : 'Unable to extract items from image.'),
         });
-      } finally {
-        setScanning(false);
+        setItems([]);
+        return;
       }
-    };
-    reader.readAsDataURL(file);
+
+      const parsed: ExtractedItem[] = (payload?.items || []).map((raw, idx) => ({
+        id: `scan-${Date.now()}-${idx}`,
+        name: String(raw.name || '').trim(),
+        quantity: raw.quantity !== null && raw.quantity !== undefined ? String(raw.quantity) : '',
+        costPrice: raw.costPrice !== null && raw.costPrice !== undefined ? String(raw.costPrice) : '',
+        sellingPrice: raw.sellingPrice !== null && raw.sellingPrice !== undefined ? String(raw.sellingPrice) : '',
+        category: String(raw.category || 'General').trim(),
+        unit: String(raw.unit || 'pcs').trim(),
+        confidence: raw.confidence || 'medium',
+        missingFields: Array.isArray(raw.missingFields) ? raw.missingFields : [],
+        selected: true,
+      }));
+
+      setItems(parsed);
+      if (parsed.length === 0) {
+        setBanner({
+          type: 'err',
+          text: isSw
+            ? 'Hakuna bidhaa zilizotambuliwa kwenye picha hii. Piga picha yenye mwanga mzuri zaidi.'
+            : 'No products were detected in this image. Please try a clearer photo.',
+        });
+      }
+    } catch {
+      setBanner({
+        type: 'err',
+        text: isSw ? 'Hitilafu ya mtandao wakati wa kusoma picha.' : 'Network error while scanning image.',
+      });
+    } finally {
+      setScanning(false);
+    }
   };
 
   const updateRow = (id: string, patch: Partial<ExtractedItem>) => {

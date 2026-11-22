@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -9,7 +9,9 @@ import {
   Bell,
   Bot,
   Boxes,
+  CheckCircle2,
   ChevronDown,
+  Circle,
   FileText,
   Package,
   Plus,
@@ -21,9 +23,11 @@ import {
   UserPlus,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { computeBusinessAnalytics } from '../lib/analytics';
+import { computeOnboardingChecklist } from '../../shared/securityHardening';
 import {
   buildGroundedGrowthInsights,
   buildRecentActivityFeed,
@@ -81,6 +85,8 @@ export function DashboardPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
+    user,
+    emailVerified,
     profile,
     activeBusiness,
     regionalFormat,
@@ -109,6 +115,52 @@ export function DashboardPage() {
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
   const [selectedSale, setSelectedSale] = useState<Sale | null>(null);
   const [showFullAiBrief, setShowFullAiBrief] = useState(false);
+  const [checklistDismissed, setChecklistDismissed] = useState(false);
+  const [analyticsExplored, setAnalyticsExplored] = useState(false);
+
+  useEffect(() => {
+    if (!activeBusiness?.id) return;
+    try {
+      setChecklistDismissed(
+        window.localStorage.getItem(`nexora_checklist_dismissed_${activeBusiness.id}`) === '1',
+      );
+      if (viewMode === 'analytics') {
+        window.localStorage.setItem(`nexora_analytics_explored_${activeBusiness.id}`, '1');
+        setAnalyticsExplored(true);
+      } else {
+        setAnalyticsExplored(
+          window.localStorage.getItem(`nexora_analytics_explored_${activeBusiness.id}`) === '1',
+        );
+      }
+    } catch {
+      // Ignore storage failures
+    }
+  }, [activeBusiness?.id, viewMode]);
+
+  const checklist = useMemo(
+    () =>
+      computeOnboardingChecklist({
+        uid: user?.uid,
+        emailVerified,
+        businessId: activeBusiness?.id,
+        businessName: activeBusiness?.name,
+        currency: activeBusiness?.currency,
+        productsCount: products.length,
+        salesCount: sales.length,
+        exploredAnalytics: viewMode === 'analytics' || analyticsExplored,
+      }),
+    [
+      user?.uid,
+      emailVerified,
+      activeBusiness?.id,
+      activeBusiness?.name,
+      activeBusiness?.currency,
+      products.length,
+      sales.length,
+      viewMode,
+      analyticsExplored,
+    ],
+  );
 
   const analytics = useMemo(
     () =>
@@ -373,6 +425,82 @@ export function DashboardPage() {
                 })}
               </div>
             </section>
+
+            {/* Dismissible 6-Step Getting Started Checklist */}
+            {!checklistDismissed && !checklist.allDone && (
+              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100">
+                        {t('checklist.title')}
+                      </h2>
+                      <span className="text-xs font-mono-tabular font-semibold text-teal-700 dark:text-teal-400">
+                        {checklist.completedCount}/{checklist.totalCount} ({checklist.percentage}%)
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t('checklist.subtitle')}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={t('checklist.dismiss')}
+                    onClick={() => {
+                      setChecklistDismissed(true);
+                      try {
+                        window.localStorage.setItem(
+                          `nexora_checklist_dismissed_${activeBusiness.id}`,
+                          '1',
+                        );
+                      } catch {
+                        // Ignore storage failures
+                      }
+                    }}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-teal-600 transition-all"
+                    style={{ width: `${checklist.percentage}%` }}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {checklist.steps.map((step) => (
+                    <button
+                      key={step.id}
+                      type="button"
+                      onClick={() => {
+                        if (step.id === 'explore_analytics') {
+                          switchDashboardView('analytics');
+                        } else {
+                          navigate(step.route);
+                        }
+                      }}
+                      className={`flex items-center gap-2 px-3 min-h-[42px] rounded-lg border text-start text-xs transition-colors ${
+                        step.completed
+                          ? 'border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-300'
+                          : 'border-slate-200 dark:border-slate-800 hover:border-teal-500/60 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {step.completed ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <Circle className="w-4 h-4 text-slate-400 shrink-0" />
+                      )}
+                      <span className={step.completed ? 'line-through opacity-80' : 'font-medium'}>
+                        {t(`checklist.steps.${step.id}`)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {/* 2. Business Performance 4-Card Strip (Every card clickable) */}
             <section aria-label={t('homeFeed.performanceHeading')} className="space-y-2.5">

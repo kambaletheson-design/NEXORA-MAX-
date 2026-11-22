@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { APIProvider, AdvancedMarker, Map as GoogleMap, Pin } from '@vis.gl/react-google-maps';
 import {
   ArrowRight,
   CheckCircle2,
@@ -15,6 +14,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { getPublicShipmentByTrackingCode } from '../services/nexoraTrackService';
+import { computeDirectCorridorKm } from '../lib/shipmentGeo';
 import {
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
   evaluateGpsSignal,
@@ -22,14 +22,19 @@ import {
   getStatusMeta,
   NX_SHIPMENT_STATUS_LIST,
 } from '../../shared/nexoraTrackEngine';
-import { useGoogleMapsApiKey } from '../lib/useGoogleMapsApiKey';
+import type { CorridorMapRouteItem } from '../components/logistics/LeafletRouteCanvas';
 import type { PublicShipmentRecord } from '../types/domain';
+
+const LeafletRouteCanvas = lazy(() =>
+  import('../components/logistics/LeafletRouteCanvas').then((m) => ({
+    default: m.LeafletRouteCanvas,
+  })),
+);
 
 export function PublicTrackPage() {
   const { t, i18n } = useTranslation();
   const { trackingNumber } = useParams<{ trackingNumber?: string }>();
   const navigate = useNavigate();
-  const { apiKey } = useGoogleMapsApiKey();
 
   const [queryInput, setQueryInput] = useState(trackingNumber || '');
   const [loading, setLoading] = useState(false);
@@ -126,6 +131,49 @@ export function PublicTrackPage() {
     return { lat: -6.7924, lng: 39.2083 };
   }, [record]);
 
+  const publicMapRoutes = useMemo<CorridorMapRouteItem[]>(() => {
+    if (!record || !hasMapPoints) return [];
+    const origin =
+      typeof record.originLat === 'number' && typeof record.originLng === 'number'
+        ? { lat: record.originLat, lng: record.originLng }
+        : undefined;
+    const destination =
+      typeof record.destinationLat === 'number' && typeof record.destinationLng === 'number'
+        ? { lat: record.destinationLat, lng: record.destinationLng }
+        : undefined;
+    const current =
+      typeof record.currentLat === 'number' && typeof record.currentLng === 'number'
+        ? { lat: record.currentLat, lng: record.currentLng }
+        : undefined;
+    const directKm = computeDirectCorridorKm({
+      origin,
+      destination,
+      current,
+      currentSource: current ? 'shipment' : 'none',
+    });
+
+    return [
+      {
+        id: record.shipmentId || record.trackingCode,
+        trackingCode: record.trackingCode,
+        statusLabel,
+        routeLabel: `${record.origin} → ${record.destination}`,
+        subtitle: record.latestLocation,
+        metaLine: directKm !== null ? `${directKm} km` : record.carrierName,
+        color: '#0f766e',
+        isSelected: true,
+        origin,
+        destination,
+        current,
+        gpsBadgeText: gpsStatus.isLive
+          ? t('logistics.nx.liveGpsBadge')
+          : gpsStatus.reason === 'stale'
+            ? t('logistics.nx.staleGpsBadge')
+            : t('logistics.checkpointLabel'),
+      },
+    ];
+  }, [record, hasMapPoints, statusLabel, gpsStatus.isLive, gpsStatus.reason, t]);
+
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Header */}
@@ -156,7 +204,7 @@ export function PublicTrackPage() {
               to="/auth"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90"
             >
-              <span>{t('auth.signIn')}</span>
+              <span>{t('auth.signInBtn')}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
@@ -213,10 +261,10 @@ export function PublicTrackPage() {
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-2">
             <Package className="w-10 h-10 text-slate-400 mx-auto" />
             <h2 className="text-base font-display font-bold">
-              {t('trackPublic.notFoundTitle', { code: notFoundCode })}
+              {t('trackPublic.notFoundTitle')}
             </h2>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              {t('trackPublic.notFoundBody')}
+              {t('trackPublic.notFoundBody', { code: notFoundCode })}
             </p>
           </div>
         )}
@@ -233,15 +281,15 @@ export function PublicTrackPage() {
                   <div className="flex items-center gap-2.5 flex-wrap mt-0.5">
                     <h2 className="font-mono text-xl font-bold">{record.trackingCode}</h2>
                     <span
-                      className={`px-2.5 py-0.5 rounded-md text-xs font-semibold ${
+                      className={`text-xs font-semibold ${
                         statusMeta.group === 'delivered'
-                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                          ? 'text-emerald-700 dark:text-emerald-400'
                           : statusMeta.group === 'exception'
-                            ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
-                            : 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300'
+                            ? 'text-rose-700 dark:text-rose-400'
+                            : 'text-teal-700 dark:text-teal-400'
                       }`}
                     >
-                      {statusLabel}
+                      · {statusLabel}
                     </span>
                   </div>
                 </div>
@@ -266,7 +314,7 @@ export function PublicTrackPage() {
                 </div>
               </div>
 
-              {/* 4 Non-PII Route Summary Metrics */}
+              {/* Non-PII Route Summary Metrics */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
                 <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                   <span className="text-slate-500 block">{t('logistics.origin')}</span>
@@ -282,7 +330,7 @@ export function PublicTrackPage() {
                 </div>
               </div>
 
-              {/* 8-Stage Visual Progress */}
+              {/* Visual Progress */}
               <div className="space-y-2">
                 <div className="grid grid-cols-8 gap-1">
                   {NX_SHIPMENT_STATUS_LIST.slice(0, 8).map((step) => (
@@ -322,7 +370,7 @@ export function PublicTrackPage() {
               {/* Public Timeline */}
               <div
                 className={`${
-                  hasMapPoints && apiKey ? 'lg:col-span-6' : 'lg:col-span-12'
+                  hasMapPoints ? 'lg:col-span-6' : 'lg:col-span-12'
                 } bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4`}
               >
                 <h3 className="text-sm font-display font-bold">
@@ -362,65 +410,51 @@ export function PublicTrackPage() {
                 )}
               </div>
 
-              {/* Optional Non-PII Route Map */}
-              {hasMapPoints && apiKey && (
+              {/* Non-PII OpenStreetMap Route Map */}
+              {hasMapPoints && (
                 <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col">
                   <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
                     <span className="font-display font-bold">{t('trackPublic.routeMapLabel')}</span>
                     <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-500">
                       <Radio
                         className={`w-3 h-3 ${
-                          gpsStatus.isLive ? 'text-emerald-600 animate-pulse' : 'text-slate-400'
+                          gpsStatus.isLive
+                            ? 'text-emerald-600 animate-pulse'
+                            : gpsStatus.reason === 'stale'
+                              ? 'text-amber-500'
+                              : 'text-slate-400'
                         }`}
                       />
                       <span>
                         {gpsStatus.isLive
                           ? t('logistics.nx.liveGpsBadge')
-                          : t('logistics.checkpointLabel')}
+                          : gpsStatus.reason === 'stale'
+                            ? t('logistics.nx.staleGpsBadge')
+                            : t('logistics.checkpointLabel')}
                       </span>
                     </span>
                   </div>
-                  <div className="h-[320px] w-full">
-                    <APIProvider apiKey={apiKey} libraries={['marker']}>
-                      <GoogleMap
+                  <div className="h-[320px] w-full bg-slate-100 dark:bg-slate-950">
+                    <Suspense
+                      fallback={
+                        <div className="w-full h-full flex items-center justify-center text-xs text-slate-500">
+                          {t('common.loading')}
+                        </div>
+                      }
+                    >
+                      <LeafletRouteCanvas
+                        routes={publicMapRoutes}
                         defaultCenter={mapCenter}
                         defaultZoom={6}
-                        mapId="DEMO_MAP_ID"
-                        internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-                        gestureHandling="cooperative"
-                        className="w-full h-full"
-                      >
-                        {typeof record.originLat === 'number' &&
-                          typeof record.originLng === 'number' && (
-                            <AdvancedMarker
-                              position={{ lat: record.originLat, lng: record.originLng }}
-                              title={record.origin}
-                            >
-                              <Pin background="#0f766e" borderColor="#ffffff" glyphColor="#ffffff" glyph="A" />
-                            </AdvancedMarker>
-                          )}
-                        {typeof record.destinationLat === 'number' &&
-                          typeof record.destinationLng === 'number' && (
-                            <AdvancedMarker
-                              position={{ lat: record.destinationLat, lng: record.destinationLng }}
-                              title={record.destination}
-                            >
-                              <Pin background="#0f172a" borderColor="#ffffff" glyphColor="#ffffff" glyph="B" />
-                            </AdvancedMarker>
-                          )}
-                        {typeof record.currentLat === 'number' &&
-                          typeof record.currentLng === 'number' && (
-                            <AdvancedMarker
-                              position={{ lat: record.currentLat, lng: record.currentLng }}
-                              title={record.latestLocation}
-                            >
-                              <div className="w-8 h-8 rounded-full bg-amber-600 border-2 border-white shadow flex items-center justify-center text-white">
-                                <Truck className="w-4 h-4" />
-                              </div>
-                            </AdvancedMarker>
-                          )}
-                      </GoogleMap>
-                    </APIProvider>
+                        selectedId={record.shipmentId || record.trackingCode}
+                        interactive
+                        className="w-full h-full z-0"
+                      />
+                    </Suspense>
+                  </div>
+                  <div className="px-3.5 py-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 flex items-center justify-between">
+                    <span>{t('logistics.routeCorridorLabel')}</span>
+                    <span>© OpenStreetMap contributors</span>
                   </div>
                 </div>
               )}

@@ -1,0 +1,93 @@
+export interface MapTileConfig {
+  urlTemplate: string;
+  attribution: string;
+  subdomains?: string | string[];
+  maxZoom: number;
+  minZoom: number;
+  detectRetina: boolean;
+  updateWhenIdle: boolean;
+  updateWhenZooming: boolean;
+  keepBuffer: number;
+  isDefaultPublicOsm: boolean;
+}
+
+export const DEFAULT_OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+export const DEFAULT_OSM_ATTRIBUTION =
+  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors';
+
+function sanitizeTileUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/^["']|["']$/g, '');
+  if (!trimmed) return null;
+  try {
+    const testCandidate = trimmed
+      .replace(/\{s\}/g, 'a')
+      .replace(/\{x\}/g, '0')
+      .replace(/\{y\}/g, '0')
+      .replace(/\{z\}/g, '0');
+    const parsed = new URL(testCandidate);
+    if (parsed.protocol === 'https:') {
+      return trimmed;
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return trimmed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function parseMaxZoom(raw: string | undefined): number {
+  if (!raw) return 19;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 19;
+  return Math.max(10, Math.min(20, Math.round(n)));
+}
+
+function parseSubdomains(raw: string | undefined): string | string[] {
+  if (!raw) return '';
+  const cleaned = raw.trim().replace(/^["']|["']$/g, '');
+  if (!cleaned) return '';
+  if (cleaned.includes(',')) {
+    return cleaned
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return cleaned;
+}
+
+export function resolveMapTileConfig(envOverride?: Record<string, string | undefined>): MapTileConfig {
+  const env =
+    envOverride ||
+    ((import.meta as { env?: Record<string, string | undefined> }).env ?? {});
+
+  const configuredUrl = sanitizeTileUrl(env.VITE_MAP_TILE_URL);
+  const urlTemplate = configuredUrl || DEFAULT_OSM_TILE_URL;
+  const isDefaultPublicOsm = urlTemplate.includes('tile.openstreetmap.org');
+
+  const rawAttribution = env.VITE_MAP_TILE_ATTRIBUTION?.trim().replace(/^["']|["']$/g, '');
+  const attribution = rawAttribution || DEFAULT_OSM_ATTRIBUTION;
+
+  return {
+    urlTemplate,
+    attribution,
+    subdomains: parseSubdomains(env.VITE_MAP_TILE_SUBDOMAINS),
+    maxZoom: parseMaxZoom(env.VITE_MAP_MAX_ZOOM),
+    minZoom: 2,
+    // Low-bandwidth optimization for Android & metered mobile networks
+    detectRetina: false,
+    updateWhenIdle: true,
+    updateWhenZooming: false,
+    keepBuffer: 2,
+    isDefaultPublicOsm,
+  };
+}
+
+export function getMapTileConfig(): MapTileConfig {
+  return resolveMapTileConfig();
+}

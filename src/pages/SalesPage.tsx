@@ -15,8 +15,11 @@ import { InvoiceModal } from '../components/ui/InvoiceModal';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { downloadCsv, roundCurrency } from '../lib/format';
+import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
 import { recordDebtPaymentAtomic, recordSaleAtomic } from '../services/firestoreService';
 import type { PaymentMethod, Product, Sale } from '../types/domain';
+
+const SALES_PAGE_SIZE = 20;
 
 interface DraftLine {
   productId: string;
@@ -64,6 +67,7 @@ export function SalesPage() {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'partial' | 'unpaid'>('all');
+  const [salesPage, setSalesPage] = useState(1);
 
   const [saleModalOpen, setSaleModalOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
@@ -108,6 +112,46 @@ export function SalesPage() {
     });
   }, [sales, search, statusFilter, viewMode]);
 
+  useEffect(() => {
+    setSalesPage(1);
+  }, [search, statusFilter, viewMode]);
+
+  const totalSalesPages = Math.max(1, Math.ceil(filteredSales.length / SALES_PAGE_SIZE));
+  const safeSalesPage = Math.min(salesPage, totalSalesPages);
+  const pagedSales = useMemo(() => {
+    const start = (safeSalesPage - 1) * SALES_PAGE_SIZE;
+    return filteredSales.slice(start, start + SALES_PAGE_SIZE);
+  }, [filteredSales, safeSalesPage]);
+
+  const saleDraftKey = activeBusiness ? `sale_${activeBusiness.id}` : '';
+
+  useEffect(() => {
+    if (!saleModalOpen || !saleDraftKey) return;
+    saveFormDraft(saleDraftKey, {
+      customerName,
+      customerPhone,
+      saleDate,
+      discountAmount,
+      applyTax,
+      paymentMethod,
+      amountPaidInput,
+      notes,
+      lines,
+    });
+  }, [
+    saleModalOpen,
+    saleDraftKey,
+    customerName,
+    customerPhone,
+    saleDate,
+    discountAmount,
+    applyTax,
+    paymentMethod,
+    amountPaidInput,
+    notes,
+    lines,
+  ]);
+
   const draftTotals = useMemo(() => {
     const subtotal = roundCurrency(
       lines.reduce((acc, l) => acc + Math.max(0, l.quantity) * Math.max(0, l.unitPrice), 0),
@@ -146,16 +190,41 @@ export function SalesPage() {
 
   const openNewSale = () => {
     setSaleError(null);
-    setCustomerName('');
-    setCustomerPhone('');
-    setSaleDate(todayBizDate);
-    setDiscountAmount('0');
-    setApplyTax(activeBusiness.taxRate > 0);
-    setPaymentMethod('cash');
-    setAmountPaidInput('');
-    setNotes('');
     const first = activeProducts[0];
-    setLines(first ? [{ productId: first.id, quantity: 1, unitPrice: first.sellingPrice }] : []);
+    const saved = saleDraftKey
+      ? loadFormDraft<{
+          customerName?: string;
+          customerPhone?: string;
+          saleDate?: string;
+          discountAmount?: string;
+          applyTax?: boolean;
+          paymentMethod?: PaymentMethod;
+          amountPaidInput?: string;
+          notes?: string;
+          lines?: DraftLine[];
+        }>(saleDraftKey)
+      : null;
+
+    setCustomerName(saved?.data?.customerName || '');
+    setCustomerPhone(saved?.data?.customerPhone || '');
+    setSaleDate(saved?.data?.saleDate || todayBizDate);
+    setDiscountAmount(saved?.data?.discountAmount || '0');
+    setApplyTax(
+      typeof saved?.data?.applyTax === 'boolean'
+        ? saved.data.applyTax
+        : activeBusiness.taxRate > 0,
+    );
+    setPaymentMethod(saved?.data?.paymentMethod || 'cash');
+    setAmountPaidInput(saved?.data?.amountPaidInput || '');
+    setNotes(saved?.data?.notes || '');
+    const restoredLines = (saved?.data?.lines || []).filter((l) => productById.has(l.productId));
+    setLines(
+      restoredLines.length > 0
+        ? restoredLines
+        : first
+          ? [{ productId: first.id, quantity: 1, unitPrice: first.sellingPrice }]
+          : [],
+    );
     setSaleModalOpen(true);
   };
 
@@ -213,6 +282,9 @@ export function SalesPage() {
         saleDate,
         notes: notes.trim() || undefined,
       });
+      if (saleDraftKey) {
+        clearFormDraft(saleDraftKey);
+      }
       setSaleModalOpen(false);
     } catch (err) {
       setSaleError(err instanceof Error ? err.message : t('common.errorOccurred'));
@@ -390,7 +462,7 @@ export function SalesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {filteredSales.map((s) => (
+                {pagedSales.map((s) => (
                   <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                     <td className="py-3 px-4 font-mono-tabular font-medium">{s.invoiceNumber}</td>
                     <td className="py-3 px-4 text-slate-500 dark:text-slate-400">
@@ -459,6 +531,31 @@ export function SalesPage() {
               </tbody>
             </table>
           </div>
+          {totalSalesPages > 1 && (
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+              <span className="font-mono-tabular">
+                {t('common.pageOf', { page: safeSalesPage, total: totalSalesPages })} · {fmtNum(filteredSales.length)}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeSalesPage <= 1}
+                  onClick={() => setSalesPage((p) => Math.max(1, p - 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.previousPage')}
+                </button>
+                <button
+                  type="button"
+                  disabled={safeSalesPage >= totalSalesPages}
+                  onClick={() => setSalesPage((p) => Math.min(totalSalesPages, p + 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.nextPage')}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

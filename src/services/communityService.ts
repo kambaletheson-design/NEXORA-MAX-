@@ -10,6 +10,7 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { auth, db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import { optimizeImageForUpload } from '../lib/imageOptimizer';
 import type {
   CommunityCategory,
   CommunityComment,
@@ -106,12 +107,16 @@ export async function uploadCommunityImage(file: File, uid: string): Promise<str
   if (!file.type.startsWith('image/')) {
     throw new Error('Only image files (PNG, JPG, WebP, GIF) are allowed.');
   }
-  if (file.size > 5 * 1024 * 1024) {
-    throw new Error('Image must be 5 MB or smaller.');
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Image must be 10 MB or smaller.');
   }
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64);
+  const optimized = await optimizeImageForUpload(file, {
+    maxDimension: 1280,
+    quality: 0.78,
+  });
+  const safeName = optimized.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64);
   const storageRef = ref(storage, `community_posts/${uid}/${Date.now()}_${safeName}`);
-  await uploadBytes(storageRef, file, { contentType: file.type });
+  await uploadBytes(storageRef, optimized.blob, { contentType: optimized.mimeType });
   return getDownloadURL(storageRef);
 }
 

@@ -536,7 +536,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return;
       }
 
-      const body = parsedBody.data as AnalyzeRequestBody;
+      const body = parsedBody.data as unknown as AnalyzeRequestBody;
       const reportType = body.reportType || 'daily_brief';
       const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : 'en';
       const targetLanguage = LANGUAGE_NAMES[langCode];
@@ -677,7 +677,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return;
       }
 
-      const body = parsedBody.data as DailySummaryRequestBody;
+      const body = parsedBody.data as unknown as DailySummaryRequestBody;
       const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : 'en';
       const targetLanguage = LANGUAGE_NAMES[langCode];
       const todayDate = (body.todayDate || new Date().toISOString().slice(0, 10)).slice(0, 20);
@@ -1336,7 +1336,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return;
       }
 
-      const body = parsedBody.data as {
+      const body = parsedBody.data as unknown as {
         language?: string;
         metrics?: ComputedDailyReportMetrics;
       };
@@ -2208,26 +2208,6 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       );
       res.status(statusCode).json({ error: message, items: [] });
     }
-  });
-
-  // ---------------------------------------------------------------------------
-  // GOOGLE MAPS PLATFORM RUNTIME CONFIG (Logistics Transit Mapping)
-  // ---------------------------------------------------------------------------
-  app.get('/api/maps/config', (_req: Request, res: Response) => {
-    const cleanKey = (raw: string | undefined): string => {
-      if (!raw) return '';
-      const trimmed = raw.trim().replace(/^["']|["']$/g, '');
-      if (!trimmed || trimmed === 'MY_GOOGLE_MAPS_API_KEY') return '';
-      return trimmed;
-    };
-    const apiKey =
-      cleanKey(process.env.VITE_GOOGLE_MAPS_API_KEY) ||
-      cleanKey(process.env.GOOGLE_MAPS_API_KEY);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      configured: Boolean(apiKey),
-      apiKey,
-    });
   });
 
   // Sanitized error handler preventing raw stack trace exposure

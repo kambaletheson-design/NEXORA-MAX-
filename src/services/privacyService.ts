@@ -11,6 +11,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -87,7 +88,7 @@ export function subscribeLoginActivity(
   ownerId: string,
   callback: (items: LoginActivityRecord[]) => void,
 ): Unsubscribe {
-  const q = query(collection(db, 'login_activity'), where('ownerId', '==', ownerId));
+  const q = query(collection(db, 'login_activity'), where('ownerId', '==', ownerId), limit(25));
   return onSnapshot(
     q,
     (snap) => {

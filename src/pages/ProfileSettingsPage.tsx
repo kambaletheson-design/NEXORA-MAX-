@@ -4,12 +4,31 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
-import { AlertCircle, ArrowUpRight, Bell, CheckCircle2, Clock, LogOut, Shield } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowUpRight,
+  Bell,
+  CheckCircle2,
+  Clock,
+  Download,
+  KeyRound,
+  Lock,
+  LogOut,
+  Shield,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { CurrencySelector } from '../components/ui/CurrencySelector';
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
 import { formatLiveTimezoneClock } from '../lib/format';
 import { updateBusinessWorkspace, upsertUserProfile } from '../services/firestoreService';
+import {
+  deleteUserAccountAndWorkspaceData,
+  exportOwnerWorkspaceData,
+  getEnrolledMfaInfo,
+} from '../services/privacyService';
 import {
   DATE_FORMATS,
   DEFAULT_BUSINESS_NOTIFICATIONS,
@@ -69,7 +88,8 @@ type SettingsSection =
   | 'timezone'
   | 'language'
   | 'notifications'
-  | 'account';
+  | 'account'
+  | 'security';
 
 export function ProfileSettingsPage() {
   const { t } = useTranslation();
@@ -79,12 +99,17 @@ export function ProfileSettingsPage() {
     user,
     profile,
     privateInfo,
+    businesses,
     activeBusiness,
     language,
     changeLanguage,
     updateActiveBusinessSettings,
     notificationPreferences,
     saveNotificationPreferences,
+    idleTimeoutMinutes,
+    setIdleTimeoutMinutes,
+    loginActivity,
+    fmtDateTime,
     logout,
   } = useAuth();
 
@@ -98,6 +123,12 @@ export function ProfileSettingsPage() {
   const [profileBusy, setProfileBusy] = useState(false);
   const [bizBusy, setBizBusy] = useState(false);
   const [notifBusy, setNotifBusy] = useState(false);
+  const [privacyMsg, setPrivacyMsg] = useState<string | null>(null);
+  const [privacyError, setPrivacyError] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState<'json' | 'csv' | null>(null);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   const sectionParam = (searchParams.get('section') as SettingsSection) || 'all';
 
@@ -168,9 +199,11 @@ export function ProfileSettingsPage() {
     const targetId =
       sectionParam === 'account'
         ? 'section-account'
-        : sectionParam === 'notifications'
-          ? 'section-notifications'
-          : 'section-business';
+        : sectionParam === 'security'
+          ? 'section-security'
+          : sectionParam === 'notifications'
+            ? 'section-notifications'
+            : 'section-business';
     const el = document.getElementById(targetId);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -806,6 +839,297 @@ export function ProfileSettingsPage() {
           </div>
         </form>
       </div>
+
+      {/* Security, Sessions & Data Privacy */}
+      <div
+        id="section-security"
+        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 space-y-5 scroll-mt-20 ${highlightSection([
+          'security',
+        ])}`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
+            <div>
+              <h2 className="text-base font-display font-semibold">
+                {t('securityPrivacy.sectionTitle')}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {t('securityPrivacy.sectionSubtitle')}
+              </p>
+            </div>
+          </div>
+          {privacyMsg && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              {privacyMsg}
+            </span>
+          )}
+        </div>
+
+        {privacyError && (
+          <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{privacyError}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Session Auto-Lock Timeout */}
+          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+              <Lock className="w-3.5 h-3.5 text-teal-600" />
+              <span>{t('securityPrivacy.idleTimeoutLabel')}</span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('securityPrivacy.idleTimeoutDesc')}
+            </p>
+            <select
+              value={String(idleTimeoutMinutes)}
+              onChange={(e) => {
+                const nextMin = Number(e.target.value);
+                setPrivacyError(null);
+                setPrivacyMsg(null);
+                void setIdleTimeoutMinutes(nextMin)
+                  .then(() => setPrivacyMsg(t('common.savedSuccess')))
+                  .catch((err) =>
+                    setPrivacyError(err instanceof Error ? err.message : t('common.errorOccurred')),
+                  );
+              }}
+              className="w-full px-3 min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+            >
+              <option value="0">{t('securityPrivacy.timeoutOff')}</option>
+              <option value="15">{t('securityPrivacy.timeoutMinutes', { count: 15 })}</option>
+              <option value="30">{t('securityPrivacy.timeoutMinutes', { count: 30 })}</option>
+              <option value="60">{t('securityPrivacy.timeoutMinutes', { count: 60 })}</option>
+              <option value="120">{t('securityPrivacy.timeoutMinutes', { count: 120 })}</option>
+            </select>
+          </div>
+
+          {/* MFA Factor Status */}
+          {(() => {
+            const mfaInfo = getEnrolledMfaInfo(user);
+            return (
+              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    <KeyRound className="w-3.5 h-3.5 text-teal-600" />
+                    <span>{t('securityPrivacy.mfaTitle')}</span>
+                  </div>
+                  <span
+                    className={`text-[11px] font-mono font-semibold ${
+                      mfaInfo.enrolledCount > 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {mfaInfo.enrolledCount > 0
+                      ? t('securityPrivacy.mfaEnrolled', { count: mfaInfo.enrolledCount })
+                      : t('securityPrivacy.mfaStandard')}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {t('securityPrivacy.mfaDesc')}
+                </p>
+                {mfaInfo.factors.length > 0 && (
+                  <ul className="text-xs text-slate-600 dark:text-slate-300 space-y-1 pt-1">
+                    {mfaInfo.factors.map((f) => (
+                      <li key={f.uid} className="font-mono text-[11px]">
+                        • {f.displayName}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Recent Login Activity */}
+        <div className="space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+            <Smartphone className="w-3.5 h-3.5 text-teal-600" />
+            <span>{t('securityPrivacy.loginActivityTitle')}</span>
+          </div>
+          {loginActivity.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('securityPrivacy.loginActivityEmpty')}
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              {loginActivity.slice(0, 8).map((entry) => (
+                <div
+                  key={entry.id}
+                  className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50/40 dark:bg-slate-950/30"
+                >
+                  <div>
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      {entry.deviceLabel}
+                    </span>
+                    <span className="text-slate-400 mx-1.5">·</span>
+                    <span className="text-slate-500 uppercase font-mono text-[11px]">
+                      {entry.eventType}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {fmtDateTime(entry.timestampIso)} ({entry.timezone})
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Privacy Data Export & Account Deletion */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              {t('securityPrivacy.exportTitle')}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('securityPrivacy.exportDesc')}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-1.5">
+              <button
+                type="button"
+                disabled={exportBusy !== null}
+                onClick={() => {
+                  setPrivacyError(null);
+                  setPrivacyMsg(null);
+                  setExportBusy('json');
+                  void exportOwnerWorkspaceData({
+                    format: 'json',
+                    user: {
+                      uid: user.uid,
+                      displayName: profile.displayName,
+                      email: user.email || '',
+                      role: profile.role,
+                      language,
+                    },
+                    businesses,
+                    activeBusinessId: activeBusiness.id,
+                  })
+                    .then(() => setPrivacyMsg(t('securityPrivacy.exportDone')))
+                    .catch((err) =>
+                      setPrivacyError(
+                        err instanceof Error ? err.message : t('common.errorOccurred'),
+                      ),
+                    )
+                    .finally(() => setExportBusy(null));
+                }}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {exportBusy === 'json' ? '...' : t('securityPrivacy.exportJsonBtn')}
+              </button>
+              <button
+                type="button"
+                disabled={exportBusy !== null}
+                onClick={() => {
+                  setPrivacyError(null);
+                  setPrivacyMsg(null);
+                  setExportBusy('csv');
+                  void exportOwnerWorkspaceData({
+                    format: 'csv',
+                    user: {
+                      uid: user.uid,
+                      displayName: profile.displayName,
+                      email: user.email || '',
+                      role: profile.role,
+                      language,
+                    },
+                    businesses,
+                    activeBusinessId: activeBusiness.id,
+                  })
+                    .then(() => setPrivacyMsg(t('securityPrivacy.exportDone')))
+                    .catch((err) =>
+                      setPrivacyError(
+                        err instanceof Error ? err.message : t('common.errorOccurred'),
+                      ),
+                    )
+                    .finally(() => setExportBusy(null));
+                }}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {exportBusy === 'csv' ? '...' : t('securityPrivacy.exportCsvBtn')}
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPrivacyError(null);
+              setDeletePassword('');
+              setDeleteModalOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[42px] rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 shrink-0"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {t('securityPrivacy.deleteAccountBtn')}
+          </button>
+        </div>
+      </div>
+
+      {/* Verified Account Deletion Modal */}
+      {deleteModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl space-y-4">
+            <h3 className="text-base font-display font-bold text-red-600 dark:text-red-400">
+              {t('securityPrivacy.deleteConfirmTitle')}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {t('securityPrivacy.deleteConfirmBody')}
+            </p>
+            {user.providerData.some((p) => p.providerId === 'password') && (
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  {t('securityPrivacy.deletePasswordPrompt')}
+                </label>
+                <input
+                  type="password"
+                  value={deletePassword}
+                  onChange={(e) => setDeletePassword(e.target.value)}
+                  className="w-full px-3 min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={() => setDeleteModalOpen(false)}
+                className="px-4 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={() => {
+                  setDeleteBusy(true);
+                  setPrivacyError(null);
+                  void deleteUserAccountAndWorkspaceData({
+                    user,
+                    password: deletePassword,
+                  })
+                    .catch((err) => {
+                      setPrivacyError(
+                        err instanceof Error ? err.message : t('common.errorOccurred'),
+                      );
+                      setDeleteModalOpen(false);
+                    })
+                    .finally(() => setDeleteBusy(false));
+                }}
+                className="px-4 min-h-[40px] rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50"
+              >
+                {deleteBusy ? '...' : t('securityPrivacy.deleteConfirmAction')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

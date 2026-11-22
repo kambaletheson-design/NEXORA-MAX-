@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { useQueryClient } from '@tanstack/react-query';
 import i18n, { isSupportedLanguage, syncDocumentDirection } from '../lib/i18n';
 import { auth, db } from '../lib/firebase';
@@ -582,8 +582,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       sorter?: (a: T, b: T) => number,
       limitCount?: number,
     ) => {
+      const queryCap = limitCount ? Math.max(limitCount * 2, 100) : 500;
       const unsub = onSnapshot(
-        query(collection(db, colName), where('ownerId', '==', ownerId)),
+        query(collection(db, colName), where('ownerId', '==', ownerId), limit(queryCap)),
         (snap) => {
           const list = snap.docs
             .map((d) => d.data() as T)
@@ -652,7 +653,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Marketplace listings: merge global active listings + owner's business listings
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'marketplace_listings'), where('status', '==', 'active')),
+        query(collection(db, 'marketplace_listings'), where('status', '==', 'active'), limit(120)),
         (snap) => {
           setActivePublicListings(snap.docs.map((d) => d.data() as MarketplaceListing));
           markLoaded();
@@ -666,7 +667,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     );
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'marketplace_listings'), where('ownerId', '==', ownerId)),
+        query(collection(db, 'marketplace_listings'), where('ownerId', '==', ownerId), limit(100)),
         (snap) => {
           setOwnListings(
             snap.docs

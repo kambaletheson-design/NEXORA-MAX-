@@ -184,4 +184,6 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: 
   }
 }
 
-void testFirestoreConnection();
+if (typeof window !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+  void testFirestoreConnection();
+}

@@ -5,6 +5,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
   query,
   where,
@@ -227,7 +228,7 @@ export function CommunityPage() {
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'community_profiles'),
+        query(collection(db, 'community_profiles'), limit(100)),
         (snap) => {
           setProfiles(
             snap.docs
@@ -241,7 +242,7 @@ export function CommunityPage() {
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'community_posts'),
+        query(collection(db, 'community_posts'), limit(80)),
         (snap) => {
           setPosts(
             snap.docs
@@ -269,7 +270,7 @@ export function CommunityPage() {
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'community_comments'),
+        query(collection(db, 'community_comments'), limit(150)),
         (snap) => {
           setComments(
             snap.docs
@@ -283,7 +284,7 @@ export function CommunityPage() {
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'community_groups'),
+        query(collection(db, 'community_groups'), limit(60)),
         (snap) => {
           setGroups(
             snap.docs
@@ -297,7 +298,7 @@ export function CommunityPage() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'community_group_members'), where('userId', '==', user.uid)),
+        query(collection(db, 'community_group_members'), where('userId', '==', user.uid), limit(60)),
         (snap) => {
           setGroupMembers(snap.docs.map((d) => d.data() as CommunityGroupMember));
         },
@@ -310,6 +311,7 @@ export function CommunityPage() {
         query(
           collection(db, 'community_conversations'),
           where('participants', 'array-contains', user.uid),
+          limit(50),
         ),
         (snap) => {
           setConversations(
@@ -324,7 +326,7 @@ export function CommunityPage() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'community_notifications'), where('recipientUid', '==', user.uid)),
+        query(collection(db, 'community_notifications'), where('recipientUid', '==', user.uid), limit(80)),
         (snap) => {
           setNotifications(
             snap.docs
@@ -338,7 +340,7 @@ export function CommunityPage() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'community_blocks'), where('blockerUid', '==', user.uid)),
+        query(collection(db, 'community_blocks'), where('blockerUid', '==', user.uid), limit(100)),
         (snap) => {
           setBlocks(snap.docs.map((d) => d.data() as CommunityBlock));
         },
@@ -348,7 +350,7 @@ export function CommunityPage() {
 
     unsubs.push(
       onSnapshot(
-        collection(db, 'community_follows'),
+        query(collection(db, 'community_follows'), limit(150)),
         (snap) => {
           setFollows(snap.docs.map((d) => d.data() as CommunityFollow));
         },

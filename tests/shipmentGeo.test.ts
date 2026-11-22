@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import {
+  buildRecordedRoutePoints,
+  computeDirectCorridorKm,
+  computeHaversineKm,
   hasAnyCoordinate,
   hasRouteEndpoints,
-  isQuotaExceededMapsError,
   isValidCoordPair,
   resolveShipmentCoordinates,
 } from '../src/lib/shipmentGeo.js';
@@ -83,10 +85,18 @@ assert.equal(hasRouteEndpoints(logResolved), true);
 assert.equal(logResolved.currentSource, 'tracking_log');
 assert.deepEqual(logResolved.current, { lat: -6.8235, lng: 37.6606 });
 
-// 4. Quota exceeded detection avoids false positives on ZERO_RESULTS / NOT_FOUND
-assert.equal(isQuotaExceededMapsError('OVER_QUERY_LIMIT'), true);
-assert.equal(isQuotaExceededMapsError({ status: 'RESOURCE_EXHAUSTED', code: 429 }), true);
-assert.equal(isQuotaExceededMapsError('ZERO_RESULTS'), false);
-assert.equal(isQuotaExceededMapsError('NOT_FOUND'), false);
+// 4. Recorded route corridor + Haversine distance computation (no invented waypoints)
+const routePts = buildRecordedRoutePoints(logResolved);
+assert.equal(routePts.length, 3);
+assert.deepEqual(routePts[0], { lat: -6.7924, lng: 39.2083 });
+assert.deepEqual(routePts[1], { lat: -6.8235, lng: 37.6606 });
+assert.deepEqual(routePts[2], { lat: -3.3869, lng: 36.683 });
+
+const corridorKm = computeDirectCorridorKm(logResolved);
+assert.ok(corridorKm !== null && corridorKm > 500 && corridorKm < 650, `Expected Dar->Morogoro->Arusha ~560km, got ${corridorKm}`);
+assert.equal(computeDirectCorridorKm(emptyRes), null);
+
+const zeroDist = computeHaversineKm({ lat: -6.7924, lng: 39.2083 }, { lat: -6.7924, lng: 39.2083 });
+assert.equal(zeroDist, 0);
 
 console.log('shipmentGeo tests passed cleanly');

@@ -398,7 +398,7 @@ export function buildPrivacyExportBundle(input: PrivacyExportInput): {
   }
   for (const c of input.customers) {
     rows.push(
-      ['Customer', c.id, '', c.name, 'active', c.outstandingBalance, '', c.phone || c.email || c.location || '']
+      ['Customer', c.id, '', c.name, 'active', c.creditLimit, '', c.phone || c.email || c.location || '']
         .map(escapeCsvCell)
         .join(','),
     );

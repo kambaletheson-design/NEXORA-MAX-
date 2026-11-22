@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -121,6 +122,7 @@ export function subscribeShipmentEvents(
     collection(db, 'shipment_events'),
     where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
+    limit(250),
   );
   return onSnapshot(
     q,
@@ -146,6 +148,7 @@ export function subscribeDeliveryAssignments(
     collection(db, 'delivery_assignments'),
     where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
+    limit(250),
   );
   return onSnapshot(
     q,
@@ -171,6 +174,7 @@ export function subscribeCarrierIntegrations(
     collection(db, 'carrier_integrations'),
     where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
+    limit(250),
   );
   return onSnapshot(
     q,

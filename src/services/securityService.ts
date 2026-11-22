@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -55,6 +56,7 @@ export function subscribeStockMovements(
     collection(db, 'stock_movements'),
     where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
+    limit(250),
   );
   return onSnapshot(
     q,
@@ -80,6 +82,7 @@ export function subscribeFinancialTransactions(
     collection(db, 'financial_transactions'),
     where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
+    limit(250),
   );
   return onSnapshot(
     q,
@@ -105,6 +108,7 @@ export function subscribeSecurityAlerts(
     collection(db, 'security_alerts'),
     where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
+    limit(250),
   );
   return onSnapshot(
     q,
@@ -130,6 +134,7 @@ export function subscribeEmployeeAccessControls(
     collection(db, 'employee_access_controls'),
     where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
+    limit(250),
   );
   return onSnapshot(
     q,
@@ -155,6 +160,7 @@ export function subscribeDeliveryTrackingLogs(
     collection(db, 'delivery_tracking_logs'),
     where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
+    limit(250),
   );
   return onSnapshot(
     q,

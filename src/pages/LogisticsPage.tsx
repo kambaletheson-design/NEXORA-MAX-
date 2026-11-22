@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
@@ -55,7 +55,7 @@ import {
 } from '../services/nexoraTrackService';
 import { subscribeDeliveryTrackingLogs } from '../services/securityService';
 import { roundCurrency } from '../lib/format';
-import { useGoogleMapsApiKey } from '../lib/useGoogleMapsApiKey';
+import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
 import {
   hasAnyCoordinate,
   isValidLat,
@@ -72,7 +72,6 @@ import {
   isTerminalShipmentStatus,
   NX_SHIPMENT_STATUS_LIST,
 } from '../../shared/nexoraTrackEngine';
-import { TransitRouteMap } from '../components/logistics/TransitRouteMap';
 import { CoordinateFieldGroup } from '../components/logistics/PlaceCoordPicker';
 import { ShipmentQrModal, ShipmentQrScanner } from '../components/logistics/ShipmentQrTools';
 import { ProofOfDeliveryModal } from '../components/logistics/ProofOfDeliveryModal';
@@ -96,6 +95,14 @@ import type {
 
 type MainTab = 'dashboard' | 'shipments' | 'map' | 'scanner' | 'deliveries' | 'settings';
 type FleetSubTab = 'assignments' | 'vehicles' | 'drivers';
+
+const TransitRouteMap = lazy(() =>
+  import('../components/logistics/TransitRouteMap').then((m) => ({
+    default: m.TransitRouteMap,
+  })),
+);
+
+const SHIPMENTS_PAGE_SIZE = 20;
 
 const shipmentSchema = z.object({
   cargoDescription: z.string().trim().min(1).max(140),
@@ -227,7 +234,6 @@ export function LogisticsPage() {
     language,
   } = useAuth();
 
-  const { apiKey, loading: apiKeyLoading } = useGoogleMapsApiKey();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const parseTabParam = (qp: string | null): { main: MainTab; fleet: FleetSubTab } => {
@@ -297,6 +303,7 @@ export function LogisticsPage() {
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [shipmentsPage, setShipmentsPage] = useState(1);
   const [selectedShipmentId, setSelectedShipmentId] = useState<string | null>(null);
 
   // Modals & Drawers
@@ -440,6 +447,27 @@ export function LogisticsPage() {
     });
   }, [shipments, searchQuery, statusFilter, dateFrom, dateTo]);
 
+  useEffect(() => {
+    setShipmentsPage(1);
+  }, [searchQuery, statusFilter, dateFrom, dateTo]);
+
+  const totalShipmentsPages = Math.max(1, Math.ceil(filteredShipments.length / SHIPMENTS_PAGE_SIZE));
+  const safeShipmentsPage = Math.min(shipmentsPage, totalShipmentsPages);
+  const pagedShipments = useMemo(() => {
+    const start = (safeShipmentsPage - 1) * SHIPMENTS_PAGE_SIZE;
+    return filteredShipments.slice(start, start + SHIPMENTS_PAGE_SIZE);
+  }, [filteredShipments, safeShipmentsPage]);
+
+  const shipmentDraftKey = activeBusiness ? `shipment_${activeBusiness.id}` : '';
+
+  useEffect(() => {
+    if (createModalKind !== 'shipment' || !shipmentDraftKey) return;
+    const sub = shpForm.watch((values) => {
+      saveFormDraft(shipmentDraftKey, values);
+    });
+    return () => sub.unsubscribe();
+  }, [createModalKind, shipmentDraftKey, shpForm]);
+
   const notifyCtx = useMemo(
     () => ({
       language,
@@ -457,18 +485,25 @@ export function LogisticsPage() {
     setCreateCoords(EMPTY_COORDS);
     setCreateGpsConsent(false);
     if (kind === 'shipment') {
+      const savedDraft = shipmentDraftKey
+        ? loadFormDraft<Partial<z.infer<typeof shipmentSchema>>>(shipmentDraftKey)
+        : null;
       shpForm.reset({
-        cargoDescription: '',
-        weightKg: 250,
-        origin: trackingSettings?.defaultOriginHub || '',
-        destination: '',
-        vehicleReg: vehicles[0]?.registration || '',
-        driverName: drivers[0]?.fullName || '',
-        carrierId: '',
-        externalTrackingNumber: '',
-        deliveryFee: 0,
-        scheduledDate: todayBizDate,
-        estimatedDeliveryDate: todayBizDate,
+        cargoDescription: savedDraft?.data?.cargoDescription || '',
+        weightKg: typeof savedDraft?.data?.weightKg === 'number' ? savedDraft.data.weightKg : 250,
+        origin: savedDraft?.data?.origin || trackingSettings?.defaultOriginHub || '',
+        destination: savedDraft?.data?.destination || '',
+        vehicleReg: savedDraft?.data?.vehicleReg || vehicles[0]?.registration || '',
+        driverName: savedDraft?.data?.driverName || drivers[0]?.fullName || '',
+        carrierId: savedDraft?.data?.carrierId || '',
+        externalTrackingNumber: savedDraft?.data?.externalTrackingNumber || '',
+        deliveryFee: typeof savedDraft?.data?.deliveryFee === 'number' ? savedDraft.data.deliveryFee : 0,
+        scheduledDate: savedDraft?.data?.scheduledDate || todayBizDate,
+        estimatedDeliveryDate: savedDraft?.data?.estimatedDeliveryDate || todayBizDate,
+        senderName: savedDraft?.data?.senderName || '',
+        senderPhone: savedDraft?.data?.senderPhone || '',
+        recipientName: savedDraft?.data?.recipientName || '',
+        recipientPhone: savedDraft?.data?.recipientPhone || '',
       });
     } else if (kind === 'vehicle') {
       vehForm.reset({ registration: '', vehicleType: 'Box Truck', capacityKg: 5000 });
@@ -584,6 +619,9 @@ export function LogisticsPage() {
         coordCheck.parsed.currentLat !== undefined
       ) {
         setSelectedShipmentId(shipmentId);
+      }
+      if (shipmentDraftKey) {
+        clearFormDraft(shipmentDraftKey);
       }
       setCreateModalKind(null);
       setDetailShipmentId(shipmentId);
@@ -1077,7 +1115,7 @@ export function LogisticsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                  {filteredShipments.map((s) => {
+                  {pagedShipments.map((s) => {
                     const resolvedCoords = resolveShipmentCoordinates(s, trackingLogs);
                     const hasCoords = hasAnyCoordinate(resolvedCoords);
                     const terminal = isTerminalShipmentStatus(s.status);
@@ -1228,20 +1266,45 @@ export function LogisticsPage() {
                   })}
                 </tbody>
               </table>
+              {totalShipmentsPages > 1 && (
+                <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+                  <span className="font-mono-tabular">
+                    {t('common.pageOf', { page: safeShipmentsPage, total: totalShipmentsPages })} · {fmtNum(filteredShipments.length)}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeShipmentsPage <= 1}
+                      onClick={() => setShipmentsPage((p) => Math.max(1, p - 1))}
+                      className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      {t('common.previousPage')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeShipmentsPage >= totalShipmentsPages}
+                      onClick={() => setShipmentsPage((p) => Math.min(totalShipmentsPages, p + 1))}
+                      className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      {t('common.nextPage')}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
       ) : tab === 'map' ? (
         <div className="space-y-4">
-          <TransitRouteMap
-            apiKey={apiKey}
-            apiKeyLoading={apiKeyLoading}
-            shipments={shipments}
-            trackingLogs={trackingLogs}
-            selectedShipmentId={selectedShipmentId}
-            onSelectShipment={setSelectedShipmentId}
-            onEditCoordinates={openEditCoordsModal}
-          />
+          <Suspense fallback={<TableSkeleton rows={4} />}>
+            <TransitRouteMap
+              shipments={shipments}
+              trackingLogs={trackingLogs}
+              selectedShipmentId={selectedShipmentId}
+              onSelectShipment={setSelectedShipmentId}
+              onEditCoordinates={openEditCoordsModal}
+            />
+          </Suspense>
         </div>
       ) : tab === 'scanner' ? (
         <ShipmentQrScanner
@@ -1674,11 +1737,9 @@ export function LogisticsPage() {
                 <div className="space-y-2">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <CoordinateFieldGroup
-                      apiKey={apiKey}
                       label={t('logistics.originCoords')}
                       latValue={createCoords.originLat}
                       lngValue={createCoords.originLng}
-                      searchPlaceholder={t('logistics.searchPlacePlaceholder')}
                       onLatChange={(val) => setCreateCoords((c) => ({ ...c, originLat: val }))}
                       onLngChange={(val) => setCreateCoords((c) => ({ ...c, originLng: val }))}
                       onPlaceNameSelected={(name) => {
@@ -1688,11 +1749,9 @@ export function LogisticsPage() {
                       }}
                     />
                     <CoordinateFieldGroup
-                      apiKey={apiKey}
                       label={t('logistics.destinationCoords')}
                       latValue={createCoords.destinationLat}
                       lngValue={createCoords.destinationLng}
-                      searchPlaceholder={t('logistics.searchPlacePlaceholder')}
                       onLatChange={(val) => setCreateCoords((c) => ({ ...c, destinationLat: val }))}
                       onLngChange={(val) => setCreateCoords((c) => ({ ...c, destinationLng: val }))}
                       onPlaceNameSelected={(name) => {
@@ -2072,29 +2131,23 @@ export function LogisticsPage() {
 
             <form onSubmit={(e) => void handleSaveEditCoords(e)} className="space-y-3">
               <CoordinateFieldGroup
-                apiKey={apiKey}
                 label={t('logistics.originCoords')}
                 latValue={editCoords.originLat}
                 lngValue={editCoords.originLng}
-                searchPlaceholder={t('logistics.searchPlacePlaceholder')}
                 onLatChange={(val) => setEditCoords((c) => ({ ...c, originLat: val }))}
                 onLngChange={(val) => setEditCoords((c) => ({ ...c, originLng: val }))}
               />
               <CoordinateFieldGroup
-                apiKey={apiKey}
                 label={t('logistics.destinationCoords')}
                 latValue={editCoords.destinationLat}
                 lngValue={editCoords.destinationLng}
-                searchPlaceholder={t('logistics.searchPlacePlaceholder')}
                 onLatChange={(val) => setEditCoords((c) => ({ ...c, destinationLat: val }))}
                 onLngChange={(val) => setEditCoords((c) => ({ ...c, destinationLng: val }))}
               />
               <CoordinateFieldGroup
-                apiKey={apiKey}
                 label={t('logistics.currentCoords')}
                 latValue={editCoords.currentLat}
                 lngValue={editCoords.currentLng}
-                searchPlaceholder={t('logistics.searchPlacePlaceholder')}
                 onLatChange={(val) => setEditCoords((c) => ({ ...c, currentLat: val }))}
                 onLngChange={(val) => setEditCoords((c) => ({ ...c, currentLng: val }))}
                 allowGpsCapture

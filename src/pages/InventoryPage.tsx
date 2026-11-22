@@ -19,6 +19,7 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { downloadCsv, roundCurrency } from '../lib/format';
+import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
 import {
   adjustProductStock,
   createProduct,
@@ -26,6 +27,8 @@ import {
   updateProduct,
 } from '../services/firestoreService';
 import type { Product } from '../types/domain';
+
+const INVENTORY_PAGE_SIZE = 20;
 
 const productSchema = z.object({
   sku: z.string().min(1).max(64),
@@ -55,6 +58,7 @@ export function InventoryPage() {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [inventoryPage, setInventoryPage] = useState(1);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -103,6 +107,27 @@ export function InventoryPage() {
     });
   }, [products, search, categoryFilter, lowStockOnly]);
 
+  useEffect(() => {
+    setInventoryPage(1);
+  }, [search, categoryFilter, lowStockOnly]);
+
+  const totalInventoryPages = Math.max(1, Math.ceil(filteredProducts.length / INVENTORY_PAGE_SIZE));
+  const safeInventoryPage = Math.min(inventoryPage, totalInventoryPages);
+  const pagedProducts = useMemo(() => {
+    const start = (safeInventoryPage - 1) * INVENTORY_PAGE_SIZE;
+    return filteredProducts.slice(start, start + INVENTORY_PAGE_SIZE);
+  }, [filteredProducts, safeInventoryPage]);
+
+  const productDraftKey = activeBusiness ? `product_${activeBusiness.id}` : '';
+
+  useEffect(() => {
+    if (!modalOpen || editingProduct || !productDraftKey) return;
+    const sub = form.watch((values) => {
+      saveFormDraft(productDraftKey, values);
+    });
+    return () => sub.unsubscribe();
+  }, [modalOpen, editingProduct, productDraftKey, form]);
+
   const totals = useMemo(() => {
     const active = products.filter((p) => p.status !== 'archived');
     return {
@@ -144,16 +169,20 @@ export function InventoryPage() {
   const openCreateModal = () => {
     setEditingProduct(null);
     setFormError(null);
+    const saved = productDraftKey ? loadFormDraft<Partial<ProductFormValues>>(productDraftKey) : null;
     form.reset({
-      sku: `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
-      name: '',
-      category: 'General',
-      unit: 'pcs',
-      costPrice: 0,
-      sellingPrice: 0,
-      quantity: 0,
-      minStockLevel: activeBusiness.lowStockThreshold,
-      supplierName: '',
+      sku: saved?.data?.sku || `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
+      name: saved?.data?.name || '',
+      category: saved?.data?.category || 'General',
+      unit: saved?.data?.unit || 'pcs',
+      costPrice: typeof saved?.data?.costPrice === 'number' ? saved.data.costPrice : 0,
+      sellingPrice: typeof saved?.data?.sellingPrice === 'number' ? saved.data.sellingPrice : 0,
+      quantity: typeof saved?.data?.quantity === 'number' ? saved.data.quantity : 0,
+      minStockLevel:
+        typeof saved?.data?.minStockLevel === 'number'
+          ? saved.data.minStockLevel
+          : activeBusiness.lowStockThreshold,
+      supplierName: saved?.data?.supplierName || '',
     });
     setModalOpen(true);
   };
@@ -195,6 +224,9 @@ export function InventoryPage() {
           actorUid: user.uid,
           ...values,
         });
+        if (productDraftKey) {
+          clearFormDraft(productDraftKey);
+        }
       }
       setModalOpen(false);
     } catch (err) {
@@ -402,7 +434,7 @@ export function InventoryPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {filteredProducts.map((p) => {
+                {pagedProducts.map((p) => {
                   const isOut = p.quantity <= 0;
                   const isLow = p.quantity > 0 && p.quantity <= p.minStockLevel;
                   return (
@@ -480,6 +512,31 @@ export function InventoryPage() {
               </tbody>
             </table>
           </div>
+          {totalInventoryPages > 1 && (
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+              <span className="font-mono-tabular">
+                {t('common.pageOf', { page: safeInventoryPage, total: totalInventoryPages })} · {fmtNum(filteredProducts.length)}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeInventoryPage <= 1}
+                  onClick={() => setInventoryPage((p) => Math.max(1, p - 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.previousPage')}
+                </button>
+                <button
+                  type="button"
+                  disabled={safeInventoryPage >= totalInventoryPages}
+                  onClick={() => setInventoryPage((p) => Math.min(totalInventoryPages, p + 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.nextPage')}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
