@@ -92,3 +92,22 @@
 3. **Covert GPS Write Without Consent**: Setting `liveGpsEnabled: true` on `/shipments/{id}` with `gpsConsentGranted: false` -> `PERMISSION_DENIED`.
 4. **Post-Delivery Tampering**: Updating status or fee of a `delivered` shipment -> `PERMISSION_DENIED`.
 5. **Plan Price Tampering**: Non-admin attempting `update /tracking_plan_configs/PRO` -> `PERMISSION_DENIED`.
+
+# NEXORA MAX NEXORA SOCIAL Security Specification (Phase 6)
+
+## 1. NEXORA SOCIAL Invariants
+1. **Verified Auth & Non-Suspended Writes**: All social publishing, interactions, comments, statuses, inquiries, blocks, and reports require `isVerifiedUser()` and `isNotSuspended()`.
+2. **Strict Business Ownership & Spoofing Prevention**: Creating or editing `social_business_profiles`, `social_posts`, and `social_statuses` requires `ownerId == request.auth.uid` and `isBusinessOwner(businessId)`.
+3. **Admin-Only Verification Badge**: Business owners must create profiles with `verified == false` and cannot modify `verified` or `businessVerified` on updates; only `isAdmin()` may grant or revoke `verified: true`.
+4. **Atomic Engagement Counters**: `likesCount`, `savesCount`, `followerCount`, and `viewsCount` increments/decrements on posts, profiles, and statuses are strictly coupled to `existsAfter` / `!existsAfter` of the user's corresponding `/social_likes`, `/social_saves`, `/social_follows`, or `/social_status_views` marker document.
+5. **Private Buyer Inquiries (Zero Public PII)**: `social_posts`, `social_business_profiles`, `social_statuses`, and `social_comments` disallow phone/email/PII fields. Private product inquiries live exclusively in `/social_inquiries/{inquiryId}`, readable only by `senderUid`, `recipientOwnerId`, or `isAdmin()`.
+6. **Followers-Only Privacy & Moderation Isolation**: Posts/statuses with `visibility == 'followers'` require an active `/social_follows/{businessId}_{uid}` record (or owner/admin). Blocks (`/social_blocks/{blockerUid}_{blockedOwnerUid}`) and moderation reports (`/social_reports/{reportId}`) are strictly scoped.
+
+## 2. NEXORA SOCIAL Adversarial Checks
+1. **Verified Badge Spoofing**: Business owner creating a profile with `verified: true` or toggling `verified: true` on update -> `PERMISSION_DENIED`.
+2. **Cross-Tenant Post Spoofing**: User A creating a `social_posts` doc claiming `businessId` owned by User B -> `PERMISSION_DENIED`.
+3. **Fake Like / Follower Counter Inflation**: Calling `update /social_posts/{id}` with `likesCount: 5000` without an atomic `/social_likes/{id}_{uid}` write -> `PERMISSION_DENIED`.
+4. **Private Inquiry Eavesdropping**: User C calling `get` or `list` on `/social_inquiries` belonging to User A & Business B -> `PERMISSION_DENIED`.
+5. **Followers-Only Bypass**: Non-follower attempting `get /social_posts/{id}` where `visibility == 'followers'` -> `PERMISSION_DENIED`.
+6. **Non-Admin Moderation Tampering**: Non-admin attempting `update /social_reports/{id}` or deleting another business's post -> `PERMISSION_DENIED`.
+

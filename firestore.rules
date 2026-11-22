@@ -57,11 +57,11 @@ service cloud.firestore {
     }
 
     function isSupportedLanguage(lang) {
-      return lang is string && lang in ['en', 'sw', 'fr', 'ar', 'es', 'pt', 'de', 'zh', 'hi', 'it'];
+      return lang is string && lang.matches('^(en|sw|fr|ar|es|pt|de|zh|hi|it)$');
     }
 
     function isSupportedCurrency(cur) {
-      return cur is string && cur in ['USD', 'KES', 'TZS', 'UGX', 'EUR', 'GBP', 'NGN', 'ZAR', 'JPY', 'CNY', 'INR', 'BRL', 'AED', 'SAR', 'CAD', 'AUD', 'CHF', 'MXN'];
+      return cur is string && cur.matches('^(USD|KES|TZS|UGX|EUR|GBP|NGN|ZAR|JPY|CNY|INR|BRL|AED|SAR|CAD|AUD|CHF|MXN)$');
     }
 
     function isAssignedDriverData(data) {
@@ -893,43 +893,42 @@ service cloud.firestore {
     }
 
     match /products/{productId} {
-      allow get: if isValidId(productId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(productId) && isValidProduct(incoming(), productId)
+      allow create: if isVerifiedUser() && isValidProduct(incoming(), productId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(productId) && isValidProduct(incoming(), productId)
+      allow update: if isVerifiedUser() && isValidProduct(incoming(), productId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && (
               incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']) ||
               incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'status', 'updatedAt'])
             )
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(productId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /sales/{saleId} {
-      allow get: if isValidId(saleId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(saleId) && isValidSale(incoming(), saleId)
+      allow create: if isVerifiedUser() && isValidSale(incoming(), saleId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(saleId) && isValidSale(incoming(), saleId)
+      allow update: if isVerifiedUser() && isValidSale(incoming(), saleId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && existing().paymentStatus != 'paid'
             && incoming().id == existing().id && incoming().businessId == existing().businessId
             && incoming().ownerId == existing().ownerId && incoming().createdBy == existing().createdBy
             && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-            && isBusinessOwner(existing().businessId)
             && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'updatedAt'])
           )
         );
@@ -937,224 +936,224 @@ service cloud.firestore {
     }
 
     match /purchases/{purchaseId} {
-      allow get: if isValidId(purchaseId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(purchaseId) && isValidPurchase(incoming(), purchaseId)
+      allow create: if isVerifiedUser() && isValidPurchase(incoming(), purchaseId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(purchaseId) && isValidPurchase(incoming(), purchaseId)
+      allow update: if isVerifiedUser() && isValidPurchase(incoming(), purchaseId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'status', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(purchaseId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /incomes/{incomeId} {
-      allow get: if isValidId(incomeId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(incomeId) && isValidIncome(incoming(), incomeId)
+      allow create: if isVerifiedUser() && isValidIncome(incoming(), incomeId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(incomeId) && isValidIncome(incoming(), incomeId)
+      allow update: if isVerifiedUser() && isValidIncome(incoming(), incomeId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'source', 'amount', 'payer', 'paymentMethod', 'incomeDate', 'notes', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(incomeId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /expenses/{expenseId} {
-      allow get: if isValidId(expenseId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(expenseId) && isValidExpense(incoming(), expenseId)
+      allow create: if isVerifiedUser() && isValidExpense(incoming(), expenseId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(expenseId) && isValidExpense(incoming(), expenseId)
+      allow update: if isVerifiedUser() && isValidExpense(incoming(), expenseId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'expenseDate', 'notes', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(expenseId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /customers/{customerId} {
-      allow get: if isValidId(customerId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(customerId) && isValidCustomer(incoming(), customerId)
+      allow create: if isVerifiedUser() && isValidCustomer(incoming(), customerId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(customerId) && isValidCustomer(incoming(), customerId)
+      allow update: if isVerifiedUser() && isValidCustomer(incoming(), customerId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'location', 'creditLimit', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(customerId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /suppliers/{supplierId} {
-      allow get: if isValidId(supplierId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(supplierId) && isValidSupplier(incoming(), supplierId)
+      allow create: if isVerifiedUser() && isValidSupplier(incoming(), supplierId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(supplierId) && isValidSupplier(incoming(), supplierId)
+      allow update: if isVerifiedUser() && isValidSupplier(incoming(), supplierId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'phone', 'email', 'country', 'verified', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(supplierId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /employees/{employeeId} {
-      allow get: if isValidId(employeeId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(employeeId) && isValidEmployee(incoming(), employeeId)
+      allow create: if isVerifiedUser() && isValidEmployee(incoming(), employeeId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(employeeId) && isValidEmployee(incoming(), employeeId)
+      allow update: if isVerifiedUser() && isValidEmployee(incoming(), employeeId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'jobTitle', 'department', 'phone', 'monthlySalary', 'status', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(employeeId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /farms/{farmId} {
-      allow get: if isValidId(farmId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(farmId) && isValidFarm(incoming(), farmId)
+      allow create: if isVerifiedUser() && isValidFarm(incoming(), farmId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(farmId) && isValidFarm(incoming(), farmId)
+      allow update: if isVerifiedUser() && isValidFarm(incoming(), farmId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'location', 'size', 'sizeUnit', 'managerName', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(farmId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /crops/{cropId} {
-      allow get: if isValidId(cropId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(cropId) && isValidCrop(incoming(), cropId)
+      allow create: if isVerifiedUser() && isValidCrop(incoming(), cropId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(cropId) && isValidCrop(incoming(), cropId)
+      allow update: if isVerifiedUser() && isValidCrop(incoming(), cropId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['cropName', 'variety', 'areaPlanted', 'expectedHarvestDate', 'status', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(cropId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /harvests/{harvestId} {
-      allow get: if isValidId(harvestId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(harvestId) && isValidHarvest(incoming(), harvestId)
+      allow create: if isVerifiedUser() && isValidHarvest(incoming(), harvestId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
       allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(harvestId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /vehicles/{vehicleId} {
-      allow get: if isValidId(vehicleId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(vehicleId) && isValidVehicle(incoming(), vehicleId)
+      allow create: if isVerifiedUser() && isValidVehicle(incoming(), vehicleId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(vehicleId) && isValidVehicle(incoming(), vehicleId)
+      allow update: if isVerifiedUser() && isValidVehicle(incoming(), vehicleId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['registration', 'vehicleType', 'capacityKg', 'status', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(vehicleId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /drivers/{driverId} {
-      allow get: if isValidId(driverId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(driverId) && isValidDriver(incoming(), driverId)
+      allow create: if isVerifiedUser() && isValidDriver(incoming(), driverId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(driverId) && isValidDriver(incoming(), driverId)
+      allow update: if isVerifiedUser() && isValidDriver(incoming(), driverId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'licenseNo', 'driverEmail', 'accountUid', 'status', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(driverId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /shipments/{shipmentId} {
-      allow get: if isValidId(shipmentId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAssignedDriverData(existing()) || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAssignedDriverData(existing()) || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAssignedDriverData(resource.data) || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(shipmentId) && isValidShipment(incoming(), shipmentId)
+      allow create: if isVerifiedUser() && isValidShipment(incoming(), shipmentId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(shipmentId) && isValidShipment(incoming(), shipmentId)
+      allow update: if isVerifiedUser() && isValidShipment(incoming(), shipmentId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && existing().status != 'delivered'
@@ -1162,8 +1161,7 @@ service cloud.firestore {
             && incoming().ownerId == existing().ownerId && incoming().createdBy == existing().createdBy
             && incoming().trackingCode == existing().trackingCode
             && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-            && isBusinessOwner(existing().businessId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'status', 'updatedAt'])
           ) || (
             isAssignedDriverData(existing())
             && existing().status != 'delivered' && existing().status != 'returned'
@@ -1177,64 +1175,63 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestLocation', 'currentLat', 'currentLng', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(shipmentId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /marketplace_listings/{listingId} {
-      allow get: if isValidId(listingId) && isSignedIn() && (existing().status == 'active' || existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().status == 'active' || existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.status == 'active' || resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(listingId) && isValidListing(incoming(), listingId)
+      allow create: if isVerifiedUser() && isValidListing(incoming(), listingId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(listingId) && isValidListing(incoming(), listingId)
+      allow update: if isVerifiedUser() && isValidListing(incoming(), listingId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time && isBusinessOwner(existing().businessId)
+            && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'unitPrice', 'availableQty', 'minOrderQty', 'status', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(listingId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /marketplace_orders/{orderId} {
-      allow get: if isValidId(orderId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(orderId) && isValidMarketplaceOrder(incoming(), orderId)
+      allow create: if isVerifiedUser() && isValidMarketplaceOrder(incoming(), orderId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && isBusinessOwner(incoming().businessId);
-      allow update: if isVerifiedUser() && isValidId(orderId) && isValidMarketplaceOrder(incoming(), orderId)
+      allow update: if isVerifiedUser() && isValidMarketplaceOrder(incoming(), orderId)
         && (
           isAdmin() || (
             existing().ownerId == request.auth.uid && existing().orderStatus != 'completed'
             && incoming().id == existing().id && incoming().businessId == existing().businessId
             && incoming().ownerId == existing().ownerId && incoming().createdBy == existing().createdBy
             && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-            && isBusinessOwner(existing().businessId)
             && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'orderStatus', 'updatedAt'])
           )
         );
-      allow delete: if isVerifiedUser() && isValidId(orderId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /ai_reports/{reportId} {
-      allow get: if isValidId(reportId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(reportId) && isValidAiReport(incoming(), reportId)
+      allow create: if isVerifiedUser() && isValidAiReport(incoming(), reportId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && isBusinessOwner(incoming().businessId);
       allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(reportId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /audit_logs/{logId} {
-      allow get: if isValidId(logId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(logId) && isValidAuditLog(incoming(), logId)
+      allow create: if isVerifiedUser() && isValidAuditLog(incoming(), logId)
         && incoming().ownerId == request.auth.uid && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time && isBusinessOwner(incoming().businessId);
       allow update, delete: if false;
@@ -2123,6 +2120,234 @@ service cloud.firestore {
       allow get, list: if isSignedIn();
       allow create, update: if isAdmin() && isValidTrackingPlanConfig(incoming(), tierId);
       allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // NEXORA SOCIAL — Social Commerce, Video Feed, Statuses, Inquiries & Moderation
+    // -------------------------------------------------------------------------
+    function isValidSocialBusinessProfile(data, businessId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'businessName', 'bio', 'category', 'location', 'country', 'currency', 'followerCount', 'postCount', 'videoCount', 'verified', 'inquiryEnabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'businessName', 'logoUrl', 'bio', 'category', 'location', 'country', 'currency', 'followerCount', 'postCount', 'videoCount', 'verified', 'inquiryEnabled', 'createdAt', 'updatedAt'])
+        && data.id == businessId && data.businessId == businessId && isValidId(businessId)
+        && data.ownerId is string && data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 120
+        && data.bio is string && data.bio.size() <= 500
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 80
+        && data.location is string && data.location.size() >= 2 && data.location.size() <= 120
+        && data.country is string && data.country.size() >= 2 && data.country.size() <= 80
+        && data.currency is string && data.currency.size() == 3
+        && data.followerCount is int && data.followerCount >= 0
+        && data.postCount is int && data.postCount >= 0
+        && data.videoCount is int && data.videoCount >= 0
+        && data.verified is bool && data.inquiryEnabled is bool
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidSocialPost(data, postId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'authorUid', 'businessName', 'businessVerified', 'type', 'category', 'location', 'country', 'caption', 'products', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'viewsCount', 'shareCode', 'visibility', 'moderationStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'authorUid', 'businessName', 'businessLogoUrl', 'businessVerified', 'type', 'category', 'location', 'country', 'caption', 'description', 'mediaUrl', 'posterUrl', 'mediaMimeType', 'mediaSizeBytes', 'videoDurationSec', 'products', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'viewsCount', 'shareCode', 'visibility', 'moderationStatus', 'createdAt', 'updatedAt'])
+        && data.id == postId && isValidId(postId)
+        && data.businessId is string && data.ownerId is string && data.authorUid is string
+        && data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 120
+        && data.businessVerified is bool && data.type in ['video', 'photo', 'product_list', 'update']
+        && data.caption is string && data.caption.size() >= 1 && data.caption.size() <= 600
+        && (!('mediaSizeBytes' in data) || (data.mediaSizeBytes is int && data.mediaSizeBytes >= 0 && data.mediaSizeBytes <= 26214400))
+        && (!('videoDurationSec' in data) || ((data.videoDurationSec is int || data.videoDurationSec is float) && data.videoDurationSec >= 0 && data.videoDurationSec <= 120))
+        && data.products is list && data.products.size() <= 10
+        && data.likesCount is int && data.likesCount >= 0
+        && data.commentsCount is int && data.commentsCount >= 0
+        && data.savesCount is int && data.savesCount >= 0
+        && data.sharesCount is int && data.sharesCount >= 0
+        && data.viewsCount is int && data.viewsCount >= 0
+        && data.visibility in ['public', 'followers']
+        && data.moderationStatus in ['active', 'removed']
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidSocialStatus(data, statusId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'authorUid', 'businessName', 'statusType', 'caption', 'privacy', 'viewsCount', 'moderationStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'authorUid', 'businessName', 'businessLogoUrl', 'statusType', 'mediaUrl', 'posterUrl', 'caption', 'textBgColor', 'privacy', 'expiresAtIso', 'viewsCount', 'moderationStatus', 'createdAt', 'updatedAt'])
+        && data.id == statusId && isValidId(statusId)
+        && data.statusType in ['photo', 'video', 'text']
+        && data.caption is string && data.caption.size() >= 1 && data.caption.size() <= 400
+        && data.privacy in ['public', 'followers']
+        && data.viewsCount is int && data.viewsCount >= 0
+        && data.moderationStatus in ['active', 'removed']
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    match /social_business_profiles/{businessId} {
+      allow get: if true;
+      allow list: if isSignedIn();
+      allow create: if isVerifiedUser() && isNotSuspended() && isValidSocialBusinessProfile(incoming(), businessId)
+        && incoming().ownerId == request.auth.uid && isBusinessOwner(businessId)
+        && incoming().verified == false && incoming().followerCount == 0 && incoming().postCount == 0 && incoming().videoCount == 0
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (
+        (
+          isValidSocialBusinessProfile(incoming(), businessId) && (
+            isAdmin() || (
+              existing().ownerId == request.auth.uid
+              && incoming().verified == existing().verified && incoming().followerCount == existing().followerCount
+              && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'logoUrl', 'bio', 'category', 'location', 'country', 'currency', 'inquiryEnabled', 'postCount', 'videoCount', 'updatedAt'])
+            )
+          )
+        ) || (
+          isNotSuspended() && incoming().diff(existing()).affectedKeys().hasOnly(['followerCount']) && (
+            (incoming().followerCount == existing().followerCount + 1 && existsAfter(/databases/$(database)/documents/social_follows/$(businessId + '_' + request.auth.uid)))
+            || (incoming().followerCount == existing().followerCount - 1 && incoming().followerCount >= 0 && !existsAfter(/databases/$(database)/documents/social_follows/$(businessId + '_' + request.auth.uid)))
+          )
+        )
+      );
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /social_posts/{postId} {
+      allow get: if (existing().visibility == 'public' && existing().moderationStatus == 'active') || (isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin() || (existing().moderationStatus == 'active' && exists(/databases/$(database)/documents/social_follows/$(existing().businessId + '_' + request.auth.uid)))));
+      allow list: if isSignedIn() && ((resource.data.moderationStatus == 'active' && (resource.data.visibility == 'public' || resource.data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/social_follows/$(resource.data.businessId + '_' + request.auth.uid)))) || resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isNotSuspended() && isValidSocialPost(incoming(), postId)
+        && incoming().ownerId == request.auth.uid && incoming().authorUid == request.auth.uid && isBusinessOwner(incoming().businessId)
+        && incoming().likesCount == 0 && incoming().commentsCount == 0 && incoming().savesCount == 0 && incoming().sharesCount == 0 && incoming().viewsCount == 0
+        && incoming().moderationStatus == 'active'
+        && (incoming().businessVerified == false || get(/databases/$(database)/documents/social_business_profiles/$(incoming().businessId)).data.verified == true)
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (
+        (
+          isValidSocialPost(incoming(), postId) && (
+            isAdmin() || (
+              existing().ownerId == request.auth.uid
+              && incoming().businessVerified == existing().businessVerified && incoming().ownerId == existing().ownerId
+              && incoming().authorUid == existing().authorUid && incoming().businessId == existing().businessId
+              && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'description', 'category', 'location', 'country', 'products', 'visibility', 'moderationStatus', 'updatedAt'])
+            )
+          )
+        ) || (
+          isNotSuspended() && (
+            (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && ((incoming().likesCount == existing().likesCount + 1 && existsAfter(/databases/$(database)/documents/social_likes/$(postId + '_' + request.auth.uid))) || (incoming().likesCount == existing().likesCount - 1 && incoming().likesCount >= 0 && !existsAfter(/databases/$(database)/documents/social_likes/$(postId + '_' + request.auth.uid)))))
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['savesCount']) && ((incoming().savesCount == existing().savesCount + 1 && existsAfter(/databases/$(database)/documents/social_saves/$(postId + '_' + request.auth.uid))) || (incoming().savesCount == existing().savesCount - 1 && incoming().savesCount >= 0 && !existsAfter(/databases/$(database)/documents/social_saves/$(postId + '_' + request.auth.uid)))))
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) && (incoming().commentsCount == existing().commentsCount + 1 || incoming().commentsCount == existing().commentsCount - 1) && incoming().commentsCount >= 0)
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount']) && incoming().sharesCount == existing().sharesCount + 1)
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount']) && incoming().viewsCount == existing().viewsCount + 1)
+          )
+        )
+      );
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /social_statuses/{statusId} {
+      allow read: if isSignedIn() && ((resource.data.moderationStatus == 'active' && (resource.data.privacy == 'public' || exists(/databases/$(database)/documents/social_follows/$(resource.data.businessId + '_' + request.auth.uid)))) || resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isNotSuspended() && isValidSocialStatus(incoming(), statusId)
+        && incoming().ownerId == request.auth.uid && incoming().authorUid == request.auth.uid && isBusinessOwner(incoming().businessId)
+        && incoming().viewsCount == 0 && incoming().moderationStatus == 'active'
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (
+        (
+          isValidSocialStatus(incoming(), statusId) && (
+            isAdmin() || (
+              existing().ownerId == request.auth.uid
+              && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'privacy', 'moderationStatus', 'updatedAt'])
+            )
+          )
+        ) || (
+          isNotSuspended() && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount'])
+          && incoming().viewsCount == existing().viewsCount + 1
+          && existsAfter(/databases/$(database)/documents/social_status_views/$(statusId + '_' + request.auth.uid))
+        )
+      );
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /social_likes/{likeId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isNotSuspended() && isValidCompositeId(likeId)
+        && incoming().keys().hasAll(['id', 'postId', 'userId', 'createdAt']) && incoming().keys().hasOnly(['id', 'postId', 'userId', 'createdAt'])
+        && incoming().id == likeId && incoming().userId == request.auth.uid && likeId == (incoming().postId + '_' + request.auth.uid) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /social_saves/{saveId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isNotSuspended() && isValidCompositeId(saveId)
+        && incoming().keys().hasAll(['id', 'postId', 'userId', 'createdAt']) && incoming().keys().hasOnly(['id', 'postId', 'userId', 'createdAt'])
+        && incoming().id == saveId && incoming().userId == request.auth.uid && saveId == (incoming().postId + '_' + request.auth.uid) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /social_follows/{followId} {
+      allow read: if isSignedIn() && (resource.data.followerUid == request.auth.uid || resource.data.businessOwnerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isNotSuspended() && isValidCompositeId(followId)
+        && incoming().keys().hasAll(['id', 'businessId', 'businessName', 'businessOwnerId', 'followerUid', 'followerName', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'businessOwnerId', 'followerUid', 'followerName', 'createdAt'])
+        && incoming().id == followId && incoming().followerUid == request.auth.uid && followId == (incoming().businessId + '_' + request.auth.uid) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && (existing().followerUid == request.auth.uid || isAdmin());
+    }
+
+    match /social_status_views/{viewId} {
+      allow read: if isSignedIn() && (resource.data.viewerUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidCompositeId(viewId)
+        && incoming().keys().hasAll(['id', 'statusId', 'viewerUid', 'createdAt']) && incoming().keys().hasOnly(['id', 'statusId', 'viewerUid', 'createdAt'])
+        && incoming().id == viewId && incoming().viewerUid == request.auth.uid && viewId == (incoming().statusId + '_' + request.auth.uid) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    match /social_comments/{commentId} {
+      allow read: if isSignedIn() && (resource.data.moderationStatus == 'active' || resource.data.authorUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isNotSuspended() && isValidId(commentId)
+        && incoming().keys().hasAll(['id', 'postId', 'authorUid', 'authorName', 'content', 'moderationStatus', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'postId', 'parentCommentId', 'authorUid', 'authorName', 'authorBusinessName', 'content', 'moderationStatus', 'createdAt', 'updatedAt'])
+        && incoming().id == commentId && incoming().authorUid == request.auth.uid && incoming().moderationStatus == 'active'
+        && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 1500
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (isAdmin() || (
+        existing().authorUid == request.auth.uid && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'moderationStatus', 'updatedAt'])
+      ));
+      allow delete: if isVerifiedUser() && (existing().authorUid == request.auth.uid || isAdmin());
+    }
+
+    match /social_inquiries/{inquiryId} {
+      allow read: if isSignedIn() && (resource.data.senderUid == request.auth.uid || resource.data.recipientOwnerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isNotSuspended() && isValidId(inquiryId)
+        && incoming().keys().hasAll(['id', 'productName', 'requestedQty', 'currency', 'businessId', 'recipientOwnerId', 'businessName', 'senderUid', 'senderName', 'message', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'postId', 'productId', 'productName', 'requestedQty', 'unitPrice', 'currency', 'businessId', 'recipientOwnerId', 'businessName', 'senderUid', 'senderName', 'senderLocation', 'message', 'status', 'createdAt', 'updatedAt'])
+        && incoming().id == inquiryId && incoming().senderUid == request.auth.uid && incoming().status == 'pending'
+        && incoming().requestedQty is int && incoming().requestedQty >= 1
+        && get(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerId == incoming().recipientOwnerId
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (isAdmin() || (
+        existing().recipientOwnerId == request.auth.uid && incoming().updatedAt == request.time
+        && incoming().status in ['pending', 'replied', 'closed']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+      ));
+      allow delete: if isVerifiedUser() && (existing().senderUid == request.auth.uid || existing().recipientOwnerId == request.auth.uid || isAdmin());
+    }
+
+    match /social_reports/{reportId} {
+      allow read: if isSignedIn() && (resource.data.reporterUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(reportId)
+        && incoming().keys().hasAll(['id', 'reporterUid', 'reporterName', 'targetType', 'targetId', 'targetPreview', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'reporterUid', 'reporterName', 'targetType', 'targetId', 'targetOwnerId', 'targetPreview', 'reason', 'details', 'status', 'moderatorNotes', 'createdAt', 'updatedAt'])
+        && incoming().id == reportId && incoming().reporterUid == request.auth.uid && incoming().status == 'open'
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && existing().status != 'resolved' && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /social_blocks/{blockId} {
+      allow read: if isSignedIn() && (resource.data.blockerUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidCompositeId(blockId)
+        && incoming().keys().hasAll(['id', 'blockerUid', 'blockedOwnerUid', 'blockedBusinessName', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'blockerUid', 'blockedOwnerUid', 'blockedBusinessName', 'createdAt'])
+        && incoming().id == blockId && incoming().blockerUid == request.auth.uid && incoming().blockerUid != incoming().blockedOwnerUid
+        && blockId == (request.auth.uid + '_' + incoming().blockedOwnerUid) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && (existing().blockerUid == request.auth.uid || isAdmin());
     }
   }
 }

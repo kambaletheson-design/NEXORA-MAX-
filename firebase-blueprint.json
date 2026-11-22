@@ -985,6 +985,221 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "eventType", "deviceLabel", "timezone", "language", "timestampIso", "createdAt"]
+    },
+    "SocialBusinessProfile": {
+      "title": "SocialBusinessProfile",
+      "description": "Public non-PII business social commerce profile.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "logoUrl": { "type": "string", "maxLength": 1500 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "location": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "country": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "currency": { "type": "string" },
+        "followerCount": { "type": "integer", "minimum": 0 },
+        "postCount": { "type": "integer", "minimum": 0 },
+        "videoCount": { "type": "integer", "minimum": 0 },
+        "verified": { "type": "boolean" },
+        "inquiryEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "businessName", "bio", "category", "location", "country", "currency", "followerCount", "postCount", "videoCount", "verified", "inquiryEnabled", "createdAt", "updatedAt"]
+    },
+    "SocialPost": {
+      "title": "SocialPost",
+      "description": "Social commerce post supporting short videos, photos, product catalogues, and business updates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "businessLogoUrl": { "type": "string", "maxLength": 1500 },
+        "businessVerified": { "type": "boolean" },
+        "type": { "type": "string", "enum": ["video", "photo", "product_list", "update"] },
+        "category": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "location": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "country": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "caption": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "mediaUrl": { "type": "string", "maxLength": 1500 },
+        "posterUrl": { "type": "string", "maxLength": 1500 },
+        "mediaMimeType": { "type": "string", "maxLength": 80 },
+        "mediaSizeBytes": { "type": "integer", "minimum": 0 },
+        "videoDurationSec": { "type": "number", "minimum": 0 },
+        "products": { "type": "array", "maxItems": 10 },
+        "likesCount": { "type": "integer", "minimum": 0 },
+        "commentsCount": { "type": "integer", "minimum": 0 },
+        "savesCount": { "type": "integer", "minimum": 0 },
+        "sharesCount": { "type": "integer", "minimum": 0 },
+        "viewsCount": { "type": "integer", "minimum": 0 },
+        "shareCode": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "visibility": { "type": "string", "enum": ["public", "followers"] },
+        "moderationStatus": { "type": "string", "enum": ["active", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "authorUid", "businessName", "businessVerified", "type", "category", "location", "country", "caption", "products", "likesCount", "commentsCount", "savesCount", "sharesCount", "viewsCount", "shareCode", "visibility", "moderationStatus", "createdAt", "updatedAt"]
+    },
+    "SocialStatus": {
+      "title": "SocialStatus",
+      "description": "Business status story (photo, short video, or text) with optional 24-hour expiration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "businessLogoUrl": { "type": "string", "maxLength": 1500 },
+        "statusType": { "type": "string", "enum": ["photo", "video", "text"] },
+        "mediaUrl": { "type": "string", "maxLength": 1500 },
+        "posterUrl": { "type": "string", "maxLength": 1500 },
+        "caption": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "textBgColor": { "type": "string", "maxLength": 32 },
+        "privacy": { "type": "string", "enum": ["public", "followers"] },
+        "expiresAtIso": { "type": "string", "maxLength": 40 },
+        "viewsCount": { "type": "integer", "minimum": 0 },
+        "moderationStatus": { "type": "string", "enum": ["active", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "authorUid", "businessName", "statusType", "caption", "privacy", "viewsCount", "moderationStatus", "createdAt", "updatedAt"]
+    },
+    "SocialLike": {
+      "title": "SocialLike",
+      "description": "Social post like indexed as postId_uid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "postId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "postId", "userId", "createdAt"]
+    },
+    "SocialSave": {
+      "title": "SocialSave",
+      "description": "Saved/bookmarked social post indexed as postId_uid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "postId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "postId", "userId", "createdAt"]
+    },
+    "SocialFollow": {
+      "title": "SocialFollow",
+      "description": "Follow link between user and business social profile indexed as businessId_uid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "businessId": { "type": "string" },
+        "businessName": { "type": "string" },
+        "businessOwnerId": { "type": "string" },
+        "followerUid": { "type": "string" },
+        "followerName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "businessName", "businessOwnerId", "followerUid", "followerName", "createdAt"]
+    },
+    "SocialStatusView": {
+      "title": "SocialStatusView",
+      "description": "Unique viewer marker for a business status indexed as statusId_uid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "statusId": { "type": "string" },
+        "viewerUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "statusId", "viewerUid", "createdAt"]
+    },
+    "SocialComment": {
+      "title": "SocialComment",
+      "description": "Comments and threaded replies on social posts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "postId": { "type": "string" },
+        "parentCommentId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorBusinessName": { "type": "string" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "moderationStatus": { "type": "string", "enum": ["active", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "postId", "authorUid", "authorName", "content", "moderationStatus", "createdAt", "updatedAt"]
+    },
+    "SocialInquiry": {
+      "title": "SocialInquiry",
+      "description": "Private buyer-to-business order/inquiry record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "postId": { "type": "string" },
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "requestedQty": { "type": "integer", "minimum": 1 },
+        "unitPrice": { "type": "number" },
+        "currency": { "type": "string" },
+        "businessId": { "type": "string" },
+        "recipientOwnerId": { "type": "string" },
+        "businessName": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderLocation": { "type": "string" },
+        "message": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "replied", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productName", "requestedQty", "currency", "businessId", "recipientOwnerId", "businessName", "senderUid", "senderName", "message", "status", "createdAt", "updatedAt"]
+    },
+    "SocialReport": {
+      "title": "SocialReport",
+      "description": "Moderation report for NEXORA SOCIAL posts, statuses, comments, or profiles.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "reporterUid": { "type": "string" },
+        "reporterName": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["post", "comment", "status", "business"] },
+        "targetId": { "type": "string" },
+        "targetOwnerId": { "type": "string" },
+        "targetPreview": { "type": "string" },
+        "reason": { "type": "string", "enum": ["spam", "harassment", "fraud", "inappropriate", "misinformation"] },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved", "dismissed"] },
+        "moderatorNotes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterUid", "reporterName", "targetType", "targetId", "targetPreview", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "SocialBlock": {
+      "title": "SocialBlock",
+      "description": "User block marker for NEXORA SOCIAL indexed as blockerUid_blockedOwnerUid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "blockerUid": { "type": "string" },
+        "blockedOwnerUid": { "type": "string" },
+        "blockedBusinessName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "blockerUid", "blockedOwnerUid", "blockedBusinessName", "createdAt"]
     }
   },
   "firestore": {
@@ -1033,6 +1248,17 @@
     "/community_follows/{followId}": { "schema": { "$ref": "#/entities/CommunityFollow" }, "description": "Business owner follow graph indexed as followerUid_followingUid." },
     "/community_suspensions/{userId}": { "schema": { "$ref": "#/entities/CommunitySuspension" }, "description": "Admin-enforced anti-spam account suspensions." },
     "/community_blocks/{blockId}": { "schema": { "$ref": "#/entities/CommunityBlock" }, "description": "User blocks indexed as blockerUid_blockedUid." },
-    "/community_reports/{reportId}": { "schema": { "$ref": "#/entities/CommunityReport" }, "description": "Content moderation reports reviewed by admins." }
+    "/community_reports/{reportId}": { "schema": { "$ref": "#/entities/CommunityReport" }, "description": "Content moderation reports reviewed by admins." },
+    "/social_business_profiles/{businessId}": { "schema": { "$ref": "#/entities/SocialBusinessProfile" }, "description": "Public social commerce profiles per business." },
+    "/social_posts/{postId}": { "schema": { "$ref": "#/entities/SocialPost" }, "description": "Social commerce video, photo, product catalogue, and update posts." },
+    "/social_statuses/{statusId}": { "schema": { "$ref": "#/entities/SocialStatus" }, "description": "24-hour or persistent business social stories." },
+    "/social_likes/{likeId}": { "schema": { "$ref": "#/entities/SocialLike" }, "description": "Post likes indexed as postId_uid." },
+    "/social_saves/{saveId}": { "schema": { "$ref": "#/entities/SocialSave" }, "description": "Saved posts indexed as postId_uid." },
+    "/social_follows/{followId}": { "schema": { "$ref": "#/entities/SocialFollow" }, "description": "Business followers indexed as businessId_uid." },
+    "/social_status_views/{viewId}": { "schema": { "$ref": "#/entities/SocialStatusView" }, "description": "Unique business status views indexed as statusId_uid." },
+    "/social_comments/{commentId}": { "schema": { "$ref": "#/entities/SocialComment" }, "description": "Comments and replies on social commerce posts." },
+    "/social_inquiries/{inquiryId}": { "schema": { "$ref": "#/entities/SocialInquiry" }, "description": "Private buyer-to-business product inquiries and order requests." },
+    "/social_reports/{reportId}": { "schema": { "$ref": "#/entities/SocialReport" }, "description": "Social commerce moderation reports." },
+    "/social_blocks/{blockId}": { "schema": { "$ref": "#/entities/SocialBlock" }, "description": "Blocked social business owners indexed as blockerUid_blockedOwnerUid." }
   }
 }

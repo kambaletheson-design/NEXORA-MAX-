@@ -1415,3 +1415,186 @@ export interface LoginActivityRecord {
   createdAt?: unknown;
 }
 
+// ---------------------------------------------------------------------------
+// NEXORA SOCIAL — SOCIAL COMMERCE, VIDEO FEED, STATUSES & DISCOVERY
+// ---------------------------------------------------------------------------
+
+export type SocialPostType = 'video' | 'photo' | 'product_list' | 'update';
+export type SocialVisibility = 'public' | 'followers';
+export type SocialModerationStatus = 'active' | 'removed';
+export type SocialStatusType = 'photo' | 'video' | 'text';
+export type SocialInquiryStatus = 'pending' | 'replied' | 'closed';
+
+export interface SocialProductItem {
+  id: string;
+  name: string;
+  price: number;
+  currency: SupportedCurrency;
+  availableQty: number;
+  description: string;
+  category: string;
+  imageUrl?: string;
+  location: string;
+}
+
+export interface SocialBusinessProfile {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  businessName: string;
+  logoUrl?: string;
+  bio: string;
+  category: string;
+  location: string;
+  country: string;
+  currency: SupportedCurrency;
+  followerCount: number;
+  postCount: number;
+  videoCount: number;
+  verified: boolean;
+  inquiryEnabled: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SocialPost {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  authorUid: string;
+  businessName: string;
+  businessLogoUrl?: string;
+  businessVerified: boolean;
+  type: SocialPostType;
+  category: string;
+  location: string;
+  country: string;
+  caption: string;
+  description?: string;
+  mediaUrl?: string;
+  posterUrl?: string;
+  mediaMimeType?: string;
+  mediaSizeBytes?: number;
+  videoDurationSec?: number;
+  products: SocialProductItem[];
+  likesCount: number;
+  commentsCount: number;
+  savesCount: number;
+  sharesCount: number;
+  viewsCount: number;
+  shareCode: string;
+  visibility: SocialVisibility;
+  moderationStatus: SocialModerationStatus;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SocialLike {
+  id: string;
+  postId: string;
+  userId: string;
+  createdAt?: unknown;
+}
+
+export interface SocialSave {
+  id: string;
+  postId: string;
+  userId: string;
+  createdAt?: unknown;
+}
+
+export interface SocialFollow {
+  id: string;
+  businessId: string;
+  businessName: string;
+  businessOwnerId: string;
+  followerUid: string;
+  followerName: string;
+  createdAt?: unknown;
+}
+
+export interface SocialComment {
+  id: string;
+  postId: string;
+  parentCommentId?: string;
+  authorUid: string;
+  authorName: string;
+  authorBusinessName?: string;
+  content: string;
+  moderationStatus: SocialModerationStatus;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SocialStatus {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  authorUid: string;
+  businessName: string;
+  businessLogoUrl?: string;
+  statusType: SocialStatusType;
+  mediaUrl?: string;
+  posterUrl?: string;
+  caption: string;
+  textBgColor?: string;
+  privacy: SocialVisibility;
+  expiresAtIso?: string;
+  viewsCount: number;
+  moderationStatus: SocialModerationStatus;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SocialStatusView {
+  id: string;
+  statusId: string;
+  viewerUid: string;
+  createdAt?: unknown;
+}
+
+export interface SocialInquiry {
+  id: string;
+  postId?: string;
+  productId?: string;
+  productName: string;
+  requestedQty: number;
+  unitPrice?: number;
+  currency: SupportedCurrency;
+  businessId: string;
+  recipientOwnerId: string;
+  businessName: string;
+  senderUid: string;
+  senderName: string;
+  senderLocation?: string;
+  message: string;
+  status: SocialInquiryStatus;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SocialReport {
+  id: string;
+  reporterUid: string;
+  reporterName: string;
+  targetType: 'post' | 'comment' | 'status' | 'business';
+  targetId: string;
+  targetOwnerId?: string;
+  targetPreview: string;
+  reason: CommunityReportReason;
+  details?: string;
+  status: CommunityReportStatus;
+  moderatorNotes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SocialBlock {
+  id: string;
+  blockerUid: string;
+  blockedOwnerUid: string;
+  blockedBusinessName: string;
+  createdAt?: unknown;
+}
+
+
