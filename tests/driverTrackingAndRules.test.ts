@@ -3,8 +3,11 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   computeReliableEtaEstimate,
+  computeRouteEtaCountdown,
+  formatCountdownParts,
   isValidTrackingCodeFormat,
   sanitizePublicShipmentRecord,
+  TYPICAL_FREIGHT_SPEED_KMH,
 } from '../shared/nexoraTrackEngine.js';
 import {
   computeDerivedSpeedKmh,
@@ -127,6 +130,64 @@ assert.equal(validEta.speedKmh, 65);
 assert.ok((validEta.remainingKm ?? 0) > 350);
 assert.ok((validEta.durationMinutes ?? 0) > 300);
 assert.ok(typeof validEta.etaIso === 'string');
+
+// 2b. Dynamic route ETA countdown — corridor fallback when routing coordinates exist without live speed
+const corridorCountdown = computeRouteEtaCountdown({
+  status: 'dispatched',
+  originLat: -6.7924,
+  originLng: 39.2083,
+  destinationLat: -6.163,
+  destinationLng: 35.7516,
+  anchorMs: nowMs,
+  nowMs,
+});
+assert.equal(corridorCountdown.available, true);
+assert.equal(corridorCountdown.mode, 'typical_corridor');
+assert.equal(corridorCountdown.basisPoint, 'origin');
+assert.equal(corridorCountdown.speedKmh, TYPICAL_FREIGHT_SPEED_KMH);
+assert.ok((corridorCountdown.remainingKm ?? 0) > 350);
+assert.ok(typeof corridorCountdown.etaIso === 'string');
+
+const liveCountdown = computeRouteEtaCountdown({
+  status: 'in_transit',
+  liveGpsActive: true,
+  lastGpsUpdateAt: recentPingIso,
+  currentLat: -6.5,
+  currentLng: 37.5,
+  destinationLat: -6.163,
+  destinationLng: 35.7516,
+  observedSpeedKmh: 72,
+  nowMs,
+});
+assert.equal(liveCountdown.available, true);
+assert.equal(liveCountdown.mode, 'live_observed');
+assert.equal(liveCountdown.basisPoint, 'current');
+assert.equal(liveCountdown.speedKmh, 72);
+
+assert.deepEqual(
+  computeRouteEtaCountdown({
+    status: 'in_transit',
+    originLat: -6.7924,
+    originLng: 39.2083,
+    nowMs,
+  }),
+  { available: false, reason: 'no_routing_data' },
+);
+
+const countdownParts = formatCountdownParts(
+  new Date(nowMs + ((1 * 86_400) + (3 * 3600) + (25 * 60) + 14) * 1000).toISOString(),
+  nowMs,
+);
+assert.deepEqual(countdownParts, {
+  totalSeconds: 98_714,
+  days: 1,
+  hours: 3,
+  minutes: 25,
+  seconds: 14,
+  overdue: false,
+});
+
+assert.equal(formatCountdownParts(new Date(nowMs - 5_000).toISOString(), nowMs).overdue, true);
 
 // 3. Public sanitizer strictly strips private & driver account fields while sharing non-PII live GPS speed
 const fullShipment: Shipment = {

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -22,10 +22,11 @@ import { getPublicShipmentByTrackingCode } from '../services/nexoraTrackService'
 import { computeDirectCorridorKm } from '../lib/shipmentGeo';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
 import {
-  computeReliableEtaEstimate,
+  computeRouteEtaCountdown,
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
   evaluateGpsSignal,
   extractTrackingCodeFromInput,
+  formatCountdownParts,
   getStatusMeta,
   isTerminalShipmentStatus,
   isValidTrackingCodeFormat,
@@ -77,6 +78,8 @@ export function PublicTrackPage() {
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [isCachedOffline, setIsCachedOffline] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const routeAnchorRef = useRef<{ key: string; ms: number } | null>(null);
 
   const runLookup = useCallback(
     async (rawCode: string, opts?: { silent?: boolean }) => {
@@ -200,20 +203,51 @@ export function PublicTrackPage() {
     });
   }, [record]);
 
-  const reliableEta = useMemo(() => {
-    if (!record) return { available: false as const, reason: 'no_gps' as const };
-    return computeReliableEtaEstimate({
+  const routeEta = useMemo(() => {
+    if (!record) return { available: false as const, reason: 'no_routing_data' as const };
+    const routeKey = [
+      record.trackingCode,
+      record.currentLat ?? '',
+      record.currentLng ?? '',
+      record.originLat ?? '',
+      record.originLng ?? '',
+      record.destinationLat ?? '',
+      record.destinationLng ?? '',
+      record.gpsSpeedKmh ?? '',
+    ].join(':');
+    if (!routeAnchorRef.current || routeAnchorRef.current.key !== routeKey) {
+      routeAnchorRef.current = { key: routeKey, ms: Date.now() };
+    }
+    return computeRouteEtaCountdown({
       status: record.status,
       currentLat: record.currentLat,
       currentLng: record.currentLng,
+      originLat: record.originLat,
+      originLng: record.originLng,
       destinationLat: record.destinationLat,
       destinationLng: record.destinationLng,
       liveGpsActive: gpsStatus.isLive,
       lastGpsUpdateAt: record.lastGpsUpdateAt,
-      speedKmh: record.gpsSpeedKmh,
+      observedSpeedKmh: record.gpsSpeedKmh,
+      anchorMs: routeAnchorRef.current.ms,
+      nowMs: routeAnchorRef.current.ms,
       staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
     });
   }, [record, gpsStatus.isLive]);
+
+  useEffect(() => {
+    if (!routeEta.available || !routeEta.etaIso) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [routeEta.available, routeEta.etaIso]);
+
+  const countdown = useMemo(() => {
+    if (!routeEta.available || !routeEta.etaIso) return null;
+    return formatCountdownParts(routeEta.etaIso, nowMs);
+  }, [routeEta.available, routeEta.etaIso, nowMs]);
 
   const hasMapPoints = Boolean(
     record &&
@@ -525,47 +559,106 @@ export function PublicTrackPage() {
                 </div>
               </div>
 
-              {/* Reliable Live GPS Arrival Estimate (only shown when calculated from live GPS) */}
+              {/* Dynamic Estimated Arrival Countdown Timer (only shown when real routing data exists) */}
               {!isTerminalShipmentStatus(record.status) && (
-                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
-                  <div className="flex items-center gap-2 text-xs font-display font-bold">
-                    <Navigation className="w-4 h-4 text-teal-600" />
-                    <span>{t('trackPublic.etaReliableTitle')}</span>
+                <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-display font-bold text-slate-900 dark:text-slate-100">
+                      <Navigation className="w-4 h-4 text-teal-600 shrink-0" />
+                      <span>{t('trackPublic.etaReliableTitle')}</span>
+                    </div>
+                    {routeEta.available && (
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        {routeEta.mode === 'live_observed'
+                          ? t('trackPublic.etaModeLive')
+                          : t('trackPublic.etaModeTypical', { speed: routeEta.speedKmh })}
+                      </span>
+                    )}
                   </div>
-                  {reliableEta.available ? (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
-                      <div>
-                        <span className="text-slate-500 block">
-                          {t('trackPublic.remainingKmLabel')}
+
+                  {routeEta.available && countdown ? (
+                    <div className="space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2">
+                        <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                          {t('trackPublic.etaCountdownLabel')}
                         </span>
-                        <span className="font-bold text-sm">{reliableEta.remainingKm} km</span>
+                        {countdown.overdue ? (
+                          <span className="font-mono text-xl sm:text-2xl font-bold text-teal-700 dark:text-teal-400 tabular-nums">
+                            {t('trackPublic.etaArrivingSoon')}
+                          </span>
+                        ) : (
+                          <div
+                            aria-live="off"
+                            className="font-mono text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums flex items-baseline gap-2"
+                          >
+                            {countdown.days > 0 && (
+                              <span>
+                                {String(countdown.days).padStart(2, '0')}
+                                <span className="text-sm font-sans font-medium text-slate-500 ms-0.5">
+                                  {t('trackPublic.etaDaysUnit')}
+                                </span>
+                              </span>
+                            )}
+                            <span>
+                              {String(countdown.hours).padStart(2, '0')}
+                              <span className="text-sm font-sans font-medium text-slate-500 ms-0.5">
+                                {t('trackPublic.etaHoursUnit')}
+                              </span>
+                            </span>
+                            <span>
+                              {String(countdown.minutes).padStart(2, '0')}
+                              <span className="text-sm font-sans font-medium text-slate-500 ms-0.5">
+                                {t('trackPublic.etaMinsUnit')}
+                              </span>
+                            </span>
+                            <span className="text-teal-700 dark:text-teal-400">
+                              {String(countdown.seconds).padStart(2, '0')}
+                              <span className="text-sm font-sans font-medium text-teal-600/80 dark:text-teal-400/80 ms-0.5">
+                                {t('trackPublic.etaSecsUnit')}
+                              </span>
+                            </span>
+                          </div>
+                        )}
                       </div>
-                      <div>
-                        <span className="text-slate-500 block">
-                          {t('trackPublic.observedSpeedLabel')}
-                        </span>
-                        <span className="font-bold text-sm">{reliableEta.speedKmh} km/h</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block">
-                          {t('trackPublic.etaMinutesLabel')}
-                        </span>
-                        <span className="font-bold text-sm">
-                          {reliableEta.durationMinutes} min
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block">
-                          {t('trackPublic.etaArrivalTimeLabel')}
-                        </span>
-                        <span className="font-bold text-sm text-teal-700 dark:text-teal-400">
-                          {reliableEta.etaIso
-                            ? new Date(reliableEta.etaIso).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })
-                            : '—'}
-                        </span>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs tabular-nums pt-2 border-t border-slate-100 dark:border-slate-800/70">
+                        <div>
+                          <span className="text-slate-500 block">
+                            {t('trackPublic.remainingKmLabel')}
+                          </span>
+                          <span className="font-bold text-sm mt-0.5 block">
+                            {routeEta.remainingKm} km
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block">
+                            {t('trackPublic.observedSpeedLabel')}
+                          </span>
+                          <span className="font-bold text-sm mt-0.5 block">
+                            {routeEta.speedKmh} km/h
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block">
+                            {t('trackPublic.etaMinutesLabel')}
+                          </span>
+                          <span className="font-bold text-sm mt-0.5 block">
+                            {routeEta.durationMinutes} min
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block">
+                            {t('trackPublic.etaArrivalTimeLabel')}
+                          </span>
+                          <span className="font-bold text-sm text-teal-700 dark:text-teal-400 mt-0.5 block">
+                            {routeEta.etaIso
+                              ? new Date(routeEta.etaIso).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : '—'}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   ) : (

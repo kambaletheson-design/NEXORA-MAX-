@@ -480,6 +480,167 @@ export function computeReliableEtaEstimate(params: {
   };
 }
 
+export const TYPICAL_FREIGHT_SPEED_KMH = 55;
+
+export interface RouteEtaCountdownEstimate {
+  available: boolean;
+  mode?: 'live_observed' | 'typical_corridor';
+  basisPoint?: 'current' | 'origin';
+  remainingKm?: number;
+  effectiveRoadKm?: number;
+  speedKmh?: number;
+  durationMinutes?: number;
+  baseAtIso?: string;
+  etaIso?: string;
+  reason: 'ready' | 'terminal' | 'no_routing_data';
+}
+
+function isValidLatLng(lat: unknown, lng: unknown): boolean {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+/**
+ * Computes a dynamic Estimated Arrival countdown target whenever genuine routing coordinates
+ * exist (destination + live/recorded current position OR origin corridor coordinates).
+ * Uses live observed GPS speed when available and live; otherwise falls back cleanly to a
+ * transparent typical freight speed (55 km/h default). Never invents missing coordinates.
+ */
+export function computeRouteEtaCountdown(params: {
+  status: ShipmentStatus | string | undefined;
+  liveGpsActive?: boolean;
+  lastGpsUpdateAt?: string | null;
+  currentLat?: number;
+  currentLng?: number;
+  originLat?: number;
+  originLng?: number;
+  destinationLat?: number;
+  destinationLng?: number;
+  observedSpeedKmh?: number;
+  typicalSpeedKmh?: number;
+  anchorMs?: number;
+  nowMs?: number;
+  staleThresholdSec?: number;
+}): RouteEtaCountdownEstimate {
+  if (isTerminalShipmentStatus(params.status)) {
+    return { available: false, reason: 'terminal' };
+  }
+
+  if (!isValidLatLng(params.destinationLat, params.destinationLng)) {
+    return { available: false, reason: 'no_routing_data' };
+  }
+  const destLat = params.destinationLat as number;
+  const destLng = params.destinationLng as number;
+
+  const hasCurrent = isValidLatLng(params.currentLat, params.currentLng);
+  const hasOrigin = isValidLatLng(params.originLat, params.originLng);
+  if (!hasCurrent && !hasOrigin) {
+    return { available: false, reason: 'no_routing_data' };
+  }
+
+  const basisPoint: 'current' | 'origin' = hasCurrent ? 'current' : 'origin';
+  const startLat = (hasCurrent ? params.currentLat : params.originLat) as number;
+  const startLng = (hasCurrent ? params.currentLng : params.originLng) as number;
+
+  const gpsEval = evaluateGpsSignal({
+    liveGpsEnabled: Boolean(params.liveGpsActive),
+    gpsConsentGranted: Boolean(params.liveGpsActive || params.lastGpsUpdateAt),
+    lastGpsUpdateAt: params.lastGpsUpdateAt,
+    hasCurrentCoords: hasCurrent,
+    nowMs: params.nowMs,
+    staleThresholdSec: params.staleThresholdSec,
+  });
+
+  const hasReliableObservedSpeed =
+    gpsEval.isLive &&
+    basisPoint === 'current' &&
+    typeof params.observedSpeedKmh === 'number' &&
+    Number.isFinite(params.observedSpeedKmh) &&
+    params.observedSpeedKmh >= 5 &&
+    params.observedSpeedKmh <= 140;
+
+  const mode: 'live_observed' | 'typical_corridor' = hasReliableObservedSpeed
+    ? 'live_observed'
+    : 'typical_corridor';
+
+  const fallbackSpeed =
+    typeof params.typicalSpeedKmh === 'number' &&
+    Number.isFinite(params.typicalSpeedKmh) &&
+    params.typicalSpeedKmh >= 5 &&
+    params.typicalSpeedKmh <= 140
+      ? Math.round(params.typicalSpeedKmh)
+      : TYPICAL_FREIGHT_SPEED_KMH;
+
+  const speedKmh = hasReliableObservedSpeed
+    ? Math.round(params.observedSpeedKmh as number)
+    : fallbackSpeed;
+
+  const remainingKm = Number(
+    haversineDistanceKm(
+      startLat,
+      startLng,
+      destLat,
+      destLng,
+    ).toFixed(1),
+  );
+  const effectiveRoadKm = Number((remainingKm * 1.25).toFixed(1));
+  const durationMinutes =
+    remainingKm < 0.2 ? 1 : Math.max(1, Math.round((effectiveRoadKm / speedKmh) * 60));
+
+  const nowMs = params.nowMs ?? Date.now();
+  const parsedLastPingMs =
+    basisPoint === 'current' && params.lastGpsUpdateAt ? Date.parse(params.lastGpsUpdateAt) : NaN;
+  const baseMs = Number.isFinite(parsedLastPingMs) && parsedLastPingMs <= nowMs + 300_000
+    ? parsedLastPingMs
+    : params.anchorMs ?? nowMs;
+
+  return {
+    available: true,
+    mode,
+    basisPoint,
+    remainingKm,
+    effectiveRoadKm,
+    speedKmh,
+    durationMinutes,
+    baseAtIso: new Date(baseMs).toISOString(),
+    etaIso: new Date(baseMs + durationMinutes * 60_000).toISOString(),
+    reason: 'ready',
+  };
+}
+
+export interface CountdownParts {
+  totalSeconds: number;
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  overdue: boolean;
+}
+
+export function formatCountdownParts(etaIso: string, nowMs: number = Date.now()): CountdownParts {
+  const targetMs = Date.parse(etaIso);
+  if (!Number.isFinite(targetMs)) {
+    return { totalSeconds: 0, days: 0, hours: 0, minutes: 0, seconds: 0, overdue: false };
+  }
+  const diffSec = Math.floor((targetMs - nowMs) / 1000);
+  if (diffSec <= 0) {
+    return { totalSeconds: 0, days: 0, hours: 0, minutes: 0, seconds: 0, overdue: true };
+  }
+  const days = Math.floor(diffSec / 86_400);
+  const hours = Math.floor((diffSec % 86_400) / 3600);
+  const minutes = Math.floor((diffSec % 3600) / 60);
+  const seconds = diffSec % 60;
+  return { totalSeconds: diffSec, days, hours, minutes, seconds, overdue: false };
+}
+
 export interface LogisticsDashboardKpis {
   totalShipments: number;
   inTransitCount: number;
