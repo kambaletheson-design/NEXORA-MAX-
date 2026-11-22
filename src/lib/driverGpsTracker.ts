@@ -1,0 +1,344 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  computeDerivedSpeedKmh,
+  shouldDispatchGpsUpdate,
+  type GpsThrottleDecisionParams,
+} from '../../shared/gpsThrottle';
+import {
+  flushOfflineGpsQueue,
+  getQueuedOfflineGpsPings,
+  queueOfflineGpsPing,
+  recordConsentedGpsPingAtomic,
+  toggleLiveGpsTracking,
+} from '../services/nexoraTrackService';
+import { isTerminalShipmentStatus } from '../../shared/nexoraTrackEngine';
+import type { Shipment, ShipmentEvent } from '../types/domain';
+
+export { computeDerivedSpeedKmh, shouldDispatchGpsUpdate };
+export type { GpsThrottleDecisionParams };
+
+export type DriverGpsState =
+  | 'idle'
+  | 'requesting'
+  | 'active'
+  | 'paused'
+  | 'unavailable'
+  | 'denied'
+  | 'offline_queued';
+
+export interface StartTrackingResult {
+  ok: boolean;
+  lat?: number;
+  lng?: number;
+  accuracyMeters?: number;
+  speedKmh?: number;
+  errorReason?: 'no_consent' | 'unsupported' | 'denied' | 'unavailable';
+  errorMessage?: string;
+}
+
+export function useDriverLiveGps(params: {
+  actorUid: string;
+  actorName: string;
+  shipments: Shipment[];
+  existingEvents: ShipmentEvent[];
+  minIntervalMs?: number;
+}) {
+  const { actorUid, actorName, shipments, existingEvents, minIntervalMs = 30_000 } = params;
+
+  const [state, setState] = useState<DriverGpsState>('idle');
+  const [activeShipmentId, setActiveShipmentId] = useState<string | null>(null);
+  const [lastCoords, setLastCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [lastAccuracyMeters, setLastAccuracyMeters] = useState<number | null>(null);
+  const [lastSpeedKmh, setLastSpeedKmh] = useState<number | null>(null);
+  const [lastSentAtIso, setLastSentAtIso] = useState<string | null>(null);
+  const [queuedCount, setQueuedCount] = useState<number>(() =>
+    getQueuedOfflineGpsPings(actorUid).length,
+  );
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const watchIdRef = useRef<number | null>(null);
+  const lastDispatchRef = useRef<{ atMs: number | null; lat: number | null; lng: number | null }>({
+    atMs: null,
+    lat: null,
+    lng: null,
+  });
+  const latestShipmentsRef = useRef<Shipment[]>(shipments);
+  const latestEventsRef = useRef<ShipmentEvent[]>(existingEvents);
+  latestShipmentsRef.current = shipments;
+  latestEventsRef.current = existingEvents;
+
+  const clearGpsWatch = useCallback(() => {
+    if (
+      watchIdRef.current !== null &&
+      typeof navigator !== 'undefined' &&
+      'geolocation' in navigator
+    ) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+  }, []);
+
+  const flushQueue = useCallback(async () => {
+    if (!actorUid || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+    const res = await flushOfflineGpsQueue({
+      uid: actorUid,
+      shipments: latestShipmentsRef.current,
+      existingEvents: latestEventsRef.current,
+      actorName,
+    });
+    setQueuedCount(res.remainingCount);
+    if (res.remainingCount === 0 && watchIdRef.current !== null) {
+      setState('active');
+    }
+  }, [actorName, actorUid]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      void flushQueue();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [flushQueue]);
+
+  useEffect(() => {
+    setQueuedCount(getQueuedOfflineGpsPings(actorUid).length);
+  }, [actorUid]);
+
+  const stopTracking = useCallback(
+    async (opts?: { shipment?: Shipment; pauseRemote?: boolean }) => {
+      clearGpsWatch();
+      setActiveShipmentId(null);
+      setState('paused');
+
+      if (opts?.pauseRemote && opts.shipment && !isTerminalShipmentStatus(opts.shipment.status)) {
+        try {
+          await toggleLiveGpsTracking({
+            shipment: opts.shipment,
+            existingEvents: latestEventsRef.current,
+            liveGpsEnabled: false,
+            gpsConsentGranted: Boolean(opts.shipment.gpsConsentGranted),
+            actorUid,
+          });
+        } catch {
+          // ignore if offline or already terminal
+        }
+      }
+    },
+    [actorUid, clearGpsWatch],
+  );
+
+  // Automatically halt GPS sharing if the tracked shipment transitions to Delivered/Returned
+  useEffect(() => {
+    if (!activeShipmentId) return;
+    const current = shipments.find((s) => s.id === activeShipmentId);
+    if (!current || isTerminalShipmentStatus(current.status)) {
+      clearGpsWatch();
+      setActiveShipmentId(null);
+      setState('idle');
+    }
+  }, [activeShipmentId, clearGpsWatch, shipments]);
+
+  // Clean up watcher unconditionally on unmount
+  useEffect(() => {
+    return () => {
+      clearGpsWatch();
+    };
+  }, [clearGpsWatch]);
+
+  const dispatchOrQueuePing = useCallback(
+    async (
+      targetShipmentId: string,
+      lat: number,
+      lng: number,
+      accuracy: number | undefined,
+      speedKmh: number | undefined,
+    ) => {
+      const targetShipment = latestShipmentsRef.current.find((s) => s.id === targetShipmentId);
+      if (!targetShipment || isTerminalShipmentStatus(targetShipment.status)) {
+        clearGpsWatch();
+        setActiveShipmentId(null);
+        setState('idle');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const nextQueue = queueOfflineGpsPing(actorUid, {
+          id: `q_${Date.now()}`,
+          shipmentId: targetShipment.id,
+          trackingCode: targetShipment.trackingCode,
+          latitude: lat,
+          longitude: lng,
+          accuracyMeters: accuracy,
+          speedKmh,
+          capturedAtIso: nowIso,
+          gpsConsentGranted: true,
+        });
+        setQueuedCount(nextQueue.length);
+        setState('offline_queued');
+        return;
+      }
+
+      try {
+        await recordConsentedGpsPingAtomic({
+          shipment: targetShipment,
+          existingEvents: latestEventsRef.current,
+          latitude: lat,
+          longitude: lng,
+          accuracyMeters: accuracy,
+          speedKmh,
+          capturedAtIso: nowIso,
+          actorUid,
+          actorName,
+          gpsConsentGranted: true,
+        });
+        setLastSentAtIso(nowIso);
+        setState('active');
+        setErrorMessage(null);
+      } catch {
+        const nextQueue = queueOfflineGpsPing(actorUid, {
+          id: `q_${Date.now()}`,
+          shipmentId: targetShipment.id,
+          trackingCode: targetShipment.trackingCode,
+          latitude: lat,
+          longitude: lng,
+          accuracyMeters: accuracy,
+          speedKmh,
+          capturedAtIso: nowIso,
+          gpsConsentGranted: true,
+        });
+        setQueuedCount(nextQueue.length);
+        setState('offline_queued');
+      }
+    },
+    [actorName, actorUid, clearGpsWatch],
+  );
+
+  const startTracking = useCallback(
+    (shipment: Shipment, consentGranted: boolean): Promise<StartTrackingResult> => {
+      if (!consentGranted) {
+        setState('paused');
+        setErrorMessage('Driver GPS consent is required before starting live location sharing.');
+        return Promise.resolve({
+          ok: false,
+          errorReason: 'no_consent',
+          errorMessage: 'Driver GPS consent is required before starting live location sharing.',
+        });
+      }
+
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        setState('unavailable');
+        setErrorMessage('Device GPS is not supported by this browser.');
+        return Promise.resolve({
+          ok: false,
+          errorReason: 'unsupported',
+          errorMessage: 'Device GPS is not supported by this browser.',
+        });
+      }
+
+      clearGpsWatch();
+      setState('requesting');
+      setErrorMessage(null);
+      setActiveShipmentId(shipment.id);
+      lastDispatchRef.current = { atMs: null, lat: null, lng: null };
+
+      return new Promise<StartTrackingResult>((resolve) => {
+        let settled = false;
+
+        const watchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            const nowMs = Date.now();
+            const lat = Number(pos.coords.latitude.toFixed(6));
+            const lng = Number(pos.coords.longitude.toFixed(6));
+            const accuracy = Number.isFinite(pos.coords.accuracy)
+              ? Math.round(pos.coords.accuracy)
+              : undefined;
+            const speedKmh = computeDerivedSpeedKmh({
+              rawSpeedMps: pos.coords.speed,
+              prevLat: lastDispatchRef.current.lat,
+              prevLng: lastDispatchRef.current.lng,
+              prevAtMs: lastDispatchRef.current.atMs,
+              nextLat: lat,
+              nextLng: lng,
+              nowMs,
+            });
+
+            setLastCoords({ lat, lng });
+            if (accuracy !== undefined) setLastAccuracyMeters(accuracy);
+            if (speedKmh !== undefined) setLastSpeedKmh(speedKmh);
+
+            if (!settled) {
+              settled = true;
+              lastDispatchRef.current = { atMs: nowMs, lat, lng };
+              setLastSentAtIso(new Date(nowMs).toISOString());
+              setState(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline_queued' : 'active');
+              resolve({ ok: true, lat, lng, accuracyMeters: accuracy, speedKmh });
+              return;
+            }
+
+            if (
+              shouldDispatchGpsUpdate({
+                lastSentAtMs: lastDispatchRef.current.atMs,
+                lastSentLat: lastDispatchRef.current.lat,
+                lastSentLng: lastDispatchRef.current.lng,
+                nextLat: lat,
+                nextLng: lng,
+                nowMs,
+                minIntervalMs,
+              })
+            ) {
+              lastDispatchRef.current = { atMs: nowMs, lat, lng };
+              void dispatchOrQueuePing(shipment.id, lat, lng, accuracy, speedKmh);
+            }
+          },
+          (err) => {
+            const isDenied = err.code === 1;
+            const msg = isDenied
+              ? 'GPS location permission was denied. Enable browser location permissions to share live route progress.'
+              : 'Device GPS signal is currently unavailable. Check device location settings or move to clear sky.';
+
+            if (!settled) {
+              settled = true;
+              clearGpsWatch();
+              setActiveShipmentId(null);
+              setState(isDenied ? 'denied' : 'unavailable');
+              setErrorMessage(msg);
+              resolve({
+                ok: false,
+                errorReason: isDenied ? 'denied' : 'unavailable',
+                errorMessage: msg,
+              });
+              return;
+            }
+
+            setState(isDenied ? 'denied' : 'unavailable');
+            setErrorMessage(msg);
+          },
+          {
+            enableHighAccuracy: true,
+            maximumAge: 10_000,
+            timeout: 20_000,
+          },
+        );
+
+        watchIdRef.current = watchId;
+      });
+    },
+    [clearGpsWatch, dispatchOrQueuePing, minIntervalMs],
+  );
+
+  return {
+    state,
+    activeShipmentId,
+    lastCoords,
+    lastAccuracyMeters,
+    lastSpeedKmh,
+    lastSentAtIso,
+    queuedCount,
+    errorMessage,
+    startTracking,
+    stopTracking,
+    flushQueue,
+  };
+}

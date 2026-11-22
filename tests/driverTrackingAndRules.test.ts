@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  computeReliableEtaEstimate,
+  isValidTrackingCodeFormat,
+  sanitizePublicShipmentRecord,
+} from '../shared/nexoraTrackEngine.js';
+import {
+  computeDerivedSpeedKmh,
+  shouldDispatchGpsUpdate,
+} from '../shared/gpsThrottle.js';
+import type { Shipment } from '../src/types/domain.js';
+
+// 1. Tracking code format validator
+assert.equal(isValidTrackingCodeFormat('NXR-2026-00125'), true);
+assert.equal(isValidTrackingCodeFormat('NXR-2026-000001'), true);
+assert.equal(isValidTrackingCodeFormat('nxr-2026-000099'), true);
+assert.equal(isValidTrackingCodeFormat('NXR-26-001'), false);
+assert.equal(isValidTrackingCodeFormat('ab'), false);
+assert.equal(isValidTrackingCodeFormat('bad code with spaces!'), false);
+
+// 2. Reliable ETA estimator — never invents ETAs without verified live GPS + realistic speed
+const nowMs = Date.parse('2026-11-22T10:00:00.000Z');
+const recentPingIso = new Date(nowMs - 45_000).toISOString();
+const stalePingIso = new Date(nowMs - 1_500_000).toISOString();
+
+assert.deepEqual(
+  computeReliableEtaEstimate({
+    status: 'delivered',
+    liveGpsActive: true,
+    lastGpsUpdateAt: recentPingIso,
+    currentLat: -6.7924,
+    currentLng: 39.2083,
+    destinationLat: -6.163,
+    destinationLng: 35.7516,
+    speedKmh: 60,
+    nowMs,
+  }),
+  { available: false, reason: 'terminal' },
+);
+
+assert.deepEqual(
+  computeReliableEtaEstimate({
+    status: 'in_transit',
+    liveGpsActive: true,
+    lastGpsUpdateAt: recentPingIso,
+    currentLat: -6.7924,
+    currentLng: 39.2083,
+    speedKmh: 60,
+    nowMs,
+  }),
+  { available: false, reason: 'no_destination_coords' },
+);
+
+assert.deepEqual(
+  computeReliableEtaEstimate({
+    status: 'in_transit',
+    liveGpsActive: false,
+    lastGpsUpdateAt: recentPingIso,
+    currentLat: -6.7924,
+    currentLng: 39.2083,
+    destinationLat: -6.163,
+    destinationLng: 35.7516,
+    speedKmh: 60,
+    nowMs,
+  }),
+  { available: false, reason: 'no_live_gps' },
+);
+
+assert.deepEqual(
+  computeReliableEtaEstimate({
+    status: 'in_transit',
+    liveGpsActive: true,
+    lastGpsUpdateAt: stalePingIso,
+    currentLat: -6.7924,
+    currentLng: 39.2083,
+    destinationLat: -6.163,
+    destinationLng: 35.7516,
+    speedKmh: 60,
+    nowMs,
+  }),
+  { available: false, reason: 'stale_gps' },
+);
+
+const slowReject = computeReliableEtaEstimate({
+  status: 'in_transit',
+  liveGpsActive: true,
+  lastGpsUpdateAt: recentPingIso,
+  currentLat: -6.7924,
+  currentLng: 39.2083,
+  destinationLat: -6.163,
+  destinationLng: 35.7516,
+  speedKmh: 3,
+  nowMs,
+});
+assert.equal(slowReject.available, false);
+assert.equal(slowReject.reason, 'insufficient_speed');
+
+const fastReject = computeReliableEtaEstimate({
+  status: 'in_transit',
+  liveGpsActive: true,
+  lastGpsUpdateAt: recentPingIso,
+  currentLat: -6.7924,
+  currentLng: 39.2083,
+  destinationLat: -6.163,
+  destinationLng: 35.7516,
+  speedKmh: 165,
+  nowMs,
+});
+assert.equal(fastReject.available, false);
+assert.equal(fastReject.reason, 'insufficient_speed');
+
+const validEta = computeReliableEtaEstimate({
+  status: 'in_transit',
+  liveGpsActive: true,
+  lastGpsUpdateAt: recentPingIso,
+  currentLat: -6.7924,
+  currentLng: 39.2083,
+  destinationLat: -6.163,
+  destinationLng: 35.7516,
+  speedKmh: 65,
+  nowMs,
+});
+assert.equal(validEta.available, true);
+assert.equal(validEta.speedKmh, 65);
+assert.ok((validEta.remainingKm ?? 0) > 350);
+assert.ok((validEta.durationMinutes ?? 0) > 300);
+assert.ok(typeof validEta.etaIso === 'string');
+
+// 3. Public sanitizer strictly strips private & driver account fields while sharing non-PII live GPS speed
+const fullShipment: Shipment = {
+  id: 'shp_test_1',
+  trackingCode: 'NXR-2026-000125',
+  businessId: 'biz_1',
+  ownerId: 'owner_1',
+  createdBy: 'owner_1',
+  cargoDescription: 'Cold-chain Pharmaceuticals',
+  weightKg: 420,
+  senderName: 'Alpha Labs',
+  senderPhone: '+255712000111',
+  recipientName: 'Dr. Grace',
+  recipientPhone: '+255755999888',
+  origin: 'Dar es Salaam',
+  destination: 'Dodoma',
+  originLat: -6.7924,
+  originLng: 39.2083,
+  destinationLat: -6.163,
+  destinationLng: 35.7516,
+  currentLat: -6.68,
+  currentLng: 38.45,
+  liveGpsEnabled: true,
+  gpsConsentGranted: true,
+  gpsSpeedKmh: 62,
+  lastGpsUpdateAt: new Date().toISOString(),
+  driverName: 'Juma Bakari',
+  assignedDriverUid: 'drv_uid_9',
+  assignedDriverEmail: 'driver.juma@nexora.co.tz',
+  deliveryFee: 850000,
+  currency: 'TZS',
+  status: 'in_transit',
+  scheduledDate: '2026-11-22',
+};
+
+const sanitized = sanitizePublicShipmentRecord({
+  shipment: fullShipment,
+  events: [],
+});
+assert.equal('senderName' in sanitized, false);
+assert.equal('senderPhone' in sanitized, false);
+assert.equal('recipientName' in sanitized, false);
+assert.equal('recipientPhone' in sanitized, false);
+assert.equal('driverName' in sanitized, false);
+assert.equal('assignedDriverUid' in sanitized, false);
+assert.equal('assignedDriverEmail' in sanitized, false);
+assert.equal('deliveryFee' in sanitized, false);
+assert.equal(sanitized.gpsSpeedKmh, 62);
+assert.equal(sanitized.liveGpsActive, true);
+
+// 4. Driver GPS throttling & speed derivation
+assert.equal(
+  shouldDispatchGpsUpdate({
+    lastSentAtMs: null,
+    lastSentLat: null,
+    lastSentLng: null,
+    nextLat: -6.7924,
+    nextLng: 39.2083,
+    nowMs: 1_000_000,
+  }),
+  true,
+);
+
+// Too soon (< 30s) even with movement
+assert.equal(
+  shouldDispatchGpsUpdate({
+    lastSentAtMs: 1_000_000,
+    lastSentLat: -6.7924,
+    lastSentLng: 39.2083,
+    nextLat: -6.79,
+    nextLng: 39.21,
+    nowMs: 1_015_000,
+  }),
+  false,
+);
+
+// Stationary for 45s (< 180s heartbeat, < 25m moved) -> throttled
+assert.equal(
+  shouldDispatchGpsUpdate({
+    lastSentAtMs: 1_000_000,
+    lastSentLat: -6.7924,
+    lastSentLng: 39.2083,
+    nextLat: -6.79241,
+    nextLng: 39.20831,
+    nowMs: 1_045_000,
+  }),
+  false,
+);
+
+// Moved > 25m after 35s -> dispatch
+assert.equal(
+  shouldDispatchGpsUpdate({
+    lastSentAtMs: 1_000_000,
+    lastSentLat: -6.7924,
+    lastSentLng: 39.2083,
+    nextLat: -6.7918,
+    nextLng: 39.2089,
+    nowMs: 1_035_000,
+  }),
+  true,
+);
+
+// Stationary >= 180s heartbeat -> dispatch heartbeat
+assert.equal(
+  shouldDispatchGpsUpdate({
+    lastSentAtMs: 1_000_000,
+    lastSentLat: -6.7924,
+    lastSentLng: 39.2083,
+    nextLat: -6.7924,
+    nextLng: 39.2083,
+    nowMs: 1_185_000,
+  }),
+  true,
+);
+
+// Raw device speed m/s -> km/h
+assert.equal(
+  computeDerivedSpeedKmh({
+    rawSpeedMps: 15,
+    nextLat: -6.79,
+    nextLng: 39.2,
+    nowMs: 2_000_000,
+  }),
+  54,
+);
+
+// Fallback derived speed from two fixes
+const derivedKmh = computeDerivedSpeedKmh({
+  rawSpeedMps: null,
+  prevLat: -6.7924,
+  prevLng: 39.2083,
+  prevAtMs: 1_000_000,
+  nextLat: -6.7824,
+  nextLng: 39.2083,
+  nowMs: 1_060_000,
+});
+assert.ok(typeof derivedKmh === 'number' && derivedKmh > 50 && derivedKmh < 80);
+
+// 5. Static security & GPS rules assertions
+const rulesText = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+assert.ok(rulesText.includes('function isAssignedDriverData(data)'));
+assert.ok(rulesText.includes('allow get: if isValidCompositeId(trackingCode);'));
+assert.ok(rulesText.includes('allow list: if false;'));
+assert.ok(rulesText.includes('data.gpsConsentGranted == true'));
+assert.ok(rulesText.includes('data.consentGranted == true'));
+assert.ok(rulesText.includes("existing().status != 'delivered'"));
+
+console.log('driverTrackingAndRules.test.ts: ALL ASSERTIONS PASSED');

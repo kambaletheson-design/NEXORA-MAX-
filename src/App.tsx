@@ -83,6 +83,9 @@ const StockScannerPage = lazy(() =>
 const PublicTrackPage = lazy(() =>
   import('./pages/PublicTrackPage').then((m) => ({ default: m.PublicTrackPage })),
 );
+const DriverPortalPage = lazy(() =>
+  import('./pages/DriverPortalPage').then((m) => ({ default: m.DriverPortalPage })),
+);
 
 const queryClient = new QueryClient();
 
@@ -193,10 +196,19 @@ function AppRoutes() {
         <Routes>
           <Route path="/track" element={<PublicTrackPage />} />
           <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
+          <Route path="/driver" element={<DriverPortalPage standalone />} />
           <Route path="/admin/login" element={<AdminLoginPage />} />
           <Route path="/admin" element={<AdminDashboardPage />} />
           <Route path="/onboarding" element={<OnboardingPage />} />
-          <Route path="*" element={<Navigate to={isAdmin ? '/admin' : '/onboarding'} replace />} />
+          <Route
+            path="*"
+            element={
+              <Navigate
+                to={isAdmin ? '/admin' : profile?.role === 'driver' ? '/driver' : '/onboarding'}
+                replace
+              />
+            }
+          />
         </Routes>
       </Suspense>
     );
@@ -294,6 +306,14 @@ function AppRoutes() {
         element={
           <AppShell>
             <LogisticsPage />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/driver"
+        element={
+          <AppShell>
+            <DriverPortalPage />
           </AppShell>
         }
       />

@@ -52,6 +52,7 @@ import {
   syncShipmentPublicRecord,
   toggleLiveGpsTracking,
   transitionShipmentStatusAtomic,
+  updateShipmentDriverAssignmentAtomic,
 } from '../services/nexoraTrackService';
 import { subscribeDeliveryTrackingLogs } from '../services/securityService';
 import { roundCurrency } from '../lib/format';
@@ -120,6 +121,7 @@ const shipmentSchema = z.object({
   destination: z.string().trim().min(1).max(120),
   vehicleReg: z.string().max(40).optional(),
   driverName: z.string().max(120).optional(),
+  assignedDriverEmail: z.string().trim().email().or(z.literal('')).optional(),
   carrierId: z.string().max(128).optional(),
   externalTrackingNumber: z.string().max(80).optional(),
   deliveryFee: z.number().min(0).max(1000000000),
@@ -137,6 +139,7 @@ const driverSchema = z.object({
   fullName: z.string().trim().min(1).max(120),
   phone: z.string().trim().min(3).max(40),
   licenseNo: z.string().trim().min(2).max(60),
+  driverEmail: z.string().trim().email().or(z.literal('')).optional(),
 });
 
 interface CoordInputState {
@@ -323,6 +326,7 @@ export function LogisticsPage() {
   const [editingAssignment, setEditingAssignment] = useState<DeliveryAssignment | undefined>(undefined);
   const [assignShipmentId, setAssignShipmentId] = useState('');
   const [assignDriverName, setAssignDriverName] = useState('');
+  const [assignDriverEmail, setAssignDriverEmail] = useState('');
   const [assignVehicleReg, setAssignVehicleReg] = useState('');
   const [assignWindowStart, setAssignWindowStart] = useState(todayBizDate);
   const [assignStatus, setAssignStatus] = useState<DeliveryAssignmentStatus>('scheduled');
@@ -380,6 +384,7 @@ export function LogisticsPage() {
       destination: '',
       vehicleReg: '',
       driverName: '',
+      assignedDriverEmail: '',
       carrierId: '',
       externalTrackingNumber: '',
       deliveryFee: 0,
@@ -395,7 +400,7 @@ export function LogisticsPage() {
 
   const drvForm = useForm<z.infer<typeof driverSchema>>({
     resolver: zodResolver(driverSchema),
-    defaultValues: { fullName: '', phone: '', licenseNo: '' },
+    defaultValues: { fullName: '', phone: '', licenseNo: '', driverEmail: '' },
   });
 
   const kpis = useMemo(
@@ -495,6 +500,8 @@ export function LogisticsPage() {
         destination: savedDraft?.data?.destination || '',
         vehicleReg: savedDraft?.data?.vehicleReg || vehicles[0]?.registration || '',
         driverName: savedDraft?.data?.driverName || drivers[0]?.fullName || '',
+        assignedDriverEmail:
+          savedDraft?.data?.assignedDriverEmail || drivers[0]?.driverEmail || '',
         carrierId: savedDraft?.data?.carrierId || '',
         externalTrackingNumber: savedDraft?.data?.externalTrackingNumber || '',
         deliveryFee: typeof savedDraft?.data?.deliveryFee === 'number' ? savedDraft.data.deliveryFee : 0,
@@ -508,7 +515,7 @@ export function LogisticsPage() {
     } else if (kind === 'vehicle') {
       vehForm.reset({ registration: '', vehicleType: 'Box Truck', capacityKg: 5000 });
     } else {
-      drvForm.reset({ fullName: '', phone: '', licenseNo: '' });
+      drvForm.reset({ fullName: '', phone: '', licenseNo: '', driverEmail: '' });
     }
     setCreateModalKind(kind);
   };
@@ -572,6 +579,17 @@ export function LogisticsPage() {
         typeof vals.heightCm === 'number' &&
         vals.heightCm > 0;
 
+      const matchedDriver = drivers.find(
+        (d) =>
+          (vals.assignedDriverEmail &&
+            d.driverEmail?.toLowerCase() === vals.assignedDriverEmail.trim().toLowerCase()) ||
+          (vals.driverName && d.fullName.toLowerCase() === vals.driverName.trim().toLowerCase()),
+      );
+      const resolvedDriverEmail =
+        vals.assignedDriverEmail?.trim().toLowerCase() ||
+        matchedDriver?.driverEmail?.trim().toLowerCase() ||
+        undefined;
+
       const { shipmentId } = await createTrackedShipmentAtomic({
         businessId: activeBusiness.id,
         ownerId: activeBusiness.ownerId,
@@ -600,6 +618,8 @@ export function LogisticsPage() {
         ...coordCheck.parsed,
         vehicleReg: vals.vehicleReg,
         driverName: vals.driverName,
+        assignedDriverEmail: resolvedDriverEmail,
+        assignedDriverUid: matchedDriver?.accountUid,
         carrierId: selectedCarrier?.id,
         carrierName: selectedCarrier?.carrierName,
         externalTrackingNumber: vals.externalTrackingNumber,
@@ -665,6 +685,7 @@ export function LogisticsPage() {
         fullName: vals.fullName,
         phone: vals.phone,
         licenseNo: vals.licenseNo,
+        driverEmail: vals.driverEmail?.trim().toLowerCase() || undefined,
       });
       setCreateModalKind(null);
     } catch (err) {
@@ -701,8 +722,18 @@ export function LogisticsPage() {
 
   const openAssignmentModal = (existing?: DeliveryAssignment) => {
     setEditingAssignment(existing);
-    setAssignShipmentId(existing?.shipmentId || shipments[0]?.id || '');
-    setAssignDriverName(existing?.driverName || drivers[0]?.fullName || '');
+    const targetShipmentId = existing?.shipmentId || shipments[0]?.id || '';
+    const linkedShipment = shipments.find((s) => s.id === targetShipmentId);
+    const defaultDriverName = existing?.driverName || linkedShipment?.driverName || drivers[0]?.fullName || '';
+    const matchedDriver = drivers.find((d) => d.fullName === defaultDriverName);
+    setAssignShipmentId(targetShipmentId);
+    setAssignDriverName(defaultDriverName);
+    setAssignDriverEmail(
+      existing?.assignedDriverEmail ||
+        linkedShipment?.assignedDriverEmail ||
+        matchedDriver?.driverEmail ||
+        '',
+    );
     setAssignVehicleReg(existing?.vehicleReg || vehicles[0]?.registration || '');
     setAssignWindowStart(existing?.scheduledWindowStart || todayBizDate);
     setAssignStatus(existing?.status || 'scheduled');
@@ -718,8 +749,17 @@ export function LogisticsPage() {
       setPageError(t('common.required'));
       return;
     }
-    const matchedDriver = drivers.find((d) => d.fullName === assignDriverName.trim());
+    const matchedDriver = drivers.find(
+      (d) =>
+        (assignDriverEmail &&
+          d.driverEmail?.toLowerCase() === assignDriverEmail.trim().toLowerCase()) ||
+        d.fullName.toLowerCase() === assignDriverName.trim().toLowerCase(),
+    );
     const matchedVehicle = vehicles.find((v) => v.registration === assignVehicleReg.trim());
+    const normalizedEmail =
+      assignDriverEmail.trim().toLowerCase() ||
+      matchedDriver?.driverEmail?.trim().toLowerCase() ||
+      undefined;
     setBusy(true);
     setPageError(null);
     try {
@@ -731,6 +771,8 @@ export function LogisticsPage() {
         shipment,
         driverId: matchedDriver?.id,
         driverName: assignDriverName.trim(),
+        assignedDriverUid: matchedDriver?.accountUid,
+        assignedDriverEmail: normalizedEmail,
         vehicleId: matchedVehicle?.id,
         vehicleReg: assignVehicleReg.trim() || undefined,
         scheduledWindowStart: assignWindowStart,
@@ -739,6 +781,14 @@ export function LogisticsPage() {
         incrementAttempt:
           Boolean(editingAssignment) &&
           (assignStatus === 'attempted' || assignStatus === 'failed'),
+      });
+      await updateShipmentDriverAssignmentAtomic({
+        shipment,
+        driverName: assignDriverName.trim(),
+        assignedDriverEmail: normalizedEmail,
+        assignedDriverUid: matchedDriver?.accountUid,
+        vehicleReg: assignVehicleReg.trim() || undefined,
+        actorUid: user.uid,
       });
       setAssignModalOpen(false);
     } catch (err) {
@@ -876,6 +926,14 @@ export function LogisticsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/driver"
+            className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            <Navigation className="w-3.5 h-3.5 text-teal-600" />
+            <span>{t('logistics.nx.openDriverConsole')}</span>
+          </Link>
+
           <Link
             to="/track"
             target="_blank"
@@ -1515,7 +1573,12 @@ export function LogisticsPage() {
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
                   {drivers.map((d) => (
                     <tr key={d.id}>
-                      <td className="py-3 px-4 font-semibold">{d.fullName}</td>
+                      <td className="py-3 px-4">
+                        <div className="font-semibold">{d.fullName}</div>
+                        {d.driverEmail && (
+                          <div className="text-[11px] font-mono text-slate-500">{d.driverEmail}</div>
+                        )}
+                      </td>
                       <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{d.phone}</td>
                       <td className="py-3 px-4 font-mono text-xs">{d.licenseNo}</td>
                       <td className="py-3 px-4">
@@ -1839,7 +1902,15 @@ export function LogisticsPage() {
                     <input
                       type="text"
                       list="logistics-drivers-list"
-                      {...shpForm.register('driverName')}
+                      {...shpForm.register('driverName', {
+                        onChange: (e) => {
+                          const typed = String(e.target.value || '').trim().toLowerCase();
+                          const match = drivers.find((d) => d.fullName.toLowerCase() === typed);
+                          if (match?.driverEmail) {
+                            shpForm.setValue('assignedDriverEmail', match.driverEmail);
+                          }
+                        },
+                      })}
                       className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                     />
                     <datalist id="logistics-drivers-list">
@@ -1848,6 +1919,18 @@ export function LogisticsPage() {
                       ))}
                     </datalist>
                   </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    {t('logistics.nx.assignDriverEmail')}
+                  </label>
+                  <input
+                    type="email"
+                    placeholder="driver@company.com"
+                    {...shpForm.register('assignedDriverEmail')}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
                 </div>
 
                 <label className="flex items-start gap-2 text-xs cursor-pointer pt-1">
@@ -1966,6 +2049,17 @@ export function LogisticsPage() {
                     />
                   </div>
                 </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    {t('logistics.nx.driverEmailLabel')}
+                  </label>
+                  <input
+                    type="email"
+                    placeholder="driver@company.com"
+                    {...drvForm.register('driverEmail')}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                  />
+                </div>
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     type="button"
@@ -2029,7 +2123,16 @@ export function LogisticsPage() {
                     required
                     list="logistics-drivers-list"
                     value={assignDriverName}
-                    onChange={(e) => setAssignDriverName(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAssignDriverName(val);
+                      const match = drivers.find(
+                        (d) => d.fullName.toLowerCase() === val.trim().toLowerCase(),
+                      );
+                      if (match?.driverEmail) {
+                        setAssignDriverEmail(match.driverEmail);
+                      }
+                    }}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
@@ -2043,6 +2146,18 @@ export function LogisticsPage() {
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   />
                 </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  {t('logistics.nx.assignDriverEmail')}
+                </label>
+                <input
+                  type="email"
+                  placeholder="driver@company.com"
+                  value={assignDriverEmail}
+                  onChange={(e) => setAssignDriverEmail(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -2179,6 +2294,7 @@ export function LogisticsPage() {
         <ShipmentDetailDrawer
           shipment={detailShipment}
           events={shipmentEvents}
+          drivers={drivers}
           busy={busy}
           staleThresholdSec={trackingSettings?.gpsStaleThresholdSec}
           gpsIntervalSec={trackingSettings?.defaultGpsIntervalSec}
@@ -2192,6 +2308,21 @@ export function LogisticsPage() {
             setBusy(true);
             try {
               await syncShipmentPublicRecord(s, shipmentEvents);
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onAssignDriver={async (params) => {
+            if (!user) return;
+            setPageError(null);
+            setBusy(true);
+            try {
+              await updateShipmentDriverAssignmentAtomic({
+                ...params,
+                actorUid: user.uid,
+              });
+            } catch (err) {
+              setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
             } finally {
               setBusy(false);
             }

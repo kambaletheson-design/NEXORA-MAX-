@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   canTransitionShipmentStatus,
+  computeReliableEtaEstimate,
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
   evaluateGpsSignal,
   getStatusMeta,
@@ -23,11 +24,12 @@ import {
   isTerminalShipmentStatus,
   NX_SHIPMENT_STATUS_LIST,
 } from '../../../shared/nexoraTrackEngine';
-import type { NxShipmentStatus, Shipment, ShipmentEvent } from '../../types/domain';
+import type { Driver, NxShipmentStatus, Shipment, ShipmentEvent } from '../../types/domain';
 
 interface ShipmentDetailDrawerProps {
   shipment: Shipment;
   events: ShipmentEvent[];
+  drivers?: Driver[];
   busy: boolean;
   staleThresholdSec?: number;
   gpsIntervalSec?: 30 | 60 | 180;
@@ -38,6 +40,13 @@ interface ShipmentDetailDrawerProps {
   onOpenPod: (shipment: Shipment) => void;
   onFocusMap: (shipmentId: string) => void;
   onSyncPublic: (shipment: Shipment) => Promise<void>;
+  onAssignDriver?: (params: {
+    shipment: Shipment;
+    driverName?: string;
+    assignedDriverEmail?: string;
+    assignedDriverUid?: string;
+    vehicleReg?: string;
+  }) => Promise<void>;
   onTransitionStatus: (params: {
     shipment: Shipment;
     nextStatus: NxShipmentStatus;
@@ -62,6 +71,7 @@ interface ShipmentDetailDrawerProps {
 export function ShipmentDetailDrawer({
   shipment,
   events,
+  drivers = [],
   busy,
   staleThresholdSec = DEFAULT_GPS_STALE_THRESHOLD_SEC,
   gpsIntervalSec = 60,
@@ -72,6 +82,7 @@ export function ShipmentDetailDrawer({
   onOpenPod,
   onFocusMap,
   onSyncPublic,
+  onAssignDriver,
   onTransitionStatus,
   onRecordGpsPing,
   onToggleLiveGps,
@@ -94,6 +105,10 @@ export function ShipmentDetailDrawer({
   const [descriptionInput, setDescriptionInput] = useState('');
   const [statusError, setStatusError] = useState<string | null>(null);
 
+  const [driverNameInput, setDriverNameInput] = useState(shipment.driverName || '');
+  const [driverEmailInput, setDriverEmailInput] = useState(shipment.assignedDriverEmail || '');
+  const [driverSaveMsg, setDriverSaveMsg] = useState<string | null>(null);
+
   const [consentChecked, setConsentChecked] = useState(Boolean(shipment.gpsConsentGranted));
   const [autoSharing, setAutoSharing] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
@@ -104,6 +119,9 @@ export function ShipmentDetailDrawer({
     setNextStatus(getSuggestedNextStatus(shipment.status));
     setLocationInput(shipment.latestLocation || shipment.origin);
     setConsentChecked(Boolean(shipment.gpsConsentGranted));
+    setDriverNameInput(shipment.driverName || '');
+    setDriverEmailInput(shipment.assignedDriverEmail || '');
+    setDriverSaveMsg(null);
   }, [shipment]);
 
   useEffect(() => {
@@ -120,6 +138,18 @@ export function ShipmentDetailDrawer({
     lastGpsUpdateAt: shipment.lastGpsUpdateAt,
     hasCurrentCoords:
       typeof shipment.currentLat === 'number' && typeof shipment.currentLng === 'number',
+    staleThresholdSec,
+  });
+
+  const liveEta = computeReliableEtaEstimate({
+    status: shipment.status,
+    liveGpsActive: gpsEval.isLive,
+    lastGpsUpdateAt: shipment.lastGpsUpdateAt,
+    currentLat: shipment.currentLat,
+    currentLng: shipment.currentLng,
+    destinationLat: shipment.destinationLat,
+    destinationLng: shipment.destinationLng,
+    speedKmh: shipment.gpsSpeedKmh,
     staleThresholdSec,
   });
 
@@ -334,6 +364,14 @@ export function ShipmentDetailDrawer({
               </span>
             </p>
           )}
+          {liveEta.available && liveEta.etaIso && (
+            <p className="text-[11px] font-mono-tabular text-teal-700 dark:text-teal-400 flex items-center gap-1.5">
+              <Navigation className="w-3.5 h-3.5" />
+              <span>
+                {t('logistics.nx.etaPreviewLabel')}: ~{liveEta.durationMinutes} min ({liveEta.remainingKm} km · {liveEta.speedKmh} km/h · {liveEta.etaIso.slice(11, 16)} UTC)
+              </span>
+            </p>
+          )}
         </div>
 
         {/* Internal Private Details Grid (NEVER exposed on public tracking) */}
@@ -377,7 +415,7 @@ export function ShipmentDetailDrawer({
             </p>
           </div>
 
-          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
             <p className="font-semibold text-slate-500 uppercase tracking-wider text-[10px]">
               {t('logistics.nx.assignmentSpecs')}
             </p>
@@ -386,8 +424,74 @@ export function ShipmentDetailDrawer({
                 .filter(Boolean)
                 .join(' • ') || '—'}
             </p>
+            {shipment.assignedDriverEmail && (
+              <p className="font-mono text-[11px] text-teal-700 dark:text-teal-400 truncate">
+                {shipment.assignedDriverEmail}
+              </p>
+            )}
             {shipment.externalTrackingNumber && (
               <p className="font-mono text-slate-500">Ref: {shipment.externalTrackingNumber}</p>
+            )}
+            {!terminal && onAssignDriver && (
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                <input
+                  type="text"
+                  list="drawer-drivers-list"
+                  value={driverNameInput}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setDriverNameInput(nextName);
+                    const matched = drivers.find(
+                      (d) => d.fullName.trim().toLowerCase() === nextName.trim().toLowerCase(),
+                    );
+                    if (matched?.driverEmail && !driverEmailInput.trim()) {
+                      setDriverEmailInput(matched.driverEmail);
+                    }
+                  }}
+                  placeholder={t('logistics.driversTab')}
+                  className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+                <datalist id="drawer-drivers-list">
+                  {drivers.map((d) => (
+                    <option key={d.id} value={d.fullName} />
+                  ))}
+                </datalist>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="email"
+                    value={driverEmailInput}
+                    onChange={(e) => setDriverEmailInput(e.target.value)}
+                    placeholder={t('logistics.nx.assignDriverEmail')}
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      const matched = drivers.find(
+                        (d) =>
+                          d.fullName.trim().toLowerCase() === driverNameInput.trim().toLowerCase() ||
+                          (d.driverEmail &&
+                            d.driverEmail.trim().toLowerCase() === driverEmailInput.trim().toLowerCase()),
+                      );
+                      await onAssignDriver({
+                        shipment,
+                        driverName: driverNameInput.trim() || undefined,
+                        assignedDriverEmail: driverEmailInput.trim().toLowerCase() || undefined,
+                        assignedDriverUid: matched?.accountUid,
+                        vehicleReg: shipment.vehicleReg,
+                      });
+                      setDriverSaveMsg(t('common.saved'));
+                    }}
+                    className="px-2.5 py-1.5 rounded bg-slate-900 dark:bg-teal-600 text-white text-[11px] font-semibold shrink-0 disabled:opacity-50"
+                  >
+                    {t('common.save')}
+                  </button>
+                </div>
+                {driverSaveMsg && (
+                  <p className="text-[11px] text-emerald-600 font-medium">{driverSaveMsg}</p>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -463,6 +567,24 @@ export function ShipmentDetailDrawer({
                 {t('logistics.nx.gpsConsentLabel')}
               </span>
             </label>
+
+            {shipment.lastGpsUpdateAt && (
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono-tabular text-slate-500">
+                <span>
+                  {t('trackPublic.lastGpsUpdateLabel')}: {shipment.lastGpsUpdateAt.slice(0, 19).replace('T', ' ')}
+                </span>
+                {typeof shipment.gpsAccuracyMeters === 'number' && (
+                  <span>
+                    {t('logistics.nx.gpsAccuracyLabel')}: ±{shipment.gpsAccuracyMeters}m
+                  </span>
+                )}
+                {typeof shipment.gpsSpeedKmh === 'number' && (
+                  <span>
+                    {t('logistics.nx.gpsSpeedLabel')}: {shipment.gpsSpeedKmh} km/h
+                  </span>
+                )}
+              </div>
+            )}
 
             {gpsError && <p className="text-xs text-rose-600">{gpsError}</p>}
 

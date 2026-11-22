@@ -1785,12 +1785,16 @@ export async function createDriver(params: {
   fullName: string;
   phone: string;
   licenseNo: string;
+  driverEmail?: string;
+  accountUid?: string;
 }): Promise<string> {
   const id = generateEntityId('drv');
   const logId = generateEntityId('log');
   const batch = writeBatch(db);
+  const cleanEmail = clampStr(params.driverEmail || '', 254).toLowerCase();
+  const cleanAccountUid = clampStr(params.accountUid || '', 128);
 
-  batch.set(doc(db, 'drivers', id), {
+  const driverPayload: Record<string, unknown> = {
     id,
     businessId: params.businessId,
     ownerId: params.ownerId,
@@ -1801,7 +1805,11 @@ export async function createDriver(params: {
     status: 'active',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (cleanEmail) driverPayload.driverEmail = cleanEmail;
+  if (cleanAccountUid) driverPayload.accountUid = cleanAccountUid;
+
+  batch.set(doc(db, 'drivers', id), driverPayload);
 
   batch.set(doc(db, 'audit_logs', logId), {
     id: logId,
@@ -1811,7 +1819,7 @@ export async function createDriver(params: {
     action: 'DRIVER_ADDED',
     entityType: 'driver',
     entityId: id,
-    details: clampStr(`Added driver ${params.fullName}`, 500),
+    details: clampStr(`Added driver ${params.fullName}${cleanEmail ? ` (${cleanEmail})` : ''}`, 500),
     createdAt: serverTimestamp(),
   });
 

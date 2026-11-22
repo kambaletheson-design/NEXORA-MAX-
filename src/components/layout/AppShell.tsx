@@ -215,6 +215,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   ];
 
   const secondaryModules = [
+    { to: '/driver', label: t('logistics.nx.openDriverConsole'), icon: Truck },
     { to: '/purchases', label: t('nav.purchases'), icon: ShoppingBag },
     { to: '/income', label: t('nav.income'), icon: TrendingUp },
     { to: '/expenses', label: t('nav.expenses'), icon: Wallet },

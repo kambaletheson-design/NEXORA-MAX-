@@ -20,6 +20,7 @@ import {
   extractTrackingCodeFromInput,
   getStatusMeta,
   getSuggestedNextStatus,
+  isValidTrackingCodeFormat,
   NX_SHIPMENT_STATUS_LIST,
 } from '../../../shared/nexoraTrackEngine';
 import type { NxShipmentStatus, Shipment, ShipmentEvent } from '../../types/domain';
@@ -628,3 +629,278 @@ export function ShipmentQrScanner({
     </div>
   );
 }
+
+interface QrCodeLookupModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onCodeDetected: (trackingCode: string) => void;
+  title?: string;
+  subtitle?: string;
+}
+
+export function QrCodeLookupModal({
+  isOpen,
+  onClose,
+  onCodeDetected,
+  title,
+  subtitle,
+}: QrCodeLookupModalProps) {
+  const { t } = useTranslation();
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  const [cameraActive, setCameraActive] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [manualInput, setManualInput] = useState('');
+
+  const stopCamera = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((tr) => tr.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) {
+      stopCamera();
+      setErrorMsg(null);
+      setManualInput('');
+    }
+    return () => stopCamera();
+  }, [isOpen, stopCamera]);
+
+  const handleDecoded = useCallback(
+    (rawPayload: string) => {
+      const code = extractTrackingCodeFromInput(rawPayload);
+      if (!code || !isValidTrackingCodeFormat(code)) {
+        setErrorMsg(t('logistics.nx.invalidScanCode'));
+        return;
+      }
+      stopCamera();
+      onCodeDetected(code);
+      onClose();
+    },
+    [onClose, onCodeDetected, stopCamera, t],
+  );
+
+  const startCamera = async () => {
+    setErrorMsg(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setErrorMsg(t('logistics.nx.cameraUnsupported'));
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraActive(true);
+
+      window.setTimeout(() => {
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        void video.play();
+
+        const DetectorCtor = (
+          window as unknown as {
+            BarcodeDetector?: new (opts: { formats: string[] }) => {
+              detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
+            };
+          }
+        ).BarcodeDetector;
+        const detector = DetectorCtor
+          ? new DetectorCtor({ formats: ['qr_code', 'code_128', 'code_39', 'ean_13'] })
+          : null;
+
+        let lastAttemptAt = 0;
+        const scanTick = async (ts: number) => {
+          if (!streamRef.current || !videoRef.current) return;
+          if (ts - lastAttemptAt >= 260 && videoRef.current.readyState >= 2) {
+            lastAttemptAt = ts;
+            try {
+              if (detector) {
+                const hits = await detector.detect(videoRef.current);
+                const val = hits.find((h) => h.rawValue)?.rawValue;
+                if (val) {
+                  handleDecoded(val);
+                  return;
+                }
+              }
+              const canvas = canvasRef.current;
+              if (canvas && videoRef.current.videoWidth > 0) {
+                canvas.width = videoRef.current.videoWidth;
+                canvas.height = videoRef.current.videoHeight;
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                if (ctx) {
+                  ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+                  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                  const decoded = jsQR(imgData.data, imgData.width, imgData.height);
+                  if (decoded?.data) {
+                    handleDecoded(decoded.data);
+                    return;
+                  }
+                }
+              }
+            } catch {
+              // ignore transient frame error
+            }
+          }
+          rafRef.current = requestAnimationFrame((nextTs) => void scanTick(nextTs));
+        };
+
+        rafRef.current = requestAnimationFrame((nextTs) => void scanTick(nextTs));
+      }, 60);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : t('logistics.nx.cameraPermissionDenied'),
+      );
+      stopCamera();
+    }
+  };
+
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMsg(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0);
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const decoded = jsQR(imgData.data, imgData.width, imgData.height);
+        if (decoded?.data) {
+          handleDecoded(decoded.data);
+        } else {
+          setErrorMsg(t('logistics.nx.noQrInImage'));
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4">
+      <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xl space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-display font-bold flex items-center gap-2">
+              <ScanLine className="w-4.5 h-4.5 text-teal-600" />
+              <span>{title || t('trackPublic.scanQrTitle')}</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {subtitle || t('trackPublic.scanQrSubtitle')}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+            aria-label={t('common.close')}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {errorMsg && (
+          <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+            {errorMsg}
+          </div>
+        )}
+
+        <div className="relative rounded-xl overflow-hidden bg-slate-950 aspect-video flex items-center justify-center border border-slate-800">
+          {cameraActive ? (
+            <>
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                className="w-full h-full object-cover"
+              />
+              <div className="pointer-events-none absolute inset-8 border-2 border-teal-400/80 rounded-xl" />
+            </>
+          ) : (
+            <div className="text-center p-6 space-y-2">
+              <QrCode className="w-9 h-9 text-slate-500 mx-auto" />
+              <p className="text-xs text-slate-400">{t('logistics.nx.cameraIdleHint')}</p>
+            </div>
+          )}
+          <canvas ref={canvasRef} className="hidden" />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {cameraActive ? (
+            <button
+              type="button"
+              onClick={stopCamera}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+            >
+              <CameraOff className="w-4 h-4" />
+              <span>{t('logistics.nx.stopCamera')}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void startCamera()}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 min-h-[44px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold"
+            >
+              <Camera className="w-4 h-4" />
+              <span>{t('logistics.nx.startCamera')}</span>
+            </button>
+          )}
+
+          <label className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
+            <Upload className="w-4 h-4" />
+            <span>{t('logistics.nx.uploadQrImage')}</span>
+            <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+          </label>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleDecoded(manualInput);
+          }}
+          className="flex items-center gap-2 pt-1 border-t border-slate-200 dark:border-slate-800"
+        >
+          <input
+            type="text"
+            value={manualInput}
+            onChange={(e) => setManualInput(e.target.value)}
+            placeholder="NXR-2026-000001"
+            className="flex-1 px-3 min-h-[42px] text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+          />
+          <button
+            type="submit"
+            className="px-4 min-h-[42px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold"
+          >
+            {t('logistics.nx.lookupBtn')}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+

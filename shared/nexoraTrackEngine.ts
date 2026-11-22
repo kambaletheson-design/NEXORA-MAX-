@@ -177,6 +177,18 @@ export function extractTrackingCodeFromInput(raw: string): string {
   return sanitized.toUpperCase();
 }
 
+/**
+ * Strictly validates tracking codes (e.g. NXR-2026-000001, NXR-2026-00125, or valid alphanumeric tracking IDs).
+ */
+export function isValidTrackingCodeFormat(code: string): boolean {
+  const clean = (code || '').trim().toUpperCase();
+  if (!clean || clean.length < 5 || clean.length > 40) return false;
+  if (clean.startsWith('NXR-')) {
+    return /^NXR-\d{4}-[A-Z0-9]{3,12}$/.test(clean);
+  }
+  return /^[A-Z0-9][A-Z0-9_-]{4,38}[A-Z0-9]$/.test(clean);
+}
+
 export interface TransitionCheckResult {
   allowed: boolean;
   reason?: string;
@@ -331,12 +343,141 @@ export function sanitizePublicShipmentRecord(params: {
     if (shipment.lastGpsUpdateAt) {
       record.lastGpsUpdateAt = shipment.lastGpsUpdateAt;
     }
+    if (
+      gpsEval.isLive &&
+      typeof shipment.gpsSpeedKmh === 'number' &&
+      Number.isFinite(shipment.gpsSpeedKmh) &&
+      shipment.gpsSpeedKmh >= 0 &&
+      shipment.gpsSpeedKmh <= 250
+    ) {
+      record.gpsSpeedKmh = Math.round(shipment.gpsSpeedKmh * 10) / 10;
+    }
   }
   if (shipment.deliveredAt || shipment.proofOfDelivery?.deliveredAt) {
     record.deliveredAt = (shipment.deliveredAt || shipment.proofOfDelivery?.deliveredAt || '').slice(0, 32);
   }
 
   return record;
+}
+
+export interface ReliableEtaEstimate {
+  available: boolean;
+  etaIso?: string;
+  remainingKm?: number;
+  durationMinutes?: number;
+  speedKmh?: number;
+  reason:
+    | 'reliable'
+    | 'terminal'
+    | 'no_destination_coords'
+    | 'no_live_gps'
+    | 'stale_gps'
+    | 'insufficient_speed';
+}
+
+function haversineDistanceKm(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const r = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * r * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+/**
+ * Computes an Estimated Time of Arrival ONLY when live consented GPS, destination
+ * coordinates, non-terminal transit status, and reliable observed vehicle speed exist.
+ * Never fabricates or guesses an ETA when routing/GPS evidence is missing or stale.
+ */
+export function computeReliableEtaEstimate(params: {
+  status: ShipmentStatus | string | undefined;
+  liveGpsActive?: boolean;
+  lastGpsUpdateAt?: string | null;
+  currentLat?: number;
+  currentLng?: number;
+  destinationLat?: number;
+  destinationLng?: number;
+  speedKmh?: number;
+  nowMs?: number;
+  staleThresholdSec?: number;
+}): ReliableEtaEstimate {
+  if (isTerminalShipmentStatus(params.status)) {
+    return { available: false, reason: 'terminal' };
+  }
+  if (
+    typeof params.destinationLat !== 'number' ||
+    typeof params.destinationLng !== 'number' ||
+    !Number.isFinite(params.destinationLat) ||
+    !Number.isFinite(params.destinationLng)
+  ) {
+    return { available: false, reason: 'no_destination_coords' };
+  }
+  const hasCurrent =
+    typeof params.currentLat === 'number' &&
+    typeof params.currentLng === 'number' &&
+    Number.isFinite(params.currentLat) &&
+    Number.isFinite(params.currentLng);
+
+  const gpsEval = evaluateGpsSignal({
+    liveGpsEnabled: Boolean(params.liveGpsActive),
+    gpsConsentGranted: Boolean(params.liveGpsActive || params.lastGpsUpdateAt),
+    lastGpsUpdateAt: params.lastGpsUpdateAt,
+    hasCurrentCoords: hasCurrent,
+    nowMs: params.nowMs,
+    staleThresholdSec: params.staleThresholdSec,
+  });
+
+  if (!gpsEval.isLive) {
+    return {
+      available: false,
+      reason: gpsEval.reason === 'stale' ? 'stale_gps' : 'no_live_gps',
+    };
+  }
+
+  const remainingKm = Number(
+    haversineDistanceKm(
+      params.currentLat as number,
+      params.currentLng as number,
+      params.destinationLat,
+      params.destinationLng,
+    ).toFixed(1),
+  );
+
+  const observedSpeed = params.speedKmh;
+  if (
+    typeof observedSpeed !== 'number' ||
+    !Number.isFinite(observedSpeed) ||
+    observedSpeed < 5 ||
+    observedSpeed > 140
+  ) {
+    return {
+      available: false,
+      remainingKm,
+      reason: 'insufficient_speed',
+    };
+  }
+
+  // Apply realistic 1.25x road-winding factor over straight-line Haversine distance
+  const effectiveRoadKm = remainingKm * 1.25;
+  const durationMinutes = Math.max(1, Math.round((effectiveRoadKm / observedSpeed) * 60));
+  const baseMs = params.nowMs ?? Date.now();
+  const etaIso = new Date(baseMs + durationMinutes * 60_000).toISOString();
+
+  return {
+    available: true,
+    etaIso,
+    remainingKm,
+    durationMinutes,
+    speedKmh: Math.round(observedSpeed),
+    reason: 'reliable',
+  };
 }
 
 export interface LogisticsDashboardKpis {

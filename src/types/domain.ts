@@ -537,6 +537,8 @@ export interface Driver {
   fullName: string;
   phone: string;
   licenseNo: string;
+  driverEmail?: string;
+  accountUid?: string;
   status: 'active' | 'on_route' | 'off_duty';
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -602,6 +604,8 @@ export interface Shipment {
   latestLocation?: string;
   vehicleReg?: string;
   driverName?: string;
+  assignedDriverUid?: string;
+  assignedDriverEmail?: string;
   carrierId?: string;
   carrierName?: string;
   externalTrackingNumber?: string;
@@ -613,6 +617,8 @@ export interface Shipment {
   liveGpsEnabled?: boolean;
   gpsConsentGranted?: boolean;
   lastGpsUpdateAt?: string;
+  gpsAccuracyMeters?: number;
+  gpsSpeedKmh?: number;
   proofOfDelivery?: ShipmentProofOfDelivery;
   deliveredAt?: string;
   createdAt?: unknown;
@@ -1242,6 +1248,8 @@ export interface DeliveryTrackingLog {
   ownerId: string;
   shipmentId: string;
   trackingCode: string;
+  assignedDriverUid?: string;
+  assignedDriverEmail?: string;
   vehicleId?: string;
   vehiclePlate?: string;
   driverName: string;
@@ -1269,6 +1277,8 @@ export interface ShipmentEvent {
   ownerId: string;
   shipmentId: string;
   trackingCode: string;
+  assignedDriverUid?: string;
+  assignedDriverEmail?: string;
   status: NxShipmentStatus;
   location: string;
   description: string;
@@ -1307,6 +1317,7 @@ export interface PublicShipmentRecord {
   currentLng?: number;
   liveGpsActive?: boolean;
   lastGpsUpdateAt?: string;
+  gpsSpeedKmh?: number;
   deliveredAt?: string;
   events: PublicShipmentEvent[];
   updatedAtIso: string;
@@ -1329,6 +1340,8 @@ export interface DeliveryAssignment {
   trackingCode: string;
   driverId?: string;
   driverName: string;
+  assignedDriverUid?: string;
+  assignedDriverEmail?: string;
   vehicleId?: string;
   vehicleReg?: string;
   scheduledWindowStart: string;

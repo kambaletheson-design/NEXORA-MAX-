@@ -1,25 +1,34 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
   Globe,
   MapPin,
+  Navigation,
   Package,
+  QrCode,
   Radio,
+  RefreshCw,
   Search,
   ShieldCheck,
   Truck,
+  WifiOff,
 } from 'lucide-react';
 import { getPublicShipmentByTrackingCode } from '../services/nexoraTrackService';
 import { computeDirectCorridorKm } from '../lib/shipmentGeo';
+import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
 import {
+  computeReliableEtaEstimate,
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
   evaluateGpsSignal,
   extractTrackingCodeFromInput,
   getStatusMeta,
+  isTerminalShipmentStatus,
+  isValidTrackingCodeFormat,
   NX_SHIPMENT_STATUS_LIST,
 } from '../../shared/nexoraTrackEngine';
 import type { CorridorMapRouteItem } from '../components/logistics/LeafletRouteCanvas';
@@ -31,6 +40,30 @@ const LeafletRouteCanvas = lazy(() =>
   })),
 );
 
+const PUBLIC_TRACK_CACHE_PREFIX = 'nexora_public_track_cache_v1_';
+
+function savePublicSnapshotCache(record: PublicShipmentRecord): void {
+  try {
+    localStorage.setItem(
+      `${PUBLIC_TRACK_CACHE_PREFIX}${record.trackingCode.toUpperCase()}`,
+      JSON.stringify(record),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadPublicSnapshotCache(code: string): PublicShipmentRecord | null {
+  try {
+    const raw = localStorage.getItem(`${PUBLIC_TRACK_CACHE_PREFIX}${code.toUpperCase()}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PublicShipmentRecord;
+    return parsed && typeof parsed.trackingCode === 'string' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function PublicTrackPage() {
   const { t, i18n } = useTranslation();
   const { trackingNumber } = useParams<{ trackingNumber?: string }>();
@@ -38,31 +71,67 @@ export function PublicTrackPage() {
 
   const [queryInput, setQueryInput] = useState(trackingNumber || '');
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [record, setRecord] = useState<PublicShipmentRecord | null>(null);
   const [notFoundCode, setNotFoundCode] = useState<string | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
+  const [isCachedOffline, setIsCachedOffline] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
 
-  const runLookup = async (rawCode: string) => {
-    const cleaned = extractTrackingCodeFromInput(rawCode);
-    if (!cleaned) return;
-    setLoading(true);
-    setLookupError(null);
-    setNotFoundCode(null);
-    try {
-      const res = await getPublicShipmentByTrackingCode(cleaned);
-      if (!res) {
+  const runLookup = useCallback(
+    async (rawCode: string, opts?: { silent?: boolean }) => {
+      const cleaned = extractTrackingCodeFromInput(rawCode);
+      if (!cleaned) return;
+      if (!isValidTrackingCodeFormat(cleaned)) {
         setRecord(null);
-        setNotFoundCode(cleaned);
-      } else {
-        setRecord(res);
+        setNotFoundCode(null);
+        setIsCachedOffline(false);
+        setLookupError(t('trackPublic.invalidCodeFormat'));
+        return;
       }
-    } catch (err) {
-      setRecord(null);
-      setLookupError(err instanceof Error ? err.message : t('trackPublic.lookupError'));
-    } finally {
-      setLoading(false);
-    }
-  };
+
+      if (opts?.silent) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+        setLookupError(null);
+        setNotFoundCode(null);
+        setIsCachedOffline(false);
+      }
+
+      try {
+        const res = await getPublicShipmentByTrackingCode(cleaned);
+        if (!res) {
+          if (!opts?.silent) {
+            setRecord(null);
+            setNotFoundCode(cleaned);
+            setIsCachedOffline(false);
+          }
+        } else {
+          setRecord(res);
+          setNotFoundCode(null);
+          setLookupError(null);
+          setIsCachedOffline(false);
+          savePublicSnapshotCache(res);
+        }
+      } catch (err) {
+        const cached = loadPublicSnapshotCache(cleaned);
+        if (cached) {
+          setRecord(cached);
+          setNotFoundCode(null);
+          setLookupError(null);
+          setIsCachedOffline(true);
+        } else if (!opts?.silent) {
+          setRecord(null);
+          setLookupError(err instanceof Error ? err.message : t('trackPublic.lookupError'));
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
     if (trackingNumber) {
@@ -71,13 +140,34 @@ export function PublicTrackPage() {
     } else {
       setRecord(null);
       setNotFoundCode(null);
+      setLookupError(null);
+      setIsCachedOffline(false);
     }
-  }, [trackingNumber]);
+  }, [trackingNumber, runLookup]);
+
+  // Smart 30s polling only when tracking an active shipment while online & tab visible
+  useEffect(() => {
+    if (!record || isTerminalShipmentStatus(record.status)) return;
+    const code = record.trackingCode;
+
+    const timer = window.setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void runLookup(code, { silent: true });
+    }, 30_000);
+
+    return () => window.clearInterval(timer);
+  }, [record, runLookup]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = extractTrackingCodeFromInput(queryInput);
     if (!cleaned) return;
+    if (!isValidTrackingCodeFormat(cleaned)) {
+      setLookupError(t('trackPublic.invalidCodeFormat'));
+      return;
+    }
+    setLookupError(null);
     navigate(`/track/${encodeURIComponent(cleaned)}`);
   };
 
@@ -109,6 +199,21 @@ export function PublicTrackPage() {
       staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
     });
   }, [record]);
+
+  const reliableEta = useMemo(() => {
+    if (!record) return { available: false as const, reason: 'no_gps' as const };
+    return computeReliableEtaEstimate({
+      status: record.status,
+      currentLat: record.currentLat,
+      currentLng: record.currentLng,
+      destinationLat: record.destinationLat,
+      destinationLng: record.destinationLng,
+      liveGpsActive: gpsStatus.isLive,
+      lastGpsUpdateAt: record.lastGpsUpdateAt,
+      speedKmh: record.gpsSpeedKmh,
+      staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
+    });
+  }, [record, gpsStatus.isLive]);
 
   const hasMapPoints = Boolean(
     record &&
@@ -174,6 +279,32 @@ export function PublicTrackPage() {
     ];
   }, [record, hasMapPoints, statusLabel, gpsStatus.isLive, gpsStatus.reason, t]);
 
+  const gpsBannerState = useMemo(() => {
+    if (!record) return null;
+    if (gpsStatus.isLive) {
+      return {
+        tone: 'emerald' as const,
+        title: t('trackPublic.gpsLiveMsg'),
+      };
+    }
+    if (gpsStatus.reason === 'stale') {
+      return {
+        tone: 'amber' as const,
+        title: t('trackPublic.gpsOutdatedMsg'),
+      };
+    }
+    if (!record.lastGpsUpdateAt) {
+      return {
+        tone: 'slate' as const,
+        title: t('trackPublic.gpsNoRecordMsg'),
+      };
+    }
+    return {
+      tone: 'slate' as const,
+      title: t('trackPublic.gpsPausedMsg'),
+    };
+  }, [record, gpsStatus.isLive, gpsStatus.reason, t]);
+
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Header */}
@@ -236,9 +367,17 @@ export function PublicTrackPage() {
               />
             </div>
             <button
+              type="button"
+              onClick={() => setQrModalOpen(true)}
+              className="inline-flex items-center justify-center gap-2 px-4 min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold shrink-0"
+            >
+              <QrCode className="w-4 h-4 text-teal-600" />
+              <span>{t('trackPublic.scanQrBtn')}</span>
+            </button>
+            <button
               type="submit"
               disabled={loading}
-              className="inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold disabled:opacity-60"
+              className="inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold disabled:opacity-60 shrink-0"
             >
               <Truck className="w-4 h-4" />
               <span>{loading ? '...' : t('trackPublic.trackBtn')}</span>
@@ -250,6 +389,13 @@ export function PublicTrackPage() {
             <span>{t('trackPublic.privacyNotice')}</span>
           </p>
         </div>
+
+        {isCachedOffline && (
+          <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>{t('trackPublic.offlineBanner')}</span>
+          </div>
+        )}
 
         {lookupError && (
           <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
@@ -294,15 +440,26 @@ export function PublicTrackPage() {
                   </div>
                 </div>
 
-                <div className="text-xs text-slate-500 space-y-0.5 sm:text-end">
-                  {record.estimatedDeliveryDate && (
-                    <div className="flex items-center sm:justify-end gap-1.5 font-medium text-slate-700 dark:text-slate-200">
-                      <Clock className="w-3.5 h-3.5 text-teal-600" />
-                      <span>
-                        {t('logistics.nx.etaLabel')}: {record.estimatedDeliveryDate}
+                <div className="flex flex-col sm:items-end gap-1.5 text-xs text-slate-500">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {record.estimatedDeliveryDate && (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+                        <Clock className="w-3.5 h-3.5 text-teal-600" />
+                        <span>
+                          {t('logistics.nx.etaLabel')}: {record.estimatedDeliveryDate}
+                        </span>
                       </span>
-                    </div>
-                  )}
+                    )}
+                    <button
+                      type="button"
+                      disabled={refreshing}
+                      onClick={() => void runLookup(record.trackingCode, { silent: true })}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                      <span>{t('trackPublic.refreshBtn')}</span>
+                    </button>
+                  </div>
                   {record.deliveredAt && (
                     <div className="flex items-center sm:justify-end gap-1.5 text-emerald-700 dark:text-emerald-400 font-semibold">
                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -313,6 +470,44 @@ export function PublicTrackPage() {
                   )}
                 </div>
               </div>
+
+              {/* Explicit Real GPS Signal & Last Update Banner (never simulated) */}
+              {gpsBannerState && (
+                <div
+                  className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                    gpsBannerState.tone === 'emerald'
+                      ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                      : gpsBannerState.tone === 'amber'
+                        ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200'
+                        : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    {gpsBannerState.tone === 'emerald' ? (
+                      <Radio className="w-4 h-4 text-emerald-600 animate-pulse shrink-0" />
+                    ) : gpsBannerState.tone === 'amber' ? (
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                    ) : (
+                      <Radio className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                    <span className="font-semibold">{gpsBannerState.title}</span>
+                  </div>
+                  <div className="text-[11px] font-mono opacity-90 flex flex-wrap items-center gap-3 tabular-nums">
+                    {record.lastGpsUpdateAt && (
+                      <span>
+                        {t('trackPublic.lastGpsUpdateLabel')}:{' '}
+                        {new Date(record.lastGpsUpdateAt).toLocaleString()}
+                      </span>
+                    )}
+                    {typeof record.currentLat === 'number' &&
+                      typeof record.currentLng === 'number' && (
+                        <span>
+                          {record.currentLat.toFixed(4)}, {record.currentLng.toFixed(4)}
+                        </span>
+                      )}
+                  </div>
+                </div>
+              )}
 
               {/* Non-PII Route Summary Metrics */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
@@ -330,6 +525,55 @@ export function PublicTrackPage() {
                 </div>
               </div>
 
+              {/* Reliable Live GPS Arrival Estimate (only shown when calculated from live GPS) */}
+              {!isTerminalShipmentStatus(record.status) && (
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-display font-bold">
+                    <Navigation className="w-4 h-4 text-teal-600" />
+                    <span>{t('trackPublic.etaReliableTitle')}</span>
+                  </div>
+                  {reliableEta.available ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+                      <div>
+                        <span className="text-slate-500 block">
+                          {t('trackPublic.remainingKmLabel')}
+                        </span>
+                        <span className="font-bold text-sm">{reliableEta.remainingKm} km</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">
+                          {t('trackPublic.observedSpeedLabel')}
+                        </span>
+                        <span className="font-bold text-sm">{reliableEta.speedKmh} km/h</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">
+                          {t('trackPublic.etaMinutesLabel')}
+                        </span>
+                        <span className="font-bold text-sm">
+                          {reliableEta.durationMinutes} min
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">
+                          {t('trackPublic.etaArrivalTimeLabel')}
+                        </span>
+                        <span className="font-bold text-sm text-teal-700 dark:text-teal-400">
+                          {reliableEta.etaIso
+                            ? new Date(reliableEta.etaIso).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })
+                            : '—'}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500">{t('trackPublic.etaUnavailableMsg')}</p>
+                  )}
+                </div>
+              )}
+
               {/* Visual Progress */}
               <div className="space-y-2">
                 <div className="grid grid-cols-8 gap-1">
@@ -346,8 +590,16 @@ export function PublicTrackPage() {
                   ))}
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>{i18n.language === 'sw' ? NX_SHIPMENT_STATUS_LIST[0].swLabel : NX_SHIPMENT_STATUS_LIST[0].enLabel}</span>
-                  <span>{i18n.language === 'sw' ? NX_SHIPMENT_STATUS_LIST[8].swLabel : NX_SHIPMENT_STATUS_LIST[8].enLabel}</span>
+                  <span>
+                    {i18n.language === 'sw'
+                      ? NX_SHIPMENT_STATUS_LIST[0].swLabel
+                      : NX_SHIPMENT_STATUS_LIST[0].enLabel}
+                  </span>
+                  <span>
+                    {i18n.language === 'sw'
+                      ? NX_SHIPMENT_STATUS_LIST[8].swLabel
+                      : NX_SHIPMENT_STATUS_LIST[8].enLabel}
+                  </span>
                 </div>
               </div>
 
@@ -462,6 +714,16 @@ export function PublicTrackPage() {
           </div>
         )}
       </main>
+
+      <QrCodeLookupModal
+        isOpen={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+        onCodeDetected={(code) => {
+          setQrModalOpen(false);
+          setQueryInput(code);
+          navigate(`/track/${encodeURIComponent(code)}`);
+        }}
+      />
     </div>
   );
 }
