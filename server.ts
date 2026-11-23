@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import http from 'node:http';
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'node:path';
@@ -13,13 +14,50 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 async function startServer() {
   const app = createApiApp();
+  const httpServer = http.createServer(app);
 
   if (!isProduction) {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    if (hmrDisabled) {
+      app.get('/@vite/client', (_req: Request, res: Response) => {
+        res.type('application/javascript').send(
+          `export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    decline() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function updateStyle(id, content) {
+  let style = document.querySelector(\`style[data-vite-dev-id="\${id}"]\`);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(style);
+  }
+  style.textContent = content;
+}
+export function removeStyle(id) {
+  document.querySelector(\`style[data-vite-dev-id="\${id}"]\`)?.remove();
+}
+export const injectQuery = (url) => url;
+`,
+        );
+      });
+    }
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        hmr: hmrDisabled ? false : { server: httpServer },
+        watch: hmrDisabled ? null : undefined,
       },
       appType: 'spa',
     });
@@ -47,7 +85,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`NEXORA MAX server listening on http://0.0.0.0:${PORT}`);
   });
 }
