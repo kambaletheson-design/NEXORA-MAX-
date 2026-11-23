@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import {
   Activity,
   ArrowLeft,
+  BadgeCheck,
   Ban,
   Building2,
   Calendar,
@@ -17,6 +18,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Sun,
   Truck,
   UserCheck,
@@ -33,17 +35,25 @@ import {
   fetchAllTrackingPlanConfigs,
   saveTrackingPlanConfigAdmin,
 } from '../services/nexoraTrackService';
+import {
+  adminSetSocialBusinessVerified,
+  fetchSocialBusinessProfiles,
+  fetchSocialReportsAdmin,
+  resolveSocialReportAdmin,
+} from '../services/nexoraSocialService';
 import { DEFAULT_TRACKING_PLANS } from '../../shared/nexoraTrackEngine';
 import { AdminUserDetailModal } from '../components/admin/AdminUserDetailModal';
 import {
   LANGUAGE_OPTIONS,
   type AdminUserRecord,
+  type SocialBusinessProfile,
+  type SocialReport,
   type SupportedLanguage,
   type TrackingPlanConfig,
   type UserAccountStatus,
 } from '../types/domain';
 
-type AdminTab = 'overview' | 'users' | 'businesses' | 'tracking_plans';
+type AdminTab = 'overview' | 'users' | 'businesses' | 'tracking_plans' | 'social_moderation';
 type DateFilterPreset = 'all' | 'today' | 'last7days' | 'thisMonth' | 'custom';
 type StatusFilter = 'all' | 'active' | 'suspended';
 
@@ -79,6 +89,8 @@ export function AdminDashboardPage() {
   const [trackingPlans, setTrackingPlans] = useState<TrackingPlanConfig[]>(DEFAULT_TRACKING_PLANS);
   const [savingTier, setSavingTier] = useState<string | null>(null);
   const [planSavedMsg, setPlanSavedMsg] = useState('');
+  const [socialProfiles, setSocialProfiles] = useState<SocialBusinessProfile[]>([]);
+  const [socialReports, setSocialReports] = useState<SocialReport[]>([]);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -94,12 +106,16 @@ export function AdminDashboardPage() {
         return;
       }
       setServerVerified(true);
-      const [payload, plansList] = await Promise.all([
+      const [payload, plansList, socialProfs, socialReps] = await Promise.all([
         fetchAdminDashboardData(),
         fetchAllTrackingPlanConfigs(),
+        fetchSocialBusinessProfiles(100, true).catch(() => [] as SocialBusinessProfile[]),
+        fetchSocialReportsAdmin().catch(() => [] as SocialReport[]),
       ]);
       setData(payload);
       setTrackingPlans(plansList);
+      setSocialProfiles(socialProfs);
+      setSocialReports(socialReps);
       if (payload.error) {
         setLoadError(payload.error);
       }
@@ -306,6 +322,7 @@ export function AdminDashboardPage() {
     { id: 'users', label: t('admin.nav.users'), icon: Users },
     { id: 'businesses', label: t('admin.nav.businesses'), icon: Building2 },
     { id: 'tracking_plans', label: t('admin.nav.trackingPlans'), icon: Truck },
+    { id: 'social_moderation', label: t('nav.social'), icon: Sparkles },
   ];
 
   const stats = data?.stats || {
@@ -363,6 +380,36 @@ export function AdminDashboardPage() {
   const showUsersSection = activeTab === 'overview' || activeTab === 'users';
   const showBusinessesSection = activeTab === 'businesses';
   const showTrackingPlansSection = activeTab === 'tracking_plans';
+  const showSocialModerationSection = activeTab === 'social_moderation';
+
+  const handleToggleSocialVerified = async (prof: SocialBusinessProfile) => {
+    const next = !prof.verified;
+    await adminSetSocialBusinessVerified(prof.businessId, next);
+    setSocialProfiles((prev) =>
+      prev.map((p) => (p.businessId === prof.businessId ? { ...p, verified: next } : p)),
+    );
+  };
+
+  const handleResolveSocialReport = async (
+    rep: SocialReport,
+    action: 'remove' | 'dismiss',
+  ) => {
+    await resolveSocialReportAdmin({
+      reportId: rep.id,
+      status: action === 'remove' ? 'resolved' : 'dismissed',
+      moderatorNotes: action === 'remove' ? 'Content removed by admin' : 'Dismissed by admin',
+      removeTargetPostId: action === 'remove' && rep.targetType === 'post' ? rep.targetId : undefined,
+      removeTargetStatusId:
+        action === 'remove' && rep.targetType === 'status' ? rep.targetId : undefined,
+      removeTargetCommentId:
+        action === 'remove' && rep.targetType === 'comment' ? rep.targetId : undefined,
+    });
+    setSocialReports((prev) =>
+      prev.map((r) =>
+        r.id === rep.id ? { ...r, status: action === 'remove' ? 'resolved' : 'dismissed' } : r,
+      ),
+    );
+  };
 
   const handlePlanFieldChange = (
     tier: TrackingPlanConfig['tier'],
@@ -1106,6 +1153,122 @@ export function AdminDashboardPage() {
                 ))}
               </div>
             </section>
+          )}
+
+          {/* NEXORA SOCIAL Verification & Moderation */}
+          {showSocialModerationSection && (
+            <div className="space-y-6">
+              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+                  <h2 className="text-base font-display font-semibold">
+                    {t('social.brand')} — {t('social.verifiedBadge')}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Only administrators can grant or revoke official verification badges.
+                  </p>
+                </div>
+
+                {socialProfiles.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    No social business profiles published yet.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {socialProfiles.map((prof) => (
+                      <div
+                        key={prof.businessId}
+                        className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                            <span>{prof.businessName}</span>
+                            {prof.verified && (
+                              <BadgeCheck className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {prof.category} · {prof.location}, {prof.country} ·{' '}
+                            <span className="font-mono-tabular">
+                              {prof.followerCount || 0} followers
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleSocialVerified(prof)}
+                          className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                            prof.verified
+                              ? 'border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30'
+                              : 'border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 hover:bg-teal-100'
+                          }`}
+                        >
+                          {prof.verified
+                            ? t('social.profileModal.unverifyAdminBtn')
+                            : t('social.profileModal.verifyAdminBtn')}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+                  <h2 className="text-base font-display font-semibold">
+                    {t('social.moderation.adminReportsTitle')}
+                  </h2>
+                </div>
+
+                {socialReports.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    No social reports in queue.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {socialReports.map((rep) => (
+                      <div
+                        key={rep.id}
+                        className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            [{rep.targetType}] {rep.reason} ·{' '}
+                            <span className="uppercase text-teal-700 dark:text-teal-400">
+                              {rep.status}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-600 dark:text-slate-300">
+                            {rep.targetPreview}
+                          </div>
+                          {rep.details && (
+                            <div className="text-[11px] text-slate-500">{rep.details}</div>
+                          )}
+                        </div>
+
+                        {rep.status === 'open' && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handleResolveSocialReport(rep, 'dismiss')}
+                              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                            >
+                              {t('social.moderation.dismissBtn')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleResolveSocialReport(rep, 'remove')}
+                              className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold"
+                            >
+                              {t('social.moderation.resolveRemoveBtn')}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
           )}
         </main>
       </div>

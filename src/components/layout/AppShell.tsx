@@ -30,6 +30,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   ShoppingCart,
+  Sparkles,
   Sprout,
   Sun,
   TrendingUp,
@@ -183,6 +184,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('homeFeed.nav.marketplace'),
       icon: ShoppingCart,
       isActive: location.pathname.startsWith('/marketplace'),
+    },
+    {
+      id: 'social',
+      to: '/social',
+      label: t('nav.social'),
+      icon: Sparkles,
+      isActive: location.pathname.startsWith('/social'),
     },
     {
       id: 'track',

@@ -27,6 +27,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   ShoppingCart,
+  Sparkles,
   Sprout,
   Store,
   TrendingUp,
@@ -105,6 +106,7 @@ export function MorePage() {
         id: 'trade',
         title: t('more.categories.trade'),
         items: [
+          { id: 'nexoraSocial', label: t('nav.social'), to: '/social', icon: Sparkles },
           { id: 'b2bMarketplace', label: t('more.items.b2bMarketplace'), to: '/marketplace?tab=listings', icon: Store },
           { id: 'community', label: t('more.items.community'), to: '/community', icon: Globe },
           { id: 'productListings', label: t('more.items.productListings'), to: '/marketplace?tab=listings', icon: ShoppingCart },

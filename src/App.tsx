@@ -86,6 +86,9 @@ const PublicTrackPage = lazy(() =>
 const DriverPortalPage = lazy(() =>
   import('./pages/DriverPortalPage').then((m) => ({ default: m.DriverPortalPage })),
 );
+const SocialPage = lazy(() =>
+  import('./pages/SocialPage').then((m) => ({ default: m.SocialPage })),
+);
 
 const queryClient = new QueryClient();
 
@@ -322,6 +325,14 @@ function AppRoutes() {
         element={
           <AppShell>
             <MarketplacePage />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/social"
+        element={
+          <AppShell>
+            <SocialPage />
           </AppShell>
         }
       />

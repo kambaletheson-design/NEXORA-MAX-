@@ -304,6 +304,12 @@ export function DashboardPage() {
       icon: Truck,
       to: '/logistics?new=1',
     },
+    {
+      id: 'nexora_social',
+      label: t('nav.social'),
+      icon: Sparkles,
+      to: '/social',
+    },
   ];
 
   return (
