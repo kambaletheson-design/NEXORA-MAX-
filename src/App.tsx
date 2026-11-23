@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Ban, LogOut } from 'lucide-react';
 import './lib/i18n';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { OfflineProvider } from './contexts/OfflineContext';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { AppShell } from './components/layout/AppShell';
 import { AuthPage } from './pages/AuthPage';
@@ -429,7 +430,9 @@ export default function App() {
         <QueryClientProvider client={queryClient}>
           <BrowserRouter>
             <AuthProvider>
-              <AppRoutes />
+              <OfflineProvider>
+                <AppRoutes />
+              </OfflineProvider>
             </AuthProvider>
           </BrowserRouter>
         </QueryClientProvider>

@@ -16,9 +16,12 @@ import {
   Sparkles,
   Trash2,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useOffline } from '../contexts/OfflineContext';
+import { isLikelyNetworkFailure } from '../../shared/offlineSyncEngine';
 import {
   buildSocialShareUrl,
   extractTrendingProducts,
@@ -75,14 +78,31 @@ import {
   SocialDiscoveryPanel,
   SocialInquiriesPanel,
 } from '../components/social/SocialDiscoveryPanel';
+import { OfflineSocialQueueTray } from '../components/social/OfflineSocialQueueTray';
 
 type SocialFeedTab = 'discover' | 'following' | 'videos' | 'trending' | 'saved' | 'inquiries';
+
+interface CachedSocialFeedPayload {
+  cachedAtIso: string;
+  posts: SocialPost[];
+  statuses: SocialStatus[];
+  businesses: SocialBusinessProfile[];
+  likedPostIds: string[];
+  savedPostIds: string[];
+  followedBusinessIds: string[];
+  blocks: SocialBlock[];
+  inquiries: {
+    incoming: SocialInquiry[];
+    outgoing: SocialInquiry[];
+  };
+}
 
 export function SocialPage() {
   const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user, profile, activeBusiness, products: inventoryProducts, isAdmin, fmtDateTime } =
+  const { user, profile, activeBusiness, products: inventoryProducts, isAdmin, fmtDateTime, isOnline } =
     useAuth();
+  const { queue } = useOffline();
 
   const [activeTab, setActiveTab] = useState<SocialFeedTab>('discover');
   const [searchQuery, setSearchQuery] = useState('');
@@ -129,16 +149,59 @@ export function SocialPage() {
 
   const [toast, setToast] = useState('');
   const [errorBanner, setErrorBanner] = useState('');
+  const [usingCachedFeed, setUsingCachedFeed] = useState(false);
+  const [feedCachedAtIso, setFeedCachedAtIso] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast(''), 3500);
   }, []);
 
+  const socialCacheKey =
+    user?.uid && activeBusiness?.id
+      ? `nexora_social_cache_v1_${user.uid}_${activeBusiness.id}`
+      : '';
+
+  const readCachedSocialFeed = useCallback((): CachedSocialFeedPayload | null => {
+    if (!socialCacheKey || typeof window === 'undefined') return null;
+    try {
+      const raw = window.localStorage.getItem(socialCacheKey);
+      if (!raw) return null;
+      return JSON.parse(raw) as CachedSocialFeedPayload;
+    } catch {
+      return null;
+    }
+  }, [socialCacheKey]);
+
+  const applyCachedSocialFeed = useCallback((cached: CachedSocialFeedPayload) => {
+    setPosts(cached.posts || []);
+    setStatuses(cached.statuses || []);
+    setBusinesses(cached.businesses || []);
+    setLikedPostIds(new Set(cached.likedPostIds || []));
+    setSavedPostIds(new Set(cached.savedPostIds || []));
+    setFollowedBusinessIds(new Set(cached.followedBusinessIds || []));
+    setBlocks(cached.blocks || []);
+    setInquiries(cached.inquiries || { incoming: [], outgoing: [] });
+    setUsingCachedFeed(true);
+    setFeedCachedAtIso(cached.cachedAtIso || null);
+  }, []);
+
   const loadSocialWorkspace = useCallback(async () => {
     if (!user) return;
     setLoading(true);
     setErrorBanner('');
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const cached = readCachedSocialFeed();
+      if (cached) {
+        applyCachedSocialFeed(cached);
+      } else {
+        setUsingCachedFeed(true);
+      }
+      setLoading(false);
+      return;
+    }
+
     try {
       const [
         engagement,
@@ -174,16 +237,57 @@ export function SocialPage() {
       setBusinesses(bizProfiles);
       setBlocks(blockList);
       setInquiries(myInquiries);
+      setUsingCachedFeed(false);
+      const nowIso = new Date().toISOString();
+      setFeedCachedAtIso(nowIso);
+
+      if (socialCacheKey && typeof window !== 'undefined') {
+        try {
+          const cachePayload: CachedSocialFeedPayload = {
+            cachedAtIso: nowIso,
+            posts: mergedPosts.slice(0, 25),
+            statuses: activeStatuses.slice(0, 25),
+            businesses: bizProfiles.slice(0, 40),
+            likedPostIds: Array.from(engagement.likedPostIds),
+            savedPostIds: Array.from(engagement.savedPostIds),
+            followedBusinessIds: Array.from(engagement.followedBusinessIds),
+            blocks: blockList,
+            inquiries: {
+              incoming: myInquiries.incoming.slice(0, 20),
+              outgoing: myInquiries.outgoing.slice(0, 20),
+            },
+          };
+          window.localStorage.setItem(socialCacheKey, JSON.stringify(cachePayload));
+        } catch {
+          // Ignore quota error for social feed cache
+        }
+      }
     } catch (err) {
-      setErrorBanner(extractSocialErrorMessage(err));
+      const cached = readCachedSocialFeed();
+      if (cached && isLikelyNetworkFailure(err)) {
+        applyCachedSocialFeed(cached);
+      } else {
+        setErrorBanner(extractSocialErrorMessage(err));
+      }
     } finally {
       setLoading(false);
     }
-  }, [user, feedLimit, searchParams]);
+  }, [user, feedLimit, searchParams, socialCacheKey, readCachedSocialFeed, applyCachedSocialFeed]);
 
   useEffect(() => {
     void loadSocialWorkspace();
-  }, [loadSocialWorkspace]);
+  }, [loadSocialWorkspace, isOnline]);
+
+  // Reload feed when queued offline social posts finish uploading while page is open
+  const queuedSocialCount = useMemo(
+    () => queue.filter((q) => q.module === 'social').length,
+    [queue],
+  );
+  useEffect(() => {
+    if (isOnline && queuedSocialCount === 0 && usingCachedFeed) {
+      void loadSocialWorkspace();
+    }
+  }, [isOnline, queuedSocialCount, usingCachedFeed, loadSocialWorkspace]);
 
   // Honor ?biz=<businessId> query parameter once profiles are loaded
   useEffect(() => {
@@ -582,6 +686,27 @@ export function SocialPage() {
         </div>
       )}
 
+      {/* Cached Social Feed Banner when Offline */}
+      {usingCachedFeed && (
+        <div
+          role="status"
+          className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="inline-flex items-center gap-2">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>{t('offline.socialCachedFeedBanner')}</span>
+          </span>
+          {feedCachedAtIso && (
+            <span className="font-mono-tabular text-[11px]">
+              {t('offline.cachedAsOf', { time: fmtDateTime(feedCachedAtIso) })}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Queued Offline Social Posts & Statuses Tray */}
+      <OfflineSocialQueueTray />
+
       {/* Business Status Strip */}
       <SocialStatusBar
         statuses={visibleStatuses}
@@ -785,6 +910,9 @@ export function SocialPage() {
             setPosts((prev) => [created, ...prev]);
             showToast('Published to NEXORA SOCIAL.');
           }}
+          onQueuedOffline={() => {
+            showToast(t('offline.socialQueuedToast'));
+          }}
         />
       )}
 
@@ -797,6 +925,9 @@ export function SocialPage() {
           onCreated={(created) => {
             setStatuses((prev) => [created, ...prev]);
             showToast('Business status published.');
+          }}
+          onQueuedOffline={() => {
+            showToast(t('offline.socialStatusQueuedToast'));
           }}
         />
       )}

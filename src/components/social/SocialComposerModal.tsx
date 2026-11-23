@@ -25,6 +25,11 @@ import {
   uploadSocialVideo,
 } from '../../lib/mediaOptimizer';
 import { createSocialPost } from '../../services/nexoraSocialService';
+import {
+  isNavigatorOffline,
+  queueOfflineSocialPost,
+} from '../../services/offlineSyncService';
+import { isLikelyNetworkFailure } from '../../../shared/offlineSyncEngine';
 import type {
   Business,
   Product,
@@ -42,6 +47,7 @@ interface SocialComposerModalProps {
   inventoryProducts: Product[];
   onClose: () => void;
   onPublished: (post: SocialPost) => void;
+  onQueuedOffline?: () => void;
 }
 
 export function SocialComposerModal({
@@ -51,6 +57,7 @@ export function SocialComposerModal({
   inventoryProducts,
   onClose,
   onPublished,
+  onQueuedOffline,
 }: SocialComposerModalProps) {
   const { t } = useTranslation();
 
@@ -203,7 +210,35 @@ export function SocialComposerModal({
     }
 
     setSubmitting(true);
+    const saveOfflineQueue = async () => {
+      await queueOfflineSocialPost({
+        businessId: business.id,
+        ownerId: business.ownerId,
+        authorUid: uid,
+        businessName: socialProfile?.businessName || business.name,
+        businessLogoUrl: socialProfile?.logoUrl,
+        businessVerified: Boolean(socialProfile?.verified),
+        type: postType,
+        category,
+        location,
+        country,
+        caption,
+        description,
+        selectedFile,
+        videoDurationSec,
+        products,
+        visibility,
+      });
+      onQueuedOffline?.();
+      onClose();
+    };
+
     try {
+      if (isNavigatorOffline()) {
+        await saveOfflineQueue();
+        return;
+      }
+
       let mediaUrl: string | undefined;
       let posterUrl: string | undefined;
       let mediaMimeType: string | undefined;
@@ -255,6 +290,17 @@ export function SocialComposerModal({
       onPublished(created);
       onClose();
     } catch (err) {
+      if (isNavigatorOffline() || isLikelyNetworkFailure(err)) {
+        try {
+          await saveOfflineQueue();
+          return;
+        } catch (qErr) {
+          setErrorMsg(
+            qErr instanceof Error ? qErr.message : 'Unable to save post to offline storage.',
+          );
+          return;
+        }
+      }
       setErrorMsg(err instanceof Error ? err.message : 'Failed to publish post.');
     } finally {
       setSubmitting(false);

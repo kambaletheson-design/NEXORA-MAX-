@@ -38,6 +38,18 @@ import {
   clearAllNexoraDrafts,
 } from '../lib/draftStorage';
 import {
+  clearOfflineSessionCacheOnSignOut,
+  listQueuedOperationsForScope,
+  loadWorkspaceSnapshot,
+  saveWorkspaceSnapshot,
+} from '../lib/offlineDb';
+import {
+  overlayPendingOperationsOnWorkspaceData,
+  type OfflinePendingSummary,
+  type OfflineQueuedOperation,
+} from '../../shared/offlineSyncEngine';
+import { clearDriverOfflineStorage } from '../services/nexoraTrackService';
+import {
   recordLoginActivity,
   subscribeLoginActivity,
   updateUserIdleTimeout,
@@ -161,6 +173,11 @@ interface AuthContextValue {
     }>,
   ) => Promise<void>;
   isOnline: boolean;
+  pendingRecordIds: Set<string>;
+  offlinePendingSummary: OfflinePendingSummary;
+  cachedAtIso: string | null;
+  lastLiveSyncAtIso: string | null;
+  dataFreshnessMode: 'live' | 'cached';
   idleTimeoutMinutes: number;
   idleWarningSecondsLeft: number | null;
   setIdleTimeoutMinutes: (minutes: number) => Promise<void>;
@@ -242,6 +259,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const autoCatchupRunKeyRef = useRef<string>('');
   const seededPrefBizRef = useRef<string>('');
   const [workspaceDataLoading, setWorkspaceDataLoading] = useState(false);
+  const [pendingQueueOps, setPendingQueueOps] = useState<OfflineQueuedOperation[]>([]);
+  const [cachedAtIso, setCachedAtIso] = useState<string | null>(null);
+  const [lastLiveSyncAtIso, setLastLiveSyncAtIso] = useState<string | null>(null);
+  const [dataFreshnessMode, setDataFreshnessMode] = useState<'live' | 'cached'>(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'cached' : 'live',
+  );
+  const snapshotHydratedRef = useRef<string>('');
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window !== 'undefined') {
@@ -321,6 +345,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setFcmTokens([]);
         setLoginActivity([]);
         setIdleWarningSecondsLeft(null);
+        setPendingQueueOps([]);
+        setCachedAtIso(null);
+        setLastLiveSyncAtIso(null);
       }
     });
     return () => unsub();
@@ -532,7 +559,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return Array.from(map.values()).sort((a, b) => b.id.localeCompare(a.id));
   }, [activePublicListings, ownListings]);
 
-  // Listen to active business collections with single-field queries (no composite index required)
+  // Listen to active business collections with offline IndexedDB snapshot hydration
   useEffect(() => {
     if (!authReady || !user || !emailVerified || !activeBusiness) {
       setProducts([]);
@@ -560,9 +587,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setBusinessNotifications([]);
       setFcmTokens([]);
       setWorkspaceDataLoading(false);
+      setPendingQueueOps([]);
       return;
     }
 
+    let cancelled = false;
     setWorkspaceDataLoading(true);
     setNotificationPrefLoaded(false);
     let pending = 23;
@@ -573,6 +602,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const bizId = activeBusiness.id;
     const ownerId = user.uid;
+    const scopeKey = `${ownerId}::${bizId}`;
+    snapshotHydratedRef.current = '';
+
+    // 1. Immediately hydrate IndexedDB snapshot for instant offline startup & weak-network shell
+    void loadWorkspaceSnapshot(ownerId, bizId).then((snap) => {
+      if (cancelled || !snap) return;
+      snapshotHydratedRef.current = scopeKey;
+      setCachedAtIso(snap.cachedAtIso);
+      if (snap.lastVerifiedSyncAtIso) {
+        setLastLiveSyncAtIso(snap.lastVerifiedSyncAtIso);
+      }
+      if (!navigator.onLine) {
+        setDataFreshnessMode('cached');
+      }
+      setProducts((prev) => (prev.length === 0 ? snap.data.products || [] : prev));
+      setSales((prev) => (prev.length === 0 ? snap.data.sales || [] : prev));
+      setExpenses((prev) => (prev.length === 0 ? snap.data.expenses || [] : prev));
+      setCustomers((prev) => (prev.length === 0 ? snap.data.customers || [] : prev));
+      setMarketplaceOrders((prev) => (prev.length === 0 ? snap.data.marketplaceOrders || [] : prev));
+      setShipments((prev) => (prev.length === 0 ? snap.data.shipments || [] : prev));
+      setDailyReports((prev) => (prev.length === 0 ? snap.data.dailyReports || [] : prev));
+      setWorkspaceDataLoading(false);
+    });
+
+    // Offline / weak-network failsafe so cached or empty shell renders within 1.5s
+    const offlineGraceTimer = window.setTimeout(() => {
+      if (!cancelled) setWorkspaceDataLoading(false);
+    }, 1500);
 
     const unsubs: Array<() => void> = [];
 
@@ -591,11 +648,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             .filter((item) => item.businessId === bizId);
           if (sorter) list.sort(sorter);
           setter(limitCount ? list.slice(0, limitCount) : list);
+          if (!snap.metadata.fromCache && navigator.onLine) {
+            setDataFreshnessMode('live');
+            setLastLiveSyncAtIso(new Date().toISOString());
+          } else if (!navigator.onLine) {
+            setDataFreshnessMode('cached');
+          }
           markLoaded();
         },
         (error) => {
           console.warn(`Firestore read fallback for ${colName}:`, error);
-          setter([]);
+          setDataFreshnessMode('cached');
           markLoaded();
         },
       );
@@ -660,7 +723,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         },
         (error) => {
           console.warn('Firestore read fallback for active marketplace_listings:', error);
-          setActivePublicListings([]);
           markLoaded();
         },
       ),
@@ -678,7 +740,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         },
         (error) => {
           console.warn('Firestore read fallback for own marketplace_listings:', error);
-          setOwnListings([]);
           markLoaded();
         },
       ),
@@ -714,7 +775,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         },
         (error) => {
           console.warn('Firestore read fallback for notification_preferences:', error);
-          setNotificationPreferences(null);
           setNotificationPrefLoaded(true);
           markLoaded();
         },
@@ -722,9 +782,105 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     );
 
     return () => {
+      cancelled = true;
+      window.clearTimeout(offlineGraceTimer);
       unsubs.forEach((fn) => fn());
     };
   }, [authReady, user, emailVerified, activeBusiness?.id]);
+
+  // Keep queued offline operations loaded & reactive for instant UI overlay
+  useEffect(() => {
+    if (!user || !activeBusiness?.id) {
+      setPendingQueueOps([]);
+      return;
+    }
+    let mounted = true;
+    const refresh = () => {
+      void listQueuedOperationsForScope(user.uid, activeBusiness.id).then((ops) => {
+        if (mounted) setPendingQueueOps(ops);
+      });
+    };
+    refresh();
+    window.addEventListener('nexora:offline-queue-updated', refresh);
+    return () => {
+      mounted = false;
+      window.removeEventListener('nexora:offline-queue-updated', refresh);
+    };
+  }, [user?.uid, activeBusiness?.id]);
+
+  // Debounce-save IndexedDB snapshot when live workspace data updates
+  useEffect(() => {
+    if (!user || !activeBusiness || workspaceDataLoading || !isOnline) return;
+    if (
+      products.length === 0 &&
+      sales.length === 0 &&
+      expenses.length === 0 &&
+      customers.length === 0 &&
+      shipments.length === 0 &&
+      dailyReports.length === 0
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void saveWorkspaceSnapshot({
+        uid: user.uid,
+        businessId: activeBusiness.id,
+        data: {
+          business: activeBusiness,
+          products,
+          sales,
+          expenses,
+          customers,
+          marketplaceOrders,
+          shipments,
+          dailyReports,
+        },
+        lastVerifiedSyncAtIso: lastLiveSyncAtIso || undefined,
+      }).then(() => {
+        setCachedAtIso(new Date().toISOString());
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [
+    user?.uid,
+    activeBusiness,
+    workspaceDataLoading,
+    isOnline,
+    products,
+    sales,
+    expenses,
+    customers,
+    marketplaceOrders,
+    shipments,
+    dailyReports,
+    lastLiveSyncAtIso,
+  ]);
+
+  const overlaidWorkspace = useMemo(
+    () =>
+      overlayPendingOperationsOnWorkspaceData({
+        products,
+        sales,
+        expenses,
+        customers,
+        marketplaceOrders,
+        shipments,
+        queue: pendingQueueOps,
+        activeUid: user?.uid,
+        activeBusinessId: activeBusiness?.id,
+      }),
+    [
+      products,
+      sales,
+      expenses,
+      customers,
+      marketplaceOrders,
+      shipments,
+      pendingQueueOps,
+      user?.uid,
+      activeBusiness?.id,
+    ],
+  );
 
   // Listen for FCM foreground messages
   useEffect(() => {
@@ -1046,8 +1202,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
-    if (user && typeof window !== 'undefined') {
-      window.sessionStorage.removeItem(`nexora_login_logged_${user.uid}`);
+    const signingOutUid = user?.uid;
+    if (signingOutUid && typeof window !== 'undefined') {
+      window.sessionStorage.removeItem(`nexora_login_logged_${signingOutUid}`);
+      clearDriverOfflineStorage(signingOutUid);
+      try {
+        const prefix = `nexora_social_cache_v1_${signingOutUid}_`;
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i);
+          if (k && k.startsWith(prefix)) keysToRemove.push(k);
+        }
+        for (const k of keysToRemove) window.localStorage.removeItem(k);
+      } catch {
+        // Ignore storage access failures
+      }
+      try {
+        await clearOfflineSessionCacheOnSignOut(signingOutUid);
+      } catch {
+        // Non-fatal IndexedDB cleanup failure
+      }
     }
     clearAllNexoraDrafts();
     setIdleWarningSecondsLeft(null);
@@ -1130,12 +1304,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         fmtDate,
         fmtDateTime,
         todayBizDate,
-        products,
-        sales,
+        products: overlaidWorkspace.products,
+        sales: overlaidWorkspace.sales,
         purchases,
         incomes,
-        expenses,
-        customers,
+        expenses: overlaidWorkspace.expenses,
+        customers: overlaidWorkspace.customers,
         suppliers,
         employees,
         farms,
@@ -1143,9 +1317,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         harvests,
         vehicles,
         drivers,
-        shipments,
+        shipments: overlaidWorkspace.shipments,
         marketplaceListings,
-        marketplaceOrders,
+        marketplaceOrders: overlaidWorkspace.marketplaceOrders,
         aiReports,
         auditLogs,
         workspaceDataLoading,
@@ -1171,6 +1345,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         switchBusiness,
         updateActiveBusinessSettings,
         isOnline,
+        pendingRecordIds: overlaidWorkspace.pendingRecordIds,
+        offlinePendingSummary: overlaidWorkspace.summary,
+        cachedAtIso,
+        lastLiveSyncAtIso,
+        dataFreshnessMode: !isOnline ? 'cached' : dataFreshnessMode,
         idleTimeoutMinutes: idleTimeoutMinutesState,
         idleWarningSecondsLeft,
         setIdleTimeoutMinutes,

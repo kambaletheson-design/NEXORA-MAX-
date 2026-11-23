@@ -26,6 +26,10 @@ import {
   NX_MILESTONE_NOTIFICATION_STATUSES,
   sanitizePublicShipmentRecord,
 } from '../../shared/nexoraTrackEngine';
+import {
+  createShipmentOfflineFirst,
+  transitionShipmentStatusOfflineFirst,
+} from './offlineSyncService';
 import type {
   CarrierIntegration,
   CarrierMode,
@@ -452,149 +456,151 @@ export interface CreateTrackedShipmentParams {
 export async function createTrackedShipmentAtomic(
   params: CreateTrackedShipmentParams,
 ): Promise<{ shipmentId: string; trackingCode: string }> {
-  const shipmentId = generateEntityId('shp');
-  const eventId = generateEntityId('ev');
-  const logId = generateEntityId('log');
-  const trackingCode = generateNxTrackingNumber(
-    params.existingShipments.map((s) => s.trackingCode),
-  );
-  const nowIso = new Date().toISOString();
-  const batch = writeBatch(db);
-
-  const gpsConsentGranted = Boolean(params.gpsConsentGranted);
-  const liveGpsEnabled = Boolean(params.liveGpsEnabled && gpsConsentGranted);
-  const hasCurrentCoords = isValidLatLng(params.currentLat, params.currentLng);
-  const driverScope = getDriverScopeFields({
-    assignedDriverUid: params.assignedDriverUid,
-    assignedDriverEmail: params.assignedDriverEmail,
-  });
-
-  const payload: Record<string, unknown> = {
-    id: shipmentId,
-    businessId: params.businessId,
-    ownerId: params.ownerId,
-    createdBy: params.actorUid,
-    trackingCode,
-    cargoDescription: clampStr(params.cargoDescription, 140),
-    weightKg: Math.max(0.1, roundCurrency(params.weightKg)),
-    origin: clampStr(params.origin, 120),
-    destination: clampStr(params.destination, 120),
-    latestLocation: clampStr(params.origin, 140),
-    deliveryFee: Math.max(0, roundCurrency(params.deliveryFee)),
-    status: 'shipment_created' as NxShipmentStatus,
-    scheduledDate: params.scheduledDate,
-    gpsConsentGranted,
-    liveGpsEnabled,
-    ...driverScope,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  if (
-    params.dimensionsCm &&
-    params.dimensionsCm.lengthCm > 0 &&
-    params.dimensionsCm.widthCm > 0 &&
-    params.dimensionsCm.heightCm > 0
-  ) {
-    payload.dimensionsCm = {
-      lengthCm: Math.min(10000, roundCurrency(params.dimensionsCm.lengthCm)),
-      widthCm: Math.min(10000, roundCurrency(params.dimensionsCm.widthCm)),
-      heightCm: Math.min(10000, roundCurrency(params.dimensionsCm.heightCm)),
-    };
-  }
-  if (params.currency) payload.currency = params.currency;
-  if (clampStr(params.senderName, 120)) payload.senderName = clampStr(params.senderName, 120);
-  if (clampStr(params.senderPhone, 40)) payload.senderPhone = clampStr(params.senderPhone, 40);
-  if (clampStr(params.senderAddress, 200)) payload.senderAddress = clampStr(params.senderAddress, 200);
-  if (clampStr(params.recipientName, 120)) payload.recipientName = clampStr(params.recipientName, 120);
-  if (clampStr(params.recipientPhone, 40)) payload.recipientPhone = clampStr(params.recipientPhone, 40);
-  if (clampStr(params.recipientAddress, 200)) payload.recipientAddress = clampStr(params.recipientAddress, 200);
-  if (clampStr(params.vehicleReg, 40)) payload.vehicleReg = clampStr(params.vehicleReg, 40);
-  if (clampStr(params.driverName, 120)) payload.driverName = clampStr(params.driverName, 120);
-  if (clampStr(params.carrierId, 128)) payload.carrierId = clampStr(params.carrierId, 128);
-  if (clampStr(params.carrierName, 120)) payload.carrierName = clampStr(params.carrierName, 120);
-  if (clampStr(params.externalTrackingNumber, 80)) {
-    payload.externalTrackingNumber = clampStr(params.externalTrackingNumber, 80);
-  }
-  if (clampStr(params.estimatedDeliveryDate, 32)) {
-    payload.estimatedDeliveryDate = clampStr(params.estimatedDeliveryDate, 32);
-  }
-  if (isValidLatLng(params.originLat, params.originLng)) {
-    payload.originLat = Number(params.originLat.toFixed(6));
-    payload.originLng = Number((params.originLng as number).toFixed(6));
-  }
-  if (isValidLatLng(params.destinationLat, params.destinationLng)) {
-    payload.destinationLat = Number(params.destinationLat.toFixed(6));
-    payload.destinationLng = Number((params.destinationLng as number).toFixed(6));
-  }
-  if (hasCurrentCoords) {
-    payload.currentLat = Number((params.currentLat as number).toFixed(6));
-    payload.currentLng = Number((params.currentLng as number).toFixed(6));
-    if (liveGpsEnabled) {
-      payload.lastGpsUpdateAt = nowIso;
-    }
-  }
-
-  const initialEvent: ShipmentEvent = {
-    id: eventId,
-    businessId: params.businessId,
-    ownerId: params.ownerId,
-    shipmentId,
-    trackingCode,
-    ...driverScope,
-    status: 'shipment_created',
-    location: clampStr(params.origin, 140),
-    description: clampStr(`Shipment ${trackingCode} created for ${params.origin} → ${params.destination}`, 400),
-    source: 'manual',
-    actorUid: params.actorUid,
-    actorName: clampStr(params.actorName || 'NEXORA User', 120),
-    timestampIso: nowIso,
-  };
-
-  batch.set(doc(db, 'shipments', shipmentId), payload);
-  batch.set(doc(db, 'shipment_events', eventId), {
-    ...initialEvent,
-    createdAt: serverTimestamp(),
-  });
-
-  if (params.publishPublicTracking !== false) {
-    const publicRec = sanitizePublicShipmentRecord({
-      shipment: payload as unknown as Shipment,
-      events: [initialEvent],
-    });
-    batch.set(doc(db, 'public_shipments', trackingCode), buildPublicBatchPayload(publicRec));
-  }
-
-  batch.set(doc(db, 'audit_logs', logId), {
-    id: logId,
-    businessId: params.businessId,
-    ownerId: params.ownerId,
-    actorUid: params.actorUid,
-    action: 'SHIPMENT_CREATED',
-    entityType: 'shipment',
-    entityId: shipmentId,
-    details: clampStr(`NEXORA TRACK ${trackingCode}: ${params.origin} -> ${params.destination}`, 500),
-    createdAt: serverTimestamp(),
-  });
-
+  let result: { shipmentId: string; trackingCode: string; mode: 'synced' | 'queued_offline' };
   try {
-    await batch.commit();
+    result = await createShipmentOfflineFirst({
+      ...params,
+      liveCommitFn: async ({ shipmentId, trackingCode }) => {
+        const eventId = generateEntityId('ev');
+        const logId = generateEntityId('log');
+        const nowIso = new Date().toISOString();
+        const batch = writeBatch(db);
+
+        const gpsConsentGranted = Boolean(params.gpsConsentGranted);
+        const liveGpsEnabled = Boolean(params.liveGpsEnabled && gpsConsentGranted);
+        const hasCurrentCoords = isValidLatLng(params.currentLat, params.currentLng);
+        const driverScope = getDriverScopeFields({
+          assignedDriverUid: params.assignedDriverUid,
+          assignedDriverEmail: params.assignedDriverEmail,
+        });
+
+        const payload: Record<string, unknown> = {
+          id: shipmentId,
+          businessId: params.businessId,
+          ownerId: params.ownerId,
+          createdBy: params.actorUid,
+          trackingCode,
+          cargoDescription: clampStr(params.cargoDescription, 140),
+          weightKg: Math.max(0.1, roundCurrency(params.weightKg)),
+          origin: clampStr(params.origin, 120),
+          destination: clampStr(params.destination, 120),
+          latestLocation: clampStr(params.origin, 140),
+          deliveryFee: Math.max(0, roundCurrency(params.deliveryFee)),
+          status: 'shipment_created' as NxShipmentStatus,
+          scheduledDate: params.scheduledDate,
+          gpsConsentGranted,
+          liveGpsEnabled,
+          ...driverScope,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+
+        if (
+          params.dimensionsCm &&
+          params.dimensionsCm.lengthCm > 0 &&
+          params.dimensionsCm.widthCm > 0 &&
+          params.dimensionsCm.heightCm > 0
+        ) {
+          payload.dimensionsCm = {
+            lengthCm: Math.min(10000, roundCurrency(params.dimensionsCm.lengthCm)),
+            widthCm: Math.min(10000, roundCurrency(params.dimensionsCm.widthCm)),
+            heightCm: Math.min(10000, roundCurrency(params.dimensionsCm.heightCm)),
+          };
+        }
+        if (params.currency) payload.currency = params.currency;
+        if (clampStr(params.senderName, 120)) payload.senderName = clampStr(params.senderName, 120);
+        if (clampStr(params.senderPhone, 40)) payload.senderPhone = clampStr(params.senderPhone, 40);
+        if (clampStr(params.senderAddress, 200)) payload.senderAddress = clampStr(params.senderAddress, 200);
+        if (clampStr(params.recipientName, 120)) payload.recipientName = clampStr(params.recipientName, 120);
+        if (clampStr(params.recipientPhone, 40)) payload.recipientPhone = clampStr(params.recipientPhone, 40);
+        if (clampStr(params.recipientAddress, 200)) payload.recipientAddress = clampStr(params.recipientAddress, 200);
+        if (clampStr(params.vehicleReg, 40)) payload.vehicleReg = clampStr(params.vehicleReg, 40);
+        if (clampStr(params.driverName, 120)) payload.driverName = clampStr(params.driverName, 120);
+        if (clampStr(params.carrierId, 128)) payload.carrierId = clampStr(params.carrierId, 128);
+        if (clampStr(params.carrierName, 120)) payload.carrierName = clampStr(params.carrierName, 120);
+        if (clampStr(params.externalTrackingNumber, 80)) {
+          payload.externalTrackingNumber = clampStr(params.externalTrackingNumber, 80);
+        }
+        if (clampStr(params.estimatedDeliveryDate, 32)) {
+          payload.estimatedDeliveryDate = clampStr(params.estimatedDeliveryDate, 32);
+        }
+        if (isValidLatLng(params.originLat, params.originLng)) {
+          payload.originLat = Number(params.originLat.toFixed(6));
+          payload.originLng = Number((params.originLng as number).toFixed(6));
+        }
+        if (isValidLatLng(params.destinationLat, params.destinationLng)) {
+          payload.destinationLat = Number(params.destinationLat.toFixed(6));
+          payload.destinationLng = Number((params.destinationLng as number).toFixed(6));
+        }
+        if (hasCurrentCoords) {
+          payload.currentLat = Number((params.currentLat as number).toFixed(6));
+          payload.currentLng = Number((params.currentLng as number).toFixed(6));
+          if (liveGpsEnabled) payload.lastGpsUpdateAt = nowIso;
+        }
+
+        const initialEvent: ShipmentEvent = {
+          id: eventId,
+          businessId: params.businessId,
+          ownerId: params.ownerId,
+          shipmentId,
+          trackingCode,
+          ...driverScope,
+          status: 'shipment_created',
+          location: clampStr(params.origin, 140),
+          description: clampStr(`Shipment ${trackingCode} created for ${params.origin} → ${params.destination}`, 400),
+          source: 'manual',
+          actorUid: params.actorUid,
+          actorName: clampStr(params.actorName || 'NEXORA User', 120),
+          timestampIso: nowIso,
+        };
+
+        batch.set(doc(db, 'shipments', shipmentId), payload);
+        batch.set(doc(db, 'shipment_events', eventId), {
+          ...initialEvent,
+          createdAt: serverTimestamp(),
+        });
+
+        if (params.publishPublicTracking !== false) {
+          const publicRec = sanitizePublicShipmentRecord({
+            shipment: payload as unknown as Shipment,
+            events: [initialEvent],
+          });
+          batch.set(doc(db, 'public_shipments', trackingCode), buildPublicBatchPayload(publicRec));
+        }
+
+        batch.set(doc(db, 'audit_logs', logId), {
+          id: logId,
+          businessId: params.businessId,
+          ownerId: params.ownerId,
+          actorUid: params.actorUid,
+          action: 'SHIPMENT_CREATED',
+          entityType: 'shipment',
+          entityId: shipmentId,
+          details: clampStr(`NEXORA TRACK ${trackingCode}: ${params.origin} -> ${params.destination}`, 500),
+          createdAt: serverTimestamp(),
+        });
+
+        await batch.commit();
+      },
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `shipments/${shipmentId}`);
+    handleFirestoreError(error, OperationType.CREATE, 'shipments');
   }
 
-  void emitShipmentMilestoneNotification({
-    ownerId: params.ownerId,
-    businessId: params.businessId,
-    trackingCode,
-    status: 'shipment_created',
-    location: clampStr(params.origin, 120),
-    origin: params.origin,
-    destination: params.destination,
-    ctx: params.notifyCtx,
-  });
+  if (result.mode === 'synced') {
+    void emitShipmentMilestoneNotification({
+      ownerId: params.ownerId,
+      businessId: params.businessId,
+      trackingCode: result.trackingCode,
+      status: 'shipment_created',
+      location: clampStr(params.origin, 120),
+      origin: params.origin,
+      destination: params.destination,
+      ctx: params.notifyCtx,
+    });
+  }
 
-  return { shipmentId, trackingCode };
+  return { shipmentId: result.shipmentId, trackingCode: result.trackingCode };
 }
 
 export async function transitionShipmentStatusAtomic(params: {
@@ -631,118 +637,136 @@ export async function transitionShipmentStatusAtomic(params: {
     throw new Error(check.reason || 'Status transition not allowed.');
   }
 
-  const nowIso = new Date().toISOString();
   const cleanLocation = clampStr(params.location || shipment.latestLocation || shipment.origin, 140);
-  const meta = getStatusMeta(params.nextStatus);
-  const cleanDesc = clampStr(
-    params.description || `${meta.enLabel} at ${cleanLocation}`,
-    400,
-  );
-  const eventId = generateEntityId('ev');
-  const logId = generateEntityId('log');
   const trackingCodeUpper = shipment.trackingCode.trim().toUpperCase();
-  const driverScope = getDriverScopeFields(shipment);
-  const batch = writeBatch(db);
 
-  const shipmentUpdates: Record<string, unknown> = {
-    status: params.nextStatus,
-    latestLocation: cleanLocation,
-    updatedAt: serverTimestamp(),
-  };
-
-  if (params.nextStatus === 'delivered') {
-    shipmentUpdates.deliveredAt = nowIso;
-    shipmentUpdates.liveGpsEnabled = false;
-  }
-  if (params.estimatedDeliveryDate && params.estimatedDeliveryDate.trim() && params.actorUid === shipment.ownerId) {
-    shipmentUpdates.estimatedDeliveryDate = clampStr(params.estimatedDeliveryDate, 32);
-  }
-  const hasGps = params.consentGranted === true && isValidLatLng(params.latitude, params.longitude);
-  if (hasGps) {
-    shipmentUpdates.currentLat = Number((params.latitude as number).toFixed(6));
-    shipmentUpdates.currentLng = Number((params.longitude as number).toFixed(6));
-    shipmentUpdates.gpsConsentGranted = true;
-    shipmentUpdates.lastGpsUpdateAt = nowIso;
-  }
-
-  const nextEvent: ShipmentEvent = {
-    id: eventId,
-    businessId: shipment.businessId,
-    ownerId: shipment.ownerId,
-    shipmentId: shipment.id,
-    trackingCode: trackingCodeUpper,
-    ...driverScope,
-    status: params.nextStatus,
-    location: cleanLocation,
-    description: cleanDesc,
-    source: params.source || 'manual',
-    actorUid: params.actorUid,
-    actorName: clampStr(params.actorName || 'NEXORA Staff', 120),
-    timestampIso: nowIso,
-    ...(hasGps
-      ? {
-          consentGranted: true,
-          latitude: Number((params.latitude as number).toFixed(6)),
-          longitude: Number((params.longitude as number).toFixed(6)),
-        }
-      : {}),
-  };
-
-  batch.update(doc(db, 'shipments', shipment.id), shipmentUpdates);
-  batch.set(doc(db, 'shipment_events', eventId), {
-    ...nextEvent,
-    createdAt: serverTimestamp(),
-  });
-
-  if (params.publishPublicTracking !== false) {
-    const mergedShipment: Shipment = {
-      ...shipment,
-      status: params.nextStatus,
-      latestLocation: cleanLocation,
-      deliveredAt: params.nextStatus === 'delivered' ? nowIso : shipment.deliveredAt,
-      estimatedDeliveryDate:
-        params.estimatedDeliveryDate?.trim() || shipment.estimatedDeliveryDate,
-      ...(hasGps
-        ? {
-            currentLat: Number((params.latitude as number).toFixed(6)),
-            currentLng: Number((params.longitude as number).toFixed(6)),
-            gpsConsentGranted: true,
-            lastGpsUpdateAt: nowIso,
-          }
-        : {}),
-      ...(params.nextStatus === 'delivered' ? { liveGpsEnabled: false } : {}),
-    };
-    const publicRec = sanitizePublicShipmentRecord({
-      shipment: mergedShipment,
-      events: [...shipmentEvents, nextEvent],
-    });
-    batch.set(doc(db, 'public_shipments', trackingCodeUpper), buildPublicBatchPayload(publicRec));
-  }
-
-  if (params.actorUid === shipment.ownerId) {
-    batch.set(doc(db, 'audit_logs', logId), {
-      id: logId,
-      businessId: shipment.businessId,
-      ownerId: shipment.ownerId,
-      actorUid: params.actorUid,
-      action: 'SHIPMENT_STATUS_UPDATED',
-      entityType: 'shipment_event',
-      entityId: shipment.id,
-      details: clampStr(
-        `${trackingCodeUpper} -> ${params.nextStatus} (${cleanLocation}) via ${params.source || 'manual'}`,
-        500,
-      ),
-      createdAt: serverTimestamp(),
-    });
-  }
-
+  let syncedMode: 'synced' | 'queued_offline' = 'synced';
   try {
-    await batch.commit();
+    const res = await transitionShipmentStatusOfflineFirst({
+      shipment,
+      nextStatus: params.nextStatus,
+      location: cleanLocation,
+      description: params.description,
+      source: params.source,
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      latitude: params.latitude,
+      longitude: params.longitude,
+      consentGranted: params.consentGranted,
+      estimatedDeliveryDate: params.estimatedDeliveryDate,
+      publishPublicTracking: params.publishPublicTracking,
+      liveCommitFn: async () => {
+        const nowIso = new Date().toISOString();
+        const meta = getStatusMeta(params.nextStatus);
+        const cleanDesc = clampStr(
+          params.description || `${meta.enLabel} at ${cleanLocation}`,
+          400,
+        );
+        const eventId = generateEntityId('ev');
+        const logId = generateEntityId('log');
+        const driverScope = getDriverScopeFields(shipment);
+        const batch = writeBatch(db);
+
+        const shipmentUpdates: Record<string, unknown> = {
+          status: params.nextStatus,
+          latestLocation: cleanLocation,
+          updatedAt: serverTimestamp(),
+        };
+
+        if (params.nextStatus === 'delivered') {
+          shipmentUpdates.deliveredAt = nowIso;
+          shipmentUpdates.liveGpsEnabled = false;
+        }
+        if (params.estimatedDeliveryDate && params.estimatedDeliveryDate.trim() && params.actorUid === shipment.ownerId) {
+          shipmentUpdates.estimatedDeliveryDate = clampStr(params.estimatedDeliveryDate, 32);
+        }
+        const hasGps = params.consentGranted === true && isValidLatLng(params.latitude, params.longitude);
+        if (hasGps) {
+          shipmentUpdates.currentLat = Number((params.latitude as number).toFixed(6));
+          shipmentUpdates.currentLng = Number((params.longitude as number).toFixed(6));
+          shipmentUpdates.gpsConsentGranted = true;
+          shipmentUpdates.lastGpsUpdateAt = nowIso;
+        }
+
+        const nextEvent: ShipmentEvent = {
+          id: eventId,
+          businessId: shipment.businessId,
+          ownerId: shipment.ownerId,
+          shipmentId: shipment.id,
+          trackingCode: trackingCodeUpper,
+          ...driverScope,
+          status: params.nextStatus,
+          location: cleanLocation,
+          description: cleanDesc,
+          source: params.source || 'manual',
+          actorUid: params.actorUid,
+          actorName: clampStr(params.actorName || 'NEXORA Staff', 120),
+          timestampIso: nowIso,
+          ...(hasGps
+            ? {
+                consentGranted: true,
+                latitude: Number((params.latitude as number).toFixed(6)),
+                longitude: Number((params.longitude as number).toFixed(6)),
+              }
+            : {}),
+        };
+
+        batch.update(doc(db, 'shipments', shipment.id), shipmentUpdates);
+        batch.set(doc(db, 'shipment_events', eventId), {
+          ...nextEvent,
+          createdAt: serverTimestamp(),
+        });
+
+        if (params.publishPublicTracking !== false) {
+          const mergedShipment: Shipment = {
+            ...shipment,
+            status: params.nextStatus,
+            latestLocation: cleanLocation,
+            deliveredAt: params.nextStatus === 'delivered' ? nowIso : shipment.deliveredAt,
+            estimatedDeliveryDate:
+              params.estimatedDeliveryDate?.trim() || shipment.estimatedDeliveryDate,
+            ...(hasGps
+              ? {
+                  currentLat: Number((params.latitude as number).toFixed(6)),
+                  currentLng: Number((params.longitude as number).toFixed(6)),
+                  gpsConsentGranted: true,
+                  lastGpsUpdateAt: nowIso,
+                }
+              : {}),
+            ...(params.nextStatus === 'delivered' ? { liveGpsEnabled: false } : {}),
+          };
+          const publicRec = sanitizePublicShipmentRecord({
+            shipment: mergedShipment,
+            events: [...shipmentEvents, nextEvent],
+          });
+          batch.set(doc(db, 'public_shipments', trackingCodeUpper), buildPublicBatchPayload(publicRec));
+        }
+
+        if (params.actorUid === shipment.ownerId) {
+          batch.set(doc(db, 'audit_logs', logId), {
+            id: logId,
+            businessId: shipment.businessId,
+            ownerId: shipment.ownerId,
+            actorUid: params.actorUid,
+            action: 'SHIPMENT_STATUS_UPDATED',
+            entityType: 'shipment_event',
+            entityId: shipment.id,
+            details: clampStr(
+              `${trackingCodeUpper} -> ${params.nextStatus} (${cleanLocation}) via ${params.source || 'manual'}`,
+              500,
+            ),
+            createdAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      },
+    });
+    syncedMode = res.mode;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `shipments/${shipment.id}`);
   }
 
-  if (params.actorUid === shipment.ownerId) {
+  if (syncedMode === 'synced' && params.actorUid === shipment.ownerId) {
     void emitShipmentMilestoneNotification({
       ownerId: shipment.ownerId,
       businessId: shipment.businessId,
@@ -1723,6 +1747,15 @@ function writeDriverCache(uid: string, shipments: Shipment[]): void {
     );
   } catch {
     // ignore storage quota errors
+  }
+}
+
+export function clearDriverOfflineStorage(uid: string): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.removeItem(`${DRIVER_CACHE_PREFIX}${uid}`);
+  } catch {
+    // ignore
   }
 }
 

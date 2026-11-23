@@ -1,0 +1,2559 @@
+import {
+  doc,
+  getDoc,
+  getDocFromServer,
+  increment,
+  serverTimestamp,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { generateEntityId, generateInvoiceNumber, roundCurrency } from '../lib/format';
+import { optimizeImageForUpload } from '../lib/imageOptimizer';
+import {
+  inspectVideoAndExtractPoster,
+  uploadBlobWithProgress,
+} from '../lib/mediaOptimizer';
+import {
+  compute24HourExpiryIso,
+  isSafeHttpUrl,
+  sanitizePublicText,
+} from '../../shared/nexoraSocialEngine';
+import {
+  generateNxTrackingNumber,
+  getStatusMeta,
+  normalizeShipmentStatus,
+  sanitizePublicShipmentRecord,
+} from '../../shared/nexoraTrackEngine';
+
+function getDriverScopeFields(shipment: {
+  assignedDriverUid?: string;
+  assignedDriverEmail?: string;
+}): Record<string, string> {
+  const fields: Record<string, string> = {};
+  const uid =
+    typeof shipment.assignedDriverUid === 'string'
+      ? shipment.assignedDriverUid.trim().slice(0, 128)
+      : '';
+  const email =
+    typeof shipment.assignedDriverEmail === 'string'
+      ? shipment.assignedDriverEmail.trim().slice(0, 254).toLowerCase()
+      : '';
+  if (uid) fields.assignedDriverUid = uid;
+  if (email) fields.assignedDriverEmail = email;
+  return fields;
+}
+
+function buildPublicBatchPayload(
+  sanitized: ReturnType<typeof sanitizePublicShipmentRecord>,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    trackingCode: sanitized.trackingCode,
+    shipmentId: sanitized.shipmentId,
+    status: sanitized.status,
+    origin: sanitized.origin,
+    destination: sanitized.destination,
+    latestLocation: sanitized.latestLocation,
+    events: sanitized.events,
+    liveGpsActive: Boolean(sanitized.liveGpsActive),
+    updatedAtIso: sanitized.updatedAtIso,
+    updatedAt: serverTimestamp(),
+  };
+  if (sanitized.estimatedDeliveryDate) {
+    payload.estimatedDeliveryDate = sanitized.estimatedDeliveryDate;
+  }
+  if (sanitized.carrierName) {
+    payload.carrierName = sanitized.carrierName;
+  }
+  if (sanitized.externalTrackingNumber) {
+    payload.externalTrackingNumber = sanitized.externalTrackingNumber;
+  }
+  if (typeof sanitized.originLat === 'number' && typeof sanitized.originLng === 'number') {
+    payload.originLat = sanitized.originLat;
+    payload.originLng = sanitized.originLng;
+  }
+  if (typeof sanitized.destinationLat === 'number' && typeof sanitized.destinationLng === 'number') {
+    payload.destinationLat = sanitized.destinationLat;
+    payload.destinationLng = sanitized.destinationLng;
+  }
+  if (typeof sanitized.currentLat === 'number' && typeof sanitized.currentLng === 'number') {
+    payload.currentLat = sanitized.currentLat;
+    payload.currentLng = sanitized.currentLng;
+  }
+  if (sanitized.lastGpsUpdateAt) {
+    payload.lastGpsUpdateAt = sanitized.lastGpsUpdateAt;
+  }
+  if (
+    typeof sanitized.gpsSpeedKmh === 'number' &&
+    Number.isFinite(sanitized.gpsSpeedKmh) &&
+    sanitized.gpsSpeedKmh >= 0 &&
+    sanitized.gpsSpeedKmh <= 250
+  ) {
+    payload.gpsSpeedKmh = sanitized.gpsSpeedKmh;
+  }
+  if (sanitized.deliveredAt) {
+    payload.deliveredAt = sanitized.deliveredAt;
+  }
+  return payload;
+}
+import {
+  buildUserBusinessScope,
+  computeNextRetryDelayMs,
+  dedupeSyncQueue,
+  detectGenericRecordConflict,
+  detectProductConflictOnServer,
+  extractTimestampMs,
+  isLikelyNetworkFailure,
+  reconcileSaleStockOnServer,
+  validateQueuedOperation,
+  type OfflineConflictRecord,
+  type OfflineConflictType,
+  type OfflineExpensePayload,
+  type OfflineQueuedOperation,
+  type OfflineSalePayload,
+  type OfflineSocialPostPayload,
+  type OfflineSocialStatusPayload,
+  type QueuedOperationBaseSnapshot,
+} from '../../shared/offlineSyncEngine';
+import {
+  deleteConflictRecord,
+  deleteOfflineMediaBlob,
+  enqueueOfflineOperation,
+  getAppliedTxSetForUser,
+  getOfflineMediaBlob,
+  listConflictsForScope,
+  listQueuedOperationsForScope,
+  markTxApplied,
+  removeQueuedOperation,
+  storeOfflineMediaBlob,
+  updateQueuedOperation,
+} from '../lib/offlineDb';
+import type {
+  Customer,
+  Expense,
+  MarketplaceListing,
+  MarketplaceOrder,
+  NxShipmentStatus,
+  PaymentMethod,
+  Product,
+  Sale,
+  SaleLineItem,
+  Shipment,
+  ShipmentEvent,
+  SocialBusinessProfile,
+  SocialPost,
+  SocialPostType,
+  SocialProductItem,
+  SocialStatus,
+  SocialStatusType,
+  SocialVisibility,
+  SupportedCurrency,
+} from '../types/domain';
+
+function clampStr(val: string | undefined, max: number): string {
+  return (val || '').trim().slice(0, max);
+}
+
+function cleanObj<T extends Record<string, unknown>>(obj: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out as T;
+}
+
+export function isNavigatorOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+/**
+ * Races an online Firestore write against a fast network timeout on Android/weak networks
+ * so stalled writes fall back cleanly to our deterministic IndexedDB outbox instead of spinning forever.
+ */
+async function withNetworkTimeout<T>(promise: Promise<T>, timeoutMs = 8500): Promise<T> {
+  if (isNavigatorOffline()) {
+    throw new Error('client is offline');
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('Network timeout waiting for server confirmation'));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function emitOfflineQueueEvent() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('nexora:offline-queue-updated'));
+  }
+}
+
+export interface OfflineMutationResult {
+  entityId: string;
+  mode: 'synced' | 'queued_offline';
+  clientTxId: string;
+}
+
+async function queueAndNotify<TPayload>(
+  op: OfflineQueuedOperation<TPayload>,
+): Promise<OfflineMutationResult> {
+  const validation = validateQueuedOperation(op as OfflineQueuedOperation);
+  if (!validation.valid) {
+    throw new Error(validation.reason || 'Invalid offline operation payload.');
+  }
+  await enqueueOfflineOperation(op as OfflineQueuedOperation);
+  emitOfflineQueueEvent();
+  return {
+    entityId: op.entityId,
+    mode: 'queued_offline',
+    clientTxId: op.clientTxId,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Offline-First Module Mutations (Try Live -> Deterministic Outbox Fallback)
+// ---------------------------------------------------------------------------
+
+export async function recordSaleOfflineFirst(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  customerName: string;
+  customerPhone?: string;
+  items: Array<{ product: Product; quantity: number; unitPrice: number }>;
+  taxRate: number;
+  discountAmount: number;
+  amountPaid: number;
+  paymentMethod: PaymentMethod;
+  currency?: SupportedCurrency;
+  saleDate: string;
+  notes?: string;
+  liveCommitFn: (saleData: OfflineSalePayload) => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  if (params.items.length === 0) {
+    throw new Error('At least one product line item is required.');
+  }
+  const saleId = generateEntityId('sale');
+  const invoiceNumber = generateInvoiceNumber();
+  const clientTxId = `tx_${saleId}`;
+  const baseProductQuantities: Record<string, number> = {};
+  const qtyByProductId = new Map<string, number>();
+
+  const lineItems: SaleLineItem[] = params.items.map((entry) => {
+    const qty = Math.max(0.01, roundCurrency(entry.quantity));
+    const unitPrice = Math.max(0, roundCurrency(entry.unitPrice));
+    const lineTotal = roundCurrency(qty * unitPrice);
+    qtyByProductId.set(entry.product.id, roundCurrency((qtyByProductId.get(entry.product.id) ?? 0) + qty));
+    baseProductQuantities[entry.product.id] = entry.product.quantity;
+    return {
+      productId: entry.product.id,
+      sku: entry.product.sku,
+      productName: entry.product.name,
+      unit: entry.product.unit,
+      quantity: qty,
+      unitPrice,
+      costPrice: entry.product.costPrice,
+      lineTotal,
+    };
+  });
+
+  for (const [prodId, soldQty] of qtyByProductId.entries()) {
+    const product = params.items.find((i) => i.product.id === prodId)!.product;
+    if (soldQty > product.quantity) {
+      throw new Error(`Insufficient stock for ${product.name}. Available: ${product.quantity} ${product.unit}`);
+    }
+  }
+
+  const subtotal = roundCurrency(lineItems.reduce((acc, i) => acc + i.lineTotal, 0));
+  const totalCost = roundCurrency(lineItems.reduce((acc, i) => acc + i.quantity * i.costPrice, 0));
+  const discountAmount = Math.max(0, Math.min(subtotal, roundCurrency(params.discountAmount)));
+  const taxableBase = Math.max(0, roundCurrency(subtotal - discountAmount));
+  const taxAmount = roundCurrency((taxableBase * Math.max(0, params.taxRate)) / 100);
+  const totalAmount = roundCurrency(taxableBase + taxAmount);
+  const amountPaid = Math.max(0, Math.min(totalAmount, roundCurrency(params.amountPaid)));
+  const balanceDue = Math.max(0, roundCurrency(totalAmount - amountPaid));
+  const paymentStatus: Sale['paymentStatus'] =
+    balanceDue === 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
+
+  const saleData: OfflineSalePayload = {
+    saleId,
+    invoiceNumber,
+    customerName: clampStr(params.customerName, 120),
+    customerPhone: params.customerPhone?.trim() ? clampStr(params.customerPhone, 40) : undefined,
+    lineItems,
+    subtotal,
+    taxAmount,
+    discountAmount,
+    totalAmount,
+    totalCost,
+    amountPaid,
+    balanceDue,
+    paymentMethod: params.paymentMethod,
+    paymentStatus,
+    currency: params.currency,
+    saleDate: params.saleDate,
+    notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
+    actorUid: params.actorUid,
+  };
+
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn(saleData));
+      await markTxApplied({
+        clientTxId,
+        uid: params.ownerId,
+        businessId: params.businessId,
+        opType: 'sale_create',
+        entityId: saleId,
+        appliedAtMs: Date.now(),
+      });
+      return { entityId: saleId, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const nowMs = Date.now();
+  return queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
+    uid: params.ownerId,
+    businessId: params.businessId,
+    module: 'sales',
+    opType: 'sale_create',
+    entityId: saleId,
+    summary: `${invoiceNumber} · ${saleData.customerName} (${totalAmount})`,
+    payload: {
+      ...saleData,
+      items: lineItems,
+    },
+    baseSnapshot: {
+      productQuantities: baseProductQuantities,
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+export async function recordDebtPaymentOfflineFirst(params: {
+  sale: Sale;
+  paymentAmount: number;
+  paymentMethod: PaymentMethod;
+  actorUid: string;
+  liveCommitFn: () => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const clientTxId = `tx_pay_${params.sale.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn());
+      await markTxApplied({
+        clientTxId,
+        uid: params.sale.ownerId,
+        businessId: params.sale.businessId,
+        opType: 'debt_payment',
+        entityId: params.sale.id,
+        appliedAtMs: Date.now(),
+      });
+      return { entityId: params.sale.id, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const nowMs = Date.now();
+  return queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.sale.ownerId, params.sale.businessId),
+    uid: params.sale.ownerId,
+    businessId: params.sale.businessId,
+    module: 'sales',
+    opType: 'debt_payment',
+    entityId: params.sale.id,
+    summary: `Payment ${roundCurrency(params.paymentAmount)} on ${params.sale.invoiceNumber}`,
+    payload: {
+      saleId: params.sale.id,
+      invoiceNumber: params.sale.invoiceNumber,
+      paymentAmount: roundCurrency(params.paymentAmount),
+      paymentMethod: params.paymentMethod,
+      actorUid: params.actorUid,
+    },
+    baseSnapshot: {
+      updatedAtMs: extractTimestampMs(params.sale.updatedAt),
+      amountPaid: params.sale.amountPaid,
+      balanceDue: params.sale.balanceDue,
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+export async function createProductOfflineFirst(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  sku: string;
+  name: string;
+  category: string;
+  unit: string;
+  costPrice: number;
+  sellingPrice: number;
+  quantity: number;
+  minStockLevel: number;
+  supplierName?: string;
+  liveCommitFn: (productId: string) => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const productId = generateEntityId('prod');
+  const clientTxId = `tx_${productId}`;
+
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn(productId));
+      await markTxApplied({
+        clientTxId,
+        uid: params.ownerId,
+        businessId: params.businessId,
+        opType: 'product_create',
+        entityId: productId,
+        appliedAtMs: Date.now(),
+      });
+      return { entityId: productId, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const nowMs = Date.now();
+  return queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
+    uid: params.ownerId,
+    businessId: params.businessId,
+    module: 'inventory',
+    opType: 'product_create',
+    entityId: productId,
+    summary: `New SKU ${params.sku}: ${params.name}`,
+    payload: {
+      id: productId,
+      businessId: params.businessId,
+      ownerId: params.ownerId,
+      createdBy: params.actorUid,
+      sku: clampStr(params.sku, 64),
+      name: clampStr(params.name, 140),
+      category: clampStr(params.category, 80),
+      unit: clampStr(params.unit, 32),
+      costPrice: Math.max(0, roundCurrency(params.costPrice)),
+      sellingPrice: Math.max(0, roundCurrency(params.sellingPrice)),
+      quantity: Math.max(0, roundCurrency(params.quantity)),
+      minStockLevel: Math.max(0, roundCurrency(params.minStockLevel)),
+      supplierName: params.supplierName?.trim() ? clampStr(params.supplierName, 120) : undefined,
+      status: 'active',
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+export async function updateProductOfflineFirst(params: {
+  product: Product;
+  updates: {
+    sku: string;
+    name: string;
+    category: string;
+    unit: string;
+    costPrice: number;
+    sellingPrice: number;
+    quantity: number;
+    minStockLevel: number;
+    supplierName?: string;
+    status: 'active' | 'archived';
+  };
+  actorUid: string;
+  liveCommitFn: () => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const clientTxId = `tx_up_${params.product.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn());
+      return { entityId: params.product.id, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const nowMs = Date.now();
+  return queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.product.ownerId, params.product.businessId),
+    uid: params.product.ownerId,
+    businessId: params.product.businessId,
+    module: 'inventory',
+    opType: 'product_update',
+    entityId: params.product.id,
+    summary: `Update ${params.updates.name} (Qty: ${params.updates.quantity})`,
+    payload: {
+      productId: params.product.id,
+      updates: {
+        ...params.updates,
+        quantity: Math.max(0, roundCurrency(params.updates.quantity)),
+        sellingPrice: Math.max(0, roundCurrency(params.updates.sellingPrice)),
+        costPrice: Math.max(0, roundCurrency(params.updates.costPrice)),
+        minStockLevel: Math.max(0, roundCurrency(params.updates.minStockLevel)),
+      },
+      actorUid: params.actorUid,
+    },
+    baseSnapshot: {
+      updatedAtMs: extractTimestampMs(params.product.updatedAt),
+      quantity: params.product.quantity,
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+export async function adjustProductStockOfflineFirst(params: {
+  product: Product;
+  newQuantity: number;
+  reason: string;
+  actorUid: string;
+  liveCommitFn: () => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const clientTxId = `tx_stk_${params.product.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn());
+      return { entityId: params.product.id, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const clampedQty = Math.max(0, roundCurrency(params.newQuantity));
+  const delta = roundCurrency(clampedQty - params.product.quantity);
+  const nowMs = Date.now();
+  return queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.product.ownerId, params.product.businessId),
+    uid: params.product.ownerId,
+    businessId: params.product.businessId,
+    module: 'inventory',
+    opType: 'stock_adjust',
+    entityId: params.product.id,
+    summary: `Stock ${params.product.name}: ${params.product.quantity} → ${clampedQty}`,
+    payload: {
+      productId: params.product.id,
+      productName: params.product.name,
+      sku: params.product.sku,
+      unit: params.product.unit,
+      previousQuantity: params.product.quantity,
+      newQuantity: clampedQty,
+      quantityDelta: delta,
+      reason: params.reason || 'Adjustment',
+      actorUid: params.actorUid,
+    },
+    baseSnapshot: {
+      updatedAtMs: extractTimestampMs(params.product.updatedAt),
+      quantity: params.product.quantity,
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+export async function createExpenseOfflineFirst(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  title: string;
+  category: Expense['category'];
+  amount: number;
+  vendor?: string;
+  paymentMethod: Expense['paymentMethod'];
+  reference?: string;
+  currency?: SupportedCurrency;
+  expenseDate: string;
+  notes?: string;
+  liveCommitFn: (expenseId: string) => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const expenseId = generateEntityId('exp');
+  const clientTxId = `tx_${expenseId}`;
+
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn(expenseId));
+      await markTxApplied({
+        clientTxId,
+        uid: params.ownerId,
+        businessId: params.businessId,
+        opType: 'expense_create',
+        entityId: expenseId,
+        appliedAtMs: Date.now(),
+      });
+      return { entityId: expenseId, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const safeAmount = Math.max(0.01, roundCurrency(params.amount));
+  const nowMs = Date.now();
+  return queueAndNotify<OfflineExpensePayload>({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
+    uid: params.ownerId,
+    businessId: params.businessId,
+    module: 'expenses',
+    opType: 'expense_create',
+    entityId: expenseId,
+    summary: `Expense: ${params.title} (${safeAmount})`,
+    payload: {
+      expenseId,
+      title: clampStr(params.title, 140),
+      category: params.category,
+      amount: safeAmount,
+      vendor: params.vendor?.trim() ? clampStr(params.vendor, 120) : undefined,
+      paymentMethod: params.paymentMethod,
+      reference: params.reference?.trim() ? clampStr(params.reference, 80) : undefined,
+      currency: params.currency,
+      expenseDate: params.expenseDate,
+      notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
+      actorUid: params.actorUid,
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+export async function updateExpenseOfflineFirst(params: {
+  expense: Expense;
+  updates: {
+    title: string;
+    category: Expense['category'];
+    amount: number;
+    vendor?: string;
+    paymentMethod: Expense['paymentMethod'];
+    reference?: string;
+    expenseDate: string;
+    notes?: string;
+  };
+  actorUid: string;
+  liveCommitFn: () => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const clientTxId = `tx_uexp_${params.expense.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn());
+      return { entityId: params.expense.id, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const nowMs = Date.now();
+  return queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.expense.ownerId, params.expense.businessId),
+    uid: params.expense.ownerId,
+    businessId: params.expense.businessId,
+    module: 'expenses',
+    opType: 'expense_update',
+    entityId: params.expense.id,
+    summary: `Update expense: ${params.updates.title}`,
+    payload: {
+      expenseId: params.expense.id,
+      updates: {
+        ...params.updates,
+        amount: Math.max(0.01, roundCurrency(params.updates.amount)),
+      },
+      actorUid: params.actorUid,
+    },
+    baseSnapshot: {
+      updatedAtMs: extractTimestampMs(params.expense.updatedAt),
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+export async function createCustomerOfflineFirst(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  location?: string;
+  creditLimit: number;
+  liveCommitFn: (customerId: string) => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const customerId = generateEntityId('cust');
+  const clientTxId = `tx_${customerId}`;
+
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn(customerId));
+      await markTxApplied({
+        clientTxId,
+        uid: params.ownerId,
+        businessId: params.businessId,
+        opType: 'customer_create',
+        entityId: customerId,
+        appliedAtMs: Date.now(),
+      });
+      return { entityId: customerId, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const nowMs = Date.now();
+  return queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
+    uid: params.ownerId,
+    businessId: params.businessId,
+    module: 'customers',
+    opType: 'customer_create',
+    entityId: customerId,
+    summary: `Customer: ${params.name}`,
+    payload: {
+      id: customerId,
+      businessId: params.businessId,
+      ownerId: params.ownerId,
+      createdBy: params.actorUid,
+      name: clampStr(params.name, 120),
+      phone: params.phone?.trim() ? clampStr(params.phone, 40) : undefined,
+      email: params.email?.trim() ? clampStr(params.email, 120) : undefined,
+      location: params.location?.trim() ? clampStr(params.location, 120) : undefined,
+      creditLimit: Math.max(0, roundCurrency(params.creditLimit)),
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+export async function updateCustomerOfflineFirst(params: {
+  customer: Customer;
+  updates: { name: string; phone?: string; email?: string; location?: string; creditLimit: number };
+  liveCommitFn: () => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const clientTxId = `tx_ucust_${params.customer.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn());
+      return { entityId: params.customer.id, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const nowMs = Date.now();
+  return queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.customer.ownerId, params.customer.businessId),
+    uid: params.customer.ownerId,
+    businessId: params.customer.businessId,
+    module: 'customers',
+    opType: 'customer_update',
+    entityId: params.customer.id,
+    summary: `Update customer: ${params.updates.name}`,
+    payload: {
+      customerId: params.customer.id,
+      updates: params.updates,
+    },
+    baseSnapshot: {
+      updatedAtMs: extractTimestampMs(params.customer.updatedAt),
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+export async function createMarketplaceOrderOfflineFirst(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  listing: MarketplaceListing;
+  buyerName: string;
+  quantity: number;
+  currency?: SupportedCurrency;
+  orderDate: string;
+  liveCommitFn: (orderId: string, orderNumber: string) => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const orderId = generateEntityId('ord');
+  const orderNumber = generateInvoiceNumber('MKT');
+  const clientTxId = `tx_${orderId}`;
+
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn(orderId, orderNumber));
+      await markTxApplied({
+        clientTxId,
+        uid: params.ownerId,
+        businessId: params.businessId,
+        opType: 'order_create',
+        entityId: orderId,
+        appliedAtMs: Date.now(),
+      });
+      return { entityId: orderId, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const qty = Math.max(1, roundCurrency(params.quantity));
+  const totalAmount = roundCurrency(qty * params.listing.unitPrice);
+  const nowMs = Date.now();
+  return queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
+    uid: params.ownerId,
+    businessId: params.businessId,
+    module: 'orders',
+    opType: 'order_create',
+    entityId: orderId,
+    summary: `Order ${orderNumber}: ${qty} x ${params.listing.title}`,
+    payload: {
+      id: orderId,
+      businessId: params.businessId,
+      ownerId: params.ownerId,
+      createdBy: params.actorUid,
+      orderNumber,
+      listingId: params.listing.id,
+      productTitle: clampStr(params.listing.title, 140),
+      buyerName: clampStr(params.buyerName, 120),
+      supplierName: clampStr(params.listing.sellerName, 120),
+      quantity: qty,
+      unitPrice: params.listing.unitPrice,
+      totalAmount,
+      paymentStatus: 'pending',
+      orderStatus: 'pending',
+      orderDate: params.orderDate,
+      currency: params.currency || params.listing.currency,
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+export async function updateMarketplaceOrderOfflineFirst(params: {
+  order: MarketplaceOrder;
+  updates: {
+    paymentStatus: MarketplaceOrder['paymentStatus'];
+    orderStatus: MarketplaceOrder['orderStatus'];
+  };
+  actorUid: string;
+  liveCommitFn: () => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const clientTxId = `tx_uord_${params.order.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn());
+      return { entityId: params.order.id, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const nowMs = Date.now();
+  return queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.order.ownerId, params.order.businessId),
+    uid: params.order.ownerId,
+    businessId: params.order.businessId,
+    module: 'orders',
+    opType: 'order_update',
+    entityId: params.order.id,
+    summary: `Order ${params.order.orderNumber} → ${params.updates.orderStatus}`,
+    payload: {
+      orderId: params.order.id,
+      orderNumber: params.order.orderNumber,
+      paymentStatus: params.updates.paymentStatus,
+      orderStatus: params.updates.orderStatus,
+      actorUid: params.actorUid,
+    },
+    baseSnapshot: {
+      updatedAtMs: extractTimestampMs(params.order.updatedAt),
+      status: params.order.orderStatus,
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// NEXORA TRACK Offline-First Mutations
+// ---------------------------------------------------------------------------
+
+export async function createShipmentOfflineFirst(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  actorName: string;
+  existingShipments: Shipment[];
+  cargoDescription: string;
+  weightKg: number;
+  dimensionsCm?: { lengthCm: number; widthCm: number; heightCm: number };
+  senderName?: string;
+  senderPhone?: string;
+  senderAddress?: string;
+  recipientName?: string;
+  recipientPhone?: string;
+  recipientAddress?: string;
+  origin: string;
+  destination: string;
+  originLat?: number;
+  originLng?: number;
+  destinationLat?: number;
+  destinationLng?: number;
+  currentLat?: number;
+  currentLng?: number;
+  vehicleReg?: string;
+  driverName?: string;
+  assignedDriverUid?: string;
+  assignedDriverEmail?: string;
+  carrierId?: string;
+  carrierName?: string;
+  externalTrackingNumber?: string;
+  deliveryFee: number;
+  currency?: SupportedCurrency;
+  scheduledDate: string;
+  estimatedDeliveryDate?: string;
+  gpsConsentGranted?: boolean;
+  liveGpsEnabled?: boolean;
+  publishPublicTracking?: boolean;
+  liveCommitFn: (preset: { shipmentId: string; trackingCode: string }) => Promise<void>;
+}): Promise<{ shipmentId: string; trackingCode: string; mode: 'synced' | 'queued_offline' }> {
+  const shipmentId = generateEntityId('shp');
+  const trackingCode = generateNxTrackingNumber(params.existingShipments.map((s) => s.trackingCode));
+  const clientTxId = `tx_${shipmentId}`;
+
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn({ shipmentId, trackingCode }));
+      await markTxApplied({
+        clientTxId,
+        uid: params.ownerId,
+        businessId: params.businessId,
+        opType: 'shipment_create',
+        entityId: shipmentId,
+        appliedAtMs: Date.now(),
+      });
+      return { shipmentId, trackingCode, mode: 'synced' };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const shipmentDoc: Shipment = cleanObj({
+    id: shipmentId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    trackingCode,
+    cargoDescription: clampStr(params.cargoDescription, 140),
+    weightKg: Math.max(0.1, roundCurrency(params.weightKg)),
+    ...(params.dimensionsCm ? { dimensionsCm: params.dimensionsCm } : {}),
+    ...(params.senderName ? { senderName: clampStr(params.senderName, 120) } : {}),
+    ...(params.senderPhone ? { senderPhone: clampStr(params.senderPhone, 40) } : {}),
+    ...(params.senderAddress ? { senderAddress: clampStr(params.senderAddress, 200) } : {}),
+    ...(params.recipientName ? { recipientName: clampStr(params.recipientName, 120) } : {}),
+    ...(params.recipientPhone ? { recipientPhone: clampStr(params.recipientPhone, 40) } : {}),
+    ...(params.recipientAddress ? { recipientAddress: clampStr(params.recipientAddress, 200) } : {}),
+    origin: clampStr(params.origin, 120),
+    destination: clampStr(params.destination, 120),
+    latestLocation: clampStr(params.origin, 140),
+    originLat: params.originLat,
+    originLng: params.originLng,
+    destinationLat: params.destinationLat,
+    destinationLng: params.destinationLng,
+    currentLat: params.currentLat,
+    currentLng: params.currentLng,
+    vehicleReg: params.vehicleReg,
+    driverName: params.driverName,
+    ...getDriverScopeFields({
+      assignedDriverUid: params.assignedDriverUid,
+      assignedDriverEmail: params.assignedDriverEmail,
+    }),
+    carrierId: params.carrierId,
+    carrierName: params.carrierName,
+    externalTrackingNumber: params.externalTrackingNumber,
+    deliveryFee: Math.max(0, roundCurrency(params.deliveryFee)),
+    currency: params.currency,
+    status: 'shipment_created' as NxShipmentStatus,
+    scheduledDate: params.scheduledDate,
+    estimatedDeliveryDate: params.estimatedDeliveryDate,
+    gpsConsentGranted: Boolean(params.gpsConsentGranted),
+    liveGpsEnabled: false,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+
+  await queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
+    uid: params.ownerId,
+    businessId: params.businessId,
+    module: 'logistics',
+    opType: 'shipment_create',
+    entityId: shipmentId,
+    summary: `Shipment ${trackingCode}: ${params.origin} → ${params.destination}`,
+    payload: {
+      shipmentId,
+      trackingCode,
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      origin: params.origin,
+      destination: params.destination,
+      publishPublicTracking: params.publishPublicTracking ?? true,
+      shipmentDoc,
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: nowIso,
+    nextRetryAtMs: nowMs,
+  });
+
+  return { shipmentId, trackingCode, mode: 'queued_offline' };
+}
+
+export async function transitionShipmentStatusOfflineFirst(params: {
+  shipment: Shipment;
+  nextStatus: NxShipmentStatus;
+  location: string;
+  description: string;
+  source?: ShipmentEvent['source'];
+  actorUid: string;
+  actorName: string;
+  latitude?: number;
+  longitude?: number;
+  consentGranted?: boolean;
+  estimatedDeliveryDate?: string;
+  publishPublicTracking?: boolean;
+  liveCommitFn: () => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const clientTxId = `tx_shpst_${params.shipment.id}_${params.nextStatus}_${Date.now()}`;
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn());
+      return { entityId: params.shipment.id, mode: 'synced', clientTxId };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const nowMs = Date.now();
+  return queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(params.shipment.ownerId, params.shipment.businessId),
+    uid: params.shipment.ownerId,
+    businessId: params.shipment.businessId,
+    module: 'logistics',
+    opType: 'shipment_status_update',
+    entityId: params.shipment.id,
+    summary: `${params.shipment.trackingCode} → ${getStatusMeta(params.nextStatus).enLabel}`,
+    payload: {
+      shipmentId: params.shipment.id,
+      trackingCode: params.shipment.trackingCode,
+      nextStatus: params.nextStatus,
+      location: params.location,
+      description: params.description,
+      source: params.source || 'manual',
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      latitude: params.latitude,
+      longitude: params.longitude,
+      consentGranted: params.consentGranted,
+      estimatedDeliveryDate: params.estimatedDeliveryDate,
+      publishPublicTracking: params.publishPublicTracking ?? true,
+      shipmentSnapshot: params.shipment,
+    },
+    baseSnapshot: {
+      updatedAtMs: extractTimestampMs(params.shipment.updatedAt),
+      status: params.shipment.status,
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: new Date(nowMs).toISOString(),
+    nextRetryAtMs: nowMs,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// NEXORA SOCIAL Offline Media & Post Queuing
+// ---------------------------------------------------------------------------
+
+export async function queueOfflineSocialPost(params: {
+  businessId: string;
+  ownerId: string;
+  authorUid: string;
+  businessName: string;
+  businessLogoUrl?: string;
+  businessVerified: boolean;
+  type: SocialPostType;
+  category: string;
+  location: string;
+  country: string;
+  caption: string;
+  description?: string;
+  selectedFile: File | null;
+  videoDurationSec?: number;
+  products: SocialProductItem[];
+  visibility: SocialVisibility;
+}): Promise<{ queueItemId: string; clientTxId: string }> {
+  const postId = generateEntityId('socp');
+  const shareCode = `nx_${postId.slice(0, 10)}`;
+  const clientTxId = `tx_${postId}`;
+  const queueItemId = `op_${clientTxId}`;
+  const scopeKey = buildUserBusinessScope(params.ownerId, params.businessId);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  let mediaBlobId: string | undefined;
+  let posterBlobId: string | undefined;
+  let mediaMimeType: string | undefined;
+  let mediaSizeBytes: number | undefined;
+  let durationSec = params.videoDurationSec;
+  const mediaBlobIds: string[] = [];
+
+  if (params.type === 'photo' && params.selectedFile) {
+    const optimized = await optimizeImageForUpload(params.selectedFile, {
+      maxDimension: 1280,
+      quality: 0.78,
+      preferWebp: true,
+    });
+    mediaBlobId = `blob_${postId}_img`;
+    mediaMimeType = optimized.mimeType;
+    mediaSizeBytes = optimized.optimizedBytes;
+    await storeOfflineMediaBlob({
+      id: mediaBlobId,
+      scopeKey,
+      uid: params.ownerId,
+      businessId: params.businessId,
+      queueItemId,
+      role: 'media',
+      mimeType: optimized.mimeType,
+      fileName: optimized.fileName,
+      sizeBytes: optimized.optimizedBytes,
+      blob: optimized.blob,
+      createdAtMs: nowMs,
+    });
+    mediaBlobIds.push(mediaBlobId);
+  } else if (params.type === 'video' && params.selectedFile) {
+    const meta = await inspectVideoAndExtractPoster(params.selectedFile);
+    if (meta.posterPreviewUrl) URL.revokeObjectURL(meta.posterPreviewUrl);
+    durationSec = Math.round(meta.durationSec * 10) / 10;
+
+    mediaBlobId = `blob_${postId}_vid`;
+    mediaMimeType = params.selectedFile.type || 'video/mp4';
+    mediaSizeBytes = params.selectedFile.size;
+    await storeOfflineMediaBlob({
+      id: mediaBlobId,
+      scopeKey,
+      uid: params.ownerId,
+      businessId: params.businessId,
+      queueItemId,
+      role: 'media',
+      mimeType: mediaMimeType,
+      fileName: params.selectedFile.name,
+      sizeBytes: params.selectedFile.size,
+      blob: params.selectedFile,
+      createdAtMs: nowMs,
+    });
+    mediaBlobIds.push(mediaBlobId);
+
+    if (meta.posterBlob) {
+      posterBlobId = `blob_${postId}_poster`;
+      await storeOfflineMediaBlob({
+        id: posterBlobId,
+        scopeKey,
+        uid: params.ownerId,
+        businessId: params.businessId,
+        queueItemId,
+        role: 'poster',
+        mimeType: 'image/jpeg',
+        fileName: 'poster.jpg',
+        sizeBytes: meta.posterBlob.size,
+        blob: meta.posterBlob,
+        createdAtMs: nowMs,
+      });
+      mediaBlobIds.push(posterBlobId);
+    }
+  }
+
+  const payload: OfflineSocialPostPayload = {
+    postId,
+    shareCode,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    authorUid: params.authorUid,
+    businessName: params.businessName,
+    businessLogoUrl: params.businessLogoUrl,
+    businessVerified: params.businessVerified,
+    type: params.type,
+    category: params.category,
+    location: params.location,
+    country: params.country,
+    caption: params.caption,
+    description: params.description,
+    products: params.products,
+    visibility: params.visibility,
+    videoDurationSec: durationSec,
+    mediaMimeType,
+    mediaSizeBytes,
+    mediaBlobId,
+    posterBlobId,
+  };
+
+  await queueAndNotify({
+    id: queueItemId,
+    clientTxId,
+    scopeKey,
+    uid: params.ownerId,
+    businessId: params.businessId,
+    module: 'social',
+    opType: 'social_post_create',
+    entityId: postId,
+    summary: `Social ${params.type}: ${clampStr(params.caption, 42)}`,
+    payload,
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: nowIso,
+    nextRetryAtMs: nowMs,
+    mediaBlobIds,
+  });
+
+  return { queueItemId, clientTxId };
+}
+
+export async function queueOfflineSocialStatus(params: {
+  businessId: string;
+  ownerId: string;
+  authorUid: string;
+  businessName: string;
+  businessLogoUrl?: string;
+  statusType: SocialStatusType;
+  selectedFile: File | null;
+  caption: string;
+  textBgColor?: string;
+  privacy: SocialVisibility;
+  expiresIn24h: boolean;
+}): Promise<{ queueItemId: string; clientTxId: string }> {
+  const statusId = generateEntityId('socs');
+  const clientTxId = `tx_${statusId}`;
+  const queueItemId = `op_${clientTxId}`;
+  const scopeKey = buildUserBusinessScope(params.ownerId, params.businessId);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  let mediaBlobId: string | undefined;
+  const mediaBlobIds: string[] = [];
+
+  if (params.statusType === 'photo' && params.selectedFile) {
+    const optimized = await optimizeImageForUpload(params.selectedFile, {
+      maxDimension: 1280,
+      quality: 0.78,
+      preferWebp: true,
+    });
+    mediaBlobId = `blob_${statusId}_img`;
+    await storeOfflineMediaBlob({
+      id: mediaBlobId,
+      scopeKey,
+      uid: params.ownerId,
+      businessId: params.businessId,
+      queueItemId,
+      role: 'media',
+      mimeType: optimized.mimeType,
+      fileName: optimized.fileName,
+      sizeBytes: optimized.optimizedBytes,
+      blob: optimized.blob,
+      createdAtMs: nowMs,
+    });
+    mediaBlobIds.push(mediaBlobId);
+  } else if (params.statusType === 'video' && params.selectedFile) {
+    mediaBlobId = `blob_${statusId}_vid`;
+    await storeOfflineMediaBlob({
+      id: mediaBlobId,
+      scopeKey,
+      uid: params.ownerId,
+      businessId: params.businessId,
+      queueItemId,
+      role: 'media',
+      mimeType: params.selectedFile.type || 'video/mp4',
+      fileName: params.selectedFile.name,
+      sizeBytes: params.selectedFile.size,
+      blob: params.selectedFile,
+      createdAtMs: nowMs,
+    });
+    mediaBlobIds.push(mediaBlobId);
+  }
+
+  const payload: OfflineSocialStatusPayload = {
+    statusId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    authorUid: params.authorUid,
+    businessName: params.businessName,
+    businessLogoUrl: params.businessLogoUrl,
+    statusType: params.statusType,
+    caption: params.caption,
+    textBgColor: params.textBgColor,
+    privacy: params.privacy,
+    expiresIn24h: params.expiresIn24h,
+    mediaBlobId,
+  };
+
+  await queueAndNotify({
+    id: queueItemId,
+    clientTxId,
+    scopeKey,
+    uid: params.ownerId,
+    businessId: params.businessId,
+    module: 'social',
+    opType: 'social_status_create',
+    entityId: statusId,
+    summary: `Social Status: ${clampStr(params.caption, 42)}`,
+    payload,
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: nowIso,
+    nextRetryAtMs: nowMs,
+    mediaBlobIds,
+  });
+
+  return { queueItemId, clientTxId };
+}
+
+// ---------------------------------------------------------------------------
+// Synchronization Engine & Conflict Resolution
+// ---------------------------------------------------------------------------
+
+export interface SyncProgressUpdate {
+  total: number;
+  completed: number;
+  currentOpId: string;
+  currentSummary: string;
+  mediaPct?: number;
+}
+
+export interface SyncFlushResult {
+  syncedCount: number;
+  conflictCount: number;
+  failedCount: number;
+  remainingCount: number;
+  lastVerifiedSyncAtIso: string | null;
+}
+
+function isPermanentAuthOrRuleError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('permission-denied') ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('unauthenticated')
+  );
+}
+
+async function createConflictFromOp(params: {
+  op: OfflineQueuedOperation;
+  entityType: string;
+  entityLabel: string;
+  conflictType: OfflineConflictType;
+  reason: string;
+  localValues: Record<string, unknown>;
+  serverValues: Record<string, unknown>;
+}): Promise<OfflineConflictRecord> {
+  const conflict: OfflineConflictRecord = {
+    id: `cfl_${params.op.id}`,
+    queueItemId: params.op.id,
+    clientTxId: params.op.clientTxId,
+    scopeKey: params.op.scopeKey,
+    uid: params.op.uid,
+    businessId: params.op.businessId,
+    module: params.op.module,
+    opType: params.op.opType,
+    entityType: params.entityType,
+    entityId: params.op.entityId,
+    entityLabel: params.entityLabel,
+    conflictType: params.conflictType,
+    reason: params.reason,
+    localValues: params.localValues,
+    serverValues: params.serverValues,
+    createdAtMs: Date.now(),
+  };
+
+  const { saveConflictRecord } = await import('../lib/offlineDb');
+  await saveConflictRecord(conflict);
+  await updateQueuedOperation({
+    ...params.op,
+    status: 'conflict',
+    lastError: params.reason,
+  });
+  return conflict;
+}
+
+async function replaySingleOperationToFirestore(
+  op: OfflineQueuedOperation,
+  onMediaPct?: (pct: number) => void,
+): Promise<'synced' | 'conflict'> {
+  const p = (op.payload || {}) as Record<string, unknown>;
+
+  switch (op.opType) {
+    case 'product_create': {
+      const existingSnap = await getDocFromServer(doc(db, 'products', op.entityId));
+      if (existingSnap.exists()) return 'synced';
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      const prodDoc = cleanObj({
+        id: op.entityId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        createdBy: String(p.createdBy || op.uid),
+        sku: clampStr(String(p.sku || ''), 64),
+        name: clampStr(String(p.name || ''), 140),
+        category: clampStr(String(p.category || 'General'), 80),
+        unit: clampStr(String(p.unit || 'pcs'), 32),
+        costPrice: Math.max(0, roundCurrency(Number(p.costPrice || 0))),
+        sellingPrice: Math.max(0, roundCurrency(Number(p.sellingPrice || 0))),
+        quantity: Math.max(0, roundCurrency(Number(p.quantity || 0))),
+        minStockLevel: Math.max(0, roundCurrency(Number(p.minStockLevel || 0))),
+        ...(p.supplierName ? { supplierName: clampStr(String(p.supplierName), 120) } : {}),
+        status: 'active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'products', op.entityId), prodDoc);
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'PRODUCT_CREATED',
+        entityType: 'product',
+        entityId: op.entityId,
+        details: clampStr(`Synced offline SKU ${prodDoc.sku}: ${prodDoc.name}`, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'product_update': {
+      const serverSnap = await getDocFromServer(doc(db, 'products', op.entityId));
+      const serverProd = serverSnap.exists() ? (serverSnap.data() as Product) : null;
+      const conflictCheck = detectProductConflictOnServer({
+        opType: 'product_update',
+        baseSnapshot: op.baseSnapshot,
+        serverProduct: serverProd,
+      });
+      if (conflictCheck.hasConflict) {
+        const updates = (p.updates || {}) as Record<string, unknown>;
+        await createConflictFromOp({
+          op,
+          entityType: 'product',
+          entityLabel: String(updates.name || serverProd?.name || op.entityId),
+          conflictType: conflictCheck.conflictType!,
+          reason: conflictCheck.reason!,
+          localValues: updates,
+          serverValues: serverProd ? (serverProd as unknown as Record<string, unknown>) : {},
+        });
+        return 'conflict';
+      }
+      const updates = (p.updates || {}) as Product;
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      batch.update(
+        doc(db, 'products', op.entityId),
+        cleanObj({
+          sku: clampStr(updates.sku, 64),
+          name: clampStr(updates.name, 140),
+          category: clampStr(updates.category, 80),
+          unit: clampStr(updates.unit, 32),
+          costPrice: Math.max(0, roundCurrency(updates.costPrice)),
+          sellingPrice: Math.max(0, roundCurrency(updates.sellingPrice)),
+          quantity: Math.max(0, roundCurrency(updates.quantity)),
+          minStockLevel: Math.max(0, roundCurrency(updates.minStockLevel)),
+          ...(updates.supplierName !== undefined ? { supplierName: clampStr(updates.supplierName, 120) } : {}),
+          status: updates.status || 'active',
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'PRODUCT_UPDATED',
+        entityType: 'product',
+        entityId: op.entityId,
+        details: clampStr(`Synced offline update ${updates.name} (Qty: ${updates.quantity})`, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'stock_adjust': {
+      const serverSnap = await getDocFromServer(doc(db, 'products', op.entityId));
+      const serverProd = serverSnap.exists() ? (serverSnap.data() as Product) : null;
+      const conflictCheck = detectProductConflictOnServer({
+        opType: 'stock_adjust',
+        baseSnapshot: op.baseSnapshot,
+        serverProduct: serverProd,
+      });
+      if (conflictCheck.hasConflict) {
+        await createConflictFromOp({
+          op,
+          entityType: 'product',
+          entityLabel: String(p.productName || serverProd?.name || op.entityId),
+          conflictType: conflictCheck.conflictType!,
+          reason: conflictCheck.reason!,
+          localValues: {
+            quantity: Number(p.newQuantity),
+            quantityDelta: Number(p.quantityDelta),
+            reason: String(p.reason || 'Adjustment'),
+          },
+          serverValues: serverProd ? { quantity: serverProd.quantity, unit: serverProd.unit } : {},
+        });
+        return 'conflict';
+      }
+      const newQty = Math.max(0, roundCurrency(Number(p.newQuantity)));
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      batch.update(doc(db, 'products', op.entityId), {
+        quantity: newQty,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'STOCK_ADJUSTED',
+        entityType: 'product',
+        entityId: op.entityId,
+        details: clampStr(`Synced offline stock adjust to ${newQty}. Reason: ${String(p.reason || '')}`, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'sale_create': {
+      const existingSale = await getDocFromServer(doc(db, 'sales', op.entityId));
+      if (existingSale.exists()) return 'synced';
+
+      const sp = p as unknown as OfflineSalePayload;
+      const qtyByProduct = new Map<string, number>();
+      for (const item of sp.lineItems || []) {
+        qtyByProduct.set(item.productId, roundCurrency((qtyByProduct.get(item.productId) ?? 0) + item.quantity));
+      }
+
+      const nextQtyByProduct = new Map<string, number>();
+      for (const [prodId, soldQty] of qtyByProduct.entries()) {
+        const prodSnap = await getDocFromServer(doc(db, 'products', prodId));
+        if (!prodSnap.exists()) {
+          await createConflictFromOp({
+            op,
+            entityType: 'sale',
+            entityLabel: `${sp.invoiceNumber} (${sp.customerName})`,
+            conflictType: 'missing_server_record',
+            reason: `Product ${prodId} referenced in offline sale no longer exists on server.`,
+            localValues: { invoiceNumber: sp.invoiceNumber, totalAmount: sp.totalAmount },
+            serverValues: {},
+          });
+          return 'conflict';
+        }
+        const serverProd = prodSnap.data() as Product;
+        const baseQty = op.baseSnapshot?.productQuantities?.[prodId] ?? serverProd.quantity;
+        const rec = reconcileSaleStockOnServer({
+          baseQty,
+          serverQty: serverProd.quantity,
+          soldQty,
+        });
+        if (!rec.ok) {
+          await createConflictFromOp({
+            op,
+            entityType: 'sale',
+            entityLabel: `${sp.invoiceNumber} — ${serverProd.name}`,
+            conflictType: rec.conflictType!,
+            reason: rec.reason!,
+            localValues: {
+              soldQty,
+              invoiceNumber: sp.invoiceNumber,
+              totalAmount: sp.totalAmount,
+              productId: prodId,
+              productName: serverProd.name,
+            },
+            serverValues: { serverQty: serverProd.quantity, unit: serverProd.unit },
+          });
+          return 'conflict';
+        }
+        nextQtyByProduct.set(prodId, rec.nextQty);
+      }
+
+      const batch = writeBatch(db);
+      for (const [prodId, nextQty] of nextQtyByProduct.entries()) {
+        batch.update(doc(db, 'products', prodId), {
+          quantity: nextQty,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const salePayload = cleanObj({
+        id: op.entityId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        createdBy: sp.actorUid || op.uid,
+        invoiceNumber: sp.invoiceNumber,
+        customerName: clampStr(sp.customerName, 120),
+        ...(sp.customerPhone ? { customerPhone: clampStr(sp.customerPhone, 40) } : {}),
+        items: sp.lineItems,
+        subtotal: sp.subtotal,
+        taxAmount: sp.taxAmount,
+        discountAmount: sp.discountAmount,
+        totalAmount: sp.totalAmount,
+        totalCost: sp.totalCost,
+        amountPaid: sp.amountPaid,
+        balanceDue: sp.balanceDue,
+        paymentMethod: sp.paymentMethod,
+        paymentStatus: sp.paymentStatus,
+        ...(sp.currency ? { currency: sp.currency } : {}),
+        saleDate: sp.saleDate,
+        ...(sp.notes ? { notes: clampStr(sp.notes, 500) } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'sales', op.entityId), salePayload);
+
+      const logId = generateEntityId('log');
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'SALE_RECORDED',
+        entityType: 'sale',
+        entityId: op.entityId,
+        details: clampStr(
+          `Synced offline invoice ${sp.invoiceNumber} (recorded ${op.recordedOfflineAtIso}): ${sp.totalAmount}`,
+          500,
+        ),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'debt_payment': {
+      const saleSnap = await getDocFromServer(doc(db, 'sales', op.entityId));
+      if (!saleSnap.exists()) {
+        await createConflictFromOp({
+          op,
+          entityType: 'sale',
+          entityLabel: String(p.invoiceNumber || op.entityId),
+          conflictType: 'missing_server_record',
+          reason: 'Invoice no longer exists on server.',
+          localValues: p,
+          serverValues: {},
+        });
+        return 'conflict';
+      }
+      const serverSale = saleSnap.data() as Sale;
+      if (serverSale.paymentStatus === 'paid' || serverSale.balanceDue <= 0) {
+        return 'synced'; // Already paid cleanly; avoid over-collecting
+      }
+      const amt = Math.max(0.01, roundCurrency(Number(p.paymentAmount)));
+      const newPaid = Math.min(serverSale.totalAmount, roundCurrency(serverSale.amountPaid + amt));
+      const newBalance = Math.max(0, roundCurrency(serverSale.totalAmount - newPaid));
+      const newStatus: Sale['paymentStatus'] = newBalance === 0 ? 'paid' : 'partial';
+
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      batch.update(doc(db, 'sales', op.entityId), {
+        amountPaid: newPaid,
+        balanceDue: newBalance,
+        paymentStatus: newStatus,
+        paymentMethod: (p.paymentMethod as PaymentMethod) || serverSale.paymentMethod,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'DEBT_PAYMENT_RECORDED',
+        entityType: 'sale',
+        entityId: op.entityId,
+        details: clampStr(`Synced offline payment ${amt} on ${serverSale.invoiceNumber}`, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'expense_create': {
+      const existingSnap = await getDocFromServer(doc(db, 'expenses', op.entityId));
+      if (existingSnap.exists()) return 'synced';
+      const ep = p as unknown as OfflineExpensePayload;
+      const safeAmount = Math.max(0.01, roundCurrency(ep.amount));
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      batch.set(
+        doc(db, 'expenses', op.entityId),
+        cleanObj({
+          id: op.entityId,
+          businessId: op.businessId,
+          ownerId: op.uid,
+          createdBy: ep.actorUid || op.uid,
+          title: clampStr(ep.title, 140),
+          category: ep.category,
+          amount: safeAmount,
+          ...(ep.vendor ? { vendor: clampStr(ep.vendor, 120) } : {}),
+          paymentMethod: ep.paymentMethod,
+          ...(ep.reference ? { reference: clampStr(ep.reference, 80) } : {}),
+          ...(ep.currency ? { currency: ep.currency } : {}),
+          expenseDate: ep.expenseDate,
+          ...(ep.notes ? { notes: clampStr(ep.notes, 500) } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'EXPENSE_RECORDED',
+        entityType: 'expense',
+        entityId: op.entityId,
+        details: clampStr(`Synced offline expense ${ep.title}: ${safeAmount}`, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'expense_update': {
+      const serverSnap = await getDocFromServer(doc(db, 'expenses', op.entityId));
+      const serverExp = serverSnap.exists() ? (serverSnap.data() as Expense) : null;
+      const cfl = detectGenericRecordConflict({
+        baseUpdatedAtMs: op.baseSnapshot?.updatedAtMs,
+        serverRecord: serverExp,
+      });
+      if (cfl.hasConflict) {
+        const updates = (p.updates || {}) as Record<string, unknown>;
+        await createConflictFromOp({
+          op,
+          entityType: 'expense',
+          entityLabel: String(updates.title || serverExp?.title || op.entityId),
+          conflictType: cfl.conflictType!,
+          reason: cfl.reason!,
+          localValues: updates,
+          serverValues: serverExp ? (serverExp as unknown as Record<string, unknown>) : {},
+        });
+        return 'conflict';
+      }
+      const updates = (p.updates || {}) as Expense;
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      batch.update(
+        doc(db, 'expenses', op.entityId),
+        cleanObj({
+          title: clampStr(updates.title, 140),
+          category: updates.category,
+          amount: Math.max(0.01, roundCurrency(updates.amount)),
+          ...(updates.vendor !== undefined ? { vendor: clampStr(updates.vendor, 120) } : {}),
+          paymentMethod: updates.paymentMethod,
+          ...(updates.reference !== undefined ? { reference: clampStr(updates.reference, 80) } : {}),
+          expenseDate: updates.expenseDate,
+          ...(updates.notes !== undefined ? { notes: clampStr(updates.notes, 500) } : {}),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'EXPENSE_UPDATED',
+        entityType: 'expense',
+        entityId: op.entityId,
+        details: clampStr(`Synced offline expense edit ${updates.title}`, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'customer_create': {
+      const existingSnap = await getDocFromServer(doc(db, 'customers', op.entityId));
+      if (existingSnap.exists()) return 'synced';
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      batch.set(
+        doc(db, 'customers', op.entityId),
+        cleanObj({
+          id: op.entityId,
+          businessId: op.businessId,
+          ownerId: op.uid,
+          createdBy: String(p.createdBy || op.uid),
+          name: clampStr(String(p.name || ''), 120),
+          ...(p.phone ? { phone: clampStr(String(p.phone), 40) } : {}),
+          ...(p.email ? { email: clampStr(String(p.email), 120) } : {}),
+          ...(p.location ? { location: clampStr(String(p.location), 120) } : {}),
+          creditLimit: Math.max(0, roundCurrency(Number(p.creditLimit || 0))),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'CUSTOMER_CREATED',
+        entityType: 'customer',
+        entityId: op.entityId,
+        details: clampStr(`Synced offline customer ${String(p.name || '')}`, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'customer_update': {
+      const serverSnap = await getDocFromServer(doc(db, 'customers', op.entityId));
+      const serverCust = serverSnap.exists() ? (serverSnap.data() as Customer) : null;
+      const cfl = detectGenericRecordConflict({
+        baseUpdatedAtMs: op.baseSnapshot?.updatedAtMs,
+        serverRecord: serverCust,
+      });
+      if (cfl.hasConflict) {
+        const updates = (p.updates || {}) as Record<string, unknown>;
+        await createConflictFromOp({
+          op,
+          entityType: 'customer',
+          entityLabel: String(updates.name || serverCust?.name || op.entityId),
+          conflictType: cfl.conflictType!,
+          reason: cfl.reason!,
+          localValues: updates,
+          serverValues: serverCust ? (serverCust as unknown as Record<string, unknown>) : {},
+        });
+        return 'conflict';
+      }
+      const updates = (p.updates || {}) as Customer;
+      const batch = writeBatch(db);
+      batch.update(
+        doc(db, 'customers', op.entityId),
+        cleanObj({
+          name: clampStr(updates.name, 120),
+          ...(updates.phone !== undefined ? { phone: clampStr(updates.phone, 40) } : {}),
+          ...(updates.email !== undefined ? { email: clampStr(updates.email, 120) } : {}),
+          ...(updates.location !== undefined ? { location: clampStr(updates.location, 120) } : {}),
+          creditLimit: Math.max(0, roundCurrency(updates.creditLimit ?? 0)),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'order_create': {
+      const existingSnap = await getDocFromServer(doc(db, 'marketplace_orders', op.entityId));
+      if (existingSnap.exists()) return 'synced';
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      batch.set(
+        doc(db, 'marketplace_orders', op.entityId),
+        cleanObj({
+          id: op.entityId,
+          businessId: op.businessId,
+          ownerId: op.uid,
+          createdBy: String(p.createdBy || op.uid),
+          orderNumber: String(p.orderNumber),
+          listingId: String(p.listingId),
+          productTitle: clampStr(String(p.productTitle || ''), 140),
+          buyerName: clampStr(String(p.buyerName || ''), 120),
+          supplierName: clampStr(String(p.supplierName || ''), 120),
+          quantity: Math.max(1, roundCurrency(Number(p.quantity || 1))),
+          unitPrice: Math.max(0, roundCurrency(Number(p.unitPrice || 0))),
+          totalAmount: Math.max(0, roundCurrency(Number(p.totalAmount || 0))),
+          ...(p.currency ? { currency: p.currency } : {}),
+          paymentStatus: 'pending',
+          orderStatus: 'pending',
+          orderDate: String(p.orderDate),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'MARKETPLACE_ORDER_CREATED',
+        entityType: 'order',
+        entityId: op.entityId,
+        details: clampStr(`Synced offline order ${String(p.orderNumber)}`, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'order_update': {
+      const serverSnap = await getDocFromServer(doc(db, 'marketplace_orders', op.entityId));
+      const serverOrder = serverSnap.exists() ? (serverSnap.data() as MarketplaceOrder) : null;
+      const cfl = detectGenericRecordConflict({
+        baseUpdatedAtMs: op.baseSnapshot?.updatedAtMs,
+        serverRecord: serverOrder,
+        terminalStatuses: ['completed', 'cancelled'],
+      });
+      if (cfl.hasConflict) {
+        await createConflictFromOp({
+          op,
+          entityType: 'order',
+          entityLabel: String(p.orderNumber || op.entityId),
+          conflictType: cfl.conflictType!,
+          reason: cfl.reason!,
+          localValues: { orderStatus: p.orderStatus, paymentStatus: p.paymentStatus },
+          serverValues: serverOrder
+            ? { orderStatus: serverOrder.orderStatus, paymentStatus: serverOrder.paymentStatus }
+            : {},
+        });
+        return 'conflict';
+      }
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      batch.update(doc(db, 'marketplace_orders', op.entityId), {
+        orderStatus: p.orderStatus,
+        paymentStatus: p.paymentStatus,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'MARKETPLACE_ORDER_UPDATED',
+        entityType: 'order',
+        entityId: op.entityId,
+        details: clampStr(`Synced offline order update ${String(p.orderNumber)}`, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'shipment_create': {
+      const existingSnap = await getDocFromServer(doc(db, 'shipments', op.entityId));
+      if (existingSnap.exists()) return 'synced';
+      const shp = p.shipmentDoc as Shipment;
+      const eventId = generateEntityId('ev');
+      const logId = generateEntityId('log');
+      const batch = writeBatch(db);
+      const payload = cleanObj({
+        ...shp,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'shipments', op.entityId), payload);
+      const initEv: ShipmentEvent = {
+        id: eventId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        shipmentId: op.entityId,
+        trackingCode: shp.trackingCode,
+        ...getDriverScopeFields(shp),
+        status: 'shipment_created',
+        location: shp.origin,
+        description: clampStr(`Shipment ${shp.trackingCode} synced from offline record`, 400),
+        source: 'manual',
+        actorUid: op.uid,
+        actorName: String(p.actorName || 'NEXORA User'),
+        timestampIso: op.recordedOfflineAtIso,
+      };
+      batch.set(doc(db, 'shipment_events', eventId), {
+        ...initEv,
+        createdAt: serverTimestamp(),
+      });
+      if (p.publishPublicTracking !== false) {
+        const publicRec = sanitizePublicShipmentRecord({ shipment: shp, events: [initEv] });
+        batch.set(doc(db, 'public_shipments', shp.trackingCode), buildPublicBatchPayload(publicRec));
+      }
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'SHIPMENT_CREATED',
+        entityType: 'shipment',
+        entityId: op.entityId,
+        details: clampStr(`Synced offline shipment ${shp.trackingCode}`, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'shipment_status_update': {
+      const serverSnap = await getDocFromServer(doc(db, 'shipments', op.entityId));
+      const serverShp = serverSnap.exists() ? (serverSnap.data() as Shipment) : null;
+      const cfl = detectGenericRecordConflict({
+        baseUpdatedAtMs: op.baseSnapshot?.updatedAtMs,
+        serverRecord: serverShp,
+        terminalStatuses: ['delivered', 'returned'],
+      });
+      if (cfl.hasConflict) {
+        await createConflictFromOp({
+          op,
+          entityType: 'shipment',
+          entityLabel: String(p.trackingCode || op.entityId),
+          conflictType: cfl.conflictType!,
+          reason: cfl.reason!,
+          localValues: { status: p.nextStatus, location: p.location },
+          serverValues: serverShp
+            ? { status: serverShp.status, latestLocation: serverShp.latestLocation }
+            : {},
+        });
+        return 'conflict';
+      }
+      const nextStatus = p.nextStatus as NxShipmentStatus;
+      const cleanLoc = clampStr(String(p.location || serverShp!.latestLocation || serverShp!.origin), 140);
+      const eventId = generateEntityId('ev');
+      const trackingCodeUpper = serverShp!.trackingCode.trim().toUpperCase();
+      const batch = writeBatch(db);
+      const shpUpdates: Record<string, unknown> = {
+        status: nextStatus,
+        latestLocation: cleanLoc,
+        updatedAt: serverTimestamp(),
+      };
+      if (nextStatus === 'delivered') {
+        shpUpdates.deliveredAt = op.recordedOfflineAtIso;
+        shpUpdates.liveGpsEnabled = false;
+      }
+      batch.update(doc(db, 'shipments', op.entityId), shpUpdates);
+      const nextEvent: ShipmentEvent = {
+        id: eventId,
+        businessId: serverShp!.businessId,
+        ownerId: serverShp!.ownerId,
+        shipmentId: serverShp!.id,
+        trackingCode: trackingCodeUpper,
+        ...getDriverScopeFields(serverShp!),
+        status: nextStatus,
+        location: cleanLoc,
+        description: clampStr(String(p.description || `${getStatusMeta(nextStatus).enLabel} (${cleanLoc})`), 400),
+        source: (p.source as ShipmentEvent['source']) || 'manual',
+        actorUid: String(p.actorUid || op.uid),
+        actorName: clampStr(String(p.actorName || 'NEXORA Staff'), 120),
+        timestampIso: op.recordedOfflineAtIso,
+      };
+      batch.set(doc(db, 'shipment_events', eventId), {
+        ...nextEvent,
+        createdAt: serverTimestamp(),
+      });
+      if (p.publishPublicTracking !== false) {
+        const publicRec = sanitizePublicShipmentRecord({
+          shipment: {
+            ...serverShp!,
+            status: nextStatus,
+            latestLocation: cleanLoc,
+            ...(nextStatus === 'delivered'
+              ? { deliveredAt: op.recordedOfflineAtIso, liveGpsEnabled: false }
+              : {}),
+          },
+          events: [nextEvent],
+        });
+        batch.set(doc(db, 'public_shipments', trackingCodeUpper), buildPublicBatchPayload(publicRec));
+      }
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'social_post_create': {
+      const sp = p as unknown as OfflineSocialPostPayload;
+      const existingSnap = await getDocFromServer(doc(db, 'social_posts', sp.postId));
+      if (existingSnap.exists()) return 'synced';
+
+      let mediaUrl: string | undefined;
+      let posterUrl: string | undefined;
+
+      if (sp.mediaBlobId) {
+        const blobRec = await getOfflineMediaBlob(sp.mediaBlobId, op.uid, op.businessId);
+        if (!blobRec) {
+          throw new Error('Queued media attachment is missing from local storage.');
+        }
+        const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        if (sp.type === 'video') {
+          if (sp.posterBlobId) {
+            const posterRec = await getOfflineMediaBlob(sp.posterBlobId, op.uid, op.businessId);
+            if (posterRec) {
+              posterUrl = await uploadBlobWithProgress(
+                `social_media/${sp.authorUid}/posts/posters/${stamp}.jpg`,
+                posterRec.blob,
+                posterRec.mimeType || 'image/jpeg',
+                (pct) => onMediaPct?.(Math.round(pct * 0.15)),
+              );
+            }
+          }
+          const ext = blobRec.fileName.split('.').pop() || 'mp4';
+          mediaUrl = await uploadBlobWithProgress(
+            `social_media/${sp.authorUid}/posts/videos/${stamp}.${ext}`,
+            blobRec.blob,
+            blobRec.mimeType || 'video/mp4',
+            (pct) => onMediaPct?.(posterUrl ? 15 + Math.round(pct * 0.85) : pct),
+          );
+        } else {
+          mediaUrl = await uploadBlobWithProgress(
+            `social_media/${sp.authorUid}/posts/${stamp}_${blobRec.fileName}`,
+            blobRec.blob,
+            blobRec.mimeType || 'image/webp',
+            onMediaPct,
+          );
+        }
+      }
+
+      let actualVerified = false;
+      try {
+        const profSnap = await getDoc(doc(db, 'social_business_profiles', sp.businessId));
+        if (profSnap.exists()) {
+          actualVerified = Boolean((profSnap.data() as SocialBusinessProfile).verified);
+        }
+      } catch {
+        actualVerified = false;
+      }
+
+      const postData = cleanObj({
+        id: sp.postId,
+        businessId: sp.businessId,
+        ownerId: sp.ownerId,
+        authorUid: sp.authorUid,
+        businessName: sanitizePublicText(sp.businessName, 120) || 'NEXORA Business',
+        ...(isSafeHttpUrl(sp.businessLogoUrl) ? { businessLogoUrl: sp.businessLogoUrl } : {}),
+        businessVerified: actualVerified,
+        type: sp.type,
+        category: sanitizePublicText(sp.category, 80) || 'Retail',
+        location: sanitizePublicText(sp.location, 120) || 'HQ',
+        country: sanitizePublicText(sp.country, 80) || 'Global',
+        caption: sanitizePublicText(sp.caption, 600) || sp.businessName,
+        ...(sp.description ? { description: sanitizePublicText(sp.description, 2000) } : {}),
+        ...(mediaUrl ? { mediaUrl } : {}),
+        ...(posterUrl ? { posterUrl } : {}),
+        ...(sp.mediaMimeType ? { mediaMimeType: sp.mediaMimeType.slice(0, 64) } : {}),
+        ...(typeof sp.mediaSizeBytes === 'number' ? { mediaSizeBytes: Math.round(sp.mediaSizeBytes) } : {}),
+        ...(typeof sp.videoDurationSec === 'number'
+          ? { videoDurationSec: Math.max(0, Math.min(120, sp.videoDurationSec)) }
+          : {}),
+        products: (sp.products || []).slice(0, 10).map((item) =>
+          cleanObj({
+            id: item.id,
+            name: sanitizePublicText(item.name, 120),
+            price: Math.max(0, Number(item.price) || 0),
+            currency: item.currency,
+            availableQty: Math.max(0, Math.round(Number(item.availableQty) || 0)),
+            description: sanitizePublicText(item.description, 400),
+            category: sanitizePublicText(item.category || sp.category, 80) || 'Retail',
+            ...(isSafeHttpUrl(item.imageUrl) ? { imageUrl: item.imageUrl } : {}),
+            location: sanitizePublicText(item.location || sp.location, 120),
+          }),
+        ),
+        likesCount: 0,
+        commentsCount: 0,
+        savesCount: 0,
+        sharesCount: 0,
+        viewsCount: 0,
+        shareCode: sp.shareCode,
+        visibility: sp.visibility,
+        moderationStatus: 'active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'social_posts', sp.postId), postData);
+      const profSnap = await getDoc(doc(db, 'social_business_profiles', sp.businessId));
+      if (profSnap.exists()) {
+        batch.update(doc(db, 'social_business_profiles', sp.businessId), {
+          postCount: increment(1),
+          ...(sp.type === 'video' ? { videoCount: increment(1) } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'social_status_create': {
+      const ss = p as unknown as OfflineSocialStatusPayload;
+      const existingSnap = await getDocFromServer(doc(db, 'social_statuses', ss.statusId));
+      if (existingSnap.exists()) return 'synced';
+
+      let mediaUrl: string | undefined;
+      if (ss.mediaBlobId) {
+        const blobRec = await getOfflineMediaBlob(ss.mediaBlobId, op.uid, op.businessId);
+        if (!blobRec) throw new Error('Queued status media missing from local storage.');
+        const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        mediaUrl = await uploadBlobWithProgress(
+          `social_media/${ss.authorUid}/statuses/${stamp}_${blobRec.fileName}`,
+          blobRec.blob,
+          blobRec.mimeType,
+          onMediaPct,
+        );
+      }
+
+      const statusDoc = cleanObj({
+        id: ss.statusId,
+        businessId: ss.businessId,
+        ownerId: ss.ownerId,
+        authorUid: ss.authorUid,
+        businessName: sanitizePublicText(ss.businessName, 120) || 'NEXORA Business',
+        ...(isSafeHttpUrl(ss.businessLogoUrl) ? { businessLogoUrl: ss.businessLogoUrl } : {}),
+        statusType: ss.statusType,
+        ...(mediaUrl ? { mediaUrl } : {}),
+        caption: sanitizePublicText(ss.caption, 400) || ss.businessName,
+        ...(ss.textBgColor ? { textBgColor: ss.textBgColor } : {}),
+        privacy: ss.privacy,
+        ...(ss.expiresIn24h ? { expiresAtIso: compute24HourExpiryIso() } : {}),
+        viewsCount: 0,
+        moderationStatus: 'active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'social_statuses', ss.statusId), statusDoc);
+      await batch.commit();
+      return 'synced';
+    }
+
+    default:
+      return 'synced';
+  }
+}
+
+let activeSyncInFlight: Promise<SyncFlushResult> | null = null;
+
+export async function syncPendingOperationsForScope(params: {
+  uid: string;
+  businessId: string;
+  forceAllFailed?: boolean;
+  onProgress?: (progress: SyncProgressUpdate) => void;
+}): Promise<SyncFlushResult> {
+  if (activeSyncInFlight) return activeSyncInFlight;
+
+  activeSyncInFlight = (async (): Promise<SyncFlushResult> => {
+    if (!params.uid || !params.businessId || isNavigatorOffline()) {
+      const existing = await listQueuedOperationsForScope(params.uid, params.businessId);
+      return {
+        syncedCount: 0,
+        conflictCount: existing.filter((x) => x.status === 'conflict').length,
+        failedCount: existing.filter((x) => x.status === 'failed').length,
+        remainingCount: existing.length,
+        lastVerifiedSyncAtIso: null,
+      };
+    }
+
+    const [rawQueue, appliedSet] = await Promise.all([
+      listQueuedOperationsForScope(params.uid, params.businessId),
+      getAppliedTxSetForUser(params.uid),
+    ]);
+
+    const actionable = dedupeSyncQueue(rawQueue, appliedSet).filter((item) => {
+      if (item.status === 'conflict') return false;
+      if (!params.forceAllFailed && item.status === 'failed' && item.nextRetryAtMs > Date.now()) {
+        return false;
+      }
+      return true;
+    });
+
+    let syncedCount = 0;
+    let conflictCount = 0;
+    let failedCount = 0;
+    let lastVerifiedSyncAtIso: string | null = null;
+
+    for (let i = 0; i < actionable.length; i += 1) {
+      const op = actionable[i];
+      if (isNavigatorOffline()) break;
+
+      const validation = validateQueuedOperation(op);
+      if (!validation.valid) {
+        await updateQueuedOperation({
+          ...op,
+          status: 'failed',
+          lastError: validation.reason || 'Validation rejected before sync.',
+          attemptCount: op.attemptCount + 1,
+          nextRetryAtMs: Date.now() + 86_400_000,
+        });
+        failedCount += 1;
+        emitOfflineQueueEvent();
+        continue;
+      }
+
+      await updateQueuedOperation({ ...op, status: 'syncing' });
+      emitOfflineQueueEvent();
+
+      params.onProgress?.({
+        total: actionable.length,
+        completed: i,
+        currentOpId: op.id,
+        currentSummary: op.summary,
+      });
+
+      try {
+        const outcome = await replaySingleOperationToFirestore(op, (mediaPct) => {
+          params.onProgress?.({
+            total: actionable.length,
+            completed: i,
+            currentOpId: op.id,
+            currentSummary: op.summary,
+            mediaPct,
+          });
+        });
+
+        if (outcome === 'conflict') {
+          conflictCount += 1;
+          emitOfflineQueueEvent();
+          continue;
+        }
+
+        await markTxApplied({
+          clientTxId: op.clientTxId,
+          uid: op.uid,
+          businessId: op.businessId,
+          opType: op.opType,
+          entityId: op.entityId,
+          appliedAtMs: Date.now(),
+        });
+        await removeQueuedOperation(op.id);
+        syncedCount += 1;
+        lastVerifiedSyncAtIso = new Date().toISOString();
+        emitOfflineQueueEvent();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isLikelyNetworkFailure(err)) {
+          await updateQueuedOperation({
+            ...op,
+            status: 'pending',
+            lastError: 'Connection interrupted during sync — waiting for network.',
+            nextRetryAtMs: Date.now() + computeNextRetryDelayMs(op.attemptCount),
+          });
+          emitOfflineQueueEvent();
+          break;
+        }
+
+        const nextAttempt = op.attemptCount + 1;
+        const permFail = isPermanentAuthOrRuleError(err);
+        await updateQueuedOperation({
+          ...op,
+          status: 'failed',
+          attemptCount: nextAttempt,
+          lastError: permFail
+            ? 'Server authorization or rule validation rejected this queued change.'
+            : msg.slice(0, 260),
+          nextRetryAtMs: permFail
+            ? Date.now() + 86_400_000
+            : Date.now() + computeNextRetryDelayMs(nextAttempt),
+        });
+        failedCount += 1;
+        emitOfflineQueueEvent();
+      }
+    }
+
+    const remaining = await listQueuedOperationsForScope(params.uid, params.businessId);
+    const conflicts = await listConflictsForScope(params.uid, params.businessId);
+    return {
+      syncedCount,
+      conflictCount: Math.max(conflictCount, conflicts.length),
+      failedCount: remaining.filter((x) => x.status === 'failed').length || failedCount,
+      remainingCount: remaining.length,
+      lastVerifiedSyncAtIso,
+    };
+  })().finally(() => {
+    activeSyncInFlight = null;
+  });
+
+  return activeSyncInFlight;
+}
+
+export async function resolveOfflineConflict(params: {
+  conflict: OfflineConflictRecord;
+  resolution: 'keep_server' | 'apply_local' | 'apply_delta';
+}): Promise<void> {
+  const { conflict, resolution } = params;
+  const queueList = await listQueuedOperationsForScope(conflict.uid, conflict.businessId);
+  const op = queueList.find((q) => q.id === conflict.queueItemId);
+
+  if (resolution === 'keep_server') {
+    await deleteConflictRecord(conflict.id);
+    if (op) {
+      await markTxApplied({
+        clientTxId: op.clientTxId,
+        uid: op.uid,
+        businessId: op.businessId,
+        opType: op.opType,
+        entityId: op.entityId,
+        appliedAtMs: Date.now(),
+      });
+      await removeQueuedOperation(op.id);
+    }
+    emitOfflineQueueEvent();
+    return;
+  }
+
+  if (!op) {
+    await deleteConflictRecord(conflict.id);
+    emitOfflineQueueEvent();
+    return;
+  }
+
+  if (isNavigatorOffline()) {
+    throw new Error('Reconnect to the internet to apply conflict resolution to the server.');
+  }
+
+  try {
+    if (resolution === 'apply_delta' && op.opType === 'stock_adjust') {
+      const serverSnap = await getDocFromServer(doc(db, 'products', op.entityId));
+      if (!serverSnap.exists()) {
+        throw new Error('Product no longer exists on server.');
+      }
+      const serverProd = serverSnap.data() as Product;
+      const p = op.payload as Record<string, unknown>;
+      const delta = Number(p.quantityDelta || 0);
+      const nextQty = Math.max(0, roundCurrency(serverProd.quantity + delta));
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      batch.update(doc(db, 'products', op.entityId), {
+        quantity: nextQty,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: op.uid,
+        actorUid: op.uid,
+        action: 'STOCK_ADJUSTED',
+        entityType: 'product',
+        entityId: op.entityId,
+        details: clampStr(
+          `Conflict resolved (delta ${delta >= 0 ? `+${delta}` : delta}): ${serverProd.quantity} → ${nextQty}`,
+          500,
+        ),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } else if (resolution === 'apply_local') {
+      // Force-apply using fresh server baseSnapshot so conflict gate accepts the user's explicit override
+      const clearedOp: OfflineQueuedOperation = {
+        ...op,
+        status: 'pending',
+        baseSnapshot: undefined,
+      };
+      if (clearedOp.opType === 'product_update' || clearedOp.opType === 'stock_adjust') {
+        const snap = await getDocFromServer(doc(db, 'products', op.entityId));
+        if (snap.exists()) {
+          const sp = snap.data() as Product;
+          clearedOp.baseSnapshot = {
+            quantity: sp.quantity,
+            updatedAtMs: extractTimestampMs(sp.updatedAt),
+          };
+        }
+      } else if (
+        clearedOp.opType === 'expense_update' ||
+        clearedOp.opType === 'customer_update' ||
+        clearedOp.opType === 'order_update' ||
+        clearedOp.opType === 'shipment_status_update'
+      ) {
+        const col =
+          clearedOp.opType === 'expense_update'
+            ? 'expenses'
+            : clearedOp.opType === 'customer_update'
+              ? 'customers'
+              : clearedOp.opType === 'order_update'
+                ? 'marketplace_orders'
+                : 'shipments';
+        const snap = await getDocFromServer(doc(db, col, op.entityId));
+        if (snap.exists()) {
+          clearedOp.baseSnapshot = {
+            updatedAtMs: extractTimestampMs(snap.data().updatedAt),
+          };
+        }
+      }
+      const res = await replaySingleOperationToFirestore(clearedOp);
+      if (res === 'conflict') {
+        throw new Error('Server still rejects this change (e.g. insufficient stock).');
+      }
+    }
+
+    await deleteConflictRecord(conflict.id);
+    await markTxApplied({
+      clientTxId: op.clientTxId,
+      uid: op.uid,
+      businessId: op.businessId,
+      opType: op.opType,
+      entityId: op.entityId,
+      appliedAtMs: Date.now(),
+    });
+    await removeQueuedOperation(op.id);
+    emitOfflineQueueEvent();
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('insufficient')) throw err;
+    handleFirestoreError(err, OperationType.WRITE, `${conflict.entityType}/${conflict.entityId}`);
+  }
+}

@@ -7,6 +7,7 @@ import {
   Bot,
   Boxes,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -42,9 +43,13 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useOffline } from '../../contexts/OfflineContext';
 import { CurrencySelector } from '../ui/CurrencySelector';
 import { NotificationCenter } from './NotificationCenter';
 import { GlobalSearchBar } from './GlobalSearchBar';
+import { ConnectionStatusBadge } from '../offline/ConnectionStatusBadge';
+import { OfflineSyncDrawer } from '../offline/OfflineSyncDrawer';
+import { PWAInstallButton } from '../offline/PWAInstallButton';
 import {
   LANGUAGE_OPTIONS,
   type SupportedCurrency,
@@ -80,6 +85,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     foregroundPushToast,
     dismissForegroundPushToast,
   } = useAuth();
+  const { setDrawerOpen, lastSyncMessage, clearLastSyncMessage, totalPendingCount } = useOffline();
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -541,6 +547,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </select>
           </div>
 
+          <div className="hidden xl:flex items-center">
+            <PWAInstallButton compact />
+          </div>
+
+          <ConnectionStatusBadge compact />
+
           {activeBusiness && <NotificationCenter />}
 
           <button
@@ -724,12 +736,52 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div
               role="status"
               aria-live="polite"
-              className="mb-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex items-center gap-3 text-xs text-amber-900 dark:text-amber-200"
+              className="mb-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200"
             >
-              <WifiOff className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-300" />
-              <div className="min-w-0 flex-1">
-                <span className="font-semibold">{t('offline.bannerTitle')}</span>{' '}
-                <span>{t('offline.bannerSubtitle')}</span>
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <WifiOff className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                <div className="min-w-0 flex-1">
+                  <span className="font-semibold">{t('offline.bannerTitle')}</span>{' '}
+                  <span>{t('offline.bannerSubtitle')}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(true)}
+                className="px-3 min-h-[34px] rounded-lg bg-amber-900/10 dark:bg-amber-900/40 hover:bg-amber-900/20 font-semibold text-amber-950 dark:text-amber-100 whitespace-nowrap shrink-0"
+              >
+                {t('offline.viewQueueBtn')}
+                {totalPendingCount > 0 ? ` (${totalPendingCount})` : ''}
+              </button>
+            </div>
+          )}
+
+          {lastSyncMessage && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-4 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-3 text-xs text-emerald-900 dark:text-emerald-200"
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span className="font-medium truncate">{lastSyncMessage}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(true)}
+                  className="px-2.5 py-1 rounded-md bg-emerald-900/10 dark:bg-emerald-900/40 font-semibold hover:bg-emerald-900/20 whitespace-nowrap"
+                >
+                  {t('offline.viewQueueBtn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearLastSyncMessage}
+                  aria-label={t('common.close')}
+                  className="p-1 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-900/10"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
           )}
@@ -842,6 +894,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           })}
         </div>
       </nav>
+
+      <OfflineSyncDrawer />
     </div>
   );
 }

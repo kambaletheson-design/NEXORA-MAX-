@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { CreditCard, Download, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
+import { DataFreshnessBar } from '../components/offline/DataFreshnessBar';
 import { computeBusinessAnalytics } from '../lib/analytics';
 import { downloadCsv } from '../lib/format';
 import { recordDebtPaymentAtomic } from '../services/firestoreService';
@@ -146,6 +147,8 @@ export function ReportsPage() {
           </button>
         </div>
       </div>
+
+      <DataFreshnessBar />
 
       {/* P&L and Cash Flow */}
       <div id="section-pnl" className="grid grid-cols-1 lg:grid-cols-2 gap-6 scroll-mt-20">

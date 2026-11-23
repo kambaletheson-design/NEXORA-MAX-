@@ -40,6 +40,7 @@ export function SalesPage() {
     sales,
     customers,
     workspaceDataLoading,
+    pendingRecordIds,
   } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const viewParam = searchParams.get('view');
@@ -464,7 +465,16 @@ export function SalesPage() {
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {pagedSales.map((s) => (
                   <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                    <td className="py-3 px-4 font-mono-tabular font-medium">{s.invoiceNumber}</td>
+                    <td className="py-3 px-4 font-mono-tabular font-medium">
+                      <div className="flex items-center gap-2">
+                        <span>{s.invoiceNumber}</span>
+                        {pendingRecordIds.has(s.id) && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                            {t('offline.pendingSyncBadge')}
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="py-3 px-4 text-slate-500 dark:text-slate-400">
                       {fmtDate(s.saleDate)}
                     </td>

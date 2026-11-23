@@ -27,6 +27,11 @@ import {
   deleteSocialStatus,
   recordStatusView,
 } from '../../services/nexoraSocialService';
+import {
+  isNavigatorOffline,
+  queueOfflineSocialStatus,
+} from '../../services/offlineSyncService';
+import { isLikelyNetworkFailure } from '../../../shared/offlineSyncEngine';
 import type {
   Business,
   SocialBusinessProfile,
@@ -50,6 +55,7 @@ interface StatusComposerModalProps {
   socialProfile: SocialBusinessProfile | null;
   onClose: () => void;
   onCreated: (status: SocialStatus) => void;
+  onQueuedOffline?: () => void;
 }
 
 export function StatusComposerModal({
@@ -58,6 +64,7 @@ export function StatusComposerModal({
   socialProfile,
   onClose,
   onCreated,
+  onQueuedOffline,
 }: StatusComposerModalProps) {
   const { t } = useTranslation();
   const [statusType, setStatusType] = useState<SocialStatusType>('photo');
@@ -122,7 +129,30 @@ export function StatusComposerModal({
     }
 
     setSubmitting(true);
+    const saveOfflineStatusQueue = async () => {
+      await queueOfflineSocialStatus({
+        businessId: business.id,
+        ownerId: business.ownerId,
+        authorUid: uid,
+        businessName: socialProfile?.businessName || business.name,
+        businessLogoUrl: socialProfile?.logoUrl,
+        statusType,
+        selectedFile,
+        caption,
+        textBgColor: statusType === 'text' ? textBgColor : undefined,
+        privacy,
+        expiresIn24h,
+      });
+      onQueuedOffline?.();
+      onClose();
+    };
+
     try {
+      if (isNavigatorOffline()) {
+        await saveOfflineStatusQueue();
+        return;
+      }
+
       let mediaUrl: string | undefined;
       let posterUrl: string | undefined;
 
@@ -155,6 +185,17 @@ export function StatusComposerModal({
       onCreated(created);
       onClose();
     } catch (err) {
+      if (isNavigatorOffline() || isLikelyNetworkFailure(err)) {
+        try {
+          await saveOfflineStatusQueue();
+          return;
+        } catch (qErr) {
+          setErrorMsg(
+            qErr instanceof Error ? qErr.message : 'Unable to save status offline.',
+          );
+          return;
+        }
+      }
       setErrorMsg(err instanceof Error ? err.message : 'Failed to post status.');
     } finally {
       setSubmitting(false);

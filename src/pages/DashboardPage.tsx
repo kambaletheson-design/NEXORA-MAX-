@@ -38,6 +38,7 @@ import {
 import { RightInfoRail } from '../components/dashboard/RightInfoRail';
 import { InvoiceModal } from '../components/ui/InvoiceModal';
 import { DashboardSkeleton } from '../components/ui/LoadingSkeleton';
+import { DataFreshnessBar } from '../components/offline/DataFreshnessBar';
 import type { DateRangePreset, Sale } from '../types/domain';
 
 const RevenueTrendChart = lazy(() =>
@@ -358,6 +359,8 @@ export function DashboardPage() {
           ))}
         </div>
       </div>
+
+      <DataFreshnessBar />
 
       {viewMode === 'home' ? (
         /* Facebook-Inspired 2-Column Main Workspace (Central Feed + Right Info Sidebar) */

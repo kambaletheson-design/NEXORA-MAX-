@@ -51,6 +51,7 @@ export function ExpensesPage() {
     expenses,
     suppliers,
     workspaceDataLoading,
+    pendingRecordIds,
   } = useAuth();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExpenseCategory>('all');
@@ -308,7 +309,14 @@ export function ExpensesPage() {
                       {fmtDate(e.expenseDate)}
                     </td>
                     <td className="py-3 px-4">
-                      <div className="font-medium">{e.title}</div>
+                      <div className="font-medium flex items-center gap-2">
+                        <span>{e.title}</span>
+                        {pendingRecordIds.has(e.id) && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                            {t('offline.pendingSyncBadge')}
+                          </span>
+                        )}
+                      </div>
                       {(e.vendor || e.reference) && (
                         <div className="text-xs text-slate-500">
                           {[e.vendor, e.reference].filter(Boolean).join(' · ')}

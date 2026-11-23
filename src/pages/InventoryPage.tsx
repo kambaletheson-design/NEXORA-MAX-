@@ -54,6 +54,7 @@ export function InventoryPage() {
     products,
     suppliers,
     workspaceDataLoading,
+    pendingRecordIds,
   } = useAuth();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -440,7 +441,14 @@ export function InventoryPage() {
                   return (
                     <tr key={p.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                       <td className="py-3 px-4">
-                        <div className="font-medium text-slate-900 dark:text-slate-100">{p.name}</div>
+                        <div className="font-medium text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                          <span>{p.name}</span>
+                          {pendingRecordIds.has(p.id) && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                              {t('offline.pendingSyncBadge')}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-xs font-mono text-slate-500">
                           {p.sku}
                           {p.supplierName ? ` · ${p.supplierName}` : ''}

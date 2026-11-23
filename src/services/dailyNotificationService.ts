@@ -405,7 +405,9 @@ export async function registerWebPushDevice(params: {
   let swRegistration: ServiceWorkerRegistration | undefined;
   if ('serviceWorker' in navigator) {
     try {
-      swRegistration = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
+      swRegistration = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
+        scope: '/firebase-cloud-messaging-push-scope',
+      });
     } catch (swErr) {
       console.warn('FCM Service Worker registration warning:', swErr);
     }

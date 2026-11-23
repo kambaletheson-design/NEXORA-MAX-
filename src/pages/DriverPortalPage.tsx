@@ -22,6 +22,10 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useOffline } from '../contexts/OfflineContext';
+import { ConnectionStatusBadge } from '../components/offline/ConnectionStatusBadge';
+import { OfflineSyncDrawer } from '../components/offline/OfflineSyncDrawer';
+import { PWAInstallButton } from '../components/offline/PWAInstallButton';
 import {
   completeProofOfDeliveryAtomic,
   startAssignedDeliveryAtomic,
@@ -62,6 +66,7 @@ interface DriverPortalPageProps {
 export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) {
   const { t, i18n } = useTranslation();
   const { user, profile, logout, changeLanguage, language, isOnline } = useAuth();
+  const { setDrawerOpen } = useOffline();
 
   const [assignedShipments, setAssignedShipments] = useState<Shipment[]>([]);
   const [assignments, setAssignments] = useState<DeliveryAssignment[]>([]);
@@ -434,6 +439,10 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <div className="hidden sm:flex items-center">
+                <PWAInstallButton compact />
+              </div>
+              <ConnectionStatusBadge compact />
               <button
                 type="button"
                 onClick={() => void changeLanguage(language === 'sw' ? 'en' : 'sw')}
@@ -501,9 +510,18 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         </div>
 
         {!isOnline && (
-          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">
-            <WifiOff className="w-4 h-4 shrink-0" />
-            <span>{t('offline.bannerSubtitle')}</span>
+          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <WifiOff className="w-4 h-4 shrink-0" />
+              <span>{t('offline.lastVerifiedGpsNotice')}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="px-2.5 min-h-[32px] rounded-lg bg-amber-900/10 dark:bg-amber-900/40 font-semibold whitespace-nowrap shrink-0"
+            >
+              {t('offline.viewQueueBtn')}
+            </button>
           </div>
         )}
 
@@ -916,6 +934,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
           }
         }}
       />
+      {standalone && <OfflineSyncDrawer />}
     </div>
   );
 }

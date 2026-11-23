@@ -105,7 +105,7 @@ export interface UploadedSocialMedia {
   durationSec?: number;
 }
 
-function uploadBlobWithProgress(
+export function uploadBlobWithProgress(
   path: string,
   blob: Blob,
   contentType: string,
