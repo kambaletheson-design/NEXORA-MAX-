@@ -11,6 +11,8 @@ import {
   recordConsentedGpsPingAtomic,
   toggleLiveGpsTracking,
 } from '../services/nexoraTrackService';
+import { auth } from './firebase';
+import { isDriverAssignedToActiveShipment } from '../services/gpsLogger';
 import { isTerminalShipmentStatus } from '../../shared/nexoraTrackEngine';
 import type { Shipment, ShipmentEvent } from '../types/domain';
 
@@ -25,6 +27,25 @@ export type DriverGpsState =
   | 'unavailable'
   | 'denied'
   | 'offline_queued';
+
+export interface LocationTelemetrySample {
+  latitude: number;
+  longitude: number;
+  accuracyMeters?: number;
+  speedKmh?: number;
+  capturedAtIso: string;
+  source: 'browser_foreground_watch' | 'native_background_service';
+}
+
+export interface GpsTelemetryProvider {
+  readonly source: LocationTelemetrySample['source'];
+  readonly supportsContinuousBackground: boolean;
+}
+
+export const BROWSER_FOREGROUND_GPS_PROVIDER: GpsTelemetryProvider = {
+  source: 'browser_foreground_watch',
+  supportsContinuousBackground: false,
+};
 
 export interface StartTrackingResult {
   ok: boolean;
@@ -64,8 +85,10 @@ export function useDriverLiveGps(params: {
   });
   const latestShipmentsRef = useRef<Shipment[]>(shipments);
   const latestEventsRef = useRef<ShipmentEvent[]>(existingEvents);
+  const minIntervalMsRef = useRef<number>(minIntervalMs);
   latestShipmentsRef.current = shipments;
   latestEventsRef.current = existingEvents;
+  minIntervalMsRef.current = minIntervalMs;
 
   const clearGpsWatch = useCallback(() => {
     if (
@@ -155,10 +178,17 @@ export function useDriverLiveGps(params: {
       speedKmh: number | undefined,
     ) => {
       const targetShipment = latestShipmentsRef.current.find((s) => s.id === targetShipmentId);
-      if (!targetShipment || isTerminalShipmentStatus(targetShipment.status)) {
+      const authCheck = isDriverAssignedToActiveShipment(targetShipment, {
+        uid: actorUid,
+        email: auth.currentUser?.email,
+        emailVerified: auth.currentUser?.emailVerified ?? false,
+        isAnonymous: auth.currentUser?.isAnonymous,
+      });
+      if (!targetShipment || !authCheck.authorized) {
         clearGpsWatch();
         setActiveShipmentId(null);
         setState('idle');
+        if (authCheck.reason) setErrorMessage(authCheck.reason);
         return;
       }
 
@@ -227,6 +257,23 @@ export function useDriverLiveGps(params: {
         });
       }
 
+      const authCheck = isDriverAssignedToActiveShipment(shipment, {
+        uid: actorUid,
+        email: auth.currentUser?.email,
+        emailVerified: auth.currentUser?.emailVerified ?? false,
+        isAnonymous: auth.currentUser?.isAnonymous,
+      });
+      if (!authCheck.authorized) {
+        const msg = authCheck.reason || 'Only the driver assigned to an active shipment can share live GPS.';
+        setState('idle');
+        setErrorMessage(msg);
+        return Promise.resolve({
+          ok: false,
+          errorReason: 'no_consent',
+          errorMessage: msg,
+        });
+      }
+
       if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
         setState('unavailable');
         setErrorMessage('Device GPS is not supported by this browser.');
@@ -285,7 +332,7 @@ export function useDriverLiveGps(params: {
                 nextLat: lat,
                 nextLng: lng,
                 nowMs,
-                minIntervalMs,
+                minIntervalMs: minIntervalMsRef.current,
               })
             ) {
               lastDispatchRef.current = { atMs: nowMs, lat, lng };
@@ -325,7 +372,7 @@ export function useDriverLiveGps(params: {
         watchIdRef.current = watchId;
       });
     },
-    [clearGpsWatch, dispatchOrQueuePing, minIntervalMs],
+    [clearGpsWatch, dispatchOrQueuePing],
   );
 
   return {

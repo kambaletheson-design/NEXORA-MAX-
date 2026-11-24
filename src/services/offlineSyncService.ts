@@ -940,6 +940,7 @@ export async function createShipmentOfflineFirst(params: {
   actorUid: string;
   actorName: string;
   existingShipments: Shipment[];
+  shipmentName?: string;
   cargoDescription: string;
   weightKg: number;
   dimensionsCm?: { lengthCm: number; widthCm: number; heightCm: number };
@@ -1002,6 +1003,7 @@ export async function createShipmentOfflineFirst(params: {
     ownerId: params.ownerId,
     createdBy: params.actorUid,
     trackingCode,
+    ...(params.shipmentName ? { shipmentName: clampStr(params.shipmentName, 120) } : {}),
     cargoDescription: clampStr(params.cargoDescription, 140),
     weightKg: Math.max(0.1, roundCurrency(params.weightKg)),
     ...(params.dimensionsCm ? { dimensionsCm: params.dimensionsCm } : {}),
@@ -1034,6 +1036,7 @@ export async function createShipmentOfflineFirst(params: {
     status: 'shipment_created' as NxShipmentStatus,
     scheduledDate: params.scheduledDate,
     estimatedDeliveryDate: params.estimatedDeliveryDate,
+    createdAtIso: nowIso,
     gpsConsentGranted: Boolean(params.gpsConsentGranted),
     liveGpsEnabled: false,
     createdAt: nowIso,
@@ -2059,7 +2062,7 @@ async function replaySingleOperationToFirestore(
       const cfl = detectGenericRecordConflict({
         baseUpdatedAtMs: op.baseSnapshot?.updatedAtMs,
         serverRecord: serverShp,
-        terminalStatuses: ['delivered', 'returned'],
+        terminalStatuses: ['delivered', 'cancelled', 'returned'],
       });
       if (cfl.hasConflict) {
         await createConflictFromOp({
@@ -2087,6 +2090,8 @@ async function replaySingleOperationToFirestore(
       };
       if (nextStatus === 'delivered') {
         shpUpdates.deliveredAt = op.recordedOfflineAtIso;
+        shpUpdates.liveGpsEnabled = false;
+      } else if (nextStatus === 'cancelled' || nextStatus === 'returned') {
         shpUpdates.liveGpsEnabled = false;
       }
       batch.update(doc(db, 'shipments', op.entityId), shpUpdates);
@@ -2117,7 +2122,9 @@ async function replaySingleOperationToFirestore(
             latestLocation: cleanLoc,
             ...(nextStatus === 'delivered'
               ? { deliveredAt: op.recordedOfflineAtIso, liveGpsEnabled: false }
-              : {}),
+              : nextStatus === 'cancelled' || nextStatus === 'returned'
+                ? { liveGpsEnabled: false }
+                : {}),
           },
           events: [nextEvent],
         });

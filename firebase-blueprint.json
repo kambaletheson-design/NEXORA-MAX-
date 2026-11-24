@@ -351,6 +351,7 @@
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "trackingCode": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "shipmentName": { "type": "string", "maxLength": 120 },
         "cargoDescription": { "type": "string", "minLength": 1, "maxLength": 140 },
         "weightKg": { "type": "number" },
         "dimensionsCm": { "type": "object" },
@@ -386,6 +387,9 @@
             "delivered",
             "cancelled",
             "shipment_created",
+            "awaiting_pickup",
+            "picked_up",
+            "at_checkpoint",
             "package_received",
             "processing",
             "at_origin_warehouse",
@@ -398,6 +402,7 @@
           ]
         },
         "scheduledDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
         "estimatedDeliveryDate": { "type": "string", "maxLength": 32 },
         "liveGpsEnabled": { "type": "boolean" },
         "gpsConsentGranted": { "type": "boolean" },
@@ -790,6 +795,7 @@
         "id": { "type": "string", "minLength": 3, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shipmentId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "reportId": { "type": "string", "minLength": 3, "maxLength": 260 },
         "reportDate": { "type": "string", "minLength": 10, "maxLength": 10 },
         "category": { "type": "string", "enum": ["daily_summary", "sales_report", "low_stock", "expense_alert", "payment_alert", "shipment_update"] },
@@ -835,7 +841,7 @@
         "assignedDriverEmail": { "type": "string", "maxLength": 254 },
         "status": {
           "type": "string",
-          "enum": ["shipment_created", "package_received", "processing", "at_origin_warehouse", "dispatched", "in_transit", "arrived_at_facility", "out_for_delivery", "delivered", "delivery_attempt_failed", "delayed", "returned"]
+          "enum": ["shipment_created", "awaiting_pickup", "picked_up", "package_received", "processing", "at_origin_warehouse", "dispatched", "in_transit", "at_checkpoint", "arrived_at_facility", "out_for_delivery", "delivered", "delivery_attempt_failed", "delayed", "cancelled", "returned"]
         },
         "location": { "type": "string", "minLength": 1, "maxLength": 140 },
         "description": { "type": "string", "minLength": 1, "maxLength": 400 },
@@ -899,7 +905,7 @@
         "scheduledWindowStart": { "type": "string" },
         "scheduledWindowEnd": { "type": "string" },
         "attemptCount": { "type": "integer" },
-        "status": { "type": "string", "enum": ["scheduled", "dispatched", "out_for_delivery", "attempted", "delivered", "failed"] },
+        "status": { "type": "string", "enum": ["scheduled", "accepted", "dispatched", "out_for_delivery", "attempted", "delivered", "failed"] },
         "lastAttemptNotes": { "type": "string" },
         "podCompleted": { "type": "boolean" },
         "createdBy": { "type": "string" },

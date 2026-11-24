@@ -546,19 +546,23 @@ export interface Driver {
 
 export type NxShipmentStatus =
   | 'shipment_created'
+  | 'awaiting_pickup'
   | 'package_received'
   | 'processing'
   | 'at_origin_warehouse'
+  | 'picked_up'
   | 'dispatched'
   | 'in_transit'
+  | 'at_checkpoint'
   | 'arrived_at_facility'
   | 'out_for_delivery'
   | 'delivered'
   | 'delivery_attempt_failed'
   | 'delayed'
-  | 'returned';
+  | 'returned'
+  | 'cancelled';
 
-export type ShipmentStatus = NxShipmentStatus | 'pending' | 'cancelled';
+export type ShipmentStatus = NxShipmentStatus | 'pending';
 
 export interface ShipmentDimensions {
   lengthCm: number;
@@ -584,6 +588,7 @@ export interface Shipment {
   ownerId: string;
   createdBy: string;
   trackingCode: string;
+  shipmentName?: string;
   cargoDescription: string;
   weightKg: number;
   dimensionsCm?: ShipmentDimensions;
@@ -614,6 +619,7 @@ export interface Shipment {
   status: ShipmentStatus;
   scheduledDate: string;
   estimatedDeliveryDate?: string;
+  createdAtIso?: string;
   liveGpsEnabled?: boolean;
   gpsConsentGranted?: boolean;
   lastGpsUpdateAt?: string;
@@ -1087,6 +1093,7 @@ export interface BusinessNotification {
   businessId: string;
   reportId: string;
   reportDate: string;
+  shipmentId?: string;
   category: BusinessNotificationCategory;
   severity: BusinessNotificationSeverity;
   title: string;
@@ -1326,6 +1333,7 @@ export interface PublicShipmentRecord {
 
 export type DeliveryAssignmentStatus =
   | 'scheduled'
+  | 'accepted'
   | 'dispatched'
   | 'out_for_delivery'
   | 'attempted'

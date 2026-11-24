@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -8,7 +9,6 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
@@ -19,8 +19,8 @@ import {
   canTransitionShipmentStatus,
   DEFAULT_TRACKING_PLANS,
   extractTrackingCodeFromInput,
-  generateNxTrackingNumber,
   getStatusMeta,
+  isTerminalShipmentStatus,
   isValidTrackingCodeFormat,
   normalizeShipmentStatus,
   NX_MILESTONE_NOTIFICATION_STATUSES,
@@ -317,14 +317,18 @@ export interface ShipmentNotifyContext {
 export async function emitShipmentMilestoneNotification(params: {
   ownerId: string;
   businessId: string;
+  shipmentId?: string;
   trackingCode: string;
   status: NxShipmentStatus;
   location: string;
   origin: string;
   destination: string;
+  customTitle?: string;
+  customMessage?: string;
+  forceMilestone?: boolean;
   ctx?: ShipmentNotifyContext;
 }): Promise<void> {
-  if (!NX_MILESTONE_NOTIFICATION_STATUSES.has(params.status)) return;
+  if (!params.forceMilestone && !NX_MILESTONE_NOTIFICATION_STATUSES.has(params.status)) return;
   if (params.ctx?.notifyOnMilestones === false) return;
 
   const lang = params.ctx?.language === 'sw' ? 'sw' : 'en';
@@ -336,17 +340,19 @@ export async function emitShipmentMilestoneNotification(params: {
   const reportId = `trk_${params.trackingCode}_${params.status}`.slice(0, 120);
 
   const title =
-    lang === 'sw'
-      ? `NEXORA TRACK: ${params.trackingCode} — ${label}`
-      : `NEXORA TRACK: ${params.trackingCode} — ${label}`;
+    params.customTitle ||
+    `NEXORA TRACK: ${params.trackingCode} — ${label}`;
   const message = clampStr(
-    lang === 'sw'
-      ? `Mzigo (${params.origin} → ${params.destination}) upo katika hatua ya "${label}" (${params.location}).`
-      : `Shipment (${params.origin} → ${params.destination}) updated to "${label}" at ${params.location}.`,
+    params.customMessage ||
+      (lang === 'sw'
+        ? `Mzigo (${params.origin} → ${params.destination}) upo katika hatua ya "${label}" (${params.location}).`
+        : `Shipment (${params.origin} → ${params.destination}) updated to "${label}" at ${params.location}.`),
     590,
   );
   const severity: 'info' | 'warning' | 'critical' =
-    params.status === 'delayed' || params.status === 'delivery_attempt_failed'
+    params.status === 'delayed' ||
+    params.status === 'delivery_attempt_failed' ||
+    params.status === 'cancelled'
       ? 'warning'
       : 'info';
 
@@ -388,7 +394,7 @@ export async function emitShipmentMilestoneNotification(params: {
   }
 
   try {
-    await setDoc(doc(db, 'business_notifications', notifId), {
+    const payload: Record<string, unknown> = {
       id: notifId,
       ownerId: params.ownerId,
       businessId: params.businessId,
@@ -403,7 +409,11 @@ export async function emitShipmentMilestoneNotification(params: {
       pushDelivered,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (clampStr(params.shipmentId, 128)) {
+      payload.shipmentId = clampStr(params.shipmentId, 128);
+    }
+    await setDoc(doc(db, 'business_notifications', notifId), payload);
   } catch (err) {
     console.warn('Unable to save shipment milestone notification:', err);
   }
@@ -419,6 +429,7 @@ export interface CreateTrackedShipmentParams {
   actorUid: string;
   actorName: string;
   existingShipments: Shipment[];
+  shipmentName?: string;
   cargoDescription: string;
   weightKg: number;
   dimensionsCm?: ShipmentDimensions;
@@ -488,12 +499,17 @@ export async function createTrackedShipmentAtomic(
           deliveryFee: Math.max(0, roundCurrency(params.deliveryFee)),
           status: 'shipment_created' as NxShipmentStatus,
           scheduledDate: params.scheduledDate,
+          createdAtIso: nowIso,
           gpsConsentGranted,
           liveGpsEnabled,
           ...driverScope,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
+
+        if (clampStr(params.shipmentName, 120)) {
+          payload.shipmentName = clampStr(params.shipmentName, 120);
+        }
 
         if (
           params.dimensionsCm &&
@@ -591,6 +607,7 @@ export async function createTrackedShipmentAtomic(
     void emitShipmentMilestoneNotification({
       ownerId: params.ownerId,
       businessId: params.businessId,
+      shipmentId: result.shipmentId,
       trackingCode: result.trackingCode,
       status: 'shipment_created',
       location: clampStr(params.origin, 120),
@@ -676,6 +693,8 @@ export async function transitionShipmentStatusAtomic(params: {
         if (params.nextStatus === 'delivered') {
           shipmentUpdates.deliveredAt = nowIso;
           shipmentUpdates.liveGpsEnabled = false;
+        } else if (params.nextStatus === 'cancelled' || params.nextStatus === 'returned') {
+          shipmentUpdates.liveGpsEnabled = false;
         }
         if (params.estimatedDeliveryDate && params.estimatedDeliveryDate.trim() && params.actorUid === shipment.ownerId) {
           shipmentUpdates.estimatedDeliveryDate = clampStr(params.estimatedDeliveryDate, 32);
@@ -718,6 +737,7 @@ export async function transitionShipmentStatusAtomic(params: {
         });
 
         if (params.publishPublicTracking !== false) {
+          const isTerminalTarget = isTerminalShipmentStatus(params.nextStatus);
           const mergedShipment: Shipment = {
             ...shipment,
             status: params.nextStatus,
@@ -733,7 +753,7 @@ export async function transitionShipmentStatusAtomic(params: {
                   lastGpsUpdateAt: nowIso,
                 }
               : {}),
-            ...(params.nextStatus === 'delivered' ? { liveGpsEnabled: false } : {}),
+            ...(isTerminalTarget ? { liveGpsEnabled: false } : {}),
           };
           const publicRec = sanitizePublicShipmentRecord({
             shipment: mergedShipment,
@@ -766,10 +786,11 @@ export async function transitionShipmentStatusAtomic(params: {
     handleFirestoreError(error, OperationType.UPDATE, `shipments/${shipment.id}`);
   }
 
-  if (syncedMode === 'synced' && params.actorUid === shipment.ownerId) {
+  if (syncedMode === 'synced') {
     void emitShipmentMilestoneNotification({
       ownerId: shipment.ownerId,
       businessId: shipment.businessId,
+      shipmentId: shipment.id,
       trackingCode: trackingCodeUpper,
       status: params.nextStatus,
       location: cleanLocation,
@@ -800,9 +821,8 @@ export async function recordConsentedGpsPingAtomic(params: {
   if (!isValidLatLng(params.latitude, params.longitude)) {
     throw new Error('Valid latitude (-90..90) and longitude (-180..180) are required.');
   }
-  const normStatus = normalizeShipmentStatus(params.shipment.status);
-  if (normStatus === 'delivered' || normStatus === 'returned') {
-    throw new Error('Completed or returned shipments cannot accept live GPS updates.');
+  if (isTerminalShipmentStatus(params.shipment.status)) {
+    throw new Error('Delivered, cancelled, or returned shipments cannot accept live GPS updates.');
   }
 
   const pingIso =
@@ -905,8 +925,8 @@ export async function toggleLiveGpsTracking(params: {
   if (params.liveGpsEnabled && !params.gpsConsentGranted) {
     throw new Error('Explicit GPS consent must be confirmed before enabling live GPS tracking.');
   }
-  if (normalizeShipmentStatus(params.shipment.status) === 'delivered') {
-    throw new Error('Cannot alter GPS settings on a delivered shipment.');
+  if (isTerminalShipmentStatus(params.shipment.status)) {
+    throw new Error('Cannot alter GPS settings on a delivered, cancelled, or returned shipment.');
   }
 
   const batch = writeBatch(db);
@@ -972,8 +992,8 @@ export async function completeProofOfDeliveryAtomic(params: {
   actorName: string;
   notifyCtx?: ShipmentNotifyContext;
 }): Promise<void> {
-  if (normalizeShipmentStatus(params.shipment.status) === 'delivered') {
-    throw new Error('This shipment already has completed delivery confirmation.');
+  if (isTerminalShipmentStatus(params.shipment.status)) {
+    throw new Error('Delivered, cancelled, or returned shipments cannot complete delivery.');
   }
   const cleanRecipient = clampStr(params.confirmedByName, 120);
   if (!cleanRecipient) {
@@ -1088,18 +1108,17 @@ export async function completeProofOfDeliveryAtomic(params: {
     handleFirestoreError(error, OperationType.UPDATE, `shipments/${params.shipment.id}`);
   }
 
-  if (params.actorUid === params.shipment.ownerId) {
-    void emitShipmentMilestoneNotification({
-      ownerId: params.shipment.ownerId,
-      businessId: params.shipment.businessId,
-      trackingCode: trackingCodeUpper,
-      status: 'delivered',
-      location: cleanLocation,
-      origin: params.shipment.origin,
-      destination: params.shipment.destination,
-      ctx: params.notifyCtx,
-    });
-  }
+  void emitShipmentMilestoneNotification({
+    ownerId: params.shipment.ownerId,
+    businessId: params.shipment.businessId,
+    shipmentId: params.shipment.id,
+    trackingCode: trackingCodeUpper,
+    status: 'delivered',
+    location: cleanLocation,
+    origin: params.shipment.origin,
+    destination: params.shipment.destination,
+    ctx: params.notifyCtx,
+  });
 }
 
 export async function syncShipmentPublicRecord(
@@ -1495,10 +1514,12 @@ export async function updateShipmentDriverAssignmentAtomic(params: {
   assignedDriverEmail?: string;
   assignedDriverUid?: string;
   vehicleReg?: string;
+  linkedAssignments?: DeliveryAssignment[];
   actorUid: string;
+  notifyCtx?: ShipmentNotifyContext;
 }): Promise<void> {
-  if (normalizeShipmentStatus(params.shipment.status) === 'delivered') {
-    throw new Error('Delivered shipments cannot change driver assignment.');
+  if (isTerminalShipmentStatus(params.shipment.status)) {
+    throw new Error('Delivered, cancelled, or returned shipments cannot change driver assignment.');
   }
   const updates: Record<string, unknown> = {
     updatedAt: serverTimestamp(),
@@ -1508,14 +1529,33 @@ export async function updateShipmentDriverAssignmentAtomic(params: {
   const cleanUid = clampStr(params.assignedDriverUid, 128);
   const cleanVehicle = clampStr(params.vehicleReg, 40);
 
-  if (cleanName) updates.driverName = cleanName;
-  if (cleanAssignedEmail) updates.assignedDriverEmail = cleanAssignedEmail;
-  if (cleanUid) updates.assignedDriverUid = cleanUid;
-  if (cleanVehicle) updates.vehicleReg = cleanVehicle;
+  updates.driverName = cleanName || deleteField();
+  updates.assignedDriverEmail = cleanAssignedEmail || deleteField();
+  updates.assignedDriverUid = cleanUid || deleteField();
+  if (params.vehicleReg !== undefined) {
+    updates.vehicleReg = cleanVehicle || deleteField();
+  }
 
   const logId = generateEntityId('log');
   const batch = writeBatch(db);
   batch.update(doc(db, 'shipments', params.shipment.id), updates);
+
+  // Sync non-terminal delivery assignments linked to this shipment so previous drivers lose access cleanly
+  for (const assign of params.linkedAssignments || []) {
+    if (assign.shipmentId === params.shipment.id && assign.status !== 'delivered') {
+      const assignPatch: Record<string, unknown> = {
+        driverName: cleanName || 'Unassigned',
+        assignedDriverEmail: cleanAssignedEmail || deleteField(),
+        assignedDriverUid: cleanUid || deleteField(),
+        updatedAt: serverTimestamp(),
+      };
+      if (params.vehicleReg !== undefined) {
+        assignPatch.vehicleReg = cleanVehicle || deleteField();
+      }
+      batch.update(doc(db, 'delivery_assignments', assign.id), assignPatch);
+    }
+  }
+
   batch.set(doc(db, 'audit_logs', logId), {
     id: logId,
     businessId: params.shipment.businessId,
@@ -1536,6 +1576,178 @@ export async function updateShipmentDriverAssignmentAtomic(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `shipments/${params.shipment.id}`);
   }
+
+  if (cleanName) {
+    void emitShipmentMilestoneNotification({
+      ownerId: params.shipment.ownerId,
+      businessId: params.shipment.businessId,
+      shipmentId: params.shipment.id,
+      trackingCode: params.shipment.trackingCode.trim().toUpperCase(),
+      status: normalizeShipmentStatus(params.shipment.status),
+      location: params.shipment.latestLocation || params.shipment.origin,
+      origin: params.shipment.origin,
+      destination: params.shipment.destination,
+      forceMilestone: true,
+      customTitle: `NEXORA TRACK: ${params.shipment.trackingCode} — Driver Assigned`,
+      customMessage: `Driver ${cleanName}${cleanAssignedEmail ? ` (${cleanAssignedEmail})` : ''} assigned to shipment ${params.shipment.trackingCode} (${params.shipment.origin} → ${params.shipment.destination}).`,
+      ctx: params.notifyCtx,
+    });
+  }
+}
+
+export async function acceptAssignedShipmentAtomic(params: {
+  shipment: Shipment;
+  existingEvents: ShipmentEvent[];
+  linkedAssignments: DeliveryAssignment[];
+  actorUid: string;
+  actorEmail?: string | null;
+  actorName: string;
+  locationNote?: string;
+  publishPublicTracking?: boolean;
+  notifyCtx?: ShipmentNotifyContext;
+}): Promise<void> {
+  const { shipment } = params;
+  if (!isActorAssignedDriver(shipment, params.actorUid, params.actorEmail)) {
+    throw new Error('Only the assigned driver or business owner can accept this shipment.');
+  }
+  if (isTerminalShipmentStatus(shipment.status)) {
+    throw new Error('Delivered, cancelled, or returned shipments cannot be accepted.');
+  }
+
+  const currentNorm = normalizeShipmentStatus(shipment.status);
+  const nextStatus: NxShipmentStatus =
+    currentNorm === 'shipment_created' ||
+    currentNorm === 'awaiting_pickup' ||
+    currentNorm === 'package_received' ||
+    currentNorm === 'processing' ||
+    currentNorm === 'at_origin_warehouse'
+      ? 'picked_up'
+      : currentNorm;
+
+  const nowIso = new Date().toISOString();
+  const cleanLocation = clampStr(
+    params.locationNote || shipment.latestLocation || shipment.origin,
+    140,
+  );
+  const trackingCodeUpper = shipment.trackingCode.trim().toUpperCase();
+  const eventId = generateEntityId('ev');
+  const driverScope = getDriverScopeFields(shipment);
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'shipments', shipment.id), {
+    status: nextStatus,
+    latestLocation: cleanLocation,
+    updatedAt: serverTimestamp(),
+  });
+
+  const acceptEvent: ShipmentEvent = {
+    id: eventId,
+    businessId: shipment.businessId,
+    ownerId: shipment.ownerId,
+    shipmentId: shipment.id,
+    trackingCode: trackingCodeUpper,
+    ...driverScope,
+    status: nextStatus,
+    location: cleanLocation,
+    description: clampStr(
+      `Driver ${params.actorName || shipment.driverName || 'Driver'} accepted and picked up shipment at ${cleanLocation}`,
+      400,
+    ),
+    source: 'manual',
+    actorUid: params.actorUid,
+    actorName: clampStr(params.actorName || shipment.driverName || 'Assigned Driver', 120),
+    timestampIso: nowIso,
+  };
+
+  batch.set(doc(db, 'shipment_events', eventId), {
+    ...acceptEvent,
+    createdAt: serverTimestamp(),
+  });
+
+  for (const assign of params.linkedAssignments) {
+    if (assign.shipmentId === shipment.id && assign.status === 'scheduled') {
+      batch.update(doc(db, 'delivery_assignments', assign.id), {
+        status: 'accepted' as DeliveryAssignmentStatus,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  if (params.publishPublicTracking !== false) {
+    const shipmentEvents = params.existingEvents.filter((e) => e.shipmentId === shipment.id);
+    const merged: Shipment = {
+      ...shipment,
+      status: nextStatus,
+      latestLocation: cleanLocation,
+    };
+    const publicRec = sanitizePublicShipmentRecord({
+      shipment: merged,
+      events: [...shipmentEvents, acceptEvent],
+    });
+    batch.set(doc(db, 'public_shipments', trackingCodeUpper), buildPublicBatchPayload(publicRec));
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `shipments/${shipment.id}`);
+  }
+
+  void emitShipmentMilestoneNotification({
+    ownerId: shipment.ownerId,
+    businessId: shipment.businessId,
+    shipmentId: shipment.id,
+    trackingCode: trackingCodeUpper,
+    status: nextStatus,
+    location: cleanLocation,
+    origin: shipment.origin,
+    destination: shipment.destination,
+    forceMilestone: true,
+    customTitle: `NEXORA TRACK: ${trackingCodeUpper} — Driver Accepted`,
+    customMessage: `${params.actorName || shipment.driverName || 'Driver'} accepted shipment ${trackingCodeUpper} at ${cleanLocation}.`,
+    ctx: params.notifyCtx,
+  });
+}
+
+export async function cancelShipmentAtomic(params: {
+  shipment: Shipment;
+  existingEvents: ShipmentEvent[];
+  reason?: string;
+  actorUid: string;
+  actorName: string;
+  publishPublicTracking?: boolean;
+  notifyCtx?: ShipmentNotifyContext;
+}): Promise<void> {
+  const currentNorm = normalizeShipmentStatus(params.shipment.status);
+  if (currentNorm === 'delivered') {
+    throw new Error('Delivered shipments cannot be cancelled.');
+  }
+  if (currentNorm === 'cancelled') {
+    throw new Error('Shipment is already cancelled.');
+  }
+  if (currentNorm === 'returned') {
+    throw new Error('Returned shipments are already finalized.');
+  }
+  const cleanLocation = clampStr(
+    params.shipment.latestLocation || params.shipment.origin,
+    140,
+  );
+  const cleanReason = clampStr(
+    params.reason || `Shipment ${params.shipment.trackingCode} cancelled by ${params.actorName}`,
+    360,
+  );
+  await transitionShipmentStatusAtomic({
+    shipment: params.shipment,
+    existingEvents: params.existingEvents,
+    nextStatus: 'cancelled',
+    location: cleanLocation,
+    description: cleanReason,
+    source: 'manual',
+    actorUid: params.actorUid,
+    actorName: params.actorName,
+    publishPublicTracking: params.publishPublicTracking,
+    notifyCtx: params.notifyCtx,
+  });
 }
 
 export async function startAssignedDeliveryAtomic(params: {
@@ -1552,29 +1764,30 @@ export async function startAssignedDeliveryAtomic(params: {
   speedKmh?: number;
   locationNote?: string;
   publishPublicTracking?: boolean;
+  notifyCtx?: ShipmentNotifyContext;
 }): Promise<void> {
   const { shipment } = params;
   if (!isActorAssignedDriver(shipment, params.actorUid, params.actorEmail)) {
     throw new Error('Only the business owner or the assigned driver can start this delivery.');
   }
-  const currentNorm = normalizeShipmentStatus(shipment.status);
-  if (currentNorm === 'delivered' || currentNorm === 'returned') {
-    throw new Error('Completed or returned shipments cannot be started.');
+  if (isTerminalShipmentStatus(shipment.status)) {
+    throw new Error('Delivered, cancelled, or returned shipments cannot be started.');
   }
+  const currentNorm = normalizeShipmentStatus(shipment.status);
 
   const nextStatus: NxShipmentStatus =
-    currentNorm === 'dispatched' || currentNorm === 'in_transit' || currentNorm === 'out_for_delivery'
-      ? currentNorm === 'dispatched'
-        ? 'in_transit'
-        : currentNorm
-      : 'dispatched';
+    currentNorm === 'picked_up' || currentNorm === 'dispatched' || currentNorm === 'in_transit'
+      ? 'in_transit'
+      : currentNorm === 'at_checkpoint' || currentNorm === 'arrived_at_facility' || currentNorm === 'out_for_delivery'
+        ? currentNorm
+        : 'in_transit';
 
   const nowIso = new Date().toISOString();
   const hasGps = params.gpsConsentGranted === true && isValidLatLng(params.latitude, params.longitude);
   const cleanLocation = clampStr(
     params.locationNote ||
       (hasGps
-        ? `Dispatched GPS (${(params.latitude as number).toFixed(4)}, ${(params.longitude as number).toFixed(4)})`
+        ? `In Transit GPS (${(params.latitude as number).toFixed(4)}, ${(params.longitude as number).toFixed(4)})`
         : shipment.latestLocation || shipment.origin),
     140,
   );
@@ -1670,7 +1883,7 @@ export async function startAssignedDeliveryAtomic(params: {
   }
 
   for (const assign of params.linkedAssignments) {
-    if (assign.shipmentId === shipment.id && assign.status === 'scheduled') {
+    if (assign.shipmentId === shipment.id && (assign.status === 'scheduled' || assign.status === 'accepted')) {
       batch.update(doc(db, 'delivery_assignments', assign.id), {
         status: 'dispatched' as DeliveryAssignmentStatus,
         updatedAt: serverTimestamp(),
@@ -1708,6 +1921,18 @@ export async function startAssignedDeliveryAtomic(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `shipments/${shipment.id}`);
   }
+
+  void emitShipmentMilestoneNotification({
+    ownerId: shipment.ownerId,
+    businessId: shipment.businessId,
+    shipmentId: shipment.id,
+    trackingCode: trackingCodeUpper,
+    status: nextStatus,
+    location: cleanLocation,
+    origin: shipment.origin,
+    destination: shipment.destination,
+    ctx: params.notifyCtx,
+  });
 }
 
 const DRIVER_CACHE_PREFIX = 'nexora_driver_cache_v1_';
@@ -1815,8 +2040,7 @@ export async function flushOfflineGpsQueue(params: {
     const item = queue[i];
     const target = shipmentById.get(item.shipmentId);
     if (!target) continue;
-    const norm = normalizeShipmentStatus(target.status);
-    if (norm === 'delivered' || norm === 'returned') continue;
+    if (isTerminalShipmentStatus(target.status)) continue;
     if (!item.gpsConsentGranted) continue;
 
     try {

@@ -27,6 +27,7 @@ import { ConnectionStatusBadge } from '../components/offline/ConnectionStatusBad
 import { OfflineSyncDrawer } from '../components/offline/OfflineSyncDrawer';
 import { PWAInstallButton } from '../components/offline/PWAInstallButton';
 import {
+  acceptAssignedShipmentAtomic,
   completeProofOfDeliveryAtomic,
   startAssignedDeliveryAtomic,
   subscribeDriverAssignedShipments,
@@ -35,7 +36,8 @@ import {
   transitionShipmentStatusAtomic,
 } from '../services/nexoraTrackService';
 import { useDriverLiveGps } from '../lib/driverGpsTracker';
-import { computeDirectCorridorKm } from '../lib/shipmentGeo';
+import { useRoadRoute } from '../lib/useRoadRoute';
+import { computeDirectCorridorKm, type LatLngPoint } from '../lib/shipmentGeo';
 import {
   computeReliableEtaEstimate,
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
@@ -78,6 +80,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
   const [selectedShipmentId, setSelectedShipmentId] = useState<string | null>(null);
 
   const [gpsConsentChecked, setGpsConsentChecked] = useState(false);
+  const [gpsIntervalSec, setGpsIntervalSec] = useState<30 | 60 | 180>(30);
   const [milestoneNote, setMilestoneNote] = useState('');
   const [milestoneLocation, setMilestoneLocation] = useState('');
   const [busy, setBusy] = useState(false);
@@ -126,7 +129,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     actorName,
     shipments: assignedShipments,
     existingEvents: events,
-    minIntervalMs: 30_000,
+    minIntervalMs: gpsIntervalSec * 1000,
   });
 
   const filteredShipments = useMemo(() => {
@@ -225,6 +228,37 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         (gpsTracker.activeShipmentId === selectedShipment.id && gpsTracker.lastCoords)),
   );
 
+  const selectedWaypoints = useMemo<LatLngPoint[]>(() => {
+    if (!selectedShipment) return [];
+    const pts: LatLngPoint[] = [];
+    if (
+      typeof selectedShipment.originLat === 'number' &&
+      typeof selectedShipment.originLng === 'number'
+    ) {
+      pts.push({ lat: selectedShipment.originLat, lng: selectedShipment.originLng });
+    }
+    const cur =
+      gpsTracker.activeShipmentId === selectedShipment.id && gpsTracker.lastCoords
+        ? gpsTracker.lastCoords
+        : typeof selectedShipment.currentLat === 'number' &&
+            typeof selectedShipment.currentLng === 'number'
+          ? { lat: selectedShipment.currentLat, lng: selectedShipment.currentLng }
+          : null;
+    if (cur) pts.push(cur);
+    if (
+      typeof selectedShipment.destinationLat === 'number' &&
+      typeof selectedShipment.destinationLng === 'number'
+    ) {
+      pts.push({ lat: selectedShipment.destinationLat, lng: selectedShipment.destinationLng });
+    }
+    return pts;
+  }, [selectedShipment, gpsTracker.activeShipmentId, gpsTracker.lastCoords]);
+
+  const { roadResult, routingConfigured } = useRoadRoute(
+    selectedWaypoints,
+    Boolean(selectedShipment && hasMapPoints && selectedWaypoints.length >= 2),
+  );
+
   const mapRoutes = useMemo<CorridorMapRouteItem[]>(() => {
     if (!selectedShipment || !hasMapPoints) return [];
     const origin =
@@ -259,12 +293,17 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         statusLabel: i18n.language === 'sw' ? statusMeta.swLabel : statusMeta.enLabel,
         routeLabel: `${selectedShipment.origin} → ${selectedShipment.destination}`,
         subtitle: selectedShipment.latestLocation,
-        metaLine: directKm !== null ? `${directKm} km` : undefined,
+        metaLine: roadResult
+          ? `${roadResult.distanceKm} km (~${roadResult.durationMinutes} min)`
+          : directKm !== null
+            ? `${directKm} km`
+            : undefined,
         color: '#0f766e',
         isSelected: true,
         origin,
         destination,
         current,
+        roadGeometry: roadResult?.coordinates,
         gpsBadgeText: gpsSignal.isLive
           ? t('logistics.nx.liveGpsBadge')
           : t('logistics.checkpointLabel'),
@@ -276,6 +315,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     gpsTracker.lastCoords,
     hasMapPoints,
     i18n.language,
+    roadResult,
     selectedShipment,
     t,
   ]);
@@ -367,10 +407,32 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     }
   };
 
+  const handleAcceptShipment = async () => {
+    if (!selectedShipment || !actorUid) return;
+    setActionError(null);
+    setActionSuccess(null);
+    setBusy(true);
+    try {
+      await acceptAssignedShipmentAtomic({
+        shipment: selectedShipment,
+        existingEvents: events,
+        linkedAssignments: assignments.filter((a) => a.shipmentId === selectedShipment.id),
+        actorUid,
+        actorEmail,
+        actorName,
+      });
+      setActionSuccess(`${selectedShipment.trackingCode}: ${t('driverPortal.shipmentAcceptedMsg')}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const gpsStateBadge = () => {
     const activeForThis =
       selectedShipment && gpsTracker.activeShipmentId === selectedShipment.id;
-    const state = activeForThis ? gpsTracker.state : selectedShipment?.liveGpsEnabled ? 'active' : 'idle';
+    const state = activeForThis ? gpsTracker.state : 'idle';
 
     if (gpsTracker.queuedCount > 0 && !isOnline) {
       return {
@@ -382,6 +444,12 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
       return {
         label: t('driverPortal.statusActive'),
         cls: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+      };
+    }
+    if (!activeForThis && selectedShipment?.liveGpsEnabled && !isTerminalShipmentStatus(selectedShipment.status)) {
+      return {
+        label: t('driverPortal.statusRemoteResume'),
+        cls: 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
       };
     }
     if (state === 'requesting') {
@@ -415,10 +483,21 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
   };
 
   const badge = gpsStateBadge();
-  const isTrackingSelected = Boolean(
+  const isLocalWatchActive = Boolean(
     selectedShipment &&
-      (gpsTracker.activeShipmentId === selectedShipment.id || selectedShipment.liveGpsEnabled) &&
+      gpsTracker.activeShipmentId === selectedShipment.id &&
       !isTerminalShipmentStatus(selectedShipment.status),
+  );
+  const isRemoteTrackingMarked = Boolean(
+    selectedShipment &&
+      selectedShipment.liveGpsEnabled &&
+      !isTerminalShipmentStatus(selectedShipment.status),
+  );
+  const canAcceptSelected = Boolean(
+    selectedShipment &&
+      ['shipment_created', 'awaiting_pickup', 'pending', 'package_received', 'processing', 'at_origin_warehouse'].includes(
+        selectedShipment.status,
+      ),
   );
 
   return (
@@ -700,53 +779,113 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
 
                   {!isTerminalShipmentStatus(selectedShipment.status) && (
                     <>
-                      {/* Explicit Smartphone GPS Consent */}
-                      <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={gpsConsentChecked}
-                          onChange={(e) => setGpsConsentChecked(e.target.checked)}
-                          className="mt-0.5 w-4 h-4 rounded border-slate-300 text-teal-600"
-                        />
-                        <span className="text-slate-700 dark:text-slate-300 leading-relaxed">
-                          <ShieldCheck className="w-3.5 h-3.5 inline text-teal-600 me-1" />
-                          {t('driverPortal.gpsConsentCheckbox')}
-                        </span>
-                      </label>
+                      {/* Explicit Smartphone GPS Consent & Interval */}
+                      <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
+                        <label className="flex items-start gap-2.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={gpsConsentChecked}
+                            onChange={(e) => setGpsConsentChecked(e.target.checked)}
+                            className="mt-0.5 w-4 h-4 rounded border-slate-300 text-teal-600"
+                          />
+                          <span className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                            <ShieldCheck className="w-3.5 h-3.5 inline text-teal-600 me-1" />
+                            {t('driverPortal.gpsConsentCheckbox')}
+                          </span>
+                        </label>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/80 dark:border-slate-800">
+                          <span className="text-[11px] font-medium text-slate-500">
+                            {t('logistics.nx.gpsIntervalLabel')}:
+                          </span>
+                          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
+                            {([30, 60, 180] as const).map((sec) => (
+                              <button
+                                key={sec}
+                                type="button"
+                                onClick={() => setGpsIntervalSec(sec)}
+                                className={`px-2.5 py-1 rounded text-[11px] font-mono font-semibold ${
+                                  gpsIntervalSec === sec
+                                    ? 'bg-slate-900 dark:bg-teal-600 text-white'
+                                    : 'text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {sec}s
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <p className="text-[11px] text-slate-500 leading-snug">
+                          {t('driverPortal.browserGpsNotice')}
+                        </p>
+                      </div>
 
                       {/* Primary Driver Controls (44px+ touch targets) */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        {!isTrackingSelected ? (
+                      <div className="flex flex-col gap-2.5">
+                        {canAcceptSelected && (
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => void handleStartDelivery()}
-                            className="inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold disabled:opacity-50"
+                            onClick={() => void handleAcceptShipment()}
+                            className="inline-flex items-center justify-center gap-2 px-4 min-h-[46px] rounded-xl border border-teal-600 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 text-sm font-semibold disabled:opacity-50"
                           >
-                            <Play className="w-4 h-4" />
-                            <span>{busy ? '...' : t('driverPortal.startDeliveryBtn')}</span>
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>{busy ? '...' : t('driverPortal.acceptShipmentBtn')}</span>
                           </button>
-                        ) : (
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {!isLocalWatchActive ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleStartDelivery()}
+                              className="inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold disabled:opacity-50"
+                            >
+                              <Play className="w-4 h-4" />
+                              <span>
+                                {busy
+                                  ? '...'
+                                  : isRemoteTrackingMarked
+                                    ? t('driverPortal.resumeGpsWatchBtn')
+                                    : t('driverPortal.startDeliveryBtn')}
+                              </span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleStopGps()}
+                              className="inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold disabled:opacity-50"
+                            >
+                              <PauseCircle className="w-4 h-4" />
+                              <span>{t('driverPortal.stopGpsBtn')}</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setPodShipment(selectedShipment)}
+                            className="inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold disabled:opacity-50"
+                          >
+                            <PackageCheck className="w-4 h-4" />
+                            <span>{t('driverPortal.completePodBtn')}</span>
+                          </button>
+                        </div>
+
+                        {!isLocalWatchActive && isRemoteTrackingMarked && (
                           <button
                             type="button"
                             disabled={busy}
                             onClick={() => void handleStopGps()}
-                            className="inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold disabled:opacity-50"
+                            className="inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-400 text-xs font-medium hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
                           >
-                            <PauseCircle className="w-4 h-4" />
-                            <span>{t('driverPortal.stopGpsBtn')}</span>
+                            <PauseCircle className="w-3.5 h-3.5" />
+                            <span>{t('driverPortal.pauseRemoteGpsBtn')}</span>
                           </button>
                         )}
-
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => setPodShipment(selectedShipment)}
-                          className="inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold disabled:opacity-50"
-                        >
-                          <PackageCheck className="w-4 h-4" />
-                          <span>{t('driverPortal.completePodBtn')}</span>
-                        </button>
                       </div>
 
                       {/* Quick Checkpoint Milestone Controls */}
@@ -834,6 +973,20 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                           className="w-full h-full z-0"
                         />
                       </Suspense>
+                    </div>
+                    <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {roadResult
+                          ? t('logistics.nx.roadRouteSummary', {
+                              km: roadResult.distanceKm,
+                              min: roadResult.durationMinutes,
+                              provider: roadResult.providerLabel,
+                            })
+                          : routingConfigured
+                            ? t('logistics.nx.noRoadRouteNotice')
+                            : t('logistics.nx.markersOnlyNotice')}
+                      </span>
+                      <span>© OpenStreetMap contributors</span>
                     </div>
                   </div>
                 )}

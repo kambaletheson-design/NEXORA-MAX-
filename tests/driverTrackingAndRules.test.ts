@@ -13,6 +13,8 @@ import {
   computeDerivedSpeedKmh,
   shouldDispatchGpsUpdate,
 } from '../shared/gpsThrottle.js';
+import { resolveRoutingProviderConfig } from '../src/lib/mapConfig.js';
+import { clearRouteCache, fetchRoadRoute } from '../src/lib/routeProvider.js';
 import type { Shipment } from '../src/types/domain.js';
 
 // 1. Tracking code format validator
@@ -329,10 +331,90 @@ assert.ok(typeof derivedKmh === 'number' && derivedKmh > 50 && derivedKmh < 80);
 // 5. Static security & GPS rules assertions
 const rulesText = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
 assert.ok(rulesText.includes('function isAssignedDriverData(data)'));
+assert.ok(rulesText.includes('function matchesDriverIdentity(data)'));
 assert.ok(rulesText.includes('allow get: if isValidCompositeId(trackingCode);'));
 assert.ok(rulesText.includes('allow list: if false;'));
 assert.ok(rulesText.includes('data.gpsConsentGranted == true'));
 assert.ok(rulesText.includes('data.consentGranted == true'));
-assert.ok(rulesText.includes("existing().status != 'delivered'"));
+assert.ok(rulesText.includes("!(existing().status in ['delivered', 'cancelled', 'returned'])"));
+assert.ok(rulesText.includes("incoming().category == 'shipment_update'"));
 
-console.log('driverTrackingAndRules.test.ts: ALL ASSERTIONS PASSED');
+// 6. Road route provider safeguards — never fabricates straight lines or uses public demo OSRM
+async function runRoutingTests() {
+  assert.deepEqual(resolveRoutingProviderConfig({}), {
+    enabled: false,
+    providerType: 'none',
+    baseUrl: '',
+  });
+  assert.deepEqual(
+    resolveRoutingProviderConfig({
+      VITE_ROUTING_PROVIDER_TYPE: 'osrm',
+      VITE_ROUTING_PROVIDER_URL: 'https://router.project-osrm.org',
+    }),
+    {
+      enabled: false,
+      providerType: 'none',
+      baseUrl: '',
+    },
+  );
+  const validOsrmCfg = resolveRoutingProviderConfig({
+    VITE_ROUTING_PROVIDER_TYPE: 'osrm',
+    VITE_ROUTING_PROVIDER_URL: 'https://routing.nexora-fleet.example.com/',
+  });
+  assert.equal(validOsrmCfg.enabled, true);
+  assert.equal(validOsrmCfg.baseUrl, 'https://routing.nexora-fleet.example.com');
+
+  const unconfiguredRoute = await fetchRoadRoute({
+    waypoints: [
+      { lat: -6.7924, lng: 39.2083 },
+      { lat: -6.163, lng: 35.7516 },
+    ],
+    configOverride: { enabled: false, providerType: 'none', baseUrl: '' },
+  });
+  assert.equal(unconfiguredRoute, null);
+
+  clearRouteCache();
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          routes: [
+            {
+              distance: 451200,
+              duration: 25200,
+              geometry: {
+                coordinates: [
+                  [39.2083, -6.7924],
+                  [37.6606, -6.8235],
+                  [35.7516, -6.163],
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as typeof fetch;
+
+    const road = await fetchRoadRoute({
+      waypoints: [
+        { lat: -6.7924, lng: 39.2083 },
+        { lat: -6.163, lng: 35.7516 },
+      ],
+      configOverride: validOsrmCfg,
+    });
+    assert.ok(road);
+    assert.equal(road.coordinates.length, 3);
+    assert.deepEqual(road.coordinates[1], { lat: -6.8235, lng: 37.6606 });
+    assert.equal(road.distanceKm, 451.2);
+    assert.equal(road.durationMinutes, 420);
+    assert.equal(road.providerLabel, 'OSRM Road Routing');
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearRouteCache();
+  }
+
+  console.log('driverTrackingAndRules.test.ts: ALL ASSERTIONS PASSED');
+}
+
+void runRoutingTests();

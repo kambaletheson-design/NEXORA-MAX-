@@ -61,7 +61,7 @@ export function ConnectionStatusBadge({ compact = false }: { compact?: boolean }
       onClick={() => setDrawerOpen(true)}
       aria-label={`${t('offline.connectionHeading')}: ${label}`}
       title={`${t('offline.connectionHeading')}: ${label}`}
-      className={`inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 font-mono-tabular ${badgeClass}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 h-9 sm:h-10 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 font-mono-tabular ${badgeClass}`}
     >
       <Icon className={`w-3.5 h-3.5 shrink-0 ${iconSpin ? 'animate-spin' : ''}`} />
       <span className={compact ? 'hidden sm:inline' : ''}>{label}</span>

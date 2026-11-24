@@ -19,7 +19,8 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { getPublicShipmentByTrackingCode } from '../services/nexoraTrackService';
-import { computeDirectCorridorKm } from '../lib/shipmentGeo';
+import { computeDirectCorridorKm, type LatLngPoint } from '../lib/shipmentGeo';
+import { useRoadRoute } from '../lib/useRoadRoute';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
 import {
   computeRouteEtaCountdown,
@@ -30,10 +31,9 @@ import {
   getStatusMeta,
   isTerminalShipmentStatus,
   isValidTrackingCodeFormat,
-  NX_SHIPMENT_STATUS_LIST,
 } from '../../shared/nexoraTrackEngine';
 import type { CorridorMapRouteItem } from '../components/logistics/LeafletRouteCanvas';
-import type { PublicShipmentRecord } from '../types/domain';
+import type { NxShipmentStatus, PublicShipmentRecord } from '../types/domain';
 
 const LeafletRouteCanvas = lazy(() =>
   import('../components/logistics/LeafletRouteCanvas').then((m) => ({
@@ -270,6 +270,26 @@ export function PublicTrackPage() {
     return { lat: -6.7924, lng: 39.2083 };
   }, [record]);
 
+  const publicWaypoints = useMemo<LatLngPoint[]>(() => {
+    if (!record) return [];
+    const pts: LatLngPoint[] = [];
+    if (typeof record.originLat === 'number' && typeof record.originLng === 'number') {
+      pts.push({ lat: record.originLat, lng: record.originLng });
+    }
+    if (typeof record.currentLat === 'number' && typeof record.currentLng === 'number') {
+      pts.push({ lat: record.currentLat, lng: record.currentLng });
+    }
+    if (typeof record.destinationLat === 'number' && typeof record.destinationLng === 'number') {
+      pts.push({ lat: record.destinationLat, lng: record.destinationLng });
+    }
+    return pts;
+  }, [record]);
+
+  const { roadResult, routingConfigured } = useRoadRoute(
+    publicWaypoints,
+    Boolean(record && hasMapPoints && publicWaypoints.length >= 2),
+  );
+
   const publicMapRoutes = useMemo<CorridorMapRouteItem[]>(() => {
     if (!record || !hasMapPoints) return [];
     const origin =
@@ -298,12 +318,17 @@ export function PublicTrackPage() {
         statusLabel,
         routeLabel: `${record.origin} → ${record.destination}`,
         subtitle: record.latestLocation,
-        metaLine: directKm !== null ? `${directKm} km` : record.carrierName,
+        metaLine: roadResult
+          ? `${roadResult.distanceKm} km (~${roadResult.durationMinutes} min)`
+          : directKm !== null
+            ? `${directKm} km`
+            : record.carrierName,
         color: '#0f766e',
         isSelected: true,
         origin,
         destination,
         current,
+        roadGeometry: roadResult?.coordinates,
         gpsBadgeText: gpsStatus.isLive
           ? t('logistics.nx.liveGpsBadge')
           : gpsStatus.reason === 'stale'
@@ -311,7 +336,7 @@ export function PublicTrackPage() {
             : t('logistics.checkpointLabel'),
       },
     ];
-  }, [record, hasMapPoints, statusLabel, gpsStatus.isLive, gpsStatus.reason, t]);
+  }, [record, hasMapPoints, statusLabel, roadResult, gpsStatus.isLive, gpsStatus.reason, t]);
 
   const gpsBannerState = useMemo(() => {
     if (!record) return null;
@@ -668,33 +693,53 @@ export function PublicTrackPage() {
               )}
 
               {/* Visual Progress */}
-              <div className="space-y-2">
-                <div className="grid grid-cols-8 gap-1">
-                  {NX_SHIPMENT_STATUS_LIST.slice(0, 8).map((step) => (
-                    <div
-                      key={step.code}
-                      title={i18n.language === 'sw' ? step.swLabel : step.enLabel}
-                      className={`h-2 rounded-sm ${
-                        step.stage <= Math.min(8, statusMeta.stage)
-                          ? 'bg-teal-600'
-                          : 'bg-slate-200 dark:bg-slate-800'
-                      }`}
-                    />
-                  ))}
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-slate-500">
-                  <span>
-                    {i18n.language === 'sw'
-                      ? NX_SHIPMENT_STATUS_LIST[0].swLabel
-                      : NX_SHIPMENT_STATUS_LIST[0].enLabel}
-                  </span>
-                  <span>
-                    {i18n.language === 'sw'
-                      ? NX_SHIPMENT_STATUS_LIST[8].swLabel
-                      : NX_SHIPMENT_STATUS_LIST[8].enLabel}
-                  </span>
-                </div>
-              </div>
+              {(() => {
+                const canonicalSteps: NxShipmentStatus[] = [
+                  'shipment_created',
+                  'awaiting_pickup',
+                  'picked_up',
+                  'in_transit',
+                  'at_checkpoint',
+                  'out_for_delivery',
+                  'delivered',
+                ];
+                const isClosedException =
+                  statusMeta.code === 'cancelled' || statusMeta.code === 'returned';
+                const isDelayed = statusMeta.group === 'exception' && !isClosedException;
+                const firstMeta = getStatusMeta('shipment_created');
+                const endMeta = isClosedException ? statusMeta : getStatusMeta('delivered');
+                return (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-7 gap-1">
+                      {canonicalSteps.map((code) => {
+                        const step = getStatusMeta(code);
+                        const reached = !isClosedException && step.stage <= statusMeta.stage;
+                        return (
+                          <div
+                            key={code}
+                            title={i18n.language === 'sw' ? step.swLabel : step.enLabel}
+                            className={`h-2 rounded-sm ${
+                              isClosedException
+                                ? 'bg-rose-500/70'
+                                : reached
+                                  ? isDelayed
+                                    ? 'bg-amber-600'
+                                    : 'bg-teal-600'
+                                  : 'bg-slate-200 dark:bg-slate-800'
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>{i18n.language === 'sw' ? firstMeta.swLabel : firstMeta.enLabel}</span>
+                      <span className={isClosedException ? 'text-rose-600 font-semibold' : ''}>
+                        {i18n.language === 'sw' ? endMeta.swLabel : endMeta.enLabel}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {(record.carrierName || record.externalTrackingNumber) && (
                 <div className="text-xs text-slate-500 flex flex-wrap items-center gap-3 pt-1">
@@ -797,8 +842,18 @@ export function PublicTrackPage() {
                       />
                     </Suspense>
                   </div>
-                  <div className="px-3.5 py-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 flex items-center justify-between">
-                    <span>{t('logistics.routeCorridorLabel')}</span>
+                  <div className="px-3.5 py-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {roadResult
+                        ? t('logistics.nx.roadRouteSummary', {
+                            km: roadResult.distanceKm,
+                            min: roadResult.durationMinutes,
+                            provider: roadResult.providerLabel,
+                          })
+                        : routingConfigured
+                          ? t('logistics.nx.noRoadRouteNotice')
+                          : t('logistics.nx.markersOnlyNotice')}
+                    </span>
                     <span>© OpenStreetMap contributors</span>
                   </div>
                 </div>

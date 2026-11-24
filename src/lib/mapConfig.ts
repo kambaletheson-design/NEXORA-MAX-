@@ -91,3 +91,84 @@ export function resolveMapTileConfig(envOverride?: Record<string, string | undef
 export function getMapTileConfig(): MapTileConfig {
   return resolveMapTileConfig();
 }
+
+export type RoutingProviderType = 'osrm' | 'openrouteservice' | 'custom_geojson' | 'none';
+
+export interface RoutingProviderConfig {
+  enabled: boolean;
+  providerType: RoutingProviderType;
+  baseUrl: string;
+  apiKey?: string;
+}
+
+function sanitizeRoutingUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    // Reject public demo OSRM server as an unconfigured/commercial dependency
+    if (parsed.hostname === 'router.project-osrm.org') {
+      return null;
+    }
+    if (parsed.protocol === 'https:') {
+      return trimmed;
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return trimmed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveRoutingProviderConfig(
+  envOverride?: Record<string, string | undefined>,
+): RoutingProviderConfig {
+  const env =
+    envOverride ||
+    ((import.meta as { env?: Record<string, string | undefined> }).env ?? {});
+
+  const rawType = (env.VITE_ROUTING_PROVIDER_TYPE || '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .toLowerCase();
+  const baseUrl = sanitizeRoutingUrl(env.VITE_ROUTING_PROVIDER_URL);
+  const apiKey = env.VITE_ROUTING_API_KEY?.trim().replace(/^["']|["']$/g, '') || undefined;
+
+  if (!baseUrl) {
+    return {
+      enabled: false,
+      providerType: 'none',
+      baseUrl: '',
+    };
+  }
+
+  const providerType: RoutingProviderType =
+    rawType === 'osrm' || rawType === 'openrouteservice' || rawType === 'custom_geojson'
+      ? rawType
+      : 'osrm';
+
+  if (providerType === 'openrouteservice' && !apiKey) {
+    return {
+      enabled: false,
+      providerType: 'none',
+      baseUrl: '',
+    };
+  }
+
+  return {
+    enabled: true,
+    providerType,
+    baseUrl,
+    ...(apiKey ? { apiKey } : {}),
+  };
+}
+
+export function getRoutingProviderConfig(): RoutingProviderConfig {
+  return resolveRoutingProviderConfig();
+}

@@ -20,27 +20,36 @@ export interface NxStatusMeta {
 }
 
 export const NX_SHIPMENT_STATUS_LIST: NxStatusMeta[] = [
-  { code: 'shipment_created', stage: 1, enLabel: 'Shipment Created', swLabel: 'Mzigo Umeundwa', group: 'pending' },
-  { code: 'package_received', stage: 2, enLabel: 'Package Received', swLabel: 'Kifurushi Kimepokelewa', group: 'pending' },
-  { code: 'processing', stage: 3, enLabel: 'Processing', swLabel: 'Inachakatwa', group: 'pending' },
-  { code: 'at_origin_warehouse', stage: 4, enLabel: 'At Origin Warehouse', swLabel: 'Ghala la Mwanzo', group: 'pending' },
-  { code: 'dispatched', stage: 5, enLabel: 'Dispatched', swLabel: 'Imetumwa', group: 'transit' },
-  { code: 'in_transit', stage: 6, enLabel: 'In Transit', swLabel: 'Safarini', group: 'transit' },
-  { code: 'arrived_at_facility', stage: 7, enLabel: 'Arrived at Transit Facility', swLabel: 'Imefika Kituo cha Mpito', group: 'transit' },
-  { code: 'out_for_delivery', stage: 8, enLabel: 'Out for Delivery', swLabel: 'Inapelekwa kwa Mpokeaji', group: 'transit' },
-  { code: 'delivered', stage: 9, enLabel: 'Delivered', swLabel: 'Imefikishwa', group: 'delivered' },
-  { code: 'delivery_attempt_failed', stage: 10, enLabel: 'Delivery Attempt Failed', swLabel: 'Jaribio la Uwasilishaji Limeshindwa', group: 'exception' },
-  { code: 'delayed', stage: 11, enLabel: 'Delayed', swLabel: 'Imecheleweshwa', group: 'exception' },
-  { code: 'returned', stage: 12, enLabel: 'Returned', swLabel: 'Imerudishwa', group: 'exception' },
+  { code: 'shipment_created', stage: 1, enLabel: 'Created', swLabel: 'Mzigo Umeundwa', group: 'pending' },
+  { code: 'awaiting_pickup', stage: 2, enLabel: 'Awaiting Pickup', swLabel: 'Inasubiri Kuchukuliwa', group: 'pending' },
+  { code: 'package_received', stage: 3, enLabel: 'Package Received', swLabel: 'Kifurushi Kimepokelewa', group: 'pending' },
+  { code: 'processing', stage: 4, enLabel: 'Processing', swLabel: 'Inachakatwa', group: 'pending' },
+  { code: 'at_origin_warehouse', stage: 5, enLabel: 'At Origin Warehouse', swLabel: 'Ghala la Mwanzo', group: 'pending' },
+  { code: 'picked_up', stage: 6, enLabel: 'Picked Up', swLabel: 'Imechukuliwa', group: 'transit' },
+  { code: 'dispatched', stage: 7, enLabel: 'Dispatched', swLabel: 'Imetumwa', group: 'transit' },
+  { code: 'in_transit', stage: 8, enLabel: 'In Transit', swLabel: 'Safarini', group: 'transit' },
+  { code: 'at_checkpoint', stage: 9, enLabel: 'At Checkpoint', swLabel: 'Kituo cha Ukaguzi', group: 'transit' },
+  { code: 'arrived_at_facility', stage: 10, enLabel: 'Arrived at Transit Facility', swLabel: 'Imefika Kituo cha Mpito', group: 'transit' },
+  { code: 'out_for_delivery', stage: 11, enLabel: 'Out for Delivery', swLabel: 'Inapelekwa kwa Mpokeaji', group: 'transit' },
+  { code: 'delivered', stage: 12, enLabel: 'Delivered', swLabel: 'Imefikishwa', group: 'delivered' },
+  { code: 'delivery_attempt_failed', stage: 13, enLabel: 'Delivery Attempt Failed', swLabel: 'Jaribio la Uwasilishaji Limeshindwa', group: 'exception' },
+  { code: 'delayed', stage: 14, enLabel: 'Delayed', swLabel: 'Imecheleweshwa', group: 'exception' },
+  { code: 'returned', stage: 15, enLabel: 'Returned', swLabel: 'Imerudishwa', group: 'exception' },
+  { code: 'cancelled', stage: 16, enLabel: 'Cancelled', swLabel: 'Imeghairiwa', group: 'exception' },
 ];
 
 export const NX_MILESTONE_NOTIFICATION_STATUSES = new Set<NxShipmentStatus>([
   'shipment_created',
+  'awaiting_pickup',
+  'picked_up',
   'dispatched',
+  'in_transit',
+  'at_checkpoint',
   'arrived_at_facility',
   'delayed',
   'out_for_delivery',
   'delivered',
+  'cancelled',
 ]);
 
 export const DEFAULT_GPS_STALE_THRESHOLD_SEC = 300; // 5 minutes
@@ -102,7 +111,6 @@ export const DEFAULT_TRACKING_PLANS: TrackingPlanConfig[] = [
 
 export function normalizeShipmentStatus(status: ShipmentStatus | string | undefined): NxShipmentStatus {
   if (status === 'pending') return 'shipment_created';
-  if (status === 'cancelled') return 'returned';
   const match = NX_SHIPMENT_STATUS_LIST.find((s) => s.code === status);
   return match ? match.code : 'shipment_created';
 }
@@ -114,11 +122,29 @@ export function getStatusMeta(status: ShipmentStatus | string | undefined): NxSt
 
 export function isTerminalShipmentStatus(status: ShipmentStatus | string | undefined): boolean {
   const normalized = normalizeShipmentStatus(status);
-  return normalized === 'delivered' || normalized === 'returned';
+  return normalized === 'delivered' || normalized === 'cancelled' || normalized === 'returned';
+}
+
+const TRACKING_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function generateCryptographicToken(length: number): string {
+  const bytes = new Uint8Array(length);
+  const cryptoApi = globalThis.crypto;
+  if (cryptoApi && typeof cryptoApi.getRandomValues === 'function') {
+    cryptoApi.getRandomValues(bytes);
+  } else {
+    throw new Error('Secure Web Crypto API is required to generate non-guessable tracking references.');
+  }
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    out += TRACKING_CODE_ALPHABET[bytes[i] % TRACKING_CODE_ALPHABET.length];
+  }
+  return out;
 }
 
 /**
- * Generates unique NEXORA TRACK numbers formatted as NXR-YYYY-NNNNNN (e.g. NXR-2026-000001).
+ * Generates unique, non-guessable NEXORA TRACK numbers formatted as
+ * NXR-YYYY-XXXXXXXXXX (10 unambiguous alphanumeric characters, ~50 bits entropy).
  */
 export function generateNxTrackingNumber(
   existingCodes: string[] = [],
@@ -126,25 +152,14 @@ export function generateNxTrackingNumber(
 ): string {
   const prefix = `NXR-${year}-`;
   const existingSet = new Set(existingCodes.map((c) => c.trim().toUpperCase()));
-  let maxSeq = 0;
 
-  for (const code of existingSet) {
-    if (code.startsWith(prefix)) {
-      const suffix = code.slice(prefix.length);
-      const parsed = Number.parseInt(suffix, 10);
-      if (Number.isFinite(parsed) && parsed > maxSeq) {
-        maxSeq = parsed;
-      }
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    const candidate = `${prefix}${generateCryptographicToken(10)}`;
+    if (!existingSet.has(candidate)) {
+      return candidate;
     }
   }
-
-  let candidateSeq = maxSeq + 1;
-  let candidate = `${prefix}${String(candidateSeq).padStart(6, '0')}`;
-  while (existingSet.has(candidate)) {
-    candidateSeq += 1;
-    candidate = `${prefix}${String(candidateSeq).padStart(6, '0')}`;
-  }
-  return candidate;
+  return `${prefix}${generateCryptographicToken(12)}`;
 }
 
 /**
@@ -205,13 +220,19 @@ export function canTransitionShipmentStatus(params: {
   if (currentNorm === 'delivered') {
     return {
       allowed: false,
-      reason: 'Delivered shipments are finalized and locked against further status updates.',
+      reason: 'Delivered shipments are finalized and cannot be modified or cancelled.',
     };
   }
-  if (currentNorm === 'returned' && params.nextStatus === 'returned') {
+  if (currentNorm === 'cancelled') {
     return {
       allowed: false,
-      reason: 'Shipment is already marked Returned.',
+      reason: 'Cancelled shipments are permanently closed and cannot be resumed or delivered.',
+    };
+  }
+  if (currentNorm === 'returned') {
+    return {
+      allowed: false,
+      reason: 'Returned shipments are finalized and locked against further status updates.',
     };
   }
   const cleanNextLoc = (params.nextLocation || '').trim().toLowerCase();
@@ -691,17 +712,18 @@ export function getSuggestedNextStatus(current: ShipmentStatus): NxShipmentStatu
   const norm = normalizeShipmentStatus(current);
   switch (norm) {
     case 'shipment_created':
-      return 'package_received';
+      return 'awaiting_pickup';
+    case 'awaiting_pickup':
     case 'package_received':
-      return 'processing';
     case 'processing':
-      return 'at_origin_warehouse';
     case 'at_origin_warehouse':
-      return 'dispatched';
+      return 'picked_up';
+    case 'picked_up':
     case 'dispatched':
       return 'in_transit';
     case 'in_transit':
-      return 'arrived_at_facility';
+      return 'at_checkpoint';
+    case 'at_checkpoint':
     case 'arrived_at_facility':
       return 'out_for_delivery';
     case 'out_for_delivery':

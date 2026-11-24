@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
@@ -36,6 +36,7 @@ import {
   updateVehicleStatus,
 } from '../services/firestoreService';
 import {
+  cancelShipmentAtomic,
   completeProofOfDeliveryAtomic,
   createTrackedShipmentAtomic,
   deleteCarrierIntegration,
@@ -106,6 +107,7 @@ const TransitRouteMap = lazy(() =>
 const SHIPMENTS_PAGE_SIZE = 20;
 
 const shipmentSchema = z.object({
+  shipmentName: z.string().trim().max(120).optional(),
   cargoDescription: z.string().trim().min(1).max(140),
   weightKg: z.number().positive().max(10000000),
   lengthCm: z.number().min(0).max(10000).optional(),
@@ -318,6 +320,7 @@ export function LogisticsPage() {
   const [coordError, setCoordError] = useState<string | null>(null);
 
   const [detailShipmentId, setDetailShipmentId] = useState<string | null>(null);
+  const [expandedDriverId, setExpandedDriverId] = useState<string | null>(null);
   const [qrModalShipment, setQrModalShipment] = useState<Shipment | null>(null);
   const [podModalShipment, setPodModalShipment] = useState<Shipment | null>(null);
 
@@ -378,10 +381,13 @@ export function LogisticsPage() {
   const shpForm = useForm<z.infer<typeof shipmentSchema>>({
     resolver: zodResolver(shipmentSchema),
     defaultValues: {
+      shipmentName: '',
       cargoDescription: '',
       weightKg: 500,
       origin: '',
       destination: '',
+      senderAddress: '',
+      recipientAddress: '',
       vehicleReg: '',
       driverName: '',
       assignedDriverEmail: '',
@@ -494,6 +500,7 @@ export function LogisticsPage() {
         ? loadFormDraft<Partial<z.infer<typeof shipmentSchema>>>(shipmentDraftKey)
         : null;
       shpForm.reset({
+        shipmentName: savedDraft?.data?.shipmentName || '',
         cargoDescription: savedDraft?.data?.cargoDescription || '',
         weightKg: typeof savedDraft?.data?.weightKg === 'number' ? savedDraft.data.weightKg : 250,
         origin: savedDraft?.data?.origin || trackingSettings?.defaultOriginHub || '',
@@ -509,8 +516,10 @@ export function LogisticsPage() {
         estimatedDeliveryDate: savedDraft?.data?.estimatedDeliveryDate || todayBizDate,
         senderName: savedDraft?.data?.senderName || '',
         senderPhone: savedDraft?.data?.senderPhone || '',
+        senderAddress: savedDraft?.data?.senderAddress || '',
         recipientName: savedDraft?.data?.recipientName || '',
         recipientPhone: savedDraft?.data?.recipientPhone || '',
+        recipientAddress: savedDraft?.data?.recipientAddress || '',
       });
     } else if (kind === 'vehicle') {
       vehForm.reset({ registration: '', vehicleType: 'Box Truck', capacityKg: 5000 });
@@ -596,6 +605,7 @@ export function LogisticsPage() {
         actorUid: user.uid,
         actorName: actorDisplayName,
         existingShipments: shipments,
+        shipmentName: vals.shipmentName,
         cargoDescription: vals.cargoDescription,
         weightKg: vals.weightKg,
         ...(hasDims
@@ -720,16 +730,25 @@ export function LogisticsPage() {
     }
   };
 
-  const openAssignmentModal = (existing?: DeliveryAssignment) => {
+  const openAssignmentModal = (existing?: DeliveryAssignment, presetDriver?: Driver) => {
     setEditingAssignment(existing);
-    const targetShipmentId = existing?.shipmentId || shipments[0]?.id || '';
+    const activeCandidate =
+      shipments.find((s) => !isTerminalShipmentStatus(s.status)) || shipments[0];
+    const targetShipmentId = existing?.shipmentId || activeCandidate?.id || '';
     const linkedShipment = shipments.find((s) => s.id === targetShipmentId);
-    const defaultDriverName = existing?.driverName || linkedShipment?.driverName || drivers[0]?.fullName || '';
-    const matchedDriver = drivers.find((d) => d.fullName === defaultDriverName);
+    const defaultDriverName =
+      existing?.driverName ||
+      presetDriver?.fullName ||
+      linkedShipment?.driverName ||
+      drivers[0]?.fullName ||
+      '';
+    const matchedDriver =
+      presetDriver || drivers.find((d) => d.fullName === defaultDriverName);
     setAssignShipmentId(targetShipmentId);
     setAssignDriverName(defaultDriverName);
     setAssignDriverEmail(
       existing?.assignedDriverEmail ||
+        presetDriver?.driverEmail ||
         linkedShipment?.assignedDriverEmail ||
         matchedDriver?.driverEmail ||
         '',
@@ -784,11 +803,13 @@ export function LogisticsPage() {
       });
       await updateShipmentDriverAssignmentAtomic({
         shipment,
+        linkedAssignments: deliveryAssignments.filter((a) => a.shipmentId === shipment.id),
         driverName: assignDriverName.trim(),
         assignedDriverEmail: normalizedEmail,
         assignedDriverUid: matchedDriver?.accountUid,
         vehicleReg: assignVehicleReg.trim() || undefined,
         actorUid: user.uid,
+        notifyCtx,
       });
       setAssignModalOpen(false);
     } catch (err) {
@@ -1566,46 +1587,147 @@ export function LogisticsPage() {
                     <th className="py-3 px-4 text-start">{t('auth.fullName')}</th>
                     <th className="py-3 px-4 text-start">{t('sales.customerPhone')}</th>
                     <th className="py-3 px-4 text-start">{t('logistics.licenseNo')}</th>
+                    <th className="py-3 px-4 text-start">{t('logistics.nx.availabilityCol')}</th>
+                    <th className="py-3 px-4 text-start">{t('logistics.nx.assignedShipmentsCol')}</th>
                     <th className="py-3 px-4 text-start">{t('common.status')}</th>
                     <th className="py-3 px-4 text-end">{t('common.actions')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                  {drivers.map((d) => (
-                    <tr key={d.id}>
-                      <td className="py-3 px-4">
-                        <div className="font-semibold">{d.fullName}</div>
-                        {d.driverEmail && (
-                          <div className="text-[11px] font-mono text-slate-500">{d.driverEmail}</div>
+                  {drivers.map((d) => {
+                    const assignedToDriver = shipments.filter(
+                      (s) =>
+                        (d.accountUid && s.assignedDriverUid === d.accountUid) ||
+                        (d.driverEmail &&
+                          s.assignedDriverEmail?.toLowerCase() === d.driverEmail.toLowerCase()) ||
+                        s.driverName?.trim().toLowerCase() === d.fullName.trim().toLowerCase(),
+                    );
+                    const activeAssigned = assignedToDriver.filter(
+                      (s) => !isTerminalShipmentStatus(s.status),
+                    );
+                    const isExpanded = expandedDriverId === d.id;
+                    const availabilityLabel =
+                      d.status === 'off_duty'
+                        ? t('partners.inactive')
+                        : activeAssigned.length > 0 || d.status === 'on_route'
+                          ? t('logistics.nx.driverBusyCount', { count: activeAssigned.length })
+                          : t('logistics.nx.driverAvailable');
+                    const availabilityCls =
+                      d.status === 'off_duty'
+                        ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        : activeAssigned.length > 0 || d.status === 'on_route'
+                          ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                          : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
+
+                    return (
+                      <Fragment key={d.id}>
+                        <tr>
+                          <td className="py-3 px-4">
+                            <div className="font-semibold">{d.fullName}</div>
+                            {d.driverEmail && (
+                              <div className="text-[11px] font-mono text-slate-500">
+                                {d.driverEmail}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{d.phone}</td>
+                          <td className="py-3 px-4 font-mono text-xs">{d.licenseNo}</td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap ${availabilityCls}`}
+                            >
+                              {availabilityLabel}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-xs">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedDriverId(isExpanded ? null : d.id)
+                              }
+                              className="inline-flex items-center gap-1.5 font-mono font-semibold text-teal-700 dark:text-teal-400 hover:underline"
+                            >
+                              <span>
+                                {activeAssigned.length} {t('logistics.nx.activeShort')} ·{' '}
+                                {assignedToDriver.length} {t('common.total')}
+                              </span>
+                            </button>
+                          </td>
+                          <td className="py-3 px-4">
+                            <select
+                              value={d.status}
+                              disabled={busy}
+                              onChange={(e) =>
+                                void updateDriverStatus(d, e.target.value as Driver['status'])
+                              }
+                              className="text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1"
+                            >
+                              <option value="active">{t('partners.active')}</option>
+                              <option value="on_route">{t('logistics.in_transit')}</option>
+                              <option value="off_duty">{t('partners.inactive')}</option>
+                            </select>
+                          </td>
+                          <td className="py-3 px-4 text-end">
+                            <div className="inline-flex items-center gap-1.5">
+                              {shipments.length > 0 && d.status !== 'off_duty' && (
+                                <button
+                                  type="button"
+                                  onClick={() => openAssignmentModal(undefined, d)}
+                                  className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                                >
+                                  {t('logistics.nx.assignShipmentShort')}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget({ kind: 'driver', item: d })}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                        {isExpanded && (
+                          <tr key={`${d.id}-expanded`} className="bg-slate-50/70 dark:bg-slate-950/60">
+                            <td colSpan={7} className="px-4 py-3 text-xs">
+                              {assignedToDriver.length === 0 ? (
+                                <p className="text-slate-500">
+                                  {t('logistics.nx.noDriverShipments')}
+                                </p>
+                              ) : (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                  {assignedToDriver.map((s) => {
+                                    const sMeta = getStatusMeta(s.status);
+                                    return (
+                                      <button
+                                        key={s.id}
+                                        type="button"
+                                        onClick={() => setDetailShipmentId(s.id)}
+                                        className="text-start p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-600 space-y-0.5"
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                                            {s.trackingCode}
+                                          </span>
+                                          <span className="text-[10px] font-semibold text-teal-700 dark:text-teal-400">
+                                            {i18n.language === 'sw' ? sMeta.swLabel : sMeta.enLabel}
+                                          </span>
+                                        </div>
+                                        <p className="text-slate-600 dark:text-slate-300 truncate">
+                                          {s.origin} → {s.destination}
+                                        </p>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
                         )}
-                      </td>
-                      <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{d.phone}</td>
-                      <td className="py-3 px-4 font-mono text-xs">{d.licenseNo}</td>
-                      <td className="py-3 px-4">
-                        <select
-                          value={d.status}
-                          disabled={busy}
-                          onChange={(e) =>
-                            void updateDriverStatus(d, e.target.value as Driver['status'])
-                          }
-                          className="text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1"
-                        >
-                          <option value="active">{t('partners.active')}</option>
-                          <option value="on_route">{t('logistics.in_transit')}</option>
-                          <option value="off_duty">{t('partners.inactive')}</option>
-                        </select>
-                      </td>
-                      <td className="py-3 px-4 text-end">
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget({ kind: 'driver', item: d })}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                      </Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1688,13 +1810,26 @@ export function LogisticsPage() {
 
             {createModalKind === 'shipment' && (
               <form onSubmit={shpForm.handleSubmit(onCreateShipment)} className="space-y-3.5">
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('logistics.cargo')}</label>
-                  <input
-                    type="text"
-                    {...shpForm.register('cargoDescription')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('logistics.nx.shipmentNameLabel')}
+                    </label>
+                    <input
+                      type="text"
+                      placeholder={t('logistics.nx.shipmentNamePlaceholder')}
+                      {...shpForm.register('shipmentName')}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{t('logistics.cargo')}</label>
+                    <input
+                      type="text"
+                      {...shpForm.register('cargoDescription')}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1726,14 +1861,20 @@ export function LogisticsPage() {
                     </p>
                     <input
                       type="text"
-                      placeholder="Sender name"
+                      placeholder={t('logistics.nx.senderNamePlaceholder')}
                       {...shpForm.register('senderName')}
                       className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
                     />
                     <input
                       type="text"
-                      placeholder="Sender phone"
+                      placeholder={t('logistics.nx.senderPhonePlaceholder')}
                       {...shpForm.register('senderPhone')}
+                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                    <input
+                      type="text"
+                      placeholder={t('logistics.nx.senderAddressPlaceholder')}
+                      {...shpForm.register('senderAddress')}
                       className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
                     />
                   </div>
@@ -1743,14 +1884,20 @@ export function LogisticsPage() {
                     </p>
                     <input
                       type="text"
-                      placeholder="Recipient name"
+                      placeholder={t('logistics.nx.recipientNamePlaceholder')}
                       {...shpForm.register('recipientName')}
                       className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
                     />
                     <input
                       type="text"
-                      placeholder="Recipient phone"
+                      placeholder={t('logistics.nx.recipientPhonePlaceholder')}
                       {...shpForm.register('recipientPhone')}
+                      className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                    <input
+                      type="text"
+                      placeholder={t('logistics.nx.recipientAddressPlaceholder')}
+                      {...shpForm.register('recipientAddress')}
                       className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
                     />
                   </div>
@@ -1945,21 +2092,26 @@ export function LogisticsPage() {
                   </span>
                 </label>
 
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setCreateModalKind(null)}
-                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
-                  >
-                    {t('common.cancel')}
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
-                  >
-                    {busy ? '...' : t('common.save')}
-                  </button>
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <span className="text-[11px] font-mono text-slate-500">
+                    {t('logistics.nx.createdDateLabel')}: {todayBizDate}
+                  </span>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCreateModalKind(null)}
+                      className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
+                    >
+                      {t('common.cancel')}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      {busy ? '...' : t('common.save')}
+                    </button>
+                  </div>
                 </div>
               </form>
             )}
@@ -2319,7 +2471,31 @@ export function LogisticsPage() {
             try {
               await updateShipmentDriverAssignmentAtomic({
                 ...params,
+                linkedAssignments: deliveryAssignments.filter(
+                  (a) => a.shipmentId === params.shipment.id,
+                ),
                 actorUid: user.uid,
+                notifyCtx,
+              });
+            } catch (err) {
+              setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+            } finally {
+              setBusy(false);
+            }
+          }}
+          onCancelShipment={async ({ shipment, reason }) => {
+            if (!user) return;
+            setPageError(null);
+            setBusy(true);
+            try {
+              await cancelShipmentAtomic({
+                shipment,
+                existingEvents: shipmentEvents,
+                reason,
+                actorUid: user.uid,
+                actorName: actorDisplayName,
+                publishPublicTracking: trackingSettings?.autoPublishPublicTracking ?? true,
+                notifyCtx,
               });
             } catch (err) {
               setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));

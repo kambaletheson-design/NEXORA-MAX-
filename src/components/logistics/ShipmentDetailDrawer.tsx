@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Ban,
   CheckCircle2,
   Clock,
   ExternalLink,
+  Info,
   MapPin,
   Navigation,
   PackageCheck,
@@ -12,6 +14,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Truck,
+  UserX,
   X,
 } from 'lucide-react';
 import {
@@ -46,6 +49,10 @@ interface ShipmentDetailDrawerProps {
     assignedDriverEmail?: string;
     assignedDriverUid?: string;
     vehicleReg?: string;
+  }) => Promise<void>;
+  onCancelShipment?: (params: {
+    shipment: Shipment;
+    reason?: string;
   }) => Promise<void>;
   onTransitionStatus: (params: {
     shipment: Shipment;
@@ -83,6 +90,7 @@ export function ShipmentDetailDrawer({
   onFocusMap,
   onSyncPublic,
   onAssignDriver,
+  onCancelShipment,
   onTransitionStatus,
   onRecordGpsPing,
   onToggleLiveGps,
@@ -109,6 +117,9 @@ export function ShipmentDetailDrawer({
   const [driverEmailInput, setDriverEmailInput] = useState(shipment.assignedDriverEmail || '');
   const [driverSaveMsg, setDriverSaveMsg] = useState<string | null>(null);
 
+  const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
+  const [cancelReasonInput, setCancelReasonInput] = useState('');
+
   const [consentChecked, setConsentChecked] = useState(Boolean(shipment.gpsConsentGranted));
   const [autoSharing, setAutoSharing] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
@@ -122,6 +133,8 @@ export function ShipmentDetailDrawer({
     setDriverNameInput(shipment.driverName || '');
     setDriverEmailInput(shipment.assignedDriverEmail || '');
     setDriverSaveMsg(null);
+    setCancelConfirmOpen(false);
+    setCancelReasonInput('');
   }, [shipment]);
 
   useEffect(() => {
@@ -248,7 +261,17 @@ export function ShipmentDetailDrawer({
     }, gpsIntervalSec * 1000);
   };
 
-  const completedStage = Math.min(8, meta.stage);
+  const canonicalSteps: NxShipmentStatus[] = [
+    'shipment_created',
+    'awaiting_pickup',
+    'picked_up',
+    'in_transit',
+    'at_checkpoint',
+    'out_for_delivery',
+    'delivered',
+  ];
+  const isCancelledOrClosed = meta.code === 'cancelled' || meta.code === 'returned';
+  const isException = meta.group === 'exception';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-end bg-slate-950/60 backdrop-blur-xs">
@@ -260,12 +283,31 @@ export function ShipmentDetailDrawer({
               <span className="font-mono text-lg font-bold text-slate-900 dark:text-slate-100">
                 {shipment.trackingCode}
               </span>
-              <span className="px-2 py-0.5 rounded bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-xs font-semibold text-teal-700 dark:text-teal-300">
+              <span
+                className={`px-2 py-0.5 rounded border text-xs font-semibold ${
+                  meta.group === 'delivered'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                    : isException
+                      ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                      : 'bg-teal-50 dark:bg-teal-950/50 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300'
+                }`}
+              >
                 {statusLabel}
               </span>
             </div>
-            <p className="text-xs text-slate-500 mt-1">
+            {shipment.shipmentName && (
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 mt-1">
+                {shipment.shipmentName}
+              </p>
+            )}
+            <p className="text-xs text-slate-500 mt-0.5">
               {shipment.origin} → {shipment.destination} · {shipment.cargoDescription}
+            </p>
+            <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+              {t('logistics.nx.createdDateLabel')}:{' '}
+              {shipment.createdAtIso
+                ? shipment.createdAtIso.slice(0, 16).replace('T', ' ')
+                : fmtDate(shipment.scheduledDate)}
             </p>
           </div>
 
@@ -332,25 +374,77 @@ export function ShipmentDetailDrawer({
             <RefreshCw className="w-3.5 h-3.5" />
             <span>{t('logistics.nx.syncPublicBtn')}</span>
           </button>
+          {!terminal && onCancelShipment && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setCancelConfirmOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-900 text-xs font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
+            >
+              <Ban className="w-3.5 h-3.5" />
+              <span>{t('logistics.nx.cancelShipmentBtn')}</span>
+            </button>
+          )}
         </div>
 
-        {/* 8-Step Core Progress Visual */}
+        {!terminal && cancelConfirmOpen && onCancelShipment && (
+          <div className="p-3.5 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 space-y-2.5 text-xs">
+            <p className="font-semibold text-rose-800 dark:text-rose-300">
+              {t('logistics.nx.cancelShipmentConfirm')}
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={cancelReasonInput}
+                onChange={(e) => setCancelReasonInput(e.target.value)}
+                placeholder={t('logistics.nx.cancelReasonPlaceholder')}
+                className="flex-1 px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-950 text-xs"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setStatusError(null);
+                  await onCancelShipment({
+                    shipment,
+                    reason: cancelReasonInput.trim() || undefined,
+                  });
+                  setCancelConfirmOpen(false);
+                }}
+                className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold shrink-0 disabled:opacity-50"
+              >
+                {busy ? '...' : t('logistics.nx.confirmCancelBtn')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Canonical Milestone Progress Visual */}
         <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-slate-700 dark:text-slate-200">
               {t('logistics.nx.timelineProgress')}
             </span>
-            <span className="font-mono text-slate-500">Stage {meta.stage} / 12</span>
+            <span className="font-mono text-slate-500">
+              {isCancelledOrClosed ? statusLabel : `Stage ${Math.min(12, meta.stage)} / 12`}
+            </span>
           </div>
-          <div className="grid grid-cols-8 gap-1">
-            {NX_SHIPMENT_STATUS_LIST.slice(0, 8).map((step) => {
-              const reached = step.stage <= completedStage;
+          <div className="grid grid-cols-7 gap-1">
+            {canonicalSteps.map((stepCode) => {
+              const stepMeta = getStatusMeta(stepCode);
+              const reached = !isCancelledOrClosed && stepMeta.stage <= meta.stage;
               return (
                 <div
-                  key={step.code}
-                  title={i18n.language === 'sw' ? step.swLabel : step.enLabel}
+                  key={stepCode}
+                  title={i18n.language === 'sw' ? stepMeta.swLabel : stepMeta.enLabel}
                   className={`h-2 rounded-sm ${
-                    reached ? 'bg-teal-600' : 'bg-slate-200 dark:bg-slate-800'
+                    isCancelledOrClosed
+                      ? 'bg-rose-500/70'
+                      : reached
+                        ? isException
+                          ? 'bg-amber-600'
+                          : 'bg-teal-600'
+                        : 'bg-slate-200 dark:bg-slate-800'
                   }`}
                 />
               );
@@ -487,6 +581,28 @@ export function ShipmentDetailDrawer({
                   >
                     {t('common.save')}
                   </button>
+                  {(shipment.driverName || shipment.assignedDriverEmail || shipment.assignedDriverUid) && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setDriverNameInput('');
+                        setDriverEmailInput('');
+                        await onAssignDriver({
+                          shipment,
+                          driverName: undefined,
+                          assignedDriverEmail: undefined,
+                          assignedDriverUid: undefined,
+                          vehicleReg: shipment.vehicleReg,
+                        });
+                        setDriverSaveMsg(t('logistics.nx.driverUnassigned'));
+                      }}
+                      title={t('logistics.nx.unassignDriverBtn')}
+                      className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 disabled:opacity-50"
+                    >
+                      <UserX className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
                 {driverSaveMsg && (
                   <p className="text-[11px] text-emerald-600 font-medium">{driverSaveMsg}</p>
@@ -617,6 +733,11 @@ export function ShipmentDetailDrawer({
                 </span>
               </button>
             </div>
+
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-start gap-1.5 pt-1">
+              <Info className="w-3.5 h-3.5 text-teal-600 shrink-0 mt-0.5" />
+              <span>{t('driverPortal.browserGpsNotice')}</span>
+            </p>
           </div>
         )}
 

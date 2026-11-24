@@ -407,13 +407,13 @@ export function NotificationCenter() {
         aria-label={t('notificationCenter.ariaLabel')}
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="relative w-9 h-9 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+        className="relative w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
       >
         <Bell className="w-4 h-4" />
         {unreadCount > 0 && (
           <span
             aria-label={`${unreadCount} ${t('notificationCenter.unreadLabel')}`}
-            className="absolute -top-1.5 -end-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-mono-tabular font-semibold leading-[18px] text-center"
+            className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-mono-tabular font-semibold leading-[18px] text-center ring-2 ring-white dark:ring-slate-900"
           >
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
@@ -424,7 +424,7 @@ export function NotificationCenter() {
         <div
           role="dialog"
           aria-label={t('notificationCenter.title')}
-          className="fixed inset-x-3 top-14 sm:absolute sm:inset-auto sm:end-0 sm:top-full sm:mt-2 sm:w-[400px] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg overflow-hidden"
+          className="fixed inset-x-3 top-[60px] sm:absolute sm:inset-auto sm:end-0 sm:top-full sm:mt-2 sm:w-[400px] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg overflow-hidden"
         >
           {/* Header */}
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">

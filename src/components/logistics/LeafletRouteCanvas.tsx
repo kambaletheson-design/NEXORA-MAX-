@@ -16,6 +16,7 @@ export interface CorridorMapRouteItem {
   origin?: LatLngPoint;
   destination?: LatLngPoint;
   current?: LatLngPoint;
+  roadGeometry?: LatLngPoint[];
   gpsBadgeText?: string;
 }
 
@@ -258,17 +259,12 @@ export function LeafletRouteCanvas({
 
     for (const route of routes) {
       const size = route.isSelected ? 30 : 24;
-      const linePts: L.LatLngExpression[] = [];
-      if (route.origin) linePts.push([route.origin.lat, route.origin.lng]);
-      if (route.current) linePts.push([route.current.lat, route.current.lng]);
-      if (route.destination) linePts.push([route.destination.lat, route.destination.lng]);
-
-      if (linePts.length >= 2) {
-        const line = L.polyline(linePts, {
+      if (route.roadGeometry && route.roadGeometry.length >= 2) {
+        const roadPts: L.LatLngExpression[] = route.roadGeometry.map((p) => [p.lat, p.lng]);
+        const line = L.polyline(roadPts, {
           color: route.isSelected ? '#4338ca' : route.color,
-          weight: route.isSelected ? 4.5 : 3,
-          opacity: route.isSelected ? 0.95 : selectedId ? 0.45 : 0.85,
-          dashArray: route.isSelected ? undefined : '7 6',
+          weight: route.isSelected ? 4.5 : 3.5,
+          opacity: route.isSelected ? 0.92 : selectedId ? 0.45 : 0.85,
         });
         if (onSelectRef.current) {
           line.on('click', () => onSelectRef.current?.(route.id));
@@ -326,6 +322,13 @@ export function LeafletRouteCanvas({
       if (r.origin) fitPoints.push([r.origin.lat, r.origin.lng]);
       if (r.destination) fitPoints.push([r.destination.lat, r.destination.lng]);
       if (r.current) fitPoints.push([r.current.lat, r.current.lng]);
+      if (r.roadGeometry && r.roadGeometry.length >= 2) {
+        fitPoints.push([r.roadGeometry[0].lat, r.roadGeometry[0].lng]);
+        fitPoints.push([
+          r.roadGeometry[r.roadGeometry.length - 1].lat,
+          r.roadGeometry[r.roadGeometry.length - 1].lng,
+        ]);
+      }
     }
 
     if (fitPoints.length === 1) {

@@ -11,26 +11,52 @@ import {
 } from '../shared/nexoraTrackEngine.js';
 import type { Shipment, ShipmentEvent, Vehicle } from '../src/types/domain.js';
 
-// 1. Sequential NXR tracking number generator & collision avoidance
-const firstCode = generateNxTrackingNumber([], 2026);
-assert.equal(firstCode, 'NXR-2026-000001');
+// 1. Cryptographic non-guessable NXR tracking number generator & collision avoidance
+const generatedBatch = new Set<string>();
+for (let i = 0; i < 50; i += 1) {
+  const code = generateNxTrackingNumber(Array.from(generatedBatch), 2026);
+  assert.match(code, /^NXR-2026-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{10}$/);
+  assert.equal(generatedBatch.has(code), false, `Duplicate generated tracking code: ${code}`);
+  generatedBatch.add(code);
+}
+assert.equal(generatedBatch.size, 50);
 
-const nextCode = generateNxTrackingNumber(['NXR-2026-000001', 'NXR-2026-000004', 'TRK-2026-099'], 2026);
-assert.equal(nextCode, 'NXR-2026-000005');
-
-// 2. All 12 statuses + backward compatibility mapping
-assert.equal(NX_SHIPMENT_STATUS_LIST.length, 12);
+// 2. All 16 canonical/legacy statuses + backward compatibility mapping
+assert.equal(NX_SHIPMENT_STATUS_LIST.length, 16);
 assert.equal(normalizeShipmentStatus('pending'), 'shipment_created');
-assert.equal(normalizeShipmentStatus('cancelled'), 'returned');
+assert.equal(normalizeShipmentStatus('cancelled'), 'cancelled');
 assert.equal(normalizeShipmentStatus('arrived_at_facility'), 'arrived_at_facility');
 
-// 3. State transition guards (lock delivered & reject duplicate checkpoint)
+// 3. State transition guards (lock delivered/cancelled & reject duplicate checkpoint)
 const lockedDelivered = canTransitionShipmentStatus({
   currentStatus: 'delivered',
   nextStatus: 'in_transit',
   nextLocation: 'Nairobi Hub',
 });
 assert.equal(lockedDelivered.allowed, false);
+
+const lockedDeliveredCancel = canTransitionShipmentStatus({
+  currentStatus: 'delivered',
+  nextStatus: 'cancelled',
+  nextLocation: 'Nairobi Hub',
+});
+assert.equal(lockedDeliveredCancel.allowed, false);
+
+const lockedCancelled = canTransitionShipmentStatus({
+  currentStatus: 'cancelled',
+  nextStatus: 'in_transit',
+  nextLocation: 'Dodoma Hub',
+});
+assert.equal(lockedCancelled.allowed, false);
+
+const allowedCancel = canTransitionShipmentStatus({
+  currentStatus: 'in_transit',
+  nextStatus: 'cancelled',
+  lastEventStatus: 'in_transit',
+  lastEventLocation: 'Morogoro',
+  nextLocation: 'Dar es Salaam Dispatch',
+});
+assert.equal(allowedCancel.allowed, true);
 
 const duplicateCheckpoint = canTransitionShipmentStatus({
   currentStatus: 'in_transit',
@@ -42,9 +68,9 @@ const duplicateCheckpoint = canTransitionShipmentStatus({
 assert.equal(duplicateCheckpoint.allowed, false);
 
 const validCheckpoint = canTransitionShipmentStatus({
-  currentStatus: 'dispatched',
+  currentStatus: 'picked_up',
   nextStatus: 'in_transit',
-  lastEventStatus: 'dispatched',
+  lastEventStatus: 'picked_up',
   lastEventLocation: 'Dar es Salaam Hub',
   nextLocation: 'Dodoma Hub',
 });

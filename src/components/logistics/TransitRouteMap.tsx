@@ -10,6 +10,7 @@ import {
   type ResolvedShipmentCoordinates,
 } from '../../lib/shipmentGeo';
 import { getMapTileConfig } from '../../lib/mapConfig';
+import { useRoadRoute } from '../../lib/useRoadRoute';
 import {
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
   evaluateGpsSignal,
@@ -89,9 +90,31 @@ export function TransitRouteMap({
     return first?.current || first?.origin || first?.destination || { lat: -6.7924, lng: 39.2083 };
   }, [displayedEntries]);
 
+  const focusedEntry = useMemo(() => {
+    if (selectedShipmentId) {
+      return displayedEntries.find((e) => e.shipment.id === selectedShipmentId) || null;
+    }
+    return displayedEntries.length === 1 ? displayedEntries[0] : null;
+  }, [displayedEntries, selectedShipmentId]);
+
+  const focusedWaypoints = useMemo<LatLngPoint[]>(() => {
+    if (!focusedEntry) return [];
+    const pts: LatLngPoint[] = [];
+    if (focusedEntry.coords.origin) pts.push(focusedEntry.coords.origin);
+    if (focusedEntry.coords.current) pts.push(focusedEntry.coords.current);
+    if (focusedEntry.coords.destination) pts.push(focusedEntry.coords.destination);
+    return pts;
+  }, [focusedEntry]);
+
+  const { roadResult, routingConfigured } = useRoadRoute(
+    focusedWaypoints,
+    Boolean(focusedEntry && focusedWaypoints.length >= 2),
+  );
+
   const mapRoutes = useMemo<CorridorMapRouteItem[]>(() => {
     return displayedEntries.map((entry) => {
       const { shipment, coords, directKm } = entry;
+      const isFocused = focusedEntry?.shipment.id === shipment.id;
       const statusMeta = getStatusMeta(shipment.status);
       const statusLabel = i18n.language === 'sw' ? statusMeta.swLabel : statusMeta.enLabel;
       const gpsEval = evaluateGpsSignal({
@@ -124,6 +147,7 @@ export function TransitRouteMap({
         origin: coords.origin,
         destination: coords.destination,
         current: coords.current,
+        roadGeometry: isFocused && roadResult ? roadResult.coordinates : undefined,
         gpsBadgeText: gpsEval.isLive
           ? t('logistics.nx.liveGpsBadge')
           : gpsEval.reason === 'stale'
@@ -131,7 +155,7 @@ export function TransitRouteMap({
             : t('logistics.checkpointLabel'),
       };
     });
-  }, [displayedEntries, selectedShipmentId, i18n.language, t]);
+  }, [displayedEntries, focusedEntry, roadResult, selectedShipmentId, i18n.language, t]);
 
   return (
     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
@@ -337,6 +361,16 @@ export function TransitRouteMap({
             {tileConfig.isDefaultPublicOsm
               ? t('logistics.osmTilePolicyNote')
               : t('logistics.customTileProviderActive')}
+            {' · '}
+            {roadResult
+              ? t('logistics.nx.roadRouteSummary', {
+                  km: roadResult.distanceKm,
+                  min: roadResult.durationMinutes,
+                  provider: roadResult.providerLabel,
+                })
+              : routingConfigured
+                ? t('logistics.nx.noRoadRouteNotice')
+                : t('logistics.nx.markersOnlyNotice')}
           </span>
         </span>
         <span>© OpenStreetMap contributors</span>

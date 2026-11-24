@@ -22,7 +22,7 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
     <button
       type="button"
       onClick={() => void promptInstall()}
-      className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg border border-teal-600/30 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-950/70 text-xs font-semibold transition-colors whitespace-nowrap"
+      className="inline-flex items-center gap-1.5 px-3 h-9 sm:h-10 rounded-xl border border-teal-600/30 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-950/70 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
     >
       <Download className="w-3.5 h-3.5 shrink-0" />
       <span>{t('offline.installAppBtn')}</span>

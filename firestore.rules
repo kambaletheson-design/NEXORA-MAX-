@@ -64,11 +64,13 @@ service cloud.firestore {
       return cur is string && cur.matches('^(USD|KES|TZS|UGX|EUR|GBP|NGN|ZAR|JPY|CNY|INR|BRL|AED|SAR|CAD|AUD|CHF|MXN)$');
     }
 
+    function matchesDriverIdentity(data) {
+      return ('assignedDriverUid' in data && data.assignedDriverUid == request.auth.uid)
+        || ('assignedDriverEmail' in data && 'email' in request.auth.token && request.auth.token.email is string && data.assignedDriverEmail == request.auth.token.email.lower());
+    }
+
     function isAssignedDriverData(data) {
-      return isVerifiedUser() && (
-        ('assignedDriverUid' in data && data.assignedDriverUid is string && data.assignedDriverUid.size() >= 1 && data.assignedDriverUid == request.auth.uid)
-        || ('assignedDriverEmail' in data && data.assignedDriverEmail is string && data.assignedDriverEmail.size() >= 3 && 'email' in request.auth.token && request.auth.token.email is string && data.assignedDriverEmail == request.auth.token.email.lower())
-      );
+      return isVerifiedUser() && matchesDriverIdentity(data);
     }
 
     // -------------------------------------------------------------------------
@@ -354,6 +356,9 @@ service cloud.firestore {
         'delivered',
         'cancelled',
         'shipment_created',
+        'awaiting_pickup',
+        'picked_up',
+        'at_checkpoint',
         'package_received',
         'processing',
         'at_origin_warehouse',
@@ -392,10 +397,11 @@ service cloud.firestore {
 
     function isValidShipment(data, shipmentId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'cargoDescription', 'weightKg', 'origin', 'destination', 'deliveryFee', 'status', 'scheduledDate', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'shipmentName', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'createdAtIso', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == shipmentId && isValidId(data.id)
         && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.createdBy)
         && data.trackingCode is string && data.trackingCode.size() >= 2 && data.trackingCode.size() <= 64
+        && (!('shipmentName' in data) || (data.shipmentName is string && data.shipmentName.size() <= 120))
         && data.cargoDescription is string && data.cargoDescription.size() >= 1 && data.cargoDescription.size() <= 140
         && (data.weightKg is int || data.weightKg is float) && data.weightKg > 0 && data.weightKg <= 10000000
         && (!('dimensionsCm' in data) || isValidDimensionsMap(data.dimensionsCm))
@@ -425,6 +431,7 @@ service cloud.firestore {
         && (!('currency' in data) || isSupportedCurrency(data.currency))
         && isValidShipmentStatus(data.status)
         && isValidTimestampString(data.scheduledDate)
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
         && (!('estimatedDeliveryDate' in data) || (data.estimatedDeliveryDate is string && data.estimatedDeliveryDate.size() <= 32))
         && (!('liveGpsEnabled' in data) || (data.liveGpsEnabled is bool && (data.liveGpsEnabled == false || (('gpsConsentGranted' in data) && data.gpsConsentGranted == true))))
         && (!('gpsConsentGranted' in data) || data.gpsConsentGranted is bool)
@@ -563,9 +570,10 @@ service cloud.firestore {
 
     function isValidBusinessNotification(data, notifId) {
       return data.keys().hasAll(['id', 'ownerId', 'businessId', 'reportId', 'reportDate', 'category', 'severity', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'reportId', 'reportDate', 'category', 'severity', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'shipmentId', 'reportId', 'reportDate', 'category', 'severity', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == notifId && isValidCompositeId(data.id)
         && isValidId(data.ownerId) && isValidId(data.businessId)
+        && (!('shipmentId' in data) || isValidCompositeId(data.shipmentId))
         && data.reportId is string && isValidCompositeId(data.reportId)
         && data.reportDate is string && data.reportDate.size() == 10
         && data.category is string && data.category in ['daily_summary', 'sales_report', 'low_stock', 'expense_alert', 'payment_alert', 'shipment_update']
@@ -1149,23 +1157,22 @@ service cloud.firestore {
       allow update: if isVerifiedUser() && isValidShipment(incoming(), shipmentId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && existing().status != 'delivered'
+            !(existing().status in ['delivered', 'cancelled', 'returned'])
             && incoming().id == existing().id && incoming().businessId == existing().businessId
             && incoming().ownerId == existing().ownerId && incoming().createdBy == existing().createdBy
             && incoming().trackingCode == existing().trackingCode
             && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'status', 'updatedAt'])
-          ) || (
-            isAssignedDriverData(existing())
-            && existing().status != 'delivered' && existing().status != 'returned'
-            && incoming().id == existing().id && incoming().businessId == existing().businessId
-            && incoming().ownerId == existing().ownerId && incoming().createdBy == existing().createdBy
-            && incoming().trackingCode == existing().trackingCode
-            && (!('assignedDriverUid' in existing()) ? !('assignedDriverUid' in incoming()) : incoming().assignedDriverUid == existing().assignedDriverUid)
-            && (!('assignedDriverEmail' in existing()) ? !('assignedDriverEmail' in incoming()) : incoming().assignedDriverEmail == existing().assignedDriverEmail)
-            && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-            && (incoming().status != 'delivered' || !('liveGpsEnabled' in incoming()) || incoming().liveGpsEnabled == false)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestLocation', 'currentLat', 'currentLng', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'updatedAt'])
+            && (!(incoming().status in ['delivered', 'cancelled', 'returned']) || !('liveGpsEnabled' in incoming()) || incoming().liveGpsEnabled == false)
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['currentLat', 'currentLng', 'lastGpsUpdateAt']) || incoming().gpsConsentGranted == true)
+            && (
+              (
+                existing().ownerId == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly(['shipmentName', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'status', 'updatedAt'])
+              ) || (
+                matchesDriverIdentity(existing())
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestLocation', 'currentLat', 'currentLng', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'updatedAt'])
+              )
+            )
           )
         );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
@@ -1549,10 +1556,19 @@ service cloud.firestore {
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser()
         && isValidBusinessNotification(incoming(), notificationId)
-        && incoming().ownerId == request.auth.uid
-        && isBusinessOwner(incoming().businessId)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().ownerId == request.auth.uid && isBusinessOwner(incoming().businessId))
+          || (
+            incoming().category == 'shipment_update'
+            && ('shipmentId' in incoming())
+            && exists(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
+            && matchesDriverIdentity(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
+            && incoming().ownerId == get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId
+            && incoming().businessId == get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.businessId
+          )
+        );
       allow update: if isVerifiedUser()
         && isValidBusinessNotification(incoming(), notificationId)
         && (
@@ -1785,10 +1801,9 @@ service cloud.firestore {
             exists(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
             && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId == incoming().ownerId
             && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.businessId == incoming().businessId
-            && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.status != 'delivered'
-            && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.status != 'returned'
-            && isAssignedDriverData(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
-            && isAssignedDriverData(incoming())
+            && !(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.status in ['delivered', 'cancelled', 'returned'])
+            && matchesDriverIdentity(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
+            && matchesDriverIdentity(incoming())
           )
         );
       allow update, delete: if false;
@@ -1805,7 +1820,7 @@ service cloud.firestore {
         && data.trackingCode is string && data.trackingCode.size() >= 2 && data.trackingCode.size() <= 64
         && (!('assignedDriverUid' in data) || (data.assignedDriverUid is string && data.assignedDriverUid.size() <= 128))
         && (!('assignedDriverEmail' in data) || (data.assignedDriverEmail is string && data.assignedDriverEmail.size() <= 254))
-        && data.status is string && data.status in ['shipment_created', 'package_received', 'processing', 'at_origin_warehouse', 'dispatched', 'in_transit', 'arrived_at_facility', 'out_for_delivery', 'delivered', 'delivery_attempt_failed', 'delayed', 'returned']
+        && isValidShipmentStatus(data.status)
         && data.location is string && data.location.size() >= 1 && data.location.size() <= 140
         && data.description is string && data.description.size() >= 1 && data.description.size() <= 400
         && data.source is string && data.source in ['manual', 'qr_scan', 'gps_update', 'carrier_sync', 'pod']
@@ -1859,7 +1874,7 @@ service cloud.firestore {
         && isValidTimestampString(data.scheduledWindowStart)
         && (!('scheduledWindowEnd' in data) || (data.scheduledWindowEnd is string && data.scheduledWindowEnd.size() <= 32))
         && data.attemptCount is int && data.attemptCount >= 0 && data.attemptCount <= 100
-        && data.status in ['scheduled', 'dispatched', 'out_for_delivery', 'attempted', 'delivered', 'failed']
+        && data.status in ['scheduled', 'accepted', 'dispatched', 'out_for_delivery', 'attempted', 'delivered', 'failed']
         && (!('lastAttemptNotes' in data) || (data.lastAttemptNotes is string && data.lastAttemptNotes.size() <= 500))
         && data.podCompleted is bool
         && data.createdAt is timestamp && data.updatedAt is timestamp;
@@ -1924,10 +1939,9 @@ service cloud.firestore {
             exists(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
             && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId == incoming().ownerId
             && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.businessId == incoming().businessId
-            && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.status != 'delivered'
-            && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.status != 'returned'
-            && isAssignedDriverData(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
-            && isAssignedDriverData(incoming())
+            && !(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.status in ['delivered', 'cancelled', 'returned'])
+            && matchesDriverIdentity(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
+            && matchesDriverIdentity(incoming())
           )
         );
       allow update: if false;
@@ -1961,9 +1975,8 @@ service cloud.firestore {
             && (
               get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data.ownerId == request.auth.uid
               || (
-                isAssignedDriverData(get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data)
-                && get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data.status != 'delivered'
-                && get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data.status != 'returned'
+                matchesDriverIdentity(get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data)
+                && !(get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data.status in ['delivered', 'cancelled', 'returned'])
               )
             )
           )
@@ -2001,14 +2014,12 @@ service cloud.firestore {
             && incoming().updatedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'vehicleId', 'vehicleReg', 'scheduledWindowStart', 'scheduledWindowEnd', 'attemptCount', 'status', 'lastAttemptNotes', 'podCompleted', 'updatedAt'])
           ) || (
-            isAssignedDriverData(existing())
+            matchesDriverIdentity(existing())
             && incoming().id == existing().id
             && incoming().businessId == existing().businessId
             && incoming().ownerId == existing().ownerId
             && incoming().shipmentId == existing().shipmentId
             && incoming().trackingCode == existing().trackingCode
-            && (!('assignedDriverUid' in existing()) ? !('assignedDriverUid' in incoming()) : incoming().assignedDriverUid == existing().assignedDriverUid)
-            && (!('assignedDriverEmail' in existing()) ? !('assignedDriverEmail' in incoming()) : incoming().assignedDriverEmail == existing().assignedDriverEmail)
             && incoming().createdBy == existing().createdBy
             && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
