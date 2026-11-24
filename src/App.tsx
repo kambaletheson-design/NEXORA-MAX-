@@ -7,6 +7,7 @@ import { Ban, LogOut } from 'lucide-react';
 import './lib/i18n';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { OfflineProvider } from './contexts/OfflineContext';
+import { SocialUploadProvider } from './contexts/SocialUploadContext';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { AppShell } from './components/layout/AppShell';
 import { AuthPage } from './pages/AuthPage';
@@ -431,7 +432,9 @@ export default function App() {
           <BrowserRouter>
             <AuthProvider>
               <OfflineProvider>
-                <AppRoutes />
+                <SocialUploadProvider>
+                  <AppRoutes />
+                </SocialUploadProvider>
               </OfflineProvider>
             </AuthProvider>
           </BrowserRouter>

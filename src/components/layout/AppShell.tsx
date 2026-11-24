@@ -51,6 +51,7 @@ import { ConnectionStatusBadge } from '../offline/ConnectionStatusBadge';
 import { OfflineSyncDrawer } from '../offline/OfflineSyncDrawer';
 import { PWAInstallButton } from '../offline/PWAInstallButton';
 import { NexoraBrandLockup } from './NexoraLogo';
+import { SocialUploadBanner } from '../social/SocialUploadBanner';
 import {
   LANGUAGE_OPTIONS,
   type SupportedCurrency,
@@ -936,6 +937,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             </div>
           )}
+          <SocialUploadBanner />
           {children}
         </main>
       </div>

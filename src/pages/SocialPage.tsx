@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useOffline } from '../contexts/OfflineContext';
+import { useSocialUpload } from '../contexts/SocialUploadContext';
 import { isLikelyNetworkFailure } from '../../shared/offlineSyncEngine';
 import {
   buildSocialShareUrl,
@@ -103,6 +104,7 @@ export function SocialPage() {
   const { user, profile, activeBusiness, products: inventoryProducts, isAdmin, fmtDateTime, isOnline } =
     useAuth();
   const { queue } = useOffline();
+  const { lastPublishedPost, clearLastPublishedPost } = useSocialUpload();
 
   const [activeTab, setActiveTab] = useState<SocialFeedTab>('discover');
   const [searchQuery, setSearchQuery] = useState('');
@@ -288,6 +290,17 @@ export function SocialPage() {
       void loadSocialWorkspace();
     }
   }, [isOnline, queuedSocialCount, usingCachedFeed, loadSocialWorkspace]);
+
+  // Inject posts completed by background SocialUploadContext immediately without duplicate entries
+  useEffect(() => {
+    if (!lastPublishedPost) return;
+    setPosts((prev) => {
+      const withoutDup = prev.filter((p) => p.id !== lastPublishedPost.id);
+      return [lastPublishedPost, ...withoutDup];
+    });
+    showToast('Published to NEXORA SOCIAL.');
+    clearLastPublishedPost();
+  }, [lastPublishedPost, clearLastPublishedPost, showToast]);
 
   // Honor ?biz=<businessId> query parameter once profiles are loaded
   useEffect(() => {
@@ -907,11 +920,14 @@ export function SocialPage() {
           inventoryProducts={inventoryProducts}
           onClose={() => setComposerOpen(false)}
           onPublished={(created) => {
-            setPosts((prev) => [created, ...prev]);
+            setPosts((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
             showToast('Published to NEXORA SOCIAL.');
           }}
           onQueuedOffline={() => {
             showToast(t('offline.socialQueuedToast'));
+          }}
+          onBackgroundUploadStarted={() => {
+            showToast('Uploading in background — you can continue using NEXORA MAX.');
           }}
         />
       )}

@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   increment,
   limit,
@@ -42,6 +43,10 @@ import type {
 
 function newDocId(): string {
   return doc(collection(db, '_ids')).id;
+}
+
+export function allocateSocialPostId(): string {
+  return newDocId();
 }
 
 function clean<T extends Record<string, unknown>>(obj: T): T {
@@ -278,6 +283,7 @@ export async function fetchSocialPostById(postId: string): Promise<SocialPost | 
 }
 
 export async function createSocialPost(params: {
+  postId?: string;
   businessId: string;
   ownerId: string;
   authorUid: string;
@@ -298,9 +304,21 @@ export async function createSocialPost(params: {
   products: SocialProductItem[];
   visibility: SocialVisibility;
 }): Promise<SocialPost> {
-  const postId = newDocId();
+  const postId = params.postId?.trim() || newDocId();
   const path = `social_posts/${postId}`;
   const shareCode = `nx_${postId.slice(0, 10)}`;
+
+  // Idempotency guard: if a deterministic postId already committed during a prior attempt, return it
+  if (params.postId) {
+    try {
+      const existingSnap = await getDocFromServer(doc(db, 'social_posts', postId));
+      if (existingSnap.exists()) {
+        return existingSnap.data() as SocialPost;
+      }
+    } catch {
+      // Proceed to batch commit if pre-check is skipped/unavailable
+    }
+  }
 
   const sanitizedProducts: SocialProductItem[] = (params.products || [])
     .slice(0, 10)
@@ -319,12 +337,17 @@ export async function createSocialPost(params: {
       }),
     );
 
-  // Verify true server-persisted badge state before setting businessVerified
+  // Single profile lookup for both verified status and atomic postCount/videoCount increment
+  let profExists = false;
   let actualVerified = false;
   try {
-    const profileSnap = await fetchSocialBusinessProfile(params.businessId, true);
-    actualVerified = Boolean(profileSnap?.verified);
+    const profSnap = await getDoc(doc(db, 'social_business_profiles', params.businessId));
+    if (profSnap.exists()) {
+      profExists = true;
+      actualVerified = Boolean((profSnap.data() as SocialBusinessProfile).verified);
+    }
   } catch {
+    profExists = false;
     actualVerified = false;
   }
 
@@ -377,8 +400,7 @@ export async function createSocialPost(params: {
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'social_posts', postId), docData);
-    const profSnap = await getDoc(doc(db, 'social_business_profiles', params.businessId));
-    if (profSnap.exists()) {
+    if (profExists) {
       batch.update(doc(db, 'social_business_profiles', params.businessId), {
         postCount: increment(1),
         ...(params.type === 'video' ? { videoCount: increment(1) } : {}),
@@ -744,6 +766,7 @@ export async function fetchSocialStatuses(params: {
 }
 
 export async function createSocialStatus(params: {
+  statusId?: string;
   businessId: string;
   ownerId: string;
   authorUid: string;
@@ -757,8 +780,18 @@ export async function createSocialStatus(params: {
   privacy: SocialVisibility;
   expiresIn24h: boolean;
 }): Promise<SocialStatus> {
-  const statusId = newDocId();
+  const statusId = params.statusId?.trim() || newDocId();
   const path = `social_statuses/${statusId}`;
+  if (params.statusId) {
+    try {
+      const existingSnap = await getDocFromServer(doc(db, 'social_statuses', statusId));
+      if (existingSnap.exists()) {
+        return existingSnap.data() as SocialStatus;
+      }
+    } catch {
+      // Proceed to create
+    }
+  }
   const cleanCaption = sanitizePublicText(params.caption, 400);
   if (!cleanCaption) {
     throw new Error('Status caption or text is required.');

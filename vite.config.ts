@@ -90,6 +90,15 @@ export default defineConfig(() => {
               },
             },
             {
+              urlPattern: ({url, request}) =>
+                url.hostname === 'firebasestorage.googleapis.com' &&
+                (request.destination === 'video' ||
+                  request.headers.has('range') ||
+                  url.pathname.includes('%2Fvideos%2F') ||
+                  url.pathname.includes('/videos/')),
+              handler: 'NetworkOnly',
+            },
+            {
               urlPattern: /^https:\/\/firebasestorage\.googleapis\.com\/.*/i,
               handler: 'StaleWhileRevalidate',
               options: {

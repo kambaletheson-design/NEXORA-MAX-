@@ -525,6 +525,8 @@ export interface OfflineSocialPostPayload {
   mediaSizeBytes?: number;
   mediaBlobId?: string;
   posterBlobId?: string;
+  uploadedMediaUrl?: string;
+  uploadedPosterUrl?: string;
 }
 
 export interface OfflineSocialStatusPayload {
@@ -540,6 +542,9 @@ export interface OfflineSocialStatusPayload {
   privacy: SocialVisibility;
   expiresIn24h: boolean;
   mediaBlobId?: string;
+  posterBlobId?: string;
+  uploadedMediaUrl?: string;
+  uploadedPosterUrl?: string;
 }
 
 export function overlayPendingOperationsOnWorkspaceData(params: {

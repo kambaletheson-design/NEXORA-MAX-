@@ -13,10 +13,13 @@ import {
   inspectVideoAndExtractPoster,
   uploadBlobWithProgress,
 } from '../lib/mediaOptimizer';
+import { compressVideoIfNeeded } from '../lib/videoCompressor';
 import {
   compute24HourExpiryIso,
   isSafeHttpUrl,
+  normalizeVideoMimeType,
   sanitizePublicText,
+  validateSocialVideoFile,
 } from '../../shared/nexoraSocialEngine';
 import {
   generateNxTrackingNumber,
@@ -1142,6 +1145,7 @@ export async function transitionShipmentStatusOfflineFirst(params: {
 // ---------------------------------------------------------------------------
 
 export async function queueOfflineSocialPost(params: {
+  postId?: string;
   businessId: string;
   ownerId: string;
   authorUid: string;
@@ -1156,10 +1160,16 @@ export async function queueOfflineSocialPost(params: {
   description?: string;
   selectedFile: File | null;
   videoDurationSec?: number;
+  preCompressedVideoBlob?: Blob;
+  preCompressedMimeType?: string;
+  preExtractedPosterBlob?: Blob | null;
+  preExtractedPosterMimeType?: string;
+  uploadedMediaUrl?: string;
+  uploadedPosterUrl?: string;
   products: SocialProductItem[];
   visibility: SocialVisibility;
-}): Promise<{ queueItemId: string; clientTxId: string }> {
-  const postId = generateEntityId('socp');
+}): Promise<{ queueItemId: string; clientTxId: string; postId: string }> {
+  const postId = params.postId?.trim() || generateEntityId('socp');
   const shareCode = `nx_${postId.slice(0, 10)}`;
   const clientTxId = `tx_${postId}`;
   const queueItemId = `op_${clientTxId}`;
@@ -1169,12 +1179,12 @@ export async function queueOfflineSocialPost(params: {
 
   let mediaBlobId: string | undefined;
   let posterBlobId: string | undefined;
-  let mediaMimeType: string | undefined;
-  let mediaSizeBytes: number | undefined;
+  let mediaMimeType: string | undefined = params.preCompressedMimeType;
+  let mediaSizeBytes: number | undefined = params.preCompressedVideoBlob?.size;
   let durationSec = params.videoDurationSec;
   const mediaBlobIds: string[] = [];
 
-  if (params.type === 'photo' && params.selectedFile) {
+  if (params.type === 'photo' && params.selectedFile && !params.uploadedMediaUrl) {
     const optimized = await optimizeImageForUpload(params.selectedFile, {
       maxDimension: 1280,
       quality: 0.78,
@@ -1197,31 +1207,61 @@ export async function queueOfflineSocialPost(params: {
       createdAtMs: nowMs,
     });
     mediaBlobIds.push(mediaBlobId);
-  } else if (params.type === 'video' && params.selectedFile) {
-    const meta = await inspectVideoAndExtractPoster(params.selectedFile);
-    if (meta.posterPreviewUrl) URL.revokeObjectURL(meta.posterPreviewUrl);
-    durationSec = Math.round(meta.durationSec * 10) / 10;
+  } else if (params.type === 'video' && (params.preCompressedVideoBlob || params.selectedFile)) {
+    let finalVideoBlob: Blob | undefined = params.preCompressedVideoBlob;
+    let finalMimeType = params.preCompressedMimeType;
+    let posterBlob: Blob | null = params.preExtractedPosterBlob ?? null;
+    let posterMimeType = params.preExtractedPosterMimeType || 'image/jpeg';
 
-    mediaBlobId = `blob_${postId}_vid`;
-    mediaMimeType = params.selectedFile.type || 'video/mp4';
-    mediaSizeBytes = params.selectedFile.size;
-    await storeOfflineMediaBlob({
-      id: mediaBlobId,
-      scopeKey,
-      uid: params.ownerId,
-      businessId: params.businessId,
-      queueItemId,
-      role: 'media',
-      mimeType: mediaMimeType,
-      fileName: params.selectedFile.name,
-      sizeBytes: params.selectedFile.size,
-      blob: params.selectedFile,
-      createdAtMs: nowMs,
-    });
-    mediaBlobIds.push(mediaBlobId);
+    if (!params.uploadedMediaUrl) {
+      if (!finalVideoBlob && params.selectedFile) {
+        const meta = await inspectVideoAndExtractPoster(params.selectedFile);
+        if (meta.posterPreviewUrl) URL.revokeObjectURL(meta.posterPreviewUrl);
+        durationSec = Math.round(meta.durationSec * 10) / 10;
+        posterBlob = posterBlob ?? meta.posterBlob;
+        posterMimeType = meta.posterMimeType || posterMimeType;
 
-    if (meta.posterBlob) {
+        const compressed = await compressVideoIfNeeded(params.selectedFile, meta);
+        const check = validateSocialVideoFile(
+          { size: compressed.sizeBytes, type: compressed.mimeType, name: params.selectedFile.name },
+          meta.durationSec,
+        );
+        if (!check.valid) {
+          throw new Error(check.message || 'Video exceeds the 25 MB limit for offline queueing.');
+        }
+        finalVideoBlob = compressed.blob;
+        finalMimeType = compressed.mimeType;
+      }
+
+      if (finalVideoBlob) {
+        const normalizedMime = normalizeVideoMimeType(
+          params.selectedFile?.name || 'video.mp4',
+          finalMimeType || params.selectedFile?.type || 'video/mp4',
+        );
+        const vidExt = normalizedMime === 'video/webm' ? 'webm' : normalizedMime === 'video/quicktime' ? 'mov' : 'mp4';
+        mediaBlobId = `blob_${postId}_vid`;
+        mediaMimeType = normalizedMime;
+        mediaSizeBytes = finalVideoBlob.size;
+        await storeOfflineMediaBlob({
+          id: mediaBlobId,
+          scopeKey,
+          uid: params.ownerId,
+          businessId: params.businessId,
+          queueItemId,
+          role: 'media',
+          mimeType: normalizedMime,
+          fileName: params.selectedFile?.name || `${postId}.${vidExt}`,
+          sizeBytes: finalVideoBlob.size,
+          blob: finalVideoBlob,
+          createdAtMs: nowMs,
+        });
+        mediaBlobIds.push(mediaBlobId);
+      }
+    }
+
+    if (!params.uploadedPosterUrl && posterBlob) {
       posterBlobId = `blob_${postId}_poster`;
+      const posterExt = posterMimeType === 'image/webp' ? 'webp' : 'jpg';
       await storeOfflineMediaBlob({
         id: posterBlobId,
         scopeKey,
@@ -1229,10 +1269,10 @@ export async function queueOfflineSocialPost(params: {
         businessId: params.businessId,
         queueItemId,
         role: 'poster',
-        mimeType: 'image/jpeg',
-        fileName: 'poster.jpg',
-        sizeBytes: meta.posterBlob.size,
-        blob: meta.posterBlob,
+        mimeType: posterMimeType,
+        fileName: `poster.${posterExt}`,
+        sizeBytes: posterBlob.size,
+        blob: posterBlob,
         createdAtMs: nowMs,
       });
       mediaBlobIds.push(posterBlobId);
@@ -1261,6 +1301,8 @@ export async function queueOfflineSocialPost(params: {
     mediaSizeBytes,
     mediaBlobId,
     posterBlobId,
+    ...(params.uploadedMediaUrl ? { uploadedMediaUrl: params.uploadedMediaUrl } : {}),
+    ...(params.uploadedPosterUrl ? { uploadedPosterUrl: params.uploadedPosterUrl } : {}),
   };
 
   await queueAndNotify({
@@ -1282,10 +1324,11 @@ export async function queueOfflineSocialPost(params: {
     mediaBlobIds,
   });
 
-  return { queueItemId, clientTxId };
+  return { queueItemId, clientTxId, postId };
 }
 
 export async function queueOfflineSocialStatus(params: {
+  statusId?: string;
   businessId: string;
   ownerId: string;
   authorUid: string;
@@ -1293,12 +1336,18 @@ export async function queueOfflineSocialStatus(params: {
   businessLogoUrl?: string;
   statusType: SocialStatusType;
   selectedFile: File | null;
+  preCompressedVideoBlob?: Blob;
+  preCompressedMimeType?: string;
+  preExtractedPosterBlob?: Blob | null;
+  preExtractedPosterMimeType?: string;
+  uploadedMediaUrl?: string;
+  uploadedPosterUrl?: string;
   caption: string;
   textBgColor?: string;
   privacy: SocialVisibility;
   expiresIn24h: boolean;
-}): Promise<{ queueItemId: string; clientTxId: string }> {
-  const statusId = generateEntityId('socs');
+}): Promise<{ queueItemId: string; clientTxId: string; statusId: string }> {
+  const statusId = params.statusId?.trim() || generateEntityId('socs');
   const clientTxId = `tx_${statusId}`;
   const queueItemId = `op_${clientTxId}`;
   const scopeKey = buildUserBusinessScope(params.ownerId, params.businessId);
@@ -1306,9 +1355,10 @@ export async function queueOfflineSocialStatus(params: {
   const nowIso = new Date(nowMs).toISOString();
 
   let mediaBlobId: string | undefined;
+  let posterBlobId: string | undefined;
   const mediaBlobIds: string[] = [];
 
-  if (params.statusType === 'photo' && params.selectedFile) {
+  if (params.statusType === 'photo' && params.selectedFile && !params.uploadedMediaUrl) {
     const optimized = await optimizeImageForUpload(params.selectedFile, {
       maxDimension: 1280,
       quality: 0.78,
@@ -1329,22 +1379,67 @@ export async function queueOfflineSocialStatus(params: {
       createdAtMs: nowMs,
     });
     mediaBlobIds.push(mediaBlobId);
-  } else if (params.statusType === 'video' && params.selectedFile) {
-    mediaBlobId = `blob_${statusId}_vid`;
-    await storeOfflineMediaBlob({
-      id: mediaBlobId,
-      scopeKey,
-      uid: params.ownerId,
-      businessId: params.businessId,
-      queueItemId,
-      role: 'media',
-      mimeType: params.selectedFile.type || 'video/mp4',
-      fileName: params.selectedFile.name,
-      sizeBytes: params.selectedFile.size,
-      blob: params.selectedFile,
-      createdAtMs: nowMs,
-    });
-    mediaBlobIds.push(mediaBlobId);
+  } else if (
+    params.statusType === 'video' &&
+    !params.uploadedMediaUrl &&
+    (params.preCompressedVideoBlob || params.selectedFile)
+  ) {
+    let finalBlob = params.preCompressedVideoBlob;
+    let finalMime = params.preCompressedMimeType;
+    let posterBlob: Blob | null = params.preExtractedPosterBlob ?? null;
+    let posterMimeType = params.preExtractedPosterMimeType || 'image/jpeg';
+
+    if (!finalBlob && params.selectedFile) {
+      const meta = await inspectVideoAndExtractPoster(params.selectedFile);
+      if (meta.posterPreviewUrl) URL.revokeObjectURL(meta.posterPreviewUrl);
+      posterBlob = posterBlob ?? meta.posterBlob;
+      posterMimeType = meta.posterMimeType || posterMimeType;
+      const compressed = await compressVideoIfNeeded(params.selectedFile, meta);
+      finalBlob = compressed.blob;
+      finalMime = compressed.mimeType;
+    }
+
+    if (finalBlob) {
+      const normalizedMime = normalizeVideoMimeType(
+        params.selectedFile?.name || 'status.mp4',
+        finalMime || params.selectedFile?.type || 'video/mp4',
+      );
+      const vidExt = normalizedMime === 'video/webm' ? 'webm' : normalizedMime === 'video/quicktime' ? 'mov' : 'mp4';
+      mediaBlobId = `blob_${statusId}_vid`;
+      await storeOfflineMediaBlob({
+        id: mediaBlobId,
+        scopeKey,
+        uid: params.ownerId,
+        businessId: params.businessId,
+        queueItemId,
+        role: 'media',
+        mimeType: normalizedMime,
+        fileName: params.selectedFile?.name || `${statusId}.${vidExt}`,
+        sizeBytes: finalBlob.size,
+        blob: finalBlob,
+        createdAtMs: nowMs,
+      });
+      mediaBlobIds.push(mediaBlobId);
+    }
+
+    if (!params.uploadedPosterUrl && posterBlob) {
+      posterBlobId = `blob_${statusId}_poster`;
+      const posterExt = posterMimeType === 'image/webp' ? 'webp' : 'jpg';
+      await storeOfflineMediaBlob({
+        id: posterBlobId,
+        scopeKey,
+        uid: params.ownerId,
+        businessId: params.businessId,
+        queueItemId,
+        role: 'poster',
+        mimeType: posterMimeType,
+        fileName: `poster.${posterExt}`,
+        sizeBytes: posterBlob.size,
+        blob: posterBlob,
+        createdAtMs: nowMs,
+      });
+      mediaBlobIds.push(posterBlobId);
+    }
   }
 
   const payload: OfflineSocialStatusPayload = {
@@ -1360,6 +1455,9 @@ export async function queueOfflineSocialStatus(params: {
     privacy: params.privacy,
     expiresIn24h: params.expiresIn24h,
     mediaBlobId,
+    posterBlobId,
+    ...(params.uploadedMediaUrl ? { uploadedMediaUrl: params.uploadedMediaUrl } : {}),
+    ...(params.uploadedPosterUrl ? { uploadedPosterUrl: params.uploadedPosterUrl } : {}),
   };
 
   await queueAndNotify({
@@ -1381,7 +1479,7 @@ export async function queueOfflineSocialStatus(params: {
     mediaBlobIds,
   });
 
-  return { queueItemId, clientTxId };
+  return { queueItemId, clientTxId, statusId };
 }
 
 // ---------------------------------------------------------------------------
@@ -2139,42 +2237,57 @@ async function replaySingleOperationToFirestore(
       const existingSnap = await getDocFromServer(doc(db, 'social_posts', sp.postId));
       if (existingSnap.exists()) return 'synced';
 
-      let mediaUrl: string | undefined;
-      let posterUrl: string | undefined;
+      let mediaUrl: string | undefined = sp.uploadedMediaUrl;
+      let posterUrl: string | undefined = sp.uploadedPosterUrl;
 
-      if (sp.mediaBlobId) {
+      const persistSocialMediaUrls = async () => {
+        await updateQueuedOperation({
+          ...op,
+          payload: {
+            ...op.payload,
+            ...(mediaUrl ? { uploadedMediaUrl: mediaUrl } : {}),
+            ...(posterUrl ? { uploadedPosterUrl: posterUrl } : {}),
+          },
+        }).catch(() => {});
+      };
+
+      if (sp.type === 'video' && !posterUrl && sp.posterBlobId) {
+        const posterRec = await getOfflineMediaBlob(sp.posterBlobId, op.uid, op.businessId);
+        if (posterRec) {
+          const posterExt = posterRec.mimeType === 'image/webp' ? 'webp' : 'jpg';
+          posterUrl = await uploadBlobWithProgress(
+            `social_media/${sp.authorUid}/posts/posters/${sp.postId}.${posterExt}`,
+            posterRec.blob,
+            posterRec.mimeType || 'image/jpeg',
+            (pct) => onMediaPct?.(Math.round(pct * 0.15)),
+          );
+          await persistSocialMediaUrls();
+        }
+      }
+
+      if (!mediaUrl && sp.mediaBlobId) {
         const blobRec = await getOfflineMediaBlob(sp.mediaBlobId, op.uid, op.businessId);
         if (!blobRec) {
           throw new Error('Queued media attachment is missing from local storage.');
         }
-        const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         if (sp.type === 'video') {
-          if (sp.posterBlobId) {
-            const posterRec = await getOfflineMediaBlob(sp.posterBlobId, op.uid, op.businessId);
-            if (posterRec) {
-              posterUrl = await uploadBlobWithProgress(
-                `social_media/${sp.authorUid}/posts/posters/${stamp}.jpg`,
-                posterRec.blob,
-                posterRec.mimeType || 'image/jpeg',
-                (pct) => onMediaPct?.(Math.round(pct * 0.15)),
-              );
-            }
-          }
-          const ext = blobRec.fileName.split('.').pop() || 'mp4';
+          const mime = normalizeVideoMimeType(blobRec.fileName, blobRec.mimeType);
+          const ext = mime === 'video/webm' ? 'webm' : mime === 'video/quicktime' ? 'mov' : 'mp4';
           mediaUrl = await uploadBlobWithProgress(
-            `social_media/${sp.authorUid}/posts/videos/${stamp}.${ext}`,
+            `social_media/${sp.authorUid}/posts/videos/${sp.postId}.${ext}`,
             blobRec.blob,
-            blobRec.mimeType || 'video/mp4',
+            mime,
             (pct) => onMediaPct?.(posterUrl ? 15 + Math.round(pct * 0.85) : pct),
           );
         } else {
           mediaUrl = await uploadBlobWithProgress(
-            `social_media/${sp.authorUid}/posts/${stamp}_${blobRec.fileName}`,
+            `social_media/${sp.authorUid}/posts/${sp.postId}_${blobRec.fileName}`,
             blobRec.blob,
             blobRec.mimeType || 'image/webp',
             onMediaPct,
           );
         }
+        await persistSocialMediaUrls();
       }
 
       let actualVerified = false;
@@ -2252,17 +2365,55 @@ async function replaySingleOperationToFirestore(
       const existingSnap = await getDocFromServer(doc(db, 'social_statuses', ss.statusId));
       if (existingSnap.exists()) return 'synced';
 
-      let mediaUrl: string | undefined;
-      if (ss.mediaBlobId) {
+      let mediaUrl: string | undefined = ss.uploadedMediaUrl;
+      let posterUrl: string | undefined = ss.uploadedPosterUrl;
+
+      const persistStatusMediaUrls = async () => {
+        await updateQueuedOperation({
+          ...op,
+          payload: {
+            ...op.payload,
+            ...(mediaUrl ? { uploadedMediaUrl: mediaUrl } : {}),
+            ...(posterUrl ? { uploadedPosterUrl: posterUrl } : {}),
+          },
+        }).catch(() => {});
+      };
+
+      if (ss.statusType === 'video' && !posterUrl && ss.posterBlobId) {
+        const posterRec = await getOfflineMediaBlob(ss.posterBlobId, op.uid, op.businessId);
+        if (posterRec) {
+          const posterExt = posterRec.mimeType === 'image/webp' ? 'webp' : 'jpg';
+          posterUrl = await uploadBlobWithProgress(
+            `social_media/${ss.authorUid}/statuses/posters/${ss.statusId}.${posterExt}`,
+            posterRec.blob,
+            posterRec.mimeType || 'image/jpeg',
+            (pct) => onMediaPct?.(Math.round(pct * 0.15)),
+          );
+          await persistStatusMediaUrls();
+        }
+      }
+
+      if (!mediaUrl && ss.mediaBlobId) {
         const blobRec = await getOfflineMediaBlob(ss.mediaBlobId, op.uid, op.businessId);
         if (!blobRec) throw new Error('Queued status media missing from local storage.');
-        const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        mediaUrl = await uploadBlobWithProgress(
-          `social_media/${ss.authorUid}/statuses/${stamp}_${blobRec.fileName}`,
-          blobRec.blob,
-          blobRec.mimeType,
-          onMediaPct,
-        );
+        if (ss.statusType === 'video') {
+          const mime = normalizeVideoMimeType(blobRec.fileName, blobRec.mimeType);
+          const ext = mime === 'video/webm' ? 'webm' : mime === 'video/quicktime' ? 'mov' : 'mp4';
+          mediaUrl = await uploadBlobWithProgress(
+            `social_media/${ss.authorUid}/statuses/videos/${ss.statusId}.${ext}`,
+            blobRec.blob,
+            mime,
+            (pct) => onMediaPct?.(posterUrl ? 15 + Math.round(pct * 0.85) : pct),
+          );
+        } else {
+          mediaUrl = await uploadBlobWithProgress(
+            `social_media/${ss.authorUid}/statuses/${ss.statusId}_${blobRec.fileName}`,
+            blobRec.blob,
+            blobRec.mimeType,
+            onMediaPct,
+          );
+        }
+        await persistStatusMediaUrls();
       }
 
       const statusDoc = cleanObj({
@@ -2274,6 +2425,7 @@ async function replaySingleOperationToFirestore(
         ...(isSafeHttpUrl(ss.businessLogoUrl) ? { businessLogoUrl: ss.businessLogoUrl } : {}),
         statusType: ss.statusType,
         ...(mediaUrl ? { mediaUrl } : {}),
+        ...(posterUrl ? { posterUrl } : {}),
         caption: sanitizePublicText(ss.caption, 400) || ss.businessName,
         ...(ss.textBgColor ? { textBgColor: ss.textBgColor } : {}),
         privacy: ss.privacy,

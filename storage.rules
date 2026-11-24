@@ -1,0 +1,79 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(uid) {
+      return isSignedIn()
+        && request.auth.uid == uid
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidSocialImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 8 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif)');
+    }
+
+    function isValidSocialVideo() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 25 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('video/(mp4|webm|quicktime)');
+    }
+
+    // Short-form vertical commerce videos & status videos
+    match /social_media/{uid}/{folder}/videos/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isVerifiedOwner(uid)
+        && folder in ['posts', 'statuses']
+        && fileName.size() >= 3
+        && fileName.size() <= 180
+        && isValidSocialVideo();
+      allow delete: if isVerifiedOwner(uid);
+    }
+
+    // Video poster thumbnails
+    match /social_media/{uid}/{folder}/posters/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isVerifiedOwner(uid)
+        && folder in ['posts', 'statuses']
+        && fileName.size() >= 3
+        && fileName.size() <= 180
+        && isValidSocialImage();
+      allow delete: if isVerifiedOwner(uid);
+    }
+
+    // Social post photos, product images, business logos, and legacy status media
+    match /social_media/{uid}/{folder}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isVerifiedOwner(uid)
+        && folder in ['posts', 'products', 'statuses', 'logos']
+        && fileName.size() >= 3
+        && fileName.size() <= 180
+        && (isValidSocialImage() || (folder == 'statuses' && isValidSocialVideo()));
+      allow delete: if isVerifiedOwner(uid);
+    }
+
+    // Community post images
+    match /community_posts/{uid}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isVerifiedOwner(uid)
+        && fileName.size() >= 3
+        && fileName.size() <= 180
+        && isValidSocialImage();
+      allow delete: if isVerifiedOwner(uid);
+    }
+
+    // Deny all other Storage paths by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -9,8 +9,8 @@ import {
 const DB_NAME = 'nexora_offline_v1';
 const DB_VERSION = 1;
 
-export const OFFLINE_STORAGE_BUDGET_BYTES = 35 * 1024 * 1024; // 35 MB soft cap for mobile phones
-export const MAX_MEDIA_BLOB_BYTES = 18 * 1024 * 1024; // 18 MB max single media blob offline
+export const OFFLINE_STORAGE_BUDGET_BYTES = 50 * 1024 * 1024; // 50 MB soft cap for mobile phones
+export const MAX_MEDIA_BLOB_BYTES = 25 * 1024 * 1024; // 25 MB max single media blob offline (matches social limit)
 
 export interface OfflineMediaBlobRecord {
   id: string;
@@ -431,7 +431,7 @@ export async function removeQueuedOperation(id: string): Promise<void> {
 export async function storeOfflineMediaBlob(record: OfflineMediaBlobRecord): Promise<void> {
   if (record.sizeBytes > MAX_MEDIA_BLOB_BYTES) {
     throw new OfflineQuotaExceededError(
-      `Media file (${(record.sizeBytes / (1024 * 1024)).toFixed(1)} MB) exceeds the 18 MB offline queue limit.`,
+      `Media file (${(record.sizeBytes / (1024 * 1024)).toFixed(1)} MB) exceeds the 25 MB offline queue limit.`,
     );
   }
 
@@ -441,7 +441,7 @@ export async function storeOfflineMediaBlob(record: OfflineMediaBlobRecord): Pro
     const afterPrune = await getOfflineStorageUsage(record.uid, record.businessId);
     if (afterPrune.totalBytes + record.sizeBytes > OFFLINE_STORAGE_BUDGET_BYTES) {
       throw new OfflineQuotaExceededError(
-        'Offline media storage budget (35 MB) reached. Sync existing queued items or free space first.',
+        'Offline media storage budget (50 MB) reached. Sync existing queued items or free space first.',
       );
     }
   }

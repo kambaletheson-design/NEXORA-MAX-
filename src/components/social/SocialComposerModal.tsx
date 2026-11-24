@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -13,22 +13,25 @@ import {
   X,
 } from 'lucide-react';
 import {
+  decideVideoCompressionStrategy,
   formatVideoDuration,
+  normalizeVideoMimeType,
   SOCIAL_CATEGORIES,
   SOCIAL_MAX_PRODUCTS_PER_POST,
+  validateRawSocialVideoFile,
   validateSocialImageFile,
-  validateSocialVideoFile,
 } from '../../../shared/nexoraSocialEngine';
 import {
   inspectVideoAndExtractPoster,
   uploadSocialImage,
-  uploadSocialVideo,
 } from '../../lib/mediaOptimizer';
+import { isLowBandwidthConnection } from '../../lib/videoCompressor';
 import { createSocialPost } from '../../services/nexoraSocialService';
 import {
   isNavigatorOffline,
   queueOfflineSocialPost,
 } from '../../services/offlineSyncService';
+import { useSocialUpload } from '../../contexts/SocialUploadContext';
 import { isLikelyNetworkFailure } from '../../../shared/offlineSyncEngine';
 import type {
   Business,
@@ -48,6 +51,7 @@ interface SocialComposerModalProps {
   onClose: () => void;
   onPublished: (post: SocialPost) => void;
   onQueuedOffline?: () => void;
+  onBackgroundUploadStarted?: () => void;
 }
 
 export function SocialComposerModal({
@@ -58,8 +62,10 @@ export function SocialComposerModal({
   onClose,
   onPublished,
   onQueuedOffline,
+  onBackgroundUploadStarted,
 }: SocialComposerModalProps) {
   const { t } = useTranslation();
+  const { startMediaPostUpload } = useSocialUpload();
 
   const [postType, setPostType] = useState<SocialPostType>('product_list');
   const [caption, setCaption] = useState('');
@@ -75,6 +81,7 @@ export function SocialComposerModal({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [videoDurationSec, setVideoDurationSec] = useState<number | undefined>(undefined);
+  const [compressionHint, setCompressionHint] = useState<string>('');
   const [inspectingMedia, setInspectingMedia] = useState(false);
 
   // Product list rows
@@ -82,20 +89,27 @@ export function SocialComposerModal({
   const [uploadingProductImageIdx, setUploadingProductImageIdx] = useState<number | null>(null);
   const [showInventoryPicker, setShowInventoryPicker] = useState(false);
 
-  const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
 
   const handleSelectPostType = (next: SocialPostType) => {
     setPostType(next);
     setSelectedFile(null);
     setPreviewUrl(null);
     setVideoDurationSec(undefined);
+    setCompressionHint('');
     setErrorMsg('');
   };
 
   const handleFileChange = async (file: File | null) => {
     setErrorMsg('');
+    setCompressionHint('');
     if (!file) return;
 
     if (postType === 'photo') {
@@ -110,7 +124,7 @@ export function SocialComposerModal({
     }
 
     if (postType === 'video') {
-      const prelimCheck = validateSocialVideoFile(file);
+      const prelimCheck = validateRawSocialVideoFile(file);
       if (!prelimCheck.valid) {
         setErrorMsg(prelimCheck.message || 'Invalid video file.');
         return;
@@ -118,15 +132,28 @@ export function SocialComposerModal({
       setInspectingMedia(true);
       try {
         const meta = await inspectVideoAndExtractPoster(file);
-        const fullCheck = validateSocialVideoFile(file, meta.durationSec);
+        const fullCheck = validateRawSocialVideoFile(file, meta.durationSec);
         if (!fullCheck.valid) {
           if (meta.posterPreviewUrl) URL.revokeObjectURL(meta.posterPreviewUrl);
           setErrorMsg(fullCheck.message || 'Video exceeds allowed limits.');
           return;
         }
+        const plan = decideVideoCompressionStrategy({
+          sizeBytes: file.size,
+          durationSec: meta.durationSec,
+          width: meta.width,
+          height: meta.height,
+          mimeType: normalizeVideoMimeType(file.name, file.type) || 'video/mp4',
+          lowBandwidth: isLowBandwidthConnection(),
+        });
         setSelectedFile(file);
         setVideoDurationSec(Math.round(meta.durationSec * 10) / 10);
         setPreviewUrl(meta.posterPreviewUrl);
+        setCompressionHint(
+          plan.shouldCompress
+            ? `Auto-optimizing to ~${plan.targetWidth}×${plan.targetHeight} before upload`
+            : 'Already optimized for fast upload',
+        );
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Could not read selected video.');
       } finally {
@@ -239,30 +266,36 @@ export function SocialComposerModal({
         return;
       }
 
-      let mediaUrl: string | undefined;
-      let posterUrl: string | undefined;
-      let mediaMimeType: string | undefined;
-      let mediaSizeBytes: number | undefined;
-      let uploadedDuration: number | undefined = videoDurationSec;
+      // Non-blocking background resumable upload for video/photo posts so users can keep working
+      if ((postType === 'video' || postType === 'photo') && selectedFile) {
+        const { deduplicated } = startMediaPostUpload({
+          uid,
+          businessId: business.id,
+          ownerId: business.ownerId,
+          businessName: socialProfile?.businessName || business.name,
+          businessLogoUrl: socialProfile?.logoUrl,
+          businessVerified: Boolean(socialProfile?.verified),
+          type: postType,
+          category,
+          location,
+          country,
+          caption,
+          description,
+          file: selectedFile,
+          videoDurationSec,
+          products,
+          visibility,
+        });
 
-      if (postType === 'video' && selectedFile) {
-        setUploadPct(1);
-        const uploaded = await uploadSocialVideo(uid, selectedFile, 'posts', (pct) =>
-          setUploadPct(pct),
-        );
-        mediaUrl = uploaded.mediaUrl;
-        posterUrl = uploaded.posterUrl;
-        mediaMimeType = uploaded.mimeType;
-        mediaSizeBytes = uploaded.sizeBytes;
-        uploadedDuration = uploaded.durationSec;
-      } else if (postType === 'photo' && selectedFile) {
-        setUploadPct(1);
-        const uploaded = await uploadSocialImage(uid, selectedFile, 'posts', (pct) =>
-          setUploadPct(pct),
-        );
-        mediaUrl = uploaded.mediaUrl;
-        mediaMimeType = uploaded.mimeType;
-        mediaSizeBytes = uploaded.sizeBytes;
+        if (deduplicated) {
+          setErrorMsg('This exact media post is already uploading in the background.');
+          setSubmitting(false);
+          return;
+        }
+
+        onBackgroundUploadStarted?.();
+        onClose();
+        return;
       }
 
       const created = await createSocialPost({
@@ -278,11 +311,6 @@ export function SocialComposerModal({
         country,
         caption,
         description,
-        mediaUrl,
-        posterUrl,
-        mediaMimeType,
-        mediaSizeBytes,
-        videoDurationSec: uploadedDuration,
         products,
         visibility,
       });
@@ -304,7 +332,6 @@ export function SocialComposerModal({
       setErrorMsg(err instanceof Error ? err.message : 'Failed to publish post.');
     } finally {
       setSubmitting(false);
-      setUploadPct(null);
     }
   };
 
@@ -450,6 +477,11 @@ export function SocialComposerModal({
                         ? ` · ${formatVideoDuration(videoDurationSec)}`
                         : ''}
                     </div>
+                    {compressionHint && (
+                      <div className="text-[11px] text-teal-700 dark:text-teal-400 mt-0.5">
+                        {compressionHint}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -665,21 +697,6 @@ export function SocialComposerModal({
               />
             </div>
           </div>
-
-          {uploadPct !== null && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-medium text-teal-700 dark:text-teal-400">
-                <span>{t('social.composer.uploadingProgress', { pct: uploadPct })}</span>
-                <span className="font-mono-tabular">{uploadPct}%</span>
-              </div>
-              <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-teal-600 transition-all duration-150"
-                  style={{ width: `${uploadPct}%` }}
-                />
-              </div>
-            </div>
-          )}
 
           {/* Footer Submit */}
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2.5">

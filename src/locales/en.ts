@@ -1536,7 +1536,7 @@ export const en = {
       visibilityLabel: 'Audience Visibility',
       visPublic: 'Public (All NEXORA buyers)',
       visFollowers: 'Followers Only',
-      videoUploadLabel: 'Vertical Video (MP4/WebM/MOV · Max 25 MB · Max 90s)',
+      videoUploadLabel: 'Vertical Video (MP4/WebM/MOV · Auto-compressed · Max 90s)',
       photoUploadLabel: 'Optimized Photo (JPEG/PNG/WebP · Max 8 MB)',
       importFromInventory: 'Import from Store Inventory',
       addProductRow: 'Add Product Item',

@@ -8,7 +8,8 @@ import type {
 } from '../src/types/domain';
 
 export const SOCIAL_MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB pre-optimization source limit
-export const SOCIAL_MAX_VIDEO_BYTES = 25 * 1024 * 1024; // 25 MB video upload limit
+export const SOCIAL_MAX_VIDEO_BYTES = 25 * 1024 * 1024; // 25 MB final upload limit
+export const SOCIAL_MAX_RAW_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB raw camera input limit before compression
 export const SOCIAL_MAX_VIDEO_DURATION_SEC = 90; // Short-form vertical commerce video cap
 export const SOCIAL_MAX_PRODUCTS_PER_POST = 10;
 export const SOCIAL_STATUS_TTL_HOURS = 24;
@@ -53,6 +54,21 @@ export interface FileValidationResult {
   message?: string;
 }
 
+export function normalizeVideoMimeType(fileName?: string, mimeType?: string): string {
+  const cleanMime = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if ((ALLOWED_SOCIAL_VIDEO_MIME_TYPES as readonly string[]).includes(cleanMime)) {
+    return cleanMime;
+  }
+  // Android gallery pickers sometimes omit MIME or use generic octet-stream for valid MP4/MOV/WebM clips
+  if (!cleanMime || cleanMime === 'application/octet-stream') {
+    const ext = (fileName || '').split('.').pop()?.trim().toLowerCase();
+    if (ext === 'mp4' || ext === 'm4v') return 'video/mp4';
+    if (ext === 'webm') return 'video/webm';
+    if (ext === 'mov') return 'video/quicktime';
+  }
+  return cleanMime;
+}
+
 export function validateSocialImageFile(file: {
   size: number;
   type: string;
@@ -79,13 +95,14 @@ export function validateSocialImageFile(file: {
 }
 
 export function validateSocialVideoFile(
-  file: { size: number; type: string },
+  file: { size: number; type: string; name?: string },
   durationSec?: number,
+  options?: { maxBytes?: number },
 ): FileValidationResult {
   if (!file || file.size <= 0) {
     return { valid: false, errorCode: 'empty_file', message: 'Video file is empty.' };
   }
-  const normalizedType = (file.type || '').toLowerCase();
+  const normalizedType = normalizeVideoMimeType(file.name, file.type);
   if (!(ALLOWED_SOCIAL_VIDEO_MIME_TYPES as readonly string[]).includes(normalizedType)) {
     return {
       valid: false,
@@ -93,11 +110,12 @@ export function validateSocialVideoFile(
       message: 'Only MP4, WebM, or MOV short videos are supported.',
     };
   }
-  if (file.size > SOCIAL_MAX_VIDEO_BYTES) {
+  const maxBytes = options?.maxBytes ?? SOCIAL_MAX_VIDEO_BYTES;
+  if (file.size > maxBytes) {
     return {
       valid: false,
       errorCode: 'file_too_large',
-      message: `Video exceeds the ${Math.round(SOCIAL_MAX_VIDEO_BYTES / (1024 * 1024))} MB bandwidth-friendly limit.`,
+      message: `Video exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB limit.`,
     };
   }
   if (
@@ -112,6 +130,156 @@ export function validateSocialVideoFile(
     };
   }
   return { valid: true };
+}
+
+export function validateRawSocialVideoFile(
+  file: { size: number; type: string; name?: string },
+  durationSec?: number,
+): FileValidationResult {
+  return validateSocialVideoFile(file, durationSec, { maxBytes: SOCIAL_MAX_RAW_VIDEO_BYTES });
+}
+
+export interface VideoCompressionDecision {
+  shouldCompress: boolean;
+  reason:
+    | 'already_optimized'
+    | 'oversize_file'
+    | 'high_resolution'
+    | 'high_bitrate'
+    | 'container_transcode';
+  targetMaxShortSide: number;
+  targetVideoBitrateBps: number;
+  targetAudioBitrateBps: number;
+  targetFps: number;
+  estimatedSourceBitrateBps: number;
+  targetWidth: number;
+  targetHeight: number;
+}
+
+export function computeScaledVideoDimensions(
+  width: number,
+  height: number,
+  maxShortSide: number = 720,
+): { width: number; height: number } {
+  const safeW = Math.max(2, Math.round(width || 720));
+  const safeH = Math.max(2, Math.round(height || 1280));
+  const shortSide = Math.min(safeW, safeH);
+  const longSide = Math.max(safeW, safeH);
+  const maxLongSide = Math.round((maxShortSide * 16) / 9);
+  const scale = Math.min(1, maxShortSide / shortSide, maxLongSide / longSide);
+  const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+  return {
+    width: even(safeW * scale),
+    height: even(safeH * scale),
+  };
+}
+
+export function decideVideoCompressionStrategy(params: {
+  sizeBytes: number;
+  width: number;
+  height: number;
+  durationSec: number;
+  mimeType: string;
+  lowBandwidth?: boolean;
+}): VideoCompressionDecision {
+  const duration = Math.max(1, Number.isFinite(params.durationSec) ? params.durationSec : 1);
+  const estimatedSourceBitrateBps = Math.round((params.sizeBytes * 8) / duration);
+  const shortSide = Math.min(params.width || 720, params.height || 1280);
+  const longSide = Math.max(params.width || 720, params.height || 1280);
+  const normalizedMime = (params.mimeType || '').toLowerCase();
+  const isQuickTime = normalizedMime === 'video/quicktime';
+
+  const targetMaxShortSide = params.lowBandwidth ? 540 : 720;
+  // Cap bitrate cleanly so 90s videos stay comfortably under 15 MB even at max duration
+  const durationAwareMaxBps = Math.min(
+    params.lowBandwidth ? 850_000 : 1_350_000,
+    Math.max(450_000, Math.floor(((18 * 1024 * 1024 * 8) / duration) * 0.85)),
+  );
+  const targetAudioBitrateBps = params.lowBandwidth ? 64_000 : 96_000;
+  const targetFps = params.lowBandwidth ? 24 : 30;
+  const scaled = computeScaledVideoDimensions(params.width, params.height, targetMaxShortSide);
+
+  let reason: VideoCompressionDecision['reason'] = 'already_optimized';
+  let shouldCompress = false;
+
+  if (params.sizeBytes > SOCIAL_MAX_VIDEO_BYTES) {
+    shouldCompress = true;
+    reason = 'oversize_file';
+  } else if (isQuickTime) {
+    shouldCompress = true;
+    reason = 'container_transcode';
+  } else if (shortSide > 720 || longSide > 1280) {
+    shouldCompress = true;
+    reason = 'high_resolution';
+  } else if (params.sizeBytes > 3.5 * 1024 * 1024 && estimatedSourceBitrateBps > 1_750_000) {
+    shouldCompress = true;
+    reason = 'high_bitrate';
+  } else if (params.lowBandwidth && params.sizeBytes > 8 * 1024 * 1024) {
+    shouldCompress = true;
+    reason = 'high_bitrate';
+  }
+
+  return {
+    shouldCompress,
+    reason,
+    targetMaxShortSide,
+    targetVideoBitrateBps: durationAwareMaxBps,
+    targetAudioBitrateBps,
+    targetFps,
+    estimatedSourceBitrateBps,
+    targetWidth: scaled.width,
+    targetHeight: scaled.height,
+  };
+}
+
+export function computeUploadEtaSeconds(
+  bytesTransferred: number,
+  totalBytes: number,
+  bytesPerSecond: number,
+): number | null {
+  if (
+    !Number.isFinite(bytesTransferred) ||
+    !Number.isFinite(totalBytes) ||
+    !Number.isFinite(bytesPerSecond) ||
+    totalBytes <= 0 ||
+    bytesTransferred >= totalBytes ||
+    bytesPerSecond <= 512
+  ) {
+    return null;
+  }
+  const remainingBytes = totalBytes - bytesTransferred;
+  return Math.max(1, Math.ceil(remainingBytes / bytesPerSecond));
+}
+
+export function formatEtaRemaining(seconds: number | null | undefined): string | null {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+    return null;
+  }
+  if (seconds < 60) return `~${Math.round(seconds)}s left`;
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
+  return secs > 0 ? `~${mins}m ${secs}s left` : `~${mins}m left`;
+}
+
+export function buildSocialUploadFingerprint(params: {
+  uid: string;
+  businessId: string;
+  postType: string;
+  caption: string;
+  fileName?: string;
+  fileSize?: number;
+  fileLastModified?: number;
+}): string {
+  const parts = [
+    params.uid,
+    params.businessId,
+    params.postType,
+    params.caption.trim().toLowerCase().slice(0, 80),
+    params.fileName || '',
+    String(params.fileSize || 0),
+    String(params.fileLastModified || 0),
+  ];
+  return parts.join('::');
 }
 
 /**

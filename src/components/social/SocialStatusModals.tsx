@@ -13,9 +13,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  formatEtaRemaining,
   isSafeHttpUrl,
+  validateRawSocialVideoFile,
   validateSocialImageFile,
-  validateSocialVideoFile,
 } from '../../../shared/nexoraSocialEngine';
 import {
   inspectVideoAndExtractPoster,
@@ -75,8 +76,18 @@ export function StatusComposerModal({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [uploadStage, setUploadStage] = useState<
+    'optimizing' | 'uploading_poster' | 'uploading_video' | 'uploading_photo' | 'publishing' | null
+  >(null);
+  const [uploadEtaSec, setUploadEtaSec] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
 
   const handleFileChange = async (file: File | null) => {
     setErrorMsg('');
@@ -94,14 +105,14 @@ export function StatusComposerModal({
     }
 
     if (statusType === 'video') {
-      const check = validateSocialVideoFile(file);
+      const check = validateRawSocialVideoFile(file);
       if (!check.valid) {
         setErrorMsg(check.message || 'Invalid video file.');
         return;
       }
       try {
         const meta = await inspectVideoAndExtractPoster(file);
-        const durCheck = validateSocialVideoFile(file, meta.durationSec);
+        const durCheck = validateRawSocialVideoFile(file, meta.durationSec);
         if (!durCheck.valid) {
           if (meta.posterPreviewUrl) URL.revokeObjectURL(meta.posterPreviewUrl);
           setErrorMsg(durCheck.message || 'Video exceeds 90s limit.');
@@ -157,16 +168,25 @@ export function StatusComposerModal({
       let posterUrl: string | undefined;
 
       if (statusType === 'photo' && selectedFile) {
-        setUploadPct(1);
+        setUploadStage('uploading_photo');
+        setUploadPct(0);
         const up = await uploadSocialImage(uid, selectedFile, 'statuses', (p) => setUploadPct(p));
         mediaUrl = up.mediaUrl;
       } else if (statusType === 'video' && selectedFile) {
-        setUploadPct(1);
-        const up = await uploadSocialVideo(uid, selectedFile, 'statuses', (p) => setUploadPct(p));
+        setUploadStage('optimizing');
+        setUploadPct(0);
+        const up = await uploadSocialVideo(uid, selectedFile, 'statuses', (p) => setUploadPct(p), {
+          onStageChange: (st, info) => {
+            setUploadStage(st);
+            if (info) setUploadEtaSec(info.etaSeconds);
+          },
+        });
         mediaUrl = up.mediaUrl;
         posterUrl = up.posterUrl;
       }
 
+      setUploadStage('publishing');
+      setUploadEtaSec(null);
       const created = await createSocialStatus({
         businessId: business.id,
         ownerId: business.ownerId,
@@ -200,6 +220,8 @@ export function StatusComposerModal({
     } finally {
       setSubmitting(false);
       setUploadPct(null);
+      setUploadStage(null);
+      setUploadEtaSec(null);
     }
   };
 
@@ -361,13 +383,24 @@ export function StatusComposerModal({
 
           {uploadPct !== null && (
             <div className="space-y-1">
-              <div className="text-xs font-mono-tabular text-teal-700 dark:text-teal-400">
-                {t('social.composer.uploadingProgress', { pct: uploadPct })}
+              <div className="flex items-center justify-between gap-2 text-xs font-mono-tabular text-teal-700 dark:text-teal-400">
+                <span>
+                  {uploadStage === 'optimizing'
+                    ? 'Optimizing video...'
+                    : uploadStage === 'uploading_poster'
+                      ? 'Uploading thumbnail...'
+                      : uploadStage === 'publishing'
+                        ? 'Publishing status...'
+                        : `Uploading... ${uploadPct}%`}
+                </span>
+                {formatEtaRemaining(uploadEtaSec) && (
+                  <span>{formatEtaRemaining(uploadEtaSec)}</span>
+                )}
               </div>
               <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                 <div
                   className="h-full bg-teal-600 transition-all"
-                  style={{ width: `${uploadPct}%` }}
+                  style={{ width: `${Math.min(100, Math.max(0, uploadPct))}%` }}
                 />
               </div>
             </div>
