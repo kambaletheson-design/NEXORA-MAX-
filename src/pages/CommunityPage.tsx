@@ -156,10 +156,25 @@ export function CommunityPage() {
   const [toast, setToast] = useState('');
   const [errorBanner, setErrorBanner] = useState('');
   const lastPostTimestampRef = useRef<number>(0);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(''), 3500);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast('');
+      toastTimerRef.current = null;
+    }, 3500);
   };
 
   const runSafe = async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
@@ -260,7 +275,7 @@ export function CommunityPage() {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'community_likes'), where('userId', '==', user.uid)),
+        query(collection(db, 'community_likes'), where('userId', '==', user.uid), limit(250)),
         (snap) => {
           setLikes(snap.docs.map((d) => d.data() as CommunityLike));
         },
@@ -381,7 +396,7 @@ export function CommunityPage() {
       return;
     }
     const unsubReports = onSnapshot(
-      collection(db, 'community_reports'),
+      query(collection(db, 'community_reports'), limit(120)),
       (snap) => {
         setReports(
           snap.docs
@@ -392,7 +407,7 @@ export function CommunityPage() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'community_reports'),
     );
     const unsubSuspensions = onSnapshot(
-      collection(db, 'community_suspensions'),
+      query(collection(db, 'community_suspensions'), limit(120)),
       (snap) => {
         setSuspensions(
           snap.docs

@@ -417,17 +417,29 @@ export function CarrierAndSettingsPanel({
                     <td className="py-2.5 px-3 text-xs capitalize">{c.status}</td>
                     <td className="py-2.5 px-3 text-end">
                       <div className="inline-flex items-center gap-1">
-                        {c.trackingUrlTemplate && (
-                          <a
-                            href={c.trackingUrlTemplate.replace('{trackingCode}', '')}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-1.5 rounded text-slate-500 hover:text-teal-700"
-                            title="Open carrier site"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </a>
-                        )}
+                        {(() => {
+                          if (!c.trackingUrlTemplate) return null;
+                          const candidate = c.trackingUrlTemplate.replace('{trackingCode}', '').trim();
+                          let isSafeUrl = false;
+                          try {
+                            const parsed = new URL(candidate);
+                            isSafeUrl = parsed.protocol === 'https:' || parsed.protocol === 'http:';
+                          } catch {
+                            isSafeUrl = false;
+                          }
+                          if (!isSafeUrl) return null;
+                          return (
+                            <a
+                              href={candidate}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 rounded text-slate-500 hover:text-teal-700"
+                              title="Open carrier site"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={() => openCarrierModal(c)}

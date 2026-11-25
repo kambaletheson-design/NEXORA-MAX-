@@ -164,6 +164,70 @@ async function runCostEfficiencyAndMapsTests() {
     assert.ok(bundle.jsonString.includes('"schemaVersion": "1.0"'));
   });
 
+  await test('API server exposes /api/logistics/route cleanly, blocks SSRF URLs, and keeps routing keys off frontend', async () => {
+    const { sanitizeServerRoutingUrl } = await import('../api/_securityMiddleware.js');
+    assert.equal(sanitizeServerRoutingUrl('https://router.project-osrm.org', false), null);
+    assert.equal(sanitizeServerRoutingUrl('http://169.254.169.254/latest/meta-data', false), null);
+    assert.equal(sanitizeServerRoutingUrl('https://127.0.0.1:8080', false), null);
+    assert.equal(sanitizeServerRoutingUrl('https://10.0.0.5/route', false), null);
+    assert.equal(
+      sanitizeServerRoutingUrl('https://routing.nexora-fleet.example.com/', false),
+      'https://routing.nexora-fleet.example.com',
+    );
+
+    const app = createApiApp();
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const healthRes = await fetch(`http://127.0.0.1:${port}/api/health`);
+      assert.equal(healthRes.status, 200);
+      const healthJson = (await healthRes.json()) as { routingConfigured?: boolean };
+      assert.equal(typeof healthJson.routingConfigured, 'boolean');
+
+      const badRes = await fetch(`http://127.0.0.1:${port}/api/logistics/route`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ waypoints: [{ lat: 200, lng: 0 }] }),
+      });
+      assert.equal(badRes.status, 400);
+
+      const okRes = await fetch(`http://127.0.0.1:${port}/api/logistics/route`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          waypoints: [
+            { lat: -6.7924, lng: 39.2083 },
+            { lat: -6.163, lng: 35.7516 },
+          ],
+        }),
+      });
+      assert.equal(okRes.status, 200);
+      const okJson = (await okRes.json()) as { configured: boolean; route: unknown };
+      assert.equal(okJson.configured, false);
+      assert.equal(okJson.route, null);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    }
+
+    const root = process.cwd();
+    const filesToCheck = [
+      'src/locales/en.ts',
+      'src/locales/sw.ts',
+      'src/components/logistics/TransitRouteMap.tsx',
+      'src/pages/PublicTrackPage.tsx',
+      'src/pages/DriverPortalPage.tsx',
+      'src/lib/routeProvider.ts',
+      'src/services/dailyNotificationService.ts',
+    ];
+    for (const rel of filesToCheck) {
+      const contents = readFileSync(path.join(root, rel), 'utf8');
+      assert.equal(contents.includes('VITE_MAP_TILE_URL'), false, `Unexpected VITE_MAP_TILE_URL in ${rel}`);
+      assert.equal(contents.includes('VITE_ROUTING_API_KEY'), false, `Unexpected VITE_ROUTING_API_KEY in ${rel}`);
+      assert.equal(contents.includes('VITE_FIREBASE_VAPID_KEY'), false, `Unexpected VITE_FIREBASE_VAPID_KEY in ${rel}`);
+    }
+  });
+
   console.log(`\nAll ${passed} cost-efficiency & maps checks passed.`);
 }
 

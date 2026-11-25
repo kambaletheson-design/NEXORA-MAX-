@@ -9,7 +9,6 @@ import {
   type LatLngPoint,
   type ResolvedShipmentCoordinates,
 } from '../../lib/shipmentGeo';
-import { getMapTileConfig } from '../../lib/mapConfig';
 import { useRoadRoute } from '../../lib/useRoadRoute';
 import {
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
@@ -53,7 +52,6 @@ export function TransitRouteMap({
 }: TransitRouteMapProps) {
   const { t, i18n } = useTranslation();
   const [filterMode, setFilterMode] = useState<'active' | 'all'>('active');
-  const tileConfig = useMemo(() => getMapTileConfig(), []);
 
   const analyzed = useMemo(() => {
     const withCoords: MappedShipmentEntry[] = [];
@@ -106,7 +104,7 @@ export function TransitRouteMap({
     return pts;
   }, [focusedEntry]);
 
-  const { roadResult, routingConfigured } = useRoadRoute(
+  const { roadResult } = useRoadRoute(
     focusedWaypoints,
     Boolean(focusedEntry && focusedWaypoints.length >= 2),
   );
@@ -353,23 +351,19 @@ export function TransitRouteMap({
         </div>
       </div>
 
-      {/* Policy & Attribution Bar */}
+      {/* Attribution & Tracking Summary Bar */}
       <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
         <span className="inline-flex items-center gap-1.5">
           <Info className="w-3.5 h-3.5 text-teal-600 shrink-0" />
           <span>
-            {tileConfig.isDefaultPublicOsm
-              ? t('logistics.osmTilePolicyNote')
-              : t('logistics.customTileProviderActive')}
-            {' · '}
             {roadResult
               ? t('logistics.nx.roadRouteSummary', {
                   km: roadResult.distanceKm,
                   min: roadResult.durationMinutes,
                   provider: roadResult.providerLabel,
                 })
-              : routingConfigured
-                ? t('logistics.nx.noRoadRouteNotice')
+              : focusedEntry
+                ? `${focusedEntry.shipment.trackingCode} · ${t('logistics.nx.markersOnlyNotice')}`
                 : t('logistics.nx.markersOnlyNotice')}
           </span>
         </span>

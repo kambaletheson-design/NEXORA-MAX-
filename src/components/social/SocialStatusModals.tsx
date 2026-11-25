@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -82,6 +82,16 @@ export function StatusComposerModal({
   const [uploadEtaSec, setUploadEtaSec] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const mountedRef = useRef(true);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      uploadAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -128,6 +138,7 @@ export function StatusComposerModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setErrorMsg('');
 
     if (!caption.trim()) {
@@ -140,6 +151,10 @@ export function StatusComposerModal({
     }
 
     setSubmitting(true);
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
     const saveOfflineStatusQueue = async () => {
       await queueOfflineSocialStatus({
         businessId: business.id,
@@ -154,6 +169,7 @@ export function StatusComposerModal({
         privacy,
         expiresIn24h,
       });
+      if (!mountedRef.current) return;
       onQueuedOffline?.();
       onClose();
     };
@@ -170,21 +186,34 @@ export function StatusComposerModal({
       if (statusType === 'photo' && selectedFile) {
         setUploadStage('uploading_photo');
         setUploadPct(0);
-        const up = await uploadSocialImage(uid, selectedFile, 'statuses', (p) => setUploadPct(p));
+        const up = await uploadSocialImage(uid, selectedFile, 'statuses', (p) => {
+          if (mountedRef.current) setUploadPct(p);
+        });
         mediaUrl = up.mediaUrl;
       } else if (statusType === 'video' && selectedFile) {
         setUploadStage('optimizing');
         setUploadPct(0);
-        const up = await uploadSocialVideo(uid, selectedFile, 'statuses', (p) => setUploadPct(p), {
-          onStageChange: (st, info) => {
-            setUploadStage(st);
-            if (info) setUploadEtaSec(info.etaSeconds);
+        const up = await uploadSocialVideo(
+          uid,
+          selectedFile,
+          'statuses',
+          (p) => {
+            if (mountedRef.current) setUploadPct(p);
           },
-        });
+          {
+            signal: controller.signal,
+            onStageChange: (st, info) => {
+              if (!mountedRef.current) return;
+              setUploadStage(st);
+              if (info) setUploadEtaSec(info.etaSeconds);
+            },
+          },
+        );
         mediaUrl = up.mediaUrl;
         posterUrl = up.posterUrl;
       }
 
+      if (!mountedRef.current || controller.signal.aborted) return;
       setUploadStage('publishing');
       setUploadEtaSec(null);
       const created = await createSocialStatus({
@@ -202,26 +231,39 @@ export function StatusComposerModal({
         expiresIn24h,
       });
 
+      if (!mountedRef.current) return;
       onCreated(created);
       onClose();
     } catch (err) {
+      if (!mountedRef.current || (err instanceof DOMException && err.name === 'AbortError')) {
+        return;
+      }
       if (isNavigatorOffline() || isLikelyNetworkFailure(err)) {
         try {
           await saveOfflineStatusQueue();
           return;
         } catch (qErr) {
-          setErrorMsg(
-            qErr instanceof Error ? qErr.message : 'Unable to save status offline.',
-          );
+          if (mountedRef.current) {
+            setErrorMsg(
+              qErr instanceof Error ? qErr.message : 'Unable to save status offline.',
+            );
+          }
           return;
         }
       }
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to post status.');
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to post status.');
+      }
     } finally {
-      setSubmitting(false);
-      setUploadPct(null);
-      setUploadStage(null);
-      setUploadEtaSec(null);
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+      }
+      if (mountedRef.current) {
+        setSubmitting(false);
+        setUploadPct(null);
+        setUploadStage(null);
+        setUploadEtaSec(null);
+      }
     }
   };
 
@@ -239,9 +281,10 @@ export function StatusComposerModal({
           </h2>
           <button
             type="button"
+            disabled={submitting}
             onClick={onClose}
             aria-label={t('common.close')}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>

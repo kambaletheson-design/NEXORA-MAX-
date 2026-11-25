@@ -41,6 +41,7 @@ import {
   type SupportedLanguage,
   type UserRole,
 } from '../types/domain';
+import authHeroImg from '../assets/images/nexora_auth_architecture_1794678215321.jpg';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
 
@@ -394,7 +395,7 @@ export function AuthPage() {
       {/* Architectural Editorial Column */}
       <div className="hidden lg:flex lg:col-span-5 xl:col-span-6 relative overflow-hidden bg-slate-900">
         <img
-          src="/src/assets/images/nexora_auth_architecture_1794678215321.jpg"
+          src={authHeroImg}
           alt="NEXORA MAX global enterprise headquarters"
           referrerPolicy="no-referrer"
           className="absolute inset-0 w-full h-full object-cover"

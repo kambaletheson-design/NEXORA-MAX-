@@ -254,7 +254,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     return pts;
   }, [selectedShipment, gpsTracker.activeShipmentId, gpsTracker.lastCoords]);
 
-  const { roadResult, routingConfigured } = useRoadRoute(
+  const { roadResult } = useRoadRoute(
     selectedWaypoints,
     Boolean(selectedShipment && hasMapPoints && selectedWaypoints.length >= 2),
   );
@@ -982,9 +982,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                               min: roadResult.durationMinutes,
                               provider: roadResult.providerLabel,
                             })
-                          : routingConfigured
-                            ? t('logistics.nx.noRoadRouteNotice')
-                            : t('logistics.nx.markersOnlyNotice')}
+                          : t('logistics.nx.markersOnlyNotice')}
                       </span>
                       <span>© OpenStreetMap contributors</span>
                     </div>

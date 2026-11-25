@@ -1257,12 +1257,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const elapsed = Date.now() - lastActivityAtRef.current;
       const remaining = timeoutMs - elapsed;
       if (remaining <= 0) {
-        setIdleWarningSecondsLeft(null);
+        setIdleWarningSecondsLeft((prev) => (prev === null ? prev : null));
         void logout();
       } else if (remaining <= 60_000) {
-        setIdleWarningSecondsLeft(Math.ceil(remaining / 1000));
+        const nextSec = Math.ceil(remaining / 1000);
+        setIdleWarningSecondsLeft((prev) => (prev === nextSec ? prev : nextSec));
       } else {
-        setIdleWarningSecondsLeft(null);
+        setIdleWarningSecondsLeft((prev) => (prev === null ? prev : null));
       }
     }, 1000);
 

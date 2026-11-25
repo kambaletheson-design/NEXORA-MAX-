@@ -33,6 +33,8 @@ import {
   dailySummaryRequestSchema,
   generateDailyRequestSchema,
   IdempotencyGuard,
+  logisticsRouteRequestSchema,
+  sanitizeServerRoutingUrl,
   scanStockRequestSchema,
   securityEvaluateRequestSchema,
   securityHeadersMiddleware,
@@ -494,17 +496,175 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   app.use('/api/admin', sensitiveRateLimiter.middleware());
   app.use('/api/security', sensitiveRateLimiter.middleware());
   app.use('/api/notifications', sensitiveRateLimiter.middleware());
+  app.use('/api/logistics', sensitiveRateLimiter.middleware());
+
+  const resolveServerRoutingConfig = () => {
+    const rawType = (process.env.ROUTING_PROVIDER_TYPE || process.env.VITE_ROUTING_PROVIDER_TYPE || '')
+      .trim()
+      .replace(/^["']|["']$/g, '')
+      .toLowerCase();
+    const baseUrl = sanitizeServerRoutingUrl(
+      process.env.ROUTING_PROVIDER_URL || process.env.VITE_ROUTING_PROVIDER_URL,
+    );
+    const apiKey = process.env.ROUTING_API_KEY?.trim().replace(/^["']|["']$/g, '') || undefined;
+
+    if (!baseUrl) {
+      return { enabled: false as const, providerType: 'none' as const, baseUrl: '' };
+    }
+
+    const providerType =
+      rawType === 'osrm' || rawType === 'openrouteservice' || rawType === 'custom_geojson'
+        ? (rawType as 'osrm' | 'openrouteservice' | 'custom_geojson')
+        : ('osrm' as const);
+
+    if (providerType === 'openrouteservice' && !apiKey) {
+      return { enabled: false as const, providerType: 'none' as const, baseUrl: '' };
+    }
+
+    return {
+      enabled: true as const,
+      providerType,
+      baseUrl,
+      ...(apiKey ? { apiKey } : {}),
+    };
+  };
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const resolvedKey = getResolvedGeminiApiKey();
+    const routingCfg = resolveServerRoutingConfig();
     res.json({
       status: 'ok',
       service: 'nexora-max-api',
       firebaseProjectId: firebaseConfig.projectId,
       aiConfigured: Boolean(resolvedKey),
+      routingConfigured: routingCfg.enabled,
       supportedLanguages: Object.keys(LANGUAGE_NAMES),
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.post('/api/logistics/route', async (req: Request, res: Response) => {
+    const parsed = logisticsRouteRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Provide between 2 and 10 valid GPS waypoints.' });
+      return;
+    }
+
+    const config = resolveServerRoutingConfig();
+    if (!config.enabled) {
+      res.json({ configured: false, route: null });
+      return;
+    }
+
+    const extractGeoJsonLineCoordinates = (rawCoords: unknown) => {
+      if (!Array.isArray(rawCoords)) return [];
+      const points: Array<{ lat: number; lng: number }> = [];
+      for (const item of rawCoords) {
+        if (!Array.isArray(item) || item.length < 2) continue;
+        const lng = Number(item[0]);
+        const lat = Number(item[1]);
+        if (
+          Number.isFinite(lat) &&
+          Number.isFinite(lng) &&
+          lat >= -90 &&
+          lat <= 90 &&
+          lng >= -180 &&
+          lng <= 180
+        ) {
+          points.push({ lat, lng });
+        }
+      }
+      return points;
+    };
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const cleanPoints = parsed.data.waypoints;
+
+    try {
+      let route: {
+        coordinates: Array<{ lat: number; lng: number }>;
+        distanceKm: number;
+        durationMinutes: number;
+        providerLabel: string;
+      } | null = null;
+
+      if (config.providerType === 'openrouteservice') {
+        const endpoint = `${config.baseUrl}/v2/directions/driving-car/geojson`;
+        const upstreamRes = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(config.apiKey ? { Authorization: config.apiKey } : {}),
+          },
+          body: JSON.stringify({
+            coordinates: cleanPoints.map((p) => [p.lng, p.lat]),
+          }),
+          signal: controller.signal,
+        });
+
+        if (upstreamRes.ok) {
+          const json = (await upstreamRes.json()) as {
+            features?: Array<{
+              geometry?: { coordinates?: unknown };
+              properties?: { summary?: { distance?: number; duration?: number } };
+            }>;
+          };
+          const feat = json.features?.[0];
+          const coords = extractGeoJsonLineCoordinates(feat?.geometry?.coordinates);
+          const meters = Number(feat?.properties?.summary?.distance || 0);
+          const seconds = Number(feat?.properties?.summary?.duration || 0);
+          if (coords.length >= 2 && meters > 0) {
+            route = {
+              coordinates: coords,
+              distanceKm: Math.round((meters / 1000) * 10) / 10,
+              durationMinutes: Math.max(1, Math.round(seconds / 60)),
+              providerLabel: 'Road Routing',
+            };
+          }
+        }
+      } else {
+        const coordsPath = cleanPoints.map((p) => `${p.lng},${p.lat}`).join(';');
+        const query = new URLSearchParams({
+          overview: 'full',
+          geometries: 'geojson',
+        });
+        const upstreamUrl = `${config.baseUrl}/route/v1/driving/${coordsPath}?${query.toString()}`;
+        const upstreamRes = await fetch(upstreamUrl, {
+          method: 'GET',
+          headers: config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : undefined,
+          signal: controller.signal,
+        });
+
+        if (upstreamRes.ok) {
+          const json = (await upstreamRes.json()) as {
+            routes?: Array<{
+              geometry?: { coordinates?: unknown };
+              distance?: number;
+              duration?: number;
+            }>;
+          };
+          const firstRoute = json.routes?.[0];
+          const coords = extractGeoJsonLineCoordinates(firstRoute?.geometry?.coordinates);
+          const meters = Number(firstRoute?.distance || 0);
+          const seconds = Number(firstRoute?.duration || 0);
+          if (coords.length >= 2 && meters > 0) {
+            route = {
+              coordinates: coords,
+              distanceKm: Math.round((meters / 1000) * 10) / 10,
+              durationMinutes: Math.max(1, Math.round(seconds / 60)),
+              providerLabel: 'Road Routing',
+            };
+          }
+        }
+      }
+
+      res.json({ configured: true, route });
+    } catch {
+      res.json({ configured: true, route: null });
+    } finally {
+      clearTimeout(timeoutId);
+    }
   });
 
   app.post('/api/ai/analyze', async (req: Request, res: Response) => {

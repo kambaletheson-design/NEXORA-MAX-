@@ -3,6 +3,8 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
+  query,
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
@@ -157,9 +159,9 @@ export async function fetchAdminDashboardData(): Promise<AdminDashboardPayload> 
 
   try {
     const [usersResult, businessesResult, suspensionsResult] = await Promise.allSettled([
-      getDocs(collection(db, 'users')),
-      getDocs(collection(db, 'businesses')),
-      getDocs(collection(db, 'community_suspensions')),
+      getDocs(query(collection(db, 'users'), limit(500))),
+      getDocs(query(collection(db, 'businesses'), limit(500))),
+      getDocs(query(collection(db, 'community_suspensions'), limit(500))),
     ]);
 
     const userDocs =

@@ -421,7 +421,7 @@ export async function registerWebPushDevice(params: {
       vapidConfigured: Boolean(vapidKey),
       message: vapidKey
         ? 'Permission granted; browser messaging fallback active.'
-        : 'Browser notifications enabled. Add VITE_FIREBASE_VAPID_KEY from Firebase Console to activate background FCM push tokens.',
+        : 'Browser notifications enabled.',
     };
   }
 

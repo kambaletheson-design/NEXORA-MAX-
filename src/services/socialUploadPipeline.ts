@@ -613,60 +613,76 @@ export function createSocialPostUploadPipelineExecutor(
       return snapshot;
     };
 
+    const ACTIVE_UPLOAD_STAGES = new Set<SocialUploadStage>([
+      'queued',
+      'optimizing',
+      'uploading_poster',
+      'uploading_video',
+      'uploading_photo',
+      'publishing',
+      'retrying',
+    ]);
+    let isRunning = false;
+
     const executeWithRecovery = async (): Promise<SocialUploadJobSnapshot> => {
-      for (let attempt = 0; attempt <= maxRetries; attempt++) {
-        if (userCancelled) {
-          emit({ stage: 'cancelled', etaSeconds: null });
-          return snapshot;
-        }
-        try {
-          return await runAttemptOnce();
-        } catch (err) {
-          activeController = null;
+      isRunning = true;
+      try {
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
           if (userCancelled) {
             emit({ stage: 'cancelled', etaSeconds: null });
             return snapshot;
           }
-          if (isNonRetryableMediaError(err)) {
-            const msg = err instanceof Error ? err.message : 'Upload rejected due to invalid media or permissions.';
+          try {
+            return await runAttemptOnce();
+          } catch (err) {
+            activeController = null;
+            if (userCancelled) {
+              emit({ stage: 'cancelled', etaSeconds: null });
+              return snapshot;
+            }
+            if (isNonRetryableMediaError(err)) {
+              const msg = err instanceof Error ? err.message : 'Upload rejected due to invalid media or permissions.';
+              emit({ stage: 'failed', errorMessage: msg, etaSeconds: null });
+              return snapshot;
+            }
+
+            // If device went offline mid-upload, preserve progress & blob cleanly in IndexedDB
+            if (!deps.isOnline()) {
+              return fallbackToOfflineQueue('Connection lost — saved locally and will auto-resume when back online.');
+            }
+
+            if (attempt < maxRetries && isLikelyNetworkFailure(err)) {
+              const delayMs = RETRY_BACKOFF_MS[Math.min(attempt, RETRY_BACKOFF_MS.length - 1)];
+              emit({
+                stage: 'retrying',
+                retryAttempt: attempt + 1,
+                etaSeconds: null,
+                errorMessage: `Temporary connection issue — retrying (${attempt + 1}/${maxRetries})...`,
+              });
+              await deps.sleep(delayMs, abortController.signal);
+              continue;
+            }
+
+            // Final network failure fallback -> persist in offline queue if prepared/file present
+            if (isLikelyNetworkFailure(err)) {
+              try {
+                return await fallbackToOfflineQueue(
+                  'Upload interrupted by weak connection — saved in offline queue for recovery.',
+                );
+              } catch {
+                // Fall through to failed state if IndexedDB quota is full
+              }
+            }
+
+            const msg = err instanceof Error ? err.message : 'Video upload failed.';
             emit({ stage: 'failed', errorMessage: msg, etaSeconds: null });
             return snapshot;
           }
-
-          // If device went offline mid-upload, preserve progress & blob cleanly in IndexedDB
-          if (!deps.isOnline()) {
-            return fallbackToOfflineQueue('Connection lost — saved locally and will auto-resume when back online.');
-          }
-
-          if (attempt < maxRetries && isLikelyNetworkFailure(err)) {
-            const delayMs = RETRY_BACKOFF_MS[Math.min(attempt, RETRY_BACKOFF_MS.length - 1)];
-            emit({
-              stage: 'retrying',
-              retryAttempt: attempt + 1,
-              etaSeconds: null,
-              errorMessage: `Temporary connection issue — retrying (${attempt + 1}/${maxRetries})...`,
-            });
-            await deps.sleep(delayMs, abortController.signal);
-            continue;
-          }
-
-          // Final network failure fallback -> persist in offline queue if prepared/file present
-          if (isLikelyNetworkFailure(err)) {
-            try {
-              return await fallbackToOfflineQueue(
-                'Upload interrupted by weak connection — saved in offline queue for recovery.',
-              );
-            } catch {
-              // Fall through to failed state if IndexedDB quota is full
-            }
-          }
-
-          const msg = err instanceof Error ? err.message : 'Video upload failed.';
-          emit({ stage: 'failed', errorMessage: msg, etaSeconds: null });
-          return snapshot;
         }
+        return snapshot;
+      } finally {
+        isRunning = false;
       }
-      return snapshot;
     };
 
     let currentPromise = executeWithRecovery();
@@ -707,6 +723,17 @@ export function createSocialPostUploadPipelineExecutor(
       retry: async () => {
         if (snapshot.stage === 'completed' || snapshot.stage === 'queued_offline') {
           return snapshot;
+        }
+        if (snapshot.stage === 'paused' && activeController) {
+          activeController.resume();
+          userPaused = false;
+          emit({
+            stage: req.type === 'video' ? 'uploading_video' : 'uploading_photo',
+          });
+          return currentPromise;
+        }
+        if (isRunning || ACTIVE_UPLOAD_STAGES.has(snapshot.stage)) {
+          return currentPromise;
         }
         userCancelled = false;
         userPaused = false;

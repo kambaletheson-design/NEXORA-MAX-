@@ -98,7 +98,6 @@ export interface RoutingProviderConfig {
   enabled: boolean;
   providerType: RoutingProviderType;
   baseUrl: string;
-  apiKey?: string;
 }
 
 function sanitizeRoutingUrl(raw: string | undefined): string | null {
@@ -138,7 +137,6 @@ export function resolveRoutingProviderConfig(
     .replace(/^["']|["']$/g, '')
     .toLowerCase();
   const baseUrl = sanitizeRoutingUrl(env.VITE_ROUTING_PROVIDER_URL);
-  const apiKey = env.VITE_ROUTING_API_KEY?.trim().replace(/^["']|["']$/g, '') || undefined;
 
   if (!baseUrl) {
     return {
@@ -153,19 +151,10 @@ export function resolveRoutingProviderConfig(
       ? rawType
       : 'osrm';
 
-  if (providerType === 'openrouteservice' && !apiKey) {
-    return {
-      enabled: false,
-      providerType: 'none',
-      baseUrl: '',
-    };
-  }
-
   return {
     enabled: true,
     providerType,
     baseUrl,
-    ...(apiKey ? { apiKey } : {}),
   };
 }
 

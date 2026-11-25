@@ -619,6 +619,130 @@ async function runTests() {
   assert.ok(viteConfig.includes("request.headers.has('range')"));
   assert.ok(viteConfig.includes("handler: 'NetworkOnly'"));
 
+  // -------------------------------------------------------------------------
+  // 6. Concurrent retry() deduplication & mobile decoder/throttling checks
+  // -------------------------------------------------------------------------
+  {
+    let storageUploadStarts = 0;
+    let publishCalls = 0;
+    let resolveActiveUpload!: (url: string) => void;
+    let resumeCalls = 0;
+
+    const executor = createSocialPostUploadPipelineExecutor({
+      allocateId: () => 'socp_dedup_retry',
+      isOnline: () => true,
+      isLowBandwidth: () => false,
+      inspectVideo: async () => ({
+        durationSec: 12,
+        width: 720,
+        height: 1280,
+        posterBlob: null,
+        posterMimeType: 'image/webp',
+        posterPreviewUrl: null,
+      }),
+      compressVideo: async (file, meta) => ({
+        blob: file,
+        mimeType: 'video/mp4',
+        sizeBytes: file.size,
+        originalBytes: file.size,
+        compressed: false,
+        width: meta.width,
+        height: meta.height,
+        decision: decideVideoCompressionStrategy({
+          sizeBytes: file.size,
+          width: meta.width,
+          height: meta.height,
+          durationSec: meta.durationSec,
+          mimeType: 'video/mp4',
+        }),
+      }),
+      optimizeImage: async (f) => ({
+        blob: f,
+        mimeType: 'image/webp',
+        fileName: f.name,
+        optimizedBytes: f.size,
+        originalBytes: f.size,
+      }),
+      startStorageUpload: () => {
+        storageUploadStarts += 1;
+        return {
+          promise: new Promise<string>((resolve) => {
+            resolveActiveUpload = resolve;
+          }),
+          pause: () => true,
+          resume: () => {
+            resumeCalls += 1;
+            return true;
+          },
+          cancel: () => true,
+        };
+      },
+      publishPost: async (p) => {
+        publishCalls += 1;
+        return {
+          id: p.postId,
+          ...p,
+          likesCount: 0,
+          commentsCount: 0,
+          savesCount: 0,
+          sharesCount: 0,
+          viewsCount: 0,
+          shareCode: `nx_${p.postId}`,
+          moderationStatus: 'active',
+        } as unknown as SocialPost;
+      },
+      queueOffline: async () => ({
+        queueItemId: 'q1',
+        clientTxId: 'tx1',
+        postId: 'socp_dedup_retry',
+      }),
+      sleep: async () => undefined,
+    });
+
+    const run = executor.startRun(
+      baseReq(makeFakeVideoFile('concurrent_retry.mp4', 4_000_000)),
+      () => {},
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(storageUploadStarts, 1);
+
+    // Calling retry() mid-upload must NOT start a second duplicate upload
+    const retryActivePromise = run.retry();
+    assert.equal(storageUploadStarts, 1);
+
+    // Pause then call retry(): must resume existing controller without starting a second upload
+    assert.equal(run.pause(), true);
+    const retryPausedPromise = run.retry();
+    assert.equal(resumeCalls, 1);
+    assert.equal(storageUploadStarts, 1);
+
+    resolveActiveUpload('https://firebasestorage.googleapis.com/v0/b/nexora-max/o/ok.mp4');
+    const [done1, done2, done3] = await Promise.all([
+      run.promise,
+      retryActivePromise,
+      retryPausedPromise,
+    ]);
+    assert.equal(done1.stage, 'completed');
+    assert.equal(done2.stage, 'completed');
+    assert.equal(done3.stage, 'completed');
+    assert.equal(publishCalls, 1);
+  }
+
+  const mediaOptimizerSrc = readFileSync(resolve(process.cwd(), 'src/lib/mediaOptimizer.ts'), 'utf8');
+  assert.ok(mediaOptimizerSrc.includes("video.removeAttribute('src')"));
+  assert.ok(mediaOptimizerSrc.includes('lastProgressEmitMs'));
+
+  const videoCompressorSrc = readFileSync(resolve(process.cwd(), 'src/lib/videoCompressor.ts'), 'utf8');
+  assert.ok(videoCompressorSrc.includes('minFrameIntervalMs'));
+  assert.ok(videoCompressorSrc.includes("audioCtx.state === 'suspended'"));
+
+  const statusModalsSrc = readFileSync(
+    resolve(process.cwd(), 'src/components/social/SocialStatusModals.tsx'),
+    'utf8',
+  );
+  assert.ok(statusModalsSrc.includes('uploadAbortRef'));
+  assert.ok(statusModalsSrc.includes('signal: controller.signal'));
+
   console.log('ALL NEXORA SOCIAL VIDEO UPLOAD & PLAYBACK TESTS PASSED');
 }
 

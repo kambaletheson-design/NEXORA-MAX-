@@ -326,3 +326,87 @@ export const securityValidateActionRequestSchema = z.object({
 export const adminUserStatusSchema = z.object({
   accountStatus: z.enum(['active', 'suspended']),
 });
+
+export const logisticsRouteRequestSchema = z.object({
+  waypoints: z
+    .array(
+      z.object({
+        lat: z.number().finite().min(-90).max(90),
+        lng: z.number().finite().min(-180).max(180),
+      }),
+    )
+    .min(2)
+    .max(10),
+});
+
+function isPrivateOrBlockedHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'router.project-osrm.org' ||
+    host === 'metadata.google.internal' ||
+    host.endsWith('.internal') ||
+    host.endsWith('.local')
+  ) {
+    return true;
+  }
+
+  // IPv4 literal private/loopback/link-local ranges
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+  }
+
+  // IPv6 loopback / unique local / link-local
+  if (
+    host === '::1' ||
+    host === '::' ||
+    host.startsWith('fc') ||
+    host.startsWith('fd') ||
+    host.startsWith('fe80:')
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function sanitizeServerRoutingUrl(
+  raw: string | undefined,
+  allowLocalDev = process.env.NODE_ENV !== 'production',
+): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/^["']|["']$/g, '').replace(/\/+$/, '');
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const hostname = parsed.hostname.toLowerCase();
+    if (
+      allowLocalDev &&
+      parsed.protocol === 'http:' &&
+      (hostname === 'localhost' || hostname === '127.0.0.1')
+    ) {
+      return trimmed;
+    }
+    if (parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (hostname === 'localhost' || isPrivateOrBlockedHost(hostname)) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}

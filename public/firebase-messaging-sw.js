@@ -26,7 +26,7 @@ messaging.onBackgroundMessage(function (payload) {
   const body = data.body || 'You have a new update in your NEXORA MAX workspace.';
   const targetRoute = data.route || (payload && payload.fcmOptions && payload.fcmOptions.link) || '/notifications';
   const tag = data.notificationId || data.category || 'nexora-push-update';
-  const icon = data.icon || '/favicon.svg';
+  const icon = data.icon || '/pwa-192x192.png';
 
   return clients
     .matchAll({ type: 'window', includeUncontrolled: true })

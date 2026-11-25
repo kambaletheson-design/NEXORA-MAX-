@@ -186,6 +186,9 @@ export async function compressVideoIfNeeded(
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtxCtor) {
         audioCtx = new AudioCtxCtor();
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume().catch(() => undefined);
+        }
         const source = audioCtx.createMediaElementSource(video);
         const dest = audioCtx.createMediaStreamDestination();
         source.connect(dest);
@@ -267,12 +270,21 @@ export async function compressVideoIfNeeded(
         resolve(new Blob(chunks, { type: outType }));
       };
 
+      const minFrameIntervalMs = Math.floor(1000 / Math.max(15, decision.targetFps));
+      let lastDrawMs = -Infinity;
+      let lastEmittedPct = -1;
+
       const drawFrame = () => {
         if (stopped) return;
-        if (video.readyState >= 2) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (video.readyState >= 2 && now - lastDrawMs >= minFrameIntervalMs) {
+          lastDrawMs = now;
           ctx.drawImage(video, 0, 0, decision.targetWidth, decision.targetHeight);
           const pct = Math.min(99, Math.max(1, Math.round((video.currentTime / totalDuration) * 100)));
-          options.onProgress?.(pct);
+          if (pct > lastEmittedPct) {
+            lastEmittedPct = pct;
+            options.onProgress?.(pct);
+          }
         }
         if (video.ended) {
           if (recorder && recorder.state !== 'inactive') {

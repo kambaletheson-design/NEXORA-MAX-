@@ -215,6 +215,7 @@ export function SocialComposerModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setErrorMsg('');
 
     if (!caption.trim()) {
@@ -357,9 +358,10 @@ export function SocialComposerModal({
           </h2>
           <button
             type="button"
+            disabled={submitting}
             onClick={onClose}
             aria-label={t('common.close')}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>

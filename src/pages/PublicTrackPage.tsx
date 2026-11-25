@@ -285,7 +285,7 @@ export function PublicTrackPage() {
     return pts;
   }, [record]);
 
-  const { roadResult, routingConfigured } = useRoadRoute(
+  const { roadResult } = useRoadRoute(
     publicWaypoints,
     Boolean(record && hasMapPoints && publicWaypoints.length >= 2),
   );
@@ -850,9 +850,7 @@ export function PublicTrackPage() {
                             min: roadResult.durationMinutes,
                             provider: roadResult.providerLabel,
                           })
-                        : routingConfigured
-                          ? t('logistics.nx.noRoadRouteNotice')
-                          : t('logistics.nx.markersOnlyNotice')}
+                        : t('logistics.nx.markersOnlyNotice')}
                     </span>
                     <span>© OpenStreetMap contributors</span>
                   </div>

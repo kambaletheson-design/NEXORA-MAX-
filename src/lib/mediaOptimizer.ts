@@ -105,8 +105,8 @@ export async function inspectVideoAndExtractPoster(
   file: File | Blob,
 ): Promise<VideoMetadataResult> {
   const objectUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
   try {
-    const video = document.createElement('video');
     video.preload = 'metadata';
     video.muted = true;
     video.playsInline = true;
@@ -168,6 +168,16 @@ export async function inspectVideoAndExtractPoster(
       posterPreviewUrl,
     };
   } finally {
+    try {
+      video.onloadedmetadata = null;
+      video.onseeked = null;
+      video.onerror = null;
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      // Ignore video element cleanup errors
+    }
     URL.revokeObjectURL(objectUrl);
   }
 }
@@ -197,6 +207,8 @@ export function createResumableStorageUpload(
   let lastSampleTimeMs = Date.now();
   let lastSampleBytes = 0;
   let smoothedBytesPerSec = 0;
+  let lastEmittedPct = -1;
+  let lastProgressEmitMs = 0;
 
   const promise = new Promise<string>((resolve, reject) => {
     task.on(
@@ -221,18 +233,22 @@ export function createResumableStorageUpload(
             99,
             Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100),
           );
-          const etaSeconds = computeUploadEtaSeconds(
-            snapshot.bytesTransferred,
-            snapshot.totalBytes,
-            smoothedBytesPerSec,
-          );
-          onProgress({
-            pct,
-            bytesTransferred: snapshot.bytesTransferred,
-            totalBytes: snapshot.totalBytes,
-            bytesPerSecond: smoothedBytesPerSec,
-            etaSeconds,
-          });
+          if (pct !== lastEmittedPct || now - lastProgressEmitMs >= 250) {
+            lastEmittedPct = pct;
+            lastProgressEmitMs = now;
+            const etaSeconds = computeUploadEtaSeconds(
+              snapshot.bytesTransferred,
+              snapshot.totalBytes,
+              smoothedBytesPerSec,
+            );
+            onProgress({
+              pct,
+              bytesTransferred: snapshot.bytesTransferred,
+              totalBytes: snapshot.totalBytes,
+              bytesPerSecond: smoothedBytesPerSec,
+              etaSeconds,
+            });
+          }
         }
       },
       (error) => {
@@ -355,16 +371,31 @@ export async function uploadSocialVideo(
   const baseStamp =
     options?.deterministicId || `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
+  if (options?.signal?.aborted) {
+    throw new DOMException('Upload cancelled', 'AbortError');
+  }
+
   let posterUrl: string | undefined;
   if (meta.posterBlob) {
     const posterExt = meta.posterMimeType === 'image/webp' ? 'webp' : 'jpg';
     options?.onStageChange?.('uploading_poster');
-    posterUrl = await uploadBlobWithProgress(
+    const posterController = createResumableStorageUpload(
       `social_media/${uid}/${folder}/posters/${baseStamp}.${posterExt}`,
       meta.posterBlob,
       meta.posterMimeType,
-      (p) => onProgress?.(15 + Math.round(p * 0.1)),
+      (info) => onProgress?.(15 + Math.round(info.pct * 0.1)),
     );
+    const onPosterAbort = () => posterController.cancel();
+    options?.signal?.addEventListener('abort', onPosterAbort, { once: true });
+    try {
+      posterUrl = await posterController.promise;
+    } finally {
+      options?.signal?.removeEventListener('abort', onPosterAbort);
+    }
+  }
+
+  if (options?.signal?.aborted) {
+    throw new DOMException('Upload cancelled', 'AbortError');
   }
 
   const videoStartPct = posterUrl ? 25 : 15;
@@ -377,7 +408,14 @@ export async function uploadSocialVideo(
       onProgress?.(videoStartPct + Math.round((info.pct / 100) * (100 - videoStartPct)));
     },
   );
-  const mediaUrl = await controller.promise;
+  const onVideoAbort = () => controller.cancel();
+  options?.signal?.addEventListener('abort', onVideoAbort, { once: true });
+  let mediaUrl: string;
+  try {
+    mediaUrl = await controller.promise;
+  } finally {
+    options?.signal?.removeEventListener('abort', onVideoAbort);
+  }
 
   return {
     mediaUrl,
