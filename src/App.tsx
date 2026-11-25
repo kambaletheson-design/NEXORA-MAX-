@@ -79,6 +79,9 @@ const SecurityDashboardPage = lazy(() =>
 const CrmPage = lazy(() =>
   import('./pages/CrmPage').then((m) => ({ default: m.CrmPage })),
 );
+const SmartScanPage = lazy(() =>
+  import('./pages/SmartScanPage').then((m) => ({ default: m.SmartScanPage })),
+);
 const StockScannerPage = lazy(() =>
   import('./pages/StockScannerPage').then((m) => ({ default: m.StockScannerPage })),
 );
@@ -343,6 +346,14 @@ function AppRoutes() {
         element={
           <AppShell>
             <CrmPage />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/smart-scan"
+        element={
+          <AppShell>
+            <SmartScanPage />
           </AppShell>
         }
       />

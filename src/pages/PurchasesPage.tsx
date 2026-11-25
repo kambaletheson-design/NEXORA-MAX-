@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { CheckCircle2, Download, PackageCheck, Plus, Search, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Download, PackageCheck, Plus, ScanLine, Search, Trash2, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createPurchase,
@@ -11,6 +12,7 @@ import {
   receivePurchaseAtomic,
   updatePurchasePaymentStatus,
 } from '../services/firestoreService';
+import { consumeSmartScanHandoff } from '../services/smartScanService';
 import { downloadCsv, roundCurrency } from '../lib/format';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
@@ -66,9 +68,40 @@ export function PurchasesPage() {
     },
   });
 
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const selectedProductId = form.watch('productId');
   const watchQty = form.watch('quantity') || 0;
   const watchCost = form.watch('unitCost') || 0;
+
+  useEffect(() => {
+    if (!activeBusiness || !user) return;
+    if (searchParams.get('smartScan') !== '1') return;
+    const draft = consumeSmartScanHandoff(activeBusiness.id);
+    const next = new URLSearchParams(searchParams);
+    next.delete('smartScan');
+    setSearchParams(next, { replace: true });
+    if (draft) {
+      const firstItem = draft.items.find((i) => i.selected) || draft.items[0];
+      const matchedId =
+        firstItem?.matchedProductId && activeProducts.some((p) => p.id === firstItem.matchedProductId)
+          ? firstItem.matchedProductId
+          : activeProducts[0]?.id || '';
+      form.reset({
+        supplierName: draft.supplierName || draft.vendorName || suppliers[0]?.name || '',
+        productId: matchedId,
+        quantity: firstItem?.quantity ?? 1,
+        unitCost: firstItem?.costPrice ?? firstItem?.unitPrice ?? 0,
+        paymentStatus: draft.paymentStatus === 'paid' ? 'paid' : 'unpaid',
+        purchaseDate: draft.documentDate || todayBizDate,
+        notes: [draft.documentNumber ? `Invoice #${draft.documentNumber}` : '', draft.notes]
+          .filter(Boolean)
+          .join(' · '),
+      });
+      setErrorMsg(null);
+      setModalOpen(true);
+    }
+  }, [activeBusiness, user, searchParams, setSearchParams, activeProducts, suppliers, todayBizDate, form]);
 
   const filteredPurchases = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -226,7 +259,15 @@ export function PurchasesPage() {
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('purchases.subtitle')}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('/smart-scan?mode=invoice')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300 text-xs font-semibold hover:bg-teal-100/70 dark:hover:bg-teal-950/60 transition-colors"
+          >
+            <ScanLine className="w-3.5 h-3.5" />
+            Smart Scan
+          </button>
           <button
             type="button"
             onClick={handleExport}

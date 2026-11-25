@@ -1,15 +1,18 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
-import { Download, Edit3, Plus, Search, Trash2, X } from 'lucide-react';
+import { Download, Edit3, Plus, ScanLine, Search, Trash2, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { downloadCsv, roundCurrency } from '../lib/format';
 import { createExpense, deleteExpense, updateExpense } from '../services/firestoreService';
+import { consumeSmartScanHandoff } from '../services/smartScanService';
+import { toExpensePaymentMethod } from '../../shared/smartScanEngine';
 import {
   EXPENSE_CATEGORIES,
   type Expense,
@@ -93,6 +96,33 @@ export function ExpensesPage() {
     () => roundCurrency(filteredExpenses.reduce((acc, e) => acc + e.amount, 0)),
     [filteredExpenses],
   );
+
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  useEffect(() => {
+    if (!activeBusiness || !user) return;
+    if (searchParams.get('smartScan') !== '1') return;
+    const draft = consumeSmartScanHandoff(activeBusiness.id);
+    const next = new URLSearchParams(searchParams);
+    next.delete('smartScan');
+    setSearchParams(next, { replace: true });
+    if (draft) {
+      setEditingExpense(null);
+      setFormError(null);
+      form.reset({
+        title: draft.expenseTitle || (draft.vendorName ? `${draft.vendorName} Receipt` : ''),
+        category: draft.expenseCategory || 'other',
+        amount: draft.grandTotal ?? draft.computedGrandTotal ?? 0,
+        vendor: draft.vendorName || '',
+        paymentMethod: toExpensePaymentMethod(draft.paymentMethod),
+        reference: draft.documentNumber || '',
+        expenseDate: draft.documentDate || todayBizDate,
+        notes: draft.notes || '',
+      });
+      setModalOpen(true);
+    }
+  }, [activeBusiness, user, searchParams, setSearchParams, todayBizDate, form]);
 
   if (!activeBusiness || !user) return null;
 
@@ -211,7 +241,15 @@ export function ExpensesPage() {
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">{t('expenses.subtitle')}</p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('/smart-scan?mode=receipt')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300 text-xs font-semibold hover:bg-teal-100/70 dark:hover:bg-teal-950/60 whitespace-nowrap"
+          >
+            <ScanLine className="w-3.5 h-3.5" />
+            Smart Scan
+          </button>
           <button
             type="button"
             onClick={handleExport}

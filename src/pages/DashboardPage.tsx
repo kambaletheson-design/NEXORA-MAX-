@@ -16,6 +16,7 @@ import {
   Package,
   Plus,
   Receipt,
+  ScanLine,
   ShoppingCart,
   Sparkles,
   TrendingUp,
@@ -275,11 +276,17 @@ export function DashboardPage() {
 
   const quickActions = [
     {
+      id: 'smart_scan',
+      label: t('homeFeed.quickActions.smartScan'),
+      icon: ScanLine,
+      to: '/smart-scan',
+      primary: true,
+    },
+    {
       id: 'add_sale',
       label: t('homeFeed.quickActions.addSale'),
       icon: Plus,
       to: '/sales?new=1',
-      primary: true,
     },
     {
       id: 'add_product',

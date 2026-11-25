@@ -71,6 +71,18 @@ service firebase.storage {
       allow delete: if isVerifiedOwner(uid);
     }
 
+    // NEXORA SMART SCAN document images (strictly private to verified owner)
+    match /smart_scans/{uid}/{businessId}/{fileName} {
+      allow read: if isVerifiedOwner(uid);
+      allow create, update: if isVerifiedOwner(uid)
+        && businessId.size() >= 1
+        && businessId.size() <= 128
+        && fileName.size() >= 3
+        && fileName.size() <= 180
+        && isValidSocialImage();
+      allow delete: if isVerifiedOwner(uid);
+    }
+
     // Deny all other Storage paths by default
     match /{allPaths=**} {
       allow read, write: if false;

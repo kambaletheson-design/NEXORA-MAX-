@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   CreditCard,
   Download,
   FileText,
   Plus,
+  ScanLine,
   Search,
   Trash2,
   X,
@@ -16,6 +17,7 @@ import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { downloadCsv, roundCurrency } from '../lib/format';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
+import { consumeSmartScanHandoff } from '../services/smartScanService';
 import { recordDebtPaymentAtomic, recordSaleAtomic } from '../services/firestoreService';
 import type { PaymentMethod, Product, Sale } from '../types/domain';
 
@@ -42,6 +44,7 @@ export function SalesPage() {
     workspaceDataLoading,
     pendingRecordIds,
   } = useAuth();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const viewParam = searchParams.get('view');
   const [viewMode, setViewMode] = useState<'all' | 'invoices' | 'receipts'>(
@@ -167,6 +170,48 @@ export function SalesPage() {
 
   useEffect(() => {
     if (!activeBusiness || !user) return;
+    if (searchParams.get('smartScan') === '1') {
+      const draft = consumeSmartScanHandoff(activeBusiness.id);
+      const next = new URLSearchParams(searchParams);
+      next.delete('smartScan');
+      setSearchParams(next, { replace: true });
+      if (draft) {
+        setSaleError(null);
+        setCustomerName(draft.customerName || 'Walk-in Customer');
+        setCustomerPhone(draft.customerPhone || '');
+        setSaleDate(draft.documentDate || todayBizDate);
+        setDiscountAmount(String(draft.discountAmount ?? 0));
+        setApplyTax((draft.taxAmount ?? 0) > 0 || activeBusiness.taxRate > 0);
+        setPaymentMethod(draft.paymentMethod);
+        setAmountPaidInput(
+          draft.paymentStatus === 'unpaid'
+            ? '0'
+            : String(draft.computedGrandTotal || draft.grandTotal || ''),
+        );
+        setNotes(
+          [draft.documentNumber ? `Receipt #${draft.documentNumber}` : '', draft.notes]
+            .filter(Boolean)
+            .join(' · '),
+        );
+        const mappedLines: DraftLine[] = draft.items
+          .filter((i) => i.selected && i.matchedProductId && productById.has(i.matchedProductId))
+          .map((i) => ({
+            productId: i.matchedProductId!,
+            quantity: i.quantity ?? 1,
+            unitPrice: i.sellingPrice ?? i.unitPrice ?? 0,
+          }));
+        const first = activeProducts[0];
+        setLines(
+          mappedLines.length > 0
+            ? mappedLines
+            : first
+              ? [{ productId: first.id, quantity: 1, unitPrice: first.sellingPrice }]
+              : [],
+        );
+        setSaleModalOpen(true);
+      }
+      return;
+    }
     if (searchParams.get('new') !== '1') return;
 
     setSaleError(null);
@@ -185,7 +230,7 @@ export function SalesPage() {
     const next = new URLSearchParams(searchParams);
     next.delete('new');
     setSearchParams(next, { replace: true });
-  }, [activeBusiness, user, searchParams, setSearchParams, todayBizDate, activeProducts]);
+  }, [activeBusiness, user, searchParams, setSearchParams, todayBizDate, activeProducts, productById]);
 
   if (!activeBusiness || !user) return null;
 
@@ -356,7 +401,15 @@ export function SalesPage() {
           <h1 className="text-2xl font-display font-bold tracking-tight">{t('sales.title')}</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">{t('sales.subtitle')}</p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('/smart-scan?mode=receipt')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300 text-xs font-semibold hover:bg-teal-100/70 dark:hover:bg-teal-950/60 whitespace-nowrap"
+          >
+            <ScanLine className="w-3.5 h-3.5" />
+            Smart Scan
+          </button>
           <button
             type="button"
             onClick={handleExport}

@@ -259,6 +259,20 @@ export const scanStockRequestSchema = z.object({
   currency: z.string().max(12).optional(),
 });
 
+export const smartScanRequestSchema = z.object({
+  businessId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_-]{1,128}$/, 'Invalid businessId format'),
+  mode: z.enum(['auto', 'document', 'product_list', 'receipt', 'invoice']).optional(),
+  language: z.string().max(16).optional(),
+  currency: z.string().max(12).optional(),
+  imageBase64: z.string().min(20).max(4_000_000),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).optional(),
+});
+
 export const generateDailyRequestSchema = z.object({
   language: z.string().max(16).optional(),
   metrics: z

@@ -26,6 +26,10 @@ import {
   type SecurityRole,
 } from '../shared/securityEngine.js';
 import {
+  sanitizeAndNormalizeAiExtraction,
+  type SmartScanMode,
+} from '../shared/smartScanEngine.js';
+import {
   adminUserStatusSchema,
   aiChatRequestSchema,
   analyzeRequestSchema,
@@ -41,6 +45,7 @@ import {
   securityValidateActionRequestSchema,
   sendPushRequestSchema,
   SlidingWindowRateLimiter,
+  smartScanRequestSchema,
   timingSafeSecretEqual,
   trackingCodeIssueRequestSchema,
 } from './_securityMiddleware.js';
@@ -338,13 +343,11 @@ function formatGeminiErrorResponse(
             ? 404
             : 500;
 
-  let message = rawMessage;
-  if (statusCode === 403 || rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')) {
-    message = fallbackMessage;
-  } else if (statusCode === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
+  let message = fallbackMessage;
+  if (statusCode === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
     message = 'AI rate limit reached. Please retry in a moment.';
-  } else if (rawMessage.startsWith('{')) {
-    message = fallbackMessage;
+  } else if (statusCode === 408 || /timeout|timed out|abort/i.test(rawMessage)) {
+    message = 'Request timed out while contacting the AI service. Please retry.';
   }
 
   return { statusCode, message };
@@ -481,6 +484,17 @@ export interface CreateApiAppOptions {
     fetchFn?: typeof fetch;
     yearProvider?: () => number;
   };
+  smartScanDeps?: {
+    verifyToken?: (token: string) => Promise<VerifiedApiAccount | null>;
+    fetchFn?: typeof fetch;
+    extractWithAiFn?: (params: {
+      imageBase64: string;
+      mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+      mode: SmartScanMode;
+      language: 'en' | 'sw';
+      currency: string;
+    }) => Promise<Record<string, unknown>>;
+  };
 }
 
 const SERVER_TRACKING_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -497,6 +511,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(securityHeadersMiddleware);
+  // Allow up to 3MB JSON payloads specifically for client-compressed document scan images
+  app.use('/api/ai/smart-scan', express.json({ limit: '3mb' }));
+  app.use('/api/ai/scan-stock', express.json({ limit: '3mb' }));
   app.use(express.json({ limit: '1mb' }));
 
   const generalApiLimiter = new SlidingWindowRateLimiter({
@@ -2545,7 +2562,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         ],
         config: {
           responseMimeType: 'application/json',
-          temperature: 0.1,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
 
@@ -2564,6 +2581,248 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         'Unable to extract products from this image. Please try a clearer photo or enter items manually.',
       );
       res.status(statusCode).json({ error: message, items: [] });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // MODULE: NEXORA SMART SCAN (Multimodal Document, Receipt, Invoice & List OCR)
+  // ---------------------------------------------------------------------------
+  app.post('/api/ai/smart-scan', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required to use NEXORA SMART SCAN.' });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verifyFn = options?.smartScanDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const fetchFn = options?.smartScanDeps?.fetchFn ?? fetch;
+
+      const verified = await verifyFn(token);
+      if (!verified) {
+        res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: 'Verified active account required.' });
+        return;
+      }
+
+      const parsedBody = smartScanRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({
+          error: 'Provide a valid businessId and compressed JPEG, PNG, or WEBP image.',
+        });
+        return;
+      }
+
+      const {
+        businessId,
+        imageBase64,
+        mimeType = 'image/jpeg',
+        mode = 'auto',
+        language = 'en',
+        currency = 'USD',
+      } = parsedBody.data;
+      const langCode: 'en' | 'sw' = language === 'sw' ? 'sw' : 'en';
+
+      // Verify caller owns the target business workspace (strict business-level isolation)
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+      const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+      const bizRes = await fetchFn(
+        `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+
+      if (bizRes.status === 404) {
+        res.status(404).json({ error: 'Business workspace not found.' });
+        return;
+      }
+      if (bizRes.status === 401 || bizRes.status === 403) {
+        res.status(403).json({ error: 'Forbidden: Business-level access isolation enforced.' });
+        return;
+      }
+      if (!bizRes.ok) {
+        res.status(503).json({ error: 'Unable to verify business workspace right now.' });
+        return;
+      }
+
+      const bizDoc = (await bizRes.json()) as {
+        fields?: { ownerId?: { stringValue?: string } };
+      };
+      const ownerId = bizDoc?.fields?.ownerId?.stringValue;
+      if (ownerId !== verified.uid) {
+        res.status(403).json({ error: 'Forbidden: Only authorized workspace owners can scan records.' });
+        return;
+      }
+
+      let rawExtraction: Record<string, unknown>;
+      const modelUsed = 'gemini-4-hydrogen';
+
+      if (options?.smartScanDeps?.extractWithAiFn) {
+        rawExtraction = await options.smartScanDeps.extractWithAiFn({
+          imageBase64: imageBase64.trim(),
+          mimeType,
+          mode,
+          language: langCode,
+          currency,
+        });
+      } else {
+        if (getResolvedGeminiApiKeys().length === 0) {
+          res.status(503).json({
+            error:
+              langCode === 'sw'
+                ? 'Huduma ya AI OCR haijasanidiwa kwenye seva. Weka GEMINI_API_KEY.'
+                : 'AI OCR service is not configured on the server. Add GEMINI_API_KEY in server environment settings.',
+          });
+          return;
+        }
+
+        const modeHint =
+          mode === 'product_list'
+            ? 'The user indicated this is likely a PRODUCT LIST / INVENTORY RECORD (handwritten or printed).'
+            : mode === 'receipt'
+              ? 'The user indicated this is likely a RECEIPT (determine whether it is a sales_receipt or expense_receipt from the layout/content).'
+              : mode === 'invoice'
+                ? 'The user indicated this is likely an INVOICE (purchase_invoice or sales_receipt).'
+                : 'Auto-detect the exact document type from the image.';
+
+        const smartScanPrompt = [
+          'You are an accurate multilingual business OCR & document-understanding engine for NEXORA MAX.',
+          'Analyze the attached photo of a business document (handwritten or printed, in Swahili, English, or mixed Swahili/English).',
+          modeHint,
+          `Workspace default currency is ${currency}. Respond with UI warnings/reasons in ${langCode === 'sw' ? 'Kiswahili' : 'English'}.`,
+          'STRICT EXTRACTION RULES:',
+          '1. Read handwritten notes, shop notebooks, thermal POS receipts, supplier invoices, delivery notes, stock sheets, and customer cards/lists carefully.',
+          '2. Classify detectedDocumentType accurately as one of: product_list, purchase_invoice, sales_receipt, expense_receipt, customer_document, unknown.',
+          '3. NEVER invent, guess, or hallucinate prices, quantities, dates, phone numbers, or product names that are not clearly visible. Leave unreadable text empty ("") and unreadable numbers as null, and record them in missingFields or uncertainFields.',
+          '4. If the photo is too blurry, dark, cropped, or completely unrelated/illegible to extract business data reliably, set blurryOrUnreadable=true and explain clearly in unreadableReason.',
+          '5. Preserve Swahili and English product names accurately (e.g., "Mchele 5kg", "Sukari", "Mafuta ya kupikia"). Do not translate proper product names unnecessarily.',
+          '6. For expense receipts, choose the closest expenseCategory: inventory_purchase, rent, utilities, payroll, transport, marketing, equipment, taxes_fees, other.',
+          '7. Set confidence ("high" | "medium" | "low") honestly based on handwriting/print legibility.',
+        ].join('\n');
+
+        const smartScanResponseSchema = {
+          type: Type.OBJECT,
+          properties: {
+            blurryOrUnreadable: { type: Type.BOOLEAN },
+            unreadableReason: { type: Type.STRING },
+            detectedLanguage: { type: Type.STRING },
+            detectedDocumentType: { type: Type.STRING },
+            overallConfidence: { type: Type.STRING },
+            documentNumber: { type: Type.STRING },
+            documentDate: { type: Type.STRING },
+            customerName: { type: Type.STRING },
+            customerPhone: { type: Type.STRING },
+            customerEmail: { type: Type.STRING },
+            customerLocation: { type: Type.STRING },
+            supplierName: { type: Type.STRING },
+            supplierPhone: { type: Type.STRING },
+            vendorName: { type: Type.STRING },
+            expenseTitle: { type: Type.STRING },
+            expenseCategory: { type: Type.STRING },
+            paymentMethod: { type: Type.STRING },
+            paymentStatus: { type: Type.STRING },
+            currency: { type: Type.STRING },
+            subtotal: { type: Type.NUMBER, nullable: true },
+            taxAmount: { type: Type.NUMBER, nullable: true },
+            discountAmount: { type: Type.NUMBER, nullable: true },
+            grandTotal: { type: Type.NUMBER, nullable: true },
+            notes: { type: Type.STRING },
+            uncertainFields: { type: Type.ARRAY, items: { type: Type.STRING } },
+            warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
+            items: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING },
+                  sku: { type: Type.STRING },
+                  quantity: { type: Type.NUMBER, nullable: true },
+                  unitPrice: { type: Type.NUMBER, nullable: true },
+                  costPrice: { type: Type.NUMBER, nullable: true },
+                  sellingPrice: { type: Type.NUMBER, nullable: true },
+                  lineTotal: { type: Type.NUMBER, nullable: true },
+                  category: { type: Type.STRING },
+                  unit: { type: Type.STRING },
+                  confidence: { type: Type.STRING },
+                  uncertainFields: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  missingFields: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+              },
+            },
+          },
+          required: [
+            'blurryOrUnreadable',
+            'detectedDocumentType',
+            'overallConfidence',
+            'items',
+          ],
+        };
+
+        const response = await runGeminiGenerateContent({
+          model: 'gemini-4-hydrogen',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: smartScanPrompt },
+                { inlineData: { mimeType, data: imageBase64.trim() } },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: smartScanResponseSchema,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+
+        const rawText = (response.text || '').trim();
+        rawExtraction = JSON.parse(rawText) as Record<string, unknown>;
+      }
+
+      const normalized = sanitizeAndNormalizeAiExtraction(rawExtraction, {
+        requestedMode: mode,
+        fallbackCurrency: currency,
+        model: modelUsed,
+      });
+
+      const hasAnyStructuredData =
+        normalized.items.length > 0 ||
+        Boolean(normalized.customerName) ||
+        Boolean(normalized.supplierName) ||
+        Boolean(normalized.vendorName) ||
+        (normalized.grandTotal !== null && normalized.grandTotal > 0);
+
+      if (normalized.blurryOrUnreadable || !hasAnyStructuredData) {
+        const message =
+          normalized.unreadableReason ||
+          (langCode === 'sw'
+            ? 'Picha haisomeki vizuri au haina taarifa za biashara zinazoonekana. Piga picha tena yenye mwanga mzuri.'
+            : 'Image is too blurry or contains no readable business details. Please retake the photo in clearer lighting.');
+        res.status(422).json({
+          error: message,
+          blurryOrUnreadable: true,
+          extraction: normalized,
+        });
+        return;
+      }
+
+      res.json({
+        extraction: normalized,
+        requiresVerification: true,
+      });
+    } catch (err) {
+      const { statusCode, message } = formatGeminiErrorResponse(
+        err,
+        'Unable to read this document right now. Please retry or use a clearer image.',
+      );
+      res.status(statusCode).json({ error: message });
     }
   });
 
