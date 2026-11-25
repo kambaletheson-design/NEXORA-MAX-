@@ -26,6 +26,7 @@ import {
   getStatusMeta,
   normalizeShipmentStatus,
   sanitizePublicShipmentRecord,
+  SERVER_TRACKING_CODE_SUFFIX_LENGTH,
 } from '../../shared/nexoraTrackEngine';
 
 function getDriverScopeFields(shipment: {
@@ -975,10 +976,40 @@ export async function createShipmentOfflineFirst(params: {
   gpsConsentGranted?: boolean;
   liveGpsEnabled?: boolean;
   publishPublicTracking?: boolean;
+  resolveTrackingCodeFn?: () => Promise<string>;
   liveCommitFn: (preset: { shipmentId: string; trackingCode: string }) => Promise<void>;
 }): Promise<{ shipmentId: string; trackingCode: string; mode: 'synced' | 'queued_offline' }> {
   const shipmentId = generateEntityId('shp');
-  const trackingCode = generateNxTrackingNumber(params.existingShipments.map((s) => s.trackingCode));
+  const existingCodes = params.existingShipments.map((s) => s.trackingCode);
+  let trackingCode: string | null = null;
+
+  if (!isNavigatorOffline() && params.resolveTrackingCodeFn) {
+    try {
+      const candidate = (await withNetworkTimeout(params.resolveTrackingCodeFn())).trim().toUpperCase();
+      if (
+        candidate &&
+        !existingCodes.some((c) => c.trim().toUpperCase() === candidate)
+      ) {
+        trackingCode = candidate;
+      }
+    } catch (err) {
+      const status = typeof (err as { status?: unknown })?.status === 'number'
+        ? (err as { status: number }).status
+        : 0;
+      if (status === 400 || status === 401 || status === 403 || status === 404 || !isLikelyNetworkFailure(err)) {
+        throw err;
+      }
+    }
+  }
+
+  if (!trackingCode) {
+    trackingCode = generateNxTrackingNumber(
+      existingCodes,
+      undefined,
+      SERVER_TRACKING_CODE_SUFFIX_LENGTH,
+    );
+  }
+
   const clientTxId = `tx_${shipmentId}`;
 
   if (!isNavigatorOffline()) {

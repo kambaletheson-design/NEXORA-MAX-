@@ -14,6 +14,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -24,6 +25,7 @@ import {
   Mail,
   Moon,
   Sun,
+  Truck,
   User,
 } from 'lucide-react';
 import {
@@ -445,6 +447,13 @@ export function AuthPage() {
             <span className="font-display font-bold text-base">{t('brand')}</span>
           </div>
           <div className="ms-auto flex items-center gap-2">
+            <Link
+              to="/track"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Truck className="w-3.5 h-3.5" />
+              <span>{t('trackPublic.trackBtn')}</span>
+            </Link>
             <div className="relative inline-flex items-center">
               <Globe className="w-3.5 h-3.5 text-slate-500 absolute start-2.5 pointer-events-none" />
               <select

@@ -6,8 +6,10 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
   Activity,
+  CheckCircle2,
   ClipboardList,
   Clock,
+  Copy,
   ExternalLink,
   LayoutDashboard,
   Map as MapIcon,
@@ -21,10 +23,16 @@ import {
   ScanLine,
   Search,
   Settings,
+  Share2,
   Trash2,
   Truck,
   X,
 } from 'lucide-react';
+import {
+  buildPublicTrackingUrl,
+  copyTextSafe,
+  shareTrackingDetails,
+} from '../lib/trackingShare';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createDriver,
@@ -338,6 +346,14 @@ export function LogisticsPage() {
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [recentlyCreatedTracking, setRecentlyCreatedTracking] = useState<{
+    shipmentId: string;
+    trackingCode: string;
+    routeLabel: string;
+    shipmentName?: string;
+  } | null>(null);
+  const [bannerCopiedKind, setBannerCopiedKind] = useState<'code' | 'link' | 'share' | null>(null);
+  const [copiedRowShipmentId, setCopiedRowShipmentId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<
     | { kind: 'shipment'; item: Shipment }
     | { kind: 'vehicle'; item: Vehicle }
@@ -599,7 +615,7 @@ export function LogisticsPage() {
         matchedDriver?.driverEmail?.trim().toLowerCase() ||
         undefined;
 
-      const { shipmentId } = await createTrackedShipmentAtomic({
+      const { shipmentId, trackingCode } = await createTrackedShipmentAtomic({
         businessId: activeBusiness.id,
         ownerId: activeBusiness.ownerId,
         actorUid: user.uid,
@@ -653,6 +669,13 @@ export function LogisticsPage() {
       if (shipmentDraftKey) {
         clearFormDraft(shipmentDraftKey);
       }
+      setRecentlyCreatedTracking({
+        shipmentId,
+        trackingCode,
+        routeLabel: `${vals.origin} → ${vals.destination}`,
+        shipmentName: vals.shipmentName?.trim() || undefined,
+      });
+      setBannerCopiedKind(null);
       setCreateModalKind(null);
       setDetailShipmentId(shipmentId);
     } catch (err) {
@@ -994,6 +1017,131 @@ export function LogisticsPage() {
         </div>
       )}
 
+      {recentlyCreatedTracking && (
+        <div className="p-4 sm:p-5 rounded-xl bg-emerald-50/85 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 text-xs font-semibold">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{t('logistics.nx.shipmentCreatedTitle')}</span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {t('logistics.nx.shipmentCreatedSubtitle')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRecentlyCreatedTracking(null)}
+              aria-label={t('common.close')}
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <div className="space-y-0.5">
+              <div className="font-mono text-lg sm:text-xl font-bold tracking-wide text-slate-900 dark:text-white select-all">
+                {recentlyCreatedTracking.trackingCode}
+              </div>
+              <div className="text-xs text-slate-600 dark:text-slate-300">
+                {recentlyCreatedTracking.shipmentName
+                  ? `${recentlyCreatedTracking.shipmentName} · `
+                  : ''}
+                {recentlyCreatedTracking.routeLabel}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyTextSafe(recentlyCreatedTracking.trackingCode);
+                  if (ok) {
+                    setBannerCopiedKind('code');
+                    window.setTimeout(() => setBannerCopiedKind(null), 2000);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-emerald-100/60 dark:hover:bg-slate-800"
+              >
+                {bannerCopiedKind === 'code' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-teal-600" />
+                )}
+                <span>
+                  {bannerCopiedKind === 'code'
+                    ? t('logistics.nx.copiedCode')
+                    : t('logistics.nx.copyCode')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyTextSafe(
+                    buildPublicTrackingUrl(recentlyCreatedTracking.trackingCode),
+                  );
+                  if (ok) {
+                    setBannerCopiedKind('link');
+                    window.setTimeout(() => setBannerCopiedKind(null), 2000);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                {bannerCopiedKind === 'link' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {bannerCopiedKind === 'link'
+                    ? t('logistics.nx.copiedCode')
+                    : t('logistics.nx.copyLink')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const result = await shareTrackingDetails({
+                    trackingCode: recentlyCreatedTracking.trackingCode,
+                    routeLabel: recentlyCreatedTracking.routeLabel,
+                    language: i18n.language,
+                  });
+                  if (result === 'shared' || result === 'copied') {
+                    setBannerCopiedKind('share');
+                    window.setTimeout(() => setBannerCopiedKind(null), 2200);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold"
+              >
+                {bannerCopiedKind === 'share' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {bannerCopiedKind === 'share'
+                    ? t('logistics.nx.sharedTracking')
+                    : t('logistics.nx.shareTracking')}
+                </span>
+              </button>
+
+              <Link
+                to={`/track/${encodeURIComponent(recentlyCreatedTracking.trackingCode)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{t('logistics.nx.openPublicPage')}</span>
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 6 Module Tabs */}
       <div className="flex flex-wrap rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 gap-1">
         {(
@@ -1210,13 +1358,33 @@ export function LogisticsPage() {
                     return (
                       <tr key={s.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
                         <td className="py-3 px-4">
-                          <button
-                            type="button"
-                            onClick={() => setDetailShipmentId(s.id)}
-                            className="font-mono text-xs font-bold text-teal-700 dark:text-teal-400 hover:underline text-start"
-                          >
-                            {s.trackingCode}
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDetailShipmentId(s.id)}
+                              className="font-mono text-xs font-bold text-teal-700 dark:text-teal-400 hover:underline text-start"
+                            >
+                              {s.trackingCode}
+                            </button>
+                            <button
+                              type="button"
+                              title={t('logistics.nx.copyCode')}
+                              onClick={async () => {
+                                const ok = await copyTextSafe(s.trackingCode);
+                                if (ok) {
+                                  setCopiedRowShipmentId(s.id);
+                                  window.setTimeout(() => setCopiedRowShipmentId(null), 1800);
+                                }
+                              }}
+                              className="p-1 rounded text-slate-400 hover:text-teal-700 dark:hover:text-teal-400"
+                            >
+                              {copiedRowShipmentId === s.id ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
                           <div className="text-[11px] text-slate-400 mt-0.5">
                             {fmtDate(s.scheduledDate)}
                             {s.estimatedDeliveryDate ? ` · ETA ${s.estimatedDeliveryDate}` : ''}

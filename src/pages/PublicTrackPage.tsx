@@ -420,7 +420,7 @@ export function PublicTrackPage() {
                 type="text"
                 value={queryInput}
                 onChange={(e) => setQueryInput(e.target.value)}
-                placeholder="NXR-2026-000001"
+                placeholder="NXR-2026-8K92PL"
                 aria-label={t('logistics.trackingCode')}
                 className="w-full ps-10 pe-3 min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
               />
@@ -581,6 +581,16 @@ export function PublicTrackPage() {
                 <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                   <span className="text-slate-500 block">{t('trackPublic.latestLocation')}</span>
                   <span className="font-semibold text-sm mt-0.5 block">{record.latestLocation}</span>
+                  {(record.lastGpsUpdateAt || sortedEvents[0]?.timestampIso || record.updatedAtIso) && (
+                    <span className="text-[11px] font-mono text-slate-500 mt-1 block">
+                      {t('trackPublic.lastVerifiedAtLabel')}:{' '}
+                      {new Date(
+                        record.lastGpsUpdateAt ||
+                          sortedEvents[0]?.timestampIso ||
+                          record.updatedAtIso,
+                      ).toLocaleString()}
+                    </span>
+                  )}
                 </div>
               </div>
 

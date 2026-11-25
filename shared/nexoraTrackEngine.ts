@@ -142,24 +142,29 @@ function generateCryptographicToken(length: number): string {
   return out;
 }
 
+export const SERVER_TRACKING_CODE_SUFFIX_LENGTH = 6;
+
 /**
  * Generates unique, non-guessable NEXORA TRACK numbers formatted as
- * NXR-YYYY-XXXXXXXXXX (10 unambiguous alphanumeric characters, ~50 bits entropy).
+ * NXR-YYYY-XXXXXX (6 or 10 unambiguous alphanumeric characters).
+ * Default remains 10 for backwards compatibility; server-side creation uses 6 (e.g. NXR-2026-8K92PL).
  */
 export function generateNxTrackingNumber(
   existingCodes: string[] = [],
   year: number = new Date().getFullYear(),
+  suffixLength: number = 10,
 ): string {
+  const safeLen = Math.max(6, Math.min(12, Math.floor(suffixLength)));
   const prefix = `NXR-${year}-`;
   const existingSet = new Set(existingCodes.map((c) => c.trim().toUpperCase()));
 
   for (let attempt = 0; attempt < 25; attempt += 1) {
-    const candidate = `${prefix}${generateCryptographicToken(10)}`;
+    const candidate = `${prefix}${generateCryptographicToken(safeLen)}`;
     if (!existingSet.has(candidate)) {
       return candidate;
     }
   }
-  return `${prefix}${generateCryptographicToken(12)}`;
+  return `${prefix}${generateCryptographicToken(Math.min(12, safeLen + 2))}`;
 }
 
 /**
@@ -308,12 +313,19 @@ export function sanitizePublicShipmentRecord(params: {
     .sort((a, b) => a.timestampIso.localeCompare(b.timestampIso))
     .slice(-25);
 
-  const publicEvents: PublicShipmentEvent[] = sortedEvents.map((ev) => ({
-    status: normalizeShipmentStatus(ev.status),
-    location: ev.location.trim().slice(0, 120),
-    description: ev.description.trim().slice(0, 240),
-    timestampIso: ev.timestampIso,
-  }));
+  const publicEvents: PublicShipmentEvent[] = sortedEvents.map((ev) => {
+    const cleanLoc = ev.location.trim().slice(0, 120);
+    const safeDesc =
+      ev.source === 'pod'
+        ? `Delivered — Proof of Delivery verified at ${cleanLoc}`.slice(0, 240)
+        : ev.description.trim().slice(0, 240);
+    return {
+      status: normalizeShipmentStatus(ev.status),
+      location: cleanLoc,
+      description: safeDesc,
+      timestampIso: ev.timestampIso,
+    };
+  });
 
   const latestEv = publicEvents[publicEvents.length - 1];
   const latestLocation =

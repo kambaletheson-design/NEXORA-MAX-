@@ -339,6 +339,15 @@ export const logisticsRouteRequestSchema = z.object({
     .max(10),
 });
 
+export const trackingCodeIssueRequestSchema = z.object({
+  businessId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9_-]{1,128}$/, 'Invalid businessId format'),
+});
+
 function isPrivateOrBlockedHost(hostname: string): boolean {
   const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return true;

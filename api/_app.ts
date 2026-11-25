@@ -42,6 +42,7 @@ import {
   sendPushRequestSchema,
   SlidingWindowRateLimiter,
   timingSafeSecretEqual,
+  trackingCodeIssueRequestSchema,
 } from './_securityMiddleware.js';
 
 interface FirebaseConfigFile {
@@ -460,12 +461,36 @@ async function verifyAdminAccount(authHeader: string | undefined): Promise<
   return { ok: false, status: 403, error: 'Forbidden: Authorized NEXORA MAX administrator access only.' };
 }
 
+export interface VerifiedApiAccount {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  disabled: boolean;
+  lastLoginAt?: string;
+  createdAt?: string;
+}
+
 export interface CreateApiAppOptions {
   rateLimits?: {
     generalMaxPerMin?: number;
     aiMaxPerMin?: number;
     sensitiveMaxPerMin?: number;
   };
+  trackingCodeDeps?: {
+    verifyToken?: (token: string) => Promise<VerifiedApiAccount | null>;
+    fetchFn?: typeof fetch;
+    yearProvider?: () => number;
+  };
+}
+
+const SERVER_TRACKING_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function generateServerTrackingCandidate(year: number, length = 6): string {
+  let suffix = '';
+  for (let i = 0; i < length; i += 1) {
+    suffix += SERVER_TRACKING_ALPHABET[crypto.randomInt(0, SERVER_TRACKING_ALPHABET.length)];
+  }
+  return `NXR-${year}-${suffix}`;
 }
 
 export function createApiApp(options?: CreateApiAppOptions): Express {
@@ -490,6 +515,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     prefix: 'api-sensitive',
   });
   const idempotencyGuard = new IdempotencyGuard(60_000);
+  const recentIssuedTrackingCodes = new Map<string, number>();
 
   app.use('/api', generalApiLimiter.middleware());
   app.use('/api/ai', aiRateLimiter.middleware());
@@ -664,6 +690,177 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       res.json({ configured: true, route: null });
     } finally {
       clearTimeout(timeoutId);
+    }
+  });
+
+  app.post('/api/logistics/tracking-code', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required to issue tracking codes.' });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verifyFn = options?.trackingCodeDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const fetchFn = options?.trackingCodeDeps?.fetchFn ?? fetch;
+
+      const account = await verifyFn(token);
+      if (!account) {
+        res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        return;
+      }
+      if (account.disabled) {
+        res.status(403).json({ error: 'Account has been disabled.' });
+        return;
+      }
+      if (!account.emailVerified) {
+        res.status(403).json({ error: 'Verified email address required before creating shipments.' });
+        return;
+      }
+
+      const parsed = trackingCodeIssueRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Valid businessId is required to generate a tracking code.' });
+        return;
+      }
+
+      const { businessId } = parsed.data;
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+      const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+
+      // Verify business ownership via caller's Firebase token before generating a code
+      const bizRes = await fetchFn(
+        `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+
+      if (bizRes.status === 404) {
+        res.status(404).json({ error: 'Business workspace not found.' });
+        return;
+      }
+      if (bizRes.status === 401 || bizRes.status === 403) {
+        res.status(403).json({ error: 'Forbidden: Only an authorized business owner can create shipments.' });
+        return;
+      }
+      if (!bizRes.ok) {
+        res.status(503).json({ error: 'Unable to verify business ownership right now.' });
+        return;
+      }
+
+      const bizDoc = (await bizRes.json()) as {
+        fields?: { ownerId?: { stringValue?: string } };
+      };
+      const ownerId = bizDoc.fields?.ownerId?.stringValue;
+      if (!ownerId || ownerId !== account.uid) {
+        res.status(403).json({ error: 'Forbidden: Business ownership mismatch.' });
+        return;
+      }
+
+      // Prune expired entries from recent in-memory reservations (5-minute TTL)
+      const nowMs = Date.now();
+      for (const [codeKey, expiresAt] of recentIssuedTrackingCodes.entries()) {
+        if (expiresAt <= nowMs) {
+          recentIssuedTrackingCodes.delete(codeKey);
+        }
+      }
+
+      const year = options?.trackingCodeDeps?.yearProvider
+        ? options.trackingCodeDeps.yearProvider()
+        : new Date().getFullYear();
+
+      let issuedCode: string | null = null;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const suffixLen = attempt >= 8 ? 8 : 6;
+        const candidate = generateServerTrackingCandidate(year, suffixLen);
+
+        if (recentIssuedTrackingCodes.has(candidate)) {
+          continue;
+        }
+
+        // Collision check 1: Public tracking directory (O(1) document lookup)
+        const pubCheck = await fetchFn(
+          `${firestoreBase}/documents/public_shipments/${encodeURIComponent(candidate)}`,
+          { method: 'GET' },
+        );
+        if (pubCheck.ok) {
+          continue;
+        }
+        if (pubCheck.status !== 404) {
+          res.status(503).json({ error: 'Unable to verify tracking code uniqueness right now.' });
+          return;
+        }
+
+        // Collision check 2: Owner's private shipments query (covers unpublished shipments)
+        const privCheck = await fetchFn(`${firestoreBase}/documents:runQuery`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: 'shipments' }],
+              where: {
+                compositeFilter: {
+                  op: 'AND',
+                  filters: [
+                    {
+                      fieldFilter: {
+                        field: { fieldPath: 'ownerId' },
+                        op: 'EQUAL',
+                        value: { stringValue: account.uid },
+                      },
+                    },
+                    {
+                      fieldFilter: {
+                        field: { fieldPath: 'trackingCode' },
+                        op: 'EQUAL',
+                        value: { stringValue: candidate },
+                      },
+                    },
+                  ],
+                },
+              },
+              limit: 1,
+            },
+          }),
+        });
+
+        if (!privCheck.ok) {
+          res.status(503).json({ error: 'Unable to verify private shipment uniqueness right now.' });
+          return;
+        }
+
+        const queryRows = (await privCheck.json()) as Array<{ document?: unknown }>;
+        const existsPrivate =
+          Array.isArray(queryRows) && queryRows.some((row) => Boolean(row && row.document));
+        if (existsPrivate) {
+          continue;
+        }
+
+        recentIssuedTrackingCodes.set(candidate, nowMs + 5 * 60_000);
+        issuedCode = candidate;
+        break;
+      }
+
+      if (!issuedCode) {
+        res.status(503).json({ error: 'Unable to allocate a unique tracking code. Please retry.' });
+        return;
+      }
+
+      res.json({
+        trackingCode: issuedCode,
+        generatedBy: 'server',
+        verifiedUnique: true,
+        issuedAtIso: new Date(nowMs).toISOString(),
+      });
+    } catch (err) {
+      console.error('Tracking code generation error:', err);
+      res.status(500).json({ error: 'Failed to generate unique tracking code.' });
     }
   });
 

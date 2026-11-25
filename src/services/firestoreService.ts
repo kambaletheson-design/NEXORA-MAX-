@@ -9,6 +9,10 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { generateEntityId, generateInvoiceNumber, roundCurrency } from '../lib/format';
 import {
+  generateNxTrackingNumber,
+  SERVER_TRACKING_CODE_SUFFIX_LENGTH,
+} from '../../shared/nexoraTrackEngine';
+import {
   adjustProductStockOfflineFirst,
   createCustomerOfflineFirst,
   createExpenseOfflineFirst,
@@ -1895,7 +1899,7 @@ export async function createShipment(params: {
 }): Promise<string> {
   const id = generateEntityId('shp');
   const logId = generateEntityId('log');
-  const trackingCode = generateInvoiceNumber('TRK');
+  const trackingCode = generateNxTrackingNumber([], undefined, SERVER_TRACKING_CODE_SUFFIX_LENGTH);
   const batch = writeBatch(db);
 
   const payload: Record<string, unknown> = {

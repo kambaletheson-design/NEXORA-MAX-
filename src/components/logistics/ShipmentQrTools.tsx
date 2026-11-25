@@ -12,9 +12,15 @@ import {
   QrCode,
   ScanLine,
   Search,
+  Share2,
   Upload,
   X,
 } from 'lucide-react';
+import {
+  buildPublicTrackingUrl,
+  copyTextSafe,
+  shareTrackingDetails,
+} from '../../lib/trackingShare';
 import {
   canTransitionShipmentStatus,
   extractTrackingCodeFromInput,
@@ -33,12 +39,11 @@ interface ShipmentQrModalProps {
 export function ShipmentQrModal({ shipment, onClose }: ShipmentQrModalProps) {
   const { t, i18n } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [sharedFeedback, setSharedFeedback] = useState(false);
 
-  const trackUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/track/${encodeURIComponent(shipment.trackingCode)}`
-      : `/track/${shipment.trackingCode}`;
+  const trackUrl = buildPublicTrackingUrl(shipment.trackingCode);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -50,13 +55,31 @@ export function ShipmentQrModal({ shipment, onClose }: ShipmentQrModalProps) {
     });
   }, [trackUrl]);
 
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(trackUrl);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // ignore clipboard restriction
+  const handleCopyLink = async () => {
+    const ok = await copyTextSafe(trackUrl);
+    if (ok) {
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    }
+  };
+
+  const handleCopyCode = async () => {
+    const ok = await copyTextSafe(shipment.trackingCode);
+    if (ok) {
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2000);
+    }
+  };
+
+  const handleShare = async () => {
+    const result = await shareTrackingDetails({
+      trackingCode: shipment.trackingCode,
+      routeLabel: `${shipment.origin} → ${shipment.destination}`,
+      language: i18n.language,
+    });
+    if (result === 'shared' || result === 'copied') {
+      setSharedFeedback(true);
+      window.setTimeout(() => setSharedFeedback(false), 2200);
     }
   };
 
@@ -146,10 +169,26 @@ export function ShipmentQrModal({ shipment, onClose }: ShipmentQrModalProps) {
           <div className="bg-white p-3 rounded-lg border border-slate-200">
             <canvas ref={canvasRef} className="block" />
           </div>
-          <div>
-            <p className="font-mono text-base font-bold text-slate-900 dark:text-slate-100">
-              {shipment.trackingCode}
-            </p>
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-2 flex-wrap justify-center">
+              <p className="font-mono text-base font-bold text-slate-900 dark:text-slate-100 select-all">
+                {shipment.trackingCode}
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleCopyCode()}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {copiedCode ? (
+                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+                <span>
+                  {copiedCode ? t('logistics.nx.copiedCode') : t('logistics.nx.copyCode')}
+                </span>
+              </button>
+            </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
               {shipment.origin} → {shipment.destination}
             </p>
@@ -170,25 +209,48 @@ export function ShipmentQrModal({ shipment, onClose }: ShipmentQrModalProps) {
             />
             <button
               type="button"
-              onClick={() => void handleCopy()}
-              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-800"
+              onClick={() => void handleCopyLink()}
+              className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
             >
-              {copied ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? t('common.saved') : t('logistics.nx.copyLink')}</span>
+              {copiedLink ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedLink ? t('logistics.nx.copiedCode') : t('logistics.nx.copyLink')}</span>
             </button>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-          <a
-            href={`/track/${encodeURIComponent(shipment.trackingCode)}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>{t('logistics.nx.openPublicPage')}</span>
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleShare()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              {sharedFeedback ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5 text-teal-600" />
+              )}
+              <span>
+                {sharedFeedback
+                  ? t('logistics.nx.sharedTracking')
+                  : t('logistics.nx.shareTracking')}
+              </span>
+            </button>
+
+            <a
+              href={`/track/${encodeURIComponent(shipment.trackingCode)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{t('logistics.nx.openPublicPage')}</span>
+            </a>
+          </div>
 
           <button
             type="button"
@@ -508,7 +570,7 @@ export function ShipmentQrScanner({
               type="text"
               value={manualInput}
               onChange={(e) => setManualInput(e.target.value)}
-              placeholder="NXR-2026-000001"
+              placeholder="NXR-2026-8K92PL"
               className="flex-1 px-3 min-h-[42px] text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
             <button
@@ -889,7 +951,7 @@ export function QrCodeLookupModal({
             type="text"
             value={manualInput}
             onChange={(e) => setManualInput(e.target.value)}
-            placeholder="NXR-2026-000001"
+            placeholder="NXR-2026-8K92PL"
             className="flex-1 px-3 min-h-[42px] text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
           />
           <button

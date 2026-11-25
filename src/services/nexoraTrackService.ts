@@ -464,6 +464,45 @@ export interface CreateTrackedShipmentParams {
   notifyCtx?: ShipmentNotifyContext;
 }
 
+export async function requestServerTrackingCode(businessId: string): Promise<string> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    const authErr = new Error('Authentication required to generate a shipment tracking code.');
+    (authErr as Error & { status?: number }).status = 401;
+    throw authErr;
+  }
+
+  const idToken = await currentUser.getIdToken();
+  const res = await fetch('/api/logistics/tracking-code', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ businessId }),
+  });
+
+  if (!res.ok) {
+    let errMsg = 'Unable to generate unique tracking code on server.';
+    try {
+      const payload = (await res.json()) as { error?: string };
+      if (payload?.error) errMsg = payload.error;
+    } catch {
+      // ignore non-JSON error body
+    }
+    const apiErr = new Error(errMsg);
+    (apiErr as Error & { status?: number }).status = res.status;
+    throw apiErr;
+  }
+
+  const data = (await res.json()) as { trackingCode?: string };
+  const cleanCode = (data.trackingCode || '').trim().toUpperCase();
+  if (!cleanCode || !isValidTrackingCodeFormat(cleanCode)) {
+    throw new Error('Server returned an invalid tracking code format.');
+  }
+  return cleanCode;
+}
+
 export async function createTrackedShipmentAtomic(
   params: CreateTrackedShipmentParams,
 ): Promise<{ shipmentId: string; trackingCode: string }> {
@@ -471,7 +510,12 @@ export async function createTrackedShipmentAtomic(
   try {
     result = await createShipmentOfflineFirst({
       ...params,
+      resolveTrackingCodeFn: () => requestServerTrackingCode(params.businessId),
       liveCommitFn: async ({ shipmentId, trackingCode }) => {
+        const collisionSnap = await getDoc(doc(db, 'public_shipments', trackingCode));
+        if (collisionSnap.exists()) {
+          throw new Error('Tracking code collision detected. Please retry shipment creation.');
+        }
         const eventId = generateEntityId('ev');
         const logId = generateEntityId('log');
         const nowIso = new Date().toISOString();
@@ -1049,7 +1093,7 @@ export async function completeProofOfDeliveryAtomic(params: {
     status: 'delivered',
     location: cleanLocation,
     description: clampStr(
-      `Delivered — Proof of Delivery confirmed by ${cleanRecipient}${pod.notes ? ` (${pod.notes})` : ''}`,
+      `Delivered — Proof of Delivery verified at ${cleanLocation}`,
       400,
     ),
     source: 'pod',
