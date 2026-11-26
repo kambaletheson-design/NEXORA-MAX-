@@ -4,11 +4,14 @@ import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   ArrowUpRight,
+  Ban,
   Camera,
   CheckCircle2,
+  Edit3,
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
+  Landmark,
   Layers,
   Loader2,
   Package,
@@ -19,14 +22,18 @@ import {
   RefreshCw,
   ScanLine,
   ShieldCheck,
+  ShoppingBag,
   Trash2,
+  Truck,
   Upload,
   UserCheck,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   attachCatalogMatches,
+  changeScanTargetCategory,
   checkDuplicateDocumentReference,
   computeBatchQueueStats,
   findFirstReviewableBatchItem,
@@ -34,6 +41,7 @@ import {
   isBatchItemProcessing,
   MAX_SMART_SCAN_BATCH_SIZE,
   matchExistingCustomer,
+  matchExistingSupplier,
   recalculateScanTotals,
   reconcileBatchExtractionWithCatalog,
   roundScanMoney,
@@ -42,6 +50,7 @@ import {
   type SmartScanExtractionResult,
   type SmartScanItem,
   type SmartScanMode,
+  type SmartScanPaymentStatus,
   type SmartScanTargetForm,
 } from '../../shared/smartScanEngine';
 import {
@@ -56,13 +65,18 @@ import {
 } from '../services/smartScanService';
 import {
   EXPENSE_CATEGORIES,
+  INCOME_SOURCES,
   type Customer,
   type Expense,
   type ExpenseCategory,
+  type Income,
+  type IncomeSource,
+  type MarketplaceOrder,
   type PaymentMethod,
   type Product,
   type Purchase,
   type Sale,
+  type Supplier,
 } from '../types/domain';
 
 type ScanStage = 'idle' | 'compressing' | 'uploading' | 'analyzing' | 'ready' | 'error';
@@ -85,8 +99,13 @@ const TARGET_FORM_ROUTES: Record<SmartScanTargetForm, string> = {
   inventory: '/inventory?smartScan=1',
   purchase: '/purchases?smartScan=1',
   sale: '/sales?smartScan=1',
+  order: '/marketplace?tab=orders&smartScan=1',
   expense: '/expenses?smartScan=1',
+  income: '/income?smartScan=1',
+  debt: '/reports?focus=debts',
   customer: '/crm?smartScan=1',
+  supplier: '/partners?tab=suppliers&smartScan=1',
+  unassigned: '/smart-scan',
 };
 
 export function SmartScanPage() {
@@ -98,9 +117,13 @@ export function SmartScanPage() {
     activeBusiness,
     products,
     customers,
+    suppliers,
     sales,
     purchases,
     expenses,
+    incomes,
+    marketplaceListings,
+    marketplaceOrders,
     todayBizDate,
     language,
     fmtMoney,
@@ -125,7 +148,9 @@ export function SmartScanPage() {
   const [extraction, setExtraction] = useState<SmartScanExtractionResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [deletingPhoto, setDeletingPhoto] = useState(false);
+  const [editDetailsExpanded, setEditDetailsExpanded] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err' | 'warn'; text: string } | null>(null);
+  const reviewFormRef = useRef<HTMLDivElement | null>(null);
 
   // Batch Queue State
   const [batchQueue, setBatchQueue] = useState<BatchScanQueueItem[]>([]);
@@ -145,6 +170,8 @@ export function SmartScanPage() {
   const [receivePurchaseImmediately, setReceivePurchaseImmediately] = useState(true);
   const [autoCreateMissingSaleProducts, setAutoCreateMissingSaleProducts] = useState(true);
   const [updateMatchedCustomer, setUpdateMatchedCustomer] = useState(true);
+  const [updateMatchedSupplier, setUpdateMatchedSupplier] = useState(true);
+  const [selectedOrderListingId, setSelectedOrderListingId] = useState<string>('');
 
   // Live Camera Capture Modal State (permission requested ONLY on click)
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -696,15 +723,8 @@ export function SmartScanPage() {
   };
 
   const switchTargetForm = (nextTarget: SmartScanTargetForm) => {
-    updateExtraction((prev) =>
-      attachCatalogMatches(
-        {
-          ...prev,
-          recommendedTargetForm: nextTarget,
-        },
-        products,
-      ),
-    );
+    setSelectedOrderListingId('');
+    updateExtraction((prev) => changeScanTargetCategory(prev, nextTarget, products));
   };
 
   const updateItemRow = (rowId: string, patch: Partial<SmartScanItem>) => {
@@ -758,6 +778,16 @@ export function SmartScanPage() {
     );
   }, [activeExtraction, customers]);
 
+  const supplierMatch = useMemo(() => {
+    if (!activeExtraction) return { matchReason: 'none' as const };
+    return matchExistingSupplier(
+      activeExtraction.supplierName || activeExtraction.vendorName,
+      activeExtraction.supplierPhone,
+      activeExtraction.supplierEmail,
+      suppliers,
+    );
+  }, [activeExtraction, suppliers]);
+
   const duplicateDocRef = useMemo(() => {
     if (!activeExtraction) return { isDuplicate: false };
     return checkDuplicateDocumentReference({
@@ -766,13 +796,76 @@ export function SmartScanPage() {
       sales,
       purchases,
       expenses,
+      incomes,
+      marketplaceOrders,
     });
-  }, [activeExtraction, sales, purchases, expenses]);
+  }, [activeExtraction, sales, purchases, expenses, incomes, marketplaceOrders]);
+
+  const activeListings = useMemo(
+    () => marketplaceListings.filter((l) => l.status === 'active'),
+    [marketplaceListings],
+  );
+  const selectedOrderListing = useMemo(
+    () => activeListings.find((l) => l.id === selectedOrderListingId),
+    [activeListings, selectedOrderListingId],
+  );
 
   if (!user || !activeBusiness) return null;
 
+  const actorLabel = user.displayName || user.email || user.uid;
+
+  const handleRescanImage = async () => {
+    if (queueMode === 'batch' && activeBatchItem) {
+      if (batchProcessing || activeBatchItem.status === 'saved') return;
+      await handleRetrySingleBatchItem(activeBatchItem.id);
+      return;
+    }
+    if (!preparedImage) {
+      uploadInputRef.current?.click();
+      return;
+    }
+    await runExtractionWithPrepared(preparedImage, scanMode);
+  };
+
+  const handleCancelReview = () => {
+    setEditDetailsExpanded(false);
+    setSelectedOrderListingId('');
+    if (queueMode === 'batch' && activeBatchItem) {
+      handleRemoveBatchItem(activeBatchItem.id);
+      setBanner({
+        type: 'warn',
+        text: t('smartScan.cancelledNotice'),
+      });
+      return;
+    }
+    if (storedImageRef && !retainCloudPhoto) {
+      void deleteSmartScanImageFromStorage(storedImageRef.storagePath).catch(() => undefined);
+      setStoredImageRef(null);
+    }
+    setExtraction(null);
+    setPreparedImage(null);
+    setStage('idle');
+    setBanner({
+      type: 'warn',
+      text: t('smartScan.cancelledNotice'),
+    });
+  };
+
+  const handleEditInformation = () => {
+    setEditDetailsExpanded((prev) => !prev);
+    reviewFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   const handleConfirmAndSave = async () => {
     if (!activeExtraction) return;
+    if (activeExtraction.recommendedTargetForm === 'unassigned') {
+      setBanner({
+        type: 'err',
+        text: t('smartScan.unknownCategoryWarning'),
+      });
+      return;
+    }
+
     if (queueMode === 'batch' && activeBatchItem) {
       if (activeBatchItem.status === 'saved' || activeBatchItem.status === 'saving') return;
       setSaving(true);
@@ -785,13 +878,17 @@ export function SmartScanPage() {
           businessId: activeBusiness.id,
           ownerId: activeBusiness.ownerId,
           actorUid: user.uid,
+          actorLabel,
           currency: activeBusiness.currency,
           todayBizDate,
           existingProducts: products,
           existingCustomers: customers,
+          existingSuppliers: suppliers,
+          selectedOrderListing,
           receivePurchaseImmediately,
           autoCreateMissingSaleProducts,
           updateMatchedCustomer,
+          updateMatchedSupplier,
         });
 
         if (activeBatchItem.storedImageRef && !retainCloudPhoto) {
@@ -844,13 +941,17 @@ export function SmartScanPage() {
         businessId: activeBusiness.id,
         ownerId: activeBusiness.ownerId,
         actorUid: user.uid,
+        actorLabel,
         currency: activeBusiness.currency,
         todayBizDate,
         existingProducts: products,
         existingCustomers: customers,
+        existingSuppliers: suppliers,
+        selectedOrderListing,
         receivePurchaseImmediately,
         autoCreateMissingSaleProducts,
         updateMatchedCustomer,
+        updateMatchedSupplier,
       });
 
       if (storedImageRef && !retainCloudPhoto) {
@@ -860,6 +961,7 @@ export function SmartScanPage() {
 
       setExtraction(null);
       setPreparedImage(null);
+      setEditDetailsExpanded(false);
       setStage('idle');
       setBanner({
         type: 'ok',
@@ -892,9 +994,12 @@ export function SmartScanPage() {
 
     let workingProducts: Product[] = [...products];
     let workingCustomers: Customer[] = [...customers];
+    let workingSuppliers: Supplier[] = [...suppliers];
     const workingSales: Sale[] = [...sales];
     const workingPurchases: Purchase[] = [...purchases];
     const workingExpenses: Expense[] = [...expenses];
+    const workingIncomes: Income[] = [...incomes];
+    const workingOrders: MarketplaceOrder[] = [...marketplaceOrders];
 
     let savedCount = 0;
     let skippedReviewCount = 0;
@@ -910,9 +1015,17 @@ export function SmartScanPage() {
           sales: workingSales,
           purchases: workingPurchases,
           expenses: workingExpenses,
+          incomes: workingIncomes,
+          marketplaceOrders: workingOrders,
         });
 
-        if (reconciled.missingFields.length > 0 || dupRef.isDuplicate) {
+        if (
+          reconciled.recommendedTargetForm === 'unassigned' ||
+          reconciled.requiresManualCategorySelection ||
+          reconciled.classificationConfidence === 'low' ||
+          reconciled.missingFields.length > 0 ||
+          dupRef.isDuplicate
+        ) {
           skippedReviewCount += 1;
           if (!firstAttentionId) firstAttentionId = item.id;
           updateBatchItem(item.id, (prev) => ({
@@ -922,9 +1035,13 @@ export function SmartScanPage() {
               ? isSw
                 ? `Namba #${dupRef.existingLabel} tayari ipo.`
                 : `Duplicate reference #${dupRef.existingLabel}.`
-              : isSw
-                ? `Kamilisha sehemu zinazokosekana (${reconciled.missingFields.join(', ')}).`
-                : `Review missing fields (${reconciled.missingFields.join(', ')}).`,
+              : reconciled.recommendedTargetForm === 'unassigned'
+                ? isSw
+                  ? 'Chagua kundi la nyaraka kabla ya kuhifadhi.'
+                  : 'Select document category manually before saving.'
+                : isSw
+                  ? `Kamilisha sehemu zinazohitaji ukaguzi (${reconciled.missingFields.join(', ') || 'uhakika mdogo'}).`
+                  : `Review required (${reconciled.missingFields.join(', ') || 'low confidence'}).`,
           }));
           continue;
         }
@@ -942,13 +1059,16 @@ export function SmartScanPage() {
             businessId: activeBusiness.id,
             ownerId: activeBusiness.ownerId,
             actorUid: user.uid,
+            actorLabel,
             currency: activeBusiness.currency,
             todayBizDate,
             existingProducts: workingProducts,
             existingCustomers: workingCustomers,
+            existingSuppliers: workingSuppliers,
             receivePurchaseImmediately,
             autoCreateMissingSaleProducts,
             updateMatchedCustomer,
+            updateMatchedSupplier,
           });
 
           if (summary.createdProducts && summary.createdProducts.length > 0) {
@@ -963,14 +1083,21 @@ export function SmartScanPage() {
           if (summary.createdCustomer) {
             workingCustomers = [...workingCustomers, summary.createdCustomer];
           }
+          if (summary.createdSupplier) {
+            workingSuppliers = [...workingSuppliers, summary.createdSupplier];
+          }
           if (reconciled.documentNumber.trim()) {
             const ref = reconciled.documentNumber.trim();
-            if (reconciled.recommendedTargetForm === 'sale') {
+            if (reconciled.recommendedTargetForm === 'sale' || reconciled.recommendedTargetForm === 'debt') {
               workingSales.push({ invoiceNumber: ref } as Sale);
             } else if (reconciled.recommendedTargetForm === 'purchase') {
               workingPurchases.push({ orderNumber: ref } as Purchase);
             } else if (reconciled.recommendedTargetForm === 'expense') {
               workingExpenses.push({ reference: ref } as Expense);
+            } else if (reconciled.recommendedTargetForm === 'income') {
+              workingIncomes.push({ title: ref, notes: ref } as Income);
+            } else if (reconciled.recommendedTargetForm === 'order') {
+              workingOrders.push({ orderNumber: ref } as MarketplaceOrder);
             }
           }
 
@@ -1019,7 +1146,7 @@ export function SmartScanPage() {
   };
 
   const handleOpenInModuleForm = () => {
-    if (!activeExtraction) return;
+    if (!activeExtraction || activeExtraction.recommendedTargetForm === 'unassigned') return;
     saveSmartScanHandoff(activeBusiness.id, activeExtraction);
     navigate(TARGET_FORM_ROUTES[activeExtraction.recommendedTargetForm]);
   };
@@ -1061,11 +1188,15 @@ export function SmartScanPage() {
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
+    { id: 'order', label: t('smartScan.targets.order'), icon: ShoppingBag },
+    { id: 'expense', label: t('smartScan.targets.expense'), icon: FileText },
+    { id: 'income', label: t('smartScan.targets.income'), icon: Wallet },
+    { id: 'sale', label: t('smartScan.targets.sale'), icon: Receipt },
+    { id: 'debt', label: t('smartScan.targets.debt'), icon: Landmark },
     { id: 'inventory', label: t('smartScan.targets.inventory'), icon: Package },
     { id: 'purchase', label: t('smartScan.targets.purchase'), icon: FileSpreadsheet },
-    { id: 'sale', label: t('smartScan.targets.sale'), icon: Receipt },
-    { id: 'expense', label: t('smartScan.targets.expense'), icon: FileText },
     { id: 'customer', label: t('smartScan.targets.customer'), icon: UserCheck },
+    { id: 'supplier', label: t('smartScan.targets.supplier'), icon: Truck },
   ];
 
   const confidenceStyle = (conf: 'high' | 'medium' | 'low') => {
@@ -1791,7 +1922,19 @@ export function SmartScanPage() {
                 <div>
                   <span className="block text-slate-400">{t('smartScan.detectedType')}</span>
                   <span className="font-semibold text-slate-800 dark:text-slate-200">
-                    {activeExtraction.detectedDocumentType.replace(/_/g, ' ')}
+                    {t(`smartScan.categories.${activeExtraction.detectedCategory}`)}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-slate-400">
+                    {t('smartScan.classificationConfidence')}
+                  </span>
+                  <span
+                    className={`inline-block mt-0.5 text-[11px] font-semibold px-2 py-0.5 rounded border ${confidenceStyle(
+                      activeExtraction.classificationConfidence,
+                    )}`}
+                  >
+                    {confidenceLabel(activeExtraction.classificationConfidence)}
                   </span>
                 </div>
                 <div>
@@ -1800,7 +1943,22 @@ export function SmartScanPage() {
                     {activeExtraction.detectedLanguage}
                   </span>
                 </div>
+                <div>
+                  <span className="block text-slate-400">{t('smartScan.targetFormHeading')}</span>
+                  <span className="font-semibold text-teal-700 dark:text-teal-300">
+                    {t(`smartScan.targets.${activeExtraction.recommendedTargetForm}`)}
+                  </span>
+                </div>
               </div>
+
+              {activeExtraction.classificationReason && (
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300">
+                  <span className="block font-semibold text-slate-500 mb-0.5">
+                    {t('smartScan.classificationReason')}
+                  </span>
+                  <span>{activeExtraction.classificationReason}</span>
+                </div>
+              )}
 
               {(activePreparedImage || activeStoredImageRef) && (
                 <button
@@ -1817,7 +1975,10 @@ export function SmartScanPage() {
           </div>
 
           {/* Right Column: Target Module Form + Editable Fields */}
-          <div className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-5">
+          <div
+            ref={reviewFormRef}
+            className="lg:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-5"
+          >
             {queueMode === 'batch' && activeBatchItem?.status === 'saved' && (
               <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-xs font-semibold text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -1829,20 +1990,61 @@ export function SmartScanPage() {
               </div>
             )}
 
-            {/* Target Module Switcher */}
-            <div className="space-y-2">
+            {/* Low Confidence or Other / Unknown Classification Gate */}
+            {(activeExtraction.recommendedTargetForm === 'unassigned' ||
+              activeExtraction.requiresManualCategorySelection ||
+              activeExtraction.classificationConfidence === 'low') && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-900 dark:text-rose-200 flex items-start gap-2.5"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                <div className="space-y-1">
+                  <div className="font-semibold">
+                    {activeExtraction.recommendedTargetForm === 'unassigned'
+                      ? t('smartScan.unknownCategoryWarning')
+                      : t('smartScan.lowConfidenceWarning')}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Change Category & Target Module Switcher */}
+            <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
-                  {t('smartScan.targetFormHeading')}
-                </h2>
-                <button
-                  type="button"
-                  onClick={handleOpenInModuleForm}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline min-h-[36px]"
-                >
-                  <span>{t('smartScan.openInModuleForm')}</span>
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
+                <div>
+                  <h2 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
+                    {t('smartScan.targetFormHeading')}
+                  </h2>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <span>{t('smartScan.changeCategory')}:</span>
+                    <select
+                      aria-label={t('smartScan.changeCategory')}
+                      value={activeExtraction.recommendedTargetForm}
+                      onChange={(e) => switchTargetForm(e.target.value as SmartScanTargetForm)}
+                      className="px-2.5 min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold"
+                    >
+                      <option value="unassigned">{t('smartScan.targets.unassigned')}</option>
+                      {targetFormOptions.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {activeExtraction.recommendedTargetForm !== 'unassigned' && (
+                    <button
+                      type="button"
+                      onClick={handleOpenInModuleForm}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline min-h-[36px]"
+                    >
+                      <span>{t('smartScan.openInModuleForm')}</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="flex flex-wrap gap-2">
                 {targetFormOptions.map((opt) => {
@@ -1853,7 +2055,7 @@ export function SmartScanPage() {
                       key={opt.id}
                       type="button"
                       onClick={() => switchTargetForm(opt.id)}
-                      className={`inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-xl border text-xs font-semibold transition-colors ${
+                      className={`inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl border text-xs font-semibold transition-colors ${
                         active
                           ? 'border-teal-600 bg-teal-600 text-white'
                           : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
@@ -1866,6 +2068,57 @@ export function SmartScanPage() {
                 })}
               </div>
             </div>
+
+            {/* Payment Evidence & Financial Integrity Strip */}
+            {['purchase', 'sale', 'order', 'expense', 'income', 'debt'].includes(
+              activeExtraction.recommendedTargetForm,
+            ) && (
+              <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5 text-xs">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200">
+                    {t('smartScan.paymentStatusLabel')}
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                    {activeExtraction.paymentEvidenceFound
+                      ? `${t('smartScan.paymentEvidenceYes')}${
+                          activeExtraction.paymentEvidenceText
+                            ? `: "${activeExtraction.paymentEvidenceText}"`
+                            : ''
+                        }`
+                      : t('smartScan.paymentEvidenceNo')}
+                  </div>
+                </div>
+                <select
+                  aria-label={t('smartScan.paymentStatusLabel')}
+                  value={activeExtraction.paymentStatus}
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as SmartScanPaymentStatus;
+                    updateExtraction((prev) => ({
+                      ...prev,
+                      paymentStatus: nextStatus,
+                      paymentEvidenceFound:
+                        nextStatus === 'paid'
+                          ? true
+                          : nextStatus === 'partial'
+                            ? prev.paymentEvidenceFound || true
+                            : false,
+                      paymentEvidenceText:
+                        nextStatus === 'paid' && !prev.paymentEvidenceText
+                          ? isSw
+                            ? 'Imethibitishwa na mtumiaji wakati wa ukaguzi'
+                            : 'Verified by user during review'
+                          : prev.paymentEvidenceText,
+                    }));
+                  }}
+                  className="px-3 min-h-[38px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+                >
+                  <option value="unknown">{t('smartScan.paymentStatuses.unknown')}</option>
+                  <option value="unpaid">{t('smartScan.paymentStatuses.unpaid')}</option>
+                  <option value="partial">{t('smartScan.paymentStatuses.partial')}</option>
+                  <option value="paid">{t('smartScan.paymentStatuses.paid')}</option>
+                </select>
+              </div>
+            )}
 
             {/* Duplicate Reference / Math Discrepancy Warnings */}
             {(duplicateDocRef.isDuplicate || activeExtraction.totalDiscrepancyAmount > 1) && (
@@ -1946,7 +2199,56 @@ export function SmartScanPage() {
               </div>
             </div>
 
-            {/* Context-Specific Party / Expense Fields */}
+            {/* Optional Expanded Financial Breakdown (tax & discount when Edit Information toggled) */}
+            {editDetailsExpanded &&
+              ['purchase', 'sale', 'order'].includes(activeExtraction.recommendedTargetForm) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('sales.tax')} ({activeBusiness.currency})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={activeExtraction.taxAmount ?? ''}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({
+                          ...prev,
+                          taxAmount:
+                            e.target.value === ''
+                              ? null
+                              : Math.max(0, roundScanMoney(Number(e.target.value) || 0)),
+                        }))
+                      }
+                      className="w-full px-3 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('sales.discount')} ({activeBusiness.currency})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={activeExtraction.discountAmount ?? ''}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({
+                          ...prev,
+                          discountAmount:
+                            e.target.value === ''
+                              ? null
+                              : Math.max(0, roundScanMoney(Number(e.target.value) || 0)),
+                        }))
+                      }
+                      className="w-full px-3 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-tabular"
+                    />
+                  </div>
+                </div>
+              )}
+
+            {/* Context-Specific Fields: Purchase & Inventory */}
             {(activeExtraction.recommendedTargetForm === 'purchase' ||
               activeExtraction.recommendedTargetForm === 'inventory') && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1985,6 +2287,7 @@ export function SmartScanPage() {
               </div>
             )}
 
+            {/* Context-Specific Fields: Sales & Customers */}
             {(activeExtraction.recommendedTargetForm === 'sale' ||
               activeExtraction.recommendedTargetForm === 'customer') && (
               <div className="space-y-3">
@@ -2049,6 +2352,21 @@ export function SmartScanPage() {
                           className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                         />
                       </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                          {t('smartScan.customerFields.notes')}
+                        </label>
+                        <input
+                          value={activeExtraction.customerNotes}
+                          onChange={(e) =>
+                            updateExtraction((prev) => ({
+                              ...prev,
+                              customerNotes: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                        />
+                      </div>
                     </>
                   )}
                 </div>
@@ -2086,6 +2404,118 @@ export function SmartScanPage() {
               </div>
             )}
 
+            {/* Context-Specific Fields: Orders (Oda) */}
+            {activeExtraction.recommendedTargetForm === 'order' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {t('sales.customerName')}
+                  </label>
+                  <input
+                    value={activeExtraction.customerName}
+                    onChange={(e) =>
+                      updateExtraction((prev) => ({ ...prev, customerName: e.target.value }))
+                    }
+                    placeholder={isSw ? 'Jina la mteja aliyeagiza' : 'Ordering customer name'}
+                    className={`w-full px-3 min-h-[42px] rounded-xl border bg-white dark:bg-slate-950 text-xs ${
+                      isFieldUncertain('customerName')
+                        ? 'border-amber-400 dark:border-amber-700'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {t('sales.customerPhone')}
+                  </label>
+                  <input
+                    value={activeExtraction.customerPhone}
+                    onChange={(e) =>
+                      updateExtraction((prev) => ({ ...prev, customerPhone: e.target.value }))
+                    }
+                    placeholder="+255..."
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {t('smartScan.orderFields.deliveryAddress')}
+                  </label>
+                  <input
+                    value={activeExtraction.deliveryAddress}
+                    onChange={(e) =>
+                      updateExtraction((prev) => ({ ...prev, deliveryAddress: e.target.value }))
+                    }
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {t('smartScan.orderFields.deliveryDate')}
+                  </label>
+                  <input
+                    type="date"
+                    value={activeExtraction.deliveryDate}
+                    onChange={(e) =>
+                      updateExtraction((prev) => ({ ...prev, deliveryDate: e.target.value }))
+                    }
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {t('smartScan.orderFields.deliveryDetails')}
+                  </label>
+                  <input
+                    value={activeExtraction.deliveryDetails}
+                    onChange={(e) =>
+                      updateExtraction((prev) => ({ ...prev, deliveryDetails: e.target.value }))
+                    }
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {t('smartScan.orderFields.statusLabel')}
+                  </label>
+                  <select
+                    value={activeExtraction.orderStatus}
+                    onChange={(e) =>
+                      updateExtraction((prev) => ({
+                        ...prev,
+                        orderStatus: e.target.value as 'pending' | 'confirmed' | 'cancelled',
+                      }))
+                    }
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  >
+                    <option value="pending">{t('smartScan.orderFields.statusPending')}</option>
+                    <option value="confirmed">{t('smartScan.orderFields.statusConfirmed')}</option>
+                    <option value="cancelled">{t('smartScan.orderFields.statusCancelled')}</option>
+                  </select>
+                </div>
+                {activeListings.length > 0 && (
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.orderFields.marketplaceListing')}
+                    </label>
+                    <select
+                      value={selectedOrderListingId}
+                      onChange={(e) => setSelectedOrderListingId(e.target.value)}
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    >
+                      <option value="">{t('smartScan.orderFields.directCustomerOrder')}</option>
+                      {activeListings.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.title} · {fmtMoney(l.unitPrice, l.currency)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Context-Specific Fields: Expenses */}
             {activeExtraction.recommendedTargetForm === 'expense' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2165,8 +2595,309 @@ export function SmartScanPage() {
               </div>
             )}
 
-            {/* Editable Line Items (for Inventory, Purchase, Sale, and optional Receipt breakdown) */}
-            {activeExtraction.recommendedTargetForm !== 'customer' && (
+            {/* Context-Specific Fields: Income (Kipato) */}
+            {activeExtraction.recommendedTargetForm === 'income' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {t('smartScan.incomeFields.title')}
+                  </label>
+                  <input
+                    value={activeExtraction.incomeTitle}
+                    onChange={(e) =>
+                      updateExtraction((prev) => ({ ...prev, incomeTitle: e.target.value }))
+                    }
+                    className={`w-full px-3 min-h-[42px] rounded-xl border bg-white dark:bg-slate-950 text-xs ${
+                      isFieldUncertain('incomeTitle')
+                        ? 'border-amber-400 dark:border-amber-700'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {t('smartScan.incomeFields.source')}
+                  </label>
+                  <select
+                    value={activeExtraction.incomeSource}
+                    onChange={(e) =>
+                      updateExtraction((prev) => ({
+                        ...prev,
+                        incomeSource: e.target.value as IncomeSource,
+                      }))
+                    }
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  >
+                    {INCOME_SOURCES.map((src) => (
+                      <option key={src} value={src}>
+                        {t(`income.sources.${src}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {t('smartScan.incomeFields.payer')}
+                  </label>
+                  <input
+                    value={activeExtraction.incomePayer}
+                    onChange={(e) =>
+                      updateExtraction((prev) => ({ ...prev, incomePayer: e.target.value }))
+                    }
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {t('common.amount')} ({activeBusiness.currency})
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={activeExtraction.grandTotal ?? activeExtraction.computedGrandTotal ?? ''}
+                    onChange={(e) =>
+                      updateExtraction((prev) => ({
+                        ...prev,
+                        grandTotal:
+                          e.target.value === ''
+                            ? null
+                            : Math.max(0, roundScanMoney(Number(e.target.value) || 0)),
+                      }))
+                    }
+                    className={`w-full px-3 min-h-[42px] rounded-xl border bg-white dark:bg-slate-950 text-xs font-mono-tabular ${
+                      isFieldUncertain('amount')
+                        ? 'border-amber-400 dark:border-amber-700'
+                        : 'border-slate-200 dark:border-slate-700'
+                    }`}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Context-Specific Fields: Debts (Madeni) */}
+            {activeExtraction.recommendedTargetForm === 'debt' && (
+              <div className="space-y-3">
+                <div className="p-2.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200">
+                  {t('smartScan.debtFields.neverPaidWarning')}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.debtFields.direction')}
+                    </label>
+                    <select
+                      value={activeExtraction.debtDirection}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({
+                          ...prev,
+                          debtDirection: e.target.value as 'receivable' | 'payable',
+                        }))
+                      }
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    >
+                      <option value="receivable">{t('smartScan.debtFields.receivable')}</option>
+                      <option value="payable">{t('smartScan.debtFields.payable')}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.debtFields.partyName')}
+                    </label>
+                    <input
+                      value={activeExtraction.debtPartyName}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({ ...prev, debtPartyName: e.target.value }))
+                      }
+                      className={`w-full px-3 min-h-[42px] rounded-xl border bg-white dark:bg-slate-950 text-xs ${
+                        isFieldUncertain('debtPartyName')
+                          ? 'border-amber-400 dark:border-amber-700'
+                          : 'border-slate-200 dark:border-slate-700'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.debtFields.originalAmount')} ({activeBusiness.currency})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={activeExtraction.debtOriginalAmount ?? ''}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({
+                          ...prev,
+                          debtOriginalAmount:
+                            e.target.value === ''
+                              ? null
+                              : Math.max(0, roundScanMoney(Number(e.target.value) || 0)),
+                        }))
+                      }
+                      className={`w-full px-3 min-h-[42px] rounded-xl border bg-white dark:bg-slate-950 text-xs font-mono-tabular ${
+                        isFieldUncertain('debtAmount')
+                          ? 'border-amber-400 dark:border-amber-700'
+                          : 'border-slate-200 dark:border-slate-700'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.debtFields.outstandingAmount')} ({activeBusiness.currency})
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={activeExtraction.debtOutstandingAmount ?? ''}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({
+                          ...prev,
+                          debtOutstandingAmount:
+                            e.target.value === ''
+                              ? null
+                              : Math.max(0, roundScanMoney(Number(e.target.value) || 0)),
+                        }))
+                      }
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.debtFields.dueDate')}
+                    </label>
+                    <input
+                      type="date"
+                      value={activeExtraction.debtDueDate}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({ ...prev, debtDueDate: e.target.value }))
+                      }
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.debtFields.description')}
+                    </label>
+                    <input
+                      value={activeExtraction.debtDescription}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({ ...prev, debtDescription: e.target.value }))
+                      }
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Context-Specific Fields: Suppliers (Wasambazaji) */}
+            {activeExtraction.recommendedTargetForm === 'supplier' && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.supplierFields.name')}
+                    </label>
+                    <input
+                      value={activeExtraction.supplierName}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({ ...prev, supplierName: e.target.value }))
+                      }
+                      className={`w-full px-3 min-h-[42px] rounded-xl border bg-white dark:bg-slate-950 text-xs ${
+                        isFieldUncertain('supplierName')
+                          ? 'border-amber-400 dark:border-amber-700'
+                          : 'border-slate-200 dark:border-slate-700'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.supplierFields.category')}
+                    </label>
+                    <input
+                      value={activeExtraction.supplierCategory}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({ ...prev, supplierCategory: e.target.value }))
+                      }
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.supplierFields.phone')}
+                    </label>
+                    <input
+                      value={activeExtraction.supplierPhone}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({ ...prev, supplierPhone: e.target.value }))
+                      }
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.supplierFields.email')}
+                    </label>
+                    <input
+                      value={activeExtraction.supplierEmail}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({ ...prev, supplierEmail: e.target.value }))
+                      }
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.supplierFields.country')}
+                    </label>
+                    <input
+                      value={activeExtraction.supplierCountry}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({ ...prev, supplierCountry: e.target.value }))
+                      }
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      {t('smartScan.supplierFields.notes')}
+                    </label>
+                    <input
+                      value={activeExtraction.supplierNotes}
+                      onChange={(e) =>
+                        updateExtraction((prev) => ({ ...prev, supplierNotes: e.target.value }))
+                      }
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                  </div>
+                </div>
+
+                {supplierMatch.matchedSupplierId && (
+                  <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-amber-900 dark:text-amber-200">
+                      {t('smartScan.supplierFields.duplicateMatch', {
+                        reason: supplierMatch.matchReason,
+                        name: supplierMatch.matchedSupplierName,
+                      })}
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={updateMatchedSupplier}
+                        onChange={(e) => setUpdateMatchedSupplier(e.target.checked)}
+                      />
+                      <span>{t('smartScan.supplierFields.updateExisting')}</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Editable Line Items (Inventory, Purchase, Sale, Order, Receipt/Invoice items) */}
+            {!['customer', 'supplier', 'debt', 'income', 'unassigned'].includes(
+              activeExtraction.recommendedTargetForm,
+            ) && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
@@ -2192,6 +2923,9 @@ export function SmartScanPage() {
                   <div className="space-y-2.5">
                     {activeExtraction.items.map((row) => {
                       const hasMissing = row.missingFields.length > 0 || row.uncertainFields.length > 0;
+                      const isSaleLike =
+                        activeExtraction.recommendedTargetForm === 'sale' ||
+                        activeExtraction.recommendedTargetForm === 'order';
                       return (
                         <div
                           key={row.id}
@@ -2305,7 +3039,7 @@ export function SmartScanPage() {
 
                             <div>
                               <label className="block text-[10px] text-slate-500 mb-0.5">
-                                {activeExtraction.recommendedTargetForm === 'sale'
+                                {isSaleLike
                                   ? t('inventory.sellingPrice')
                                   : t('purchases.unitCost')}
                               </label>
@@ -2314,7 +3048,7 @@ export function SmartScanPage() {
                                 min="0"
                                 step="0.01"
                                 value={
-                                  activeExtraction.recommendedTargetForm === 'sale'
+                                  isSaleLike
                                     ? row.sellingPrice ?? row.unitPrice ?? ''
                                     : row.costPrice ?? row.unitPrice ?? ''
                                 }
@@ -2325,7 +3059,7 @@ export function SmartScanPage() {
                                       : Math.max(0, roundScanMoney(Number(e.target.value) || 0));
                                   updateItemRow(row.id, {
                                     unitPrice: nextVal,
-                                    ...(activeExtraction.recommendedTargetForm === 'sale'
+                                    ...(isSaleLike
                                       ? { sellingPrice: nextVal }
                                       : { costPrice: nextVal }),
                                   });
@@ -2393,58 +3127,109 @@ export function SmartScanPage() {
                 />
               </div>
 
-              {activeExtraction.recommendedTargetForm !== 'customer' && (
+              {!['customer', 'supplier', 'unassigned'].includes(
+                activeExtraction.recommendedTargetForm,
+              ) && (
                 <div className="px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-end shrink-0">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
                     {isSw ? 'Jumla Iliyokokotolewa' : 'Verified Total'}
                   </div>
                   <div className="text-lg font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
                     {fmtMoney(
-                      activeExtraction.recommendedTargetForm === 'expense'
+                      activeExtraction.recommendedTargetForm === 'expense' ||
+                        activeExtraction.recommendedTargetForm === 'income'
                         ? activeExtraction.grandTotal ?? activeExtraction.computedGrandTotal
-                        : activeExtraction.computedGrandTotal || activeExtraction.grandTotal || 0,
+                        : activeExtraction.recommendedTargetForm === 'debt'
+                          ? activeExtraction.debtOutstandingAmount ??
+                            activeExtraction.debtOriginalAmount ??
+                            activeExtraction.grandTotal ??
+                            0
+                          : activeExtraction.computedGrandTotal || activeExtraction.grandTotal || 0,
                     )}
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Final Explicit Confirmation Gate */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={handleOpenInModuleForm}
-                className="min-h-[46px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-2"
-              >
-                <span>{t('smartScan.openInModuleForm')}</span>
-                <ArrowUpRight className="w-4 h-4" />
-              </button>
+            {/* Mandatory 5 Review Actions Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCancelReview}
+                  className="min-h-[44px] px-3.5 rounded-xl border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 text-xs font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1.5"
+                >
+                  <Ban className="w-4 h-4" />
+                  <span>{t('smartScan.cancelScan')}</span>
+                </button>
 
-              <button
-                type="button"
-                disabled={
-                  saving ||
-                  batchSavingAll ||
-                  (queueMode === 'batch' && activeBatchItem?.status === 'saved')
-                }
-                onClick={() => void handleConfirmAndSave()}
-                className="min-h-[46px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
-              >
-                {saving ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="w-4 h-4" />
+                <button
+                  type="button"
+                  disabled={saving || batchProcessing}
+                  onClick={() => void handleRescanImage()}
+                  className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>{t('smartScan.rescanImage')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleEditInformation}
+                  className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${
+                    editDetailsExpanded
+                      ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/40 text-teal-800 dark:text-teal-200'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Edit3 className="w-4 h-4" />
+                  <span>
+                    {editDetailsExpanded
+                      ? t('smartScan.doneEditing')
+                      : t('smartScan.editInformation')}
+                  </span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 ms-auto">
+                {activeExtraction.recommendedTargetForm !== 'unassigned' && (
+                  <button
+                    type="button"
+                    onClick={handleOpenInModuleForm}
+                    className="min-h-[44px] px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1.5"
+                  >
+                    <span>{t('smartScan.openInModuleForm')}</span>
+                    <ArrowUpRight className="w-4 h-4" />
+                  </button>
                 )}
-                <span>
-                  {saving
-                    ? t('smartScan.savingBtn')
-                    : queueMode === 'batch' && activeBatchItem?.status === 'saved'
-                      ? t('smartScan.batch.savedLabel')
-                      : queueMode === 'batch' && batchStats.ready > 1
-                        ? t('smartScan.batch.saveAndNext')
-                        : t('smartScan.confirmAndSave')}
-                </span>
-              </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    saving ||
+                    batchSavingAll ||
+                    activeExtraction.recommendedTargetForm === 'unassigned' ||
+                    (queueMode === 'batch' && activeBatchItem?.status === 'saved')
+                  }
+                  onClick={() => void handleConfirmAndSave()}
+                  className="min-h-[44px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2"
+                >
+                  {saving ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>
+                    {saving
+                      ? t('smartScan.savingBtn')
+                      : queueMode === 'batch' && activeBatchItem?.status === 'saved'
+                        ? t('smartScan.batch.savedLabel')
+                        : queueMode === 'batch' && batchStats.ready > 1
+                          ? t('smartScan.batch.saveAndNext')
+                          : t('smartScan.confirmAndSave')}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

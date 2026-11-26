@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { createApiApp } from '../api/_app.js';
 import {
   attachCatalogMatches,
+  changeScanTargetCategory,
   checkDuplicateDocumentReference,
   computeBatchQueueStats,
   findFirstReviewableBatchItem,
@@ -13,14 +14,29 @@ import {
   getNextQueuedBatchItem,
   MAX_SMART_SCAN_BATCH_SIZE,
   matchExistingCustomer,
+  matchExistingSupplier,
+  normalizeDocumentCategory,
   normalizeExpenseCategory,
+  normalizeIncomeSource,
   normalizePaymentMethod,
   recalculateScanTotals,
   reconcileBatchExtractionWithCatalog,
   sanitizeAndNormalizeAiExtraction,
+  SMART_SCAN_DOCUMENT_CATEGORIES,
   type BatchQueueItemLike,
 } from '../shared/smartScanEngine.js';
-import type { Customer, Expense, Product, Purchase, Sale } from '../src/types/domain.js';
+import { commitSmartScanToModule } from '../src/services/smartScanService.js';
+import type {
+  Customer,
+  Expense,
+  Income,
+  MarketplaceListing,
+  MarketplaceOrder,
+  Product,
+  Purchase,
+  Sale,
+  Supplier,
+} from '../src/types/domain.js';
 
 async function withTestServer(
   app: ReturnType<typeof createApiApp>,
@@ -746,6 +762,586 @@ async function runSmartScanTests() {
         { mode: 'receipt', status: 422 },
         { mode: 'invoice', status: 200 },
       ]);
+    });
+  });
+
+  await test('10. All 12 business document categories, content-based invoice/receipt disambiguation, and unknown manual gate', () => {
+    assert.equal(SMART_SCAN_DOCUMENT_CATEGORIES.length, 12);
+    assert.equal(normalizeDocumentCategory('Oda'), 'orders');
+    assert.equal(normalizeDocumentCategory('Matumizi'), 'expenses');
+    assert.equal(normalizeDocumentCategory('Kipato'), 'income');
+    assert.equal(normalizeDocumentCategory('Mauzo'), 'sales');
+    assert.equal(normalizeDocumentCategory('Wateja'), 'customers');
+    assert.equal(normalizeDocumentCategory('Madeni'), 'debts');
+    assert.equal(normalizeDocumentCategory('Stoo'), 'inventory');
+    assert.equal(normalizeDocumentCategory('Manunuzi'), 'purchases');
+    assert.equal(normalizeDocumentCategory('Wasambazaji'), 'suppliers');
+    assert.equal(normalizeDocumentCategory('Ankara'), 'invoices');
+    assert.equal(normalizeDocumentCategory('Risiti'), 'receipts');
+
+    // Invoice content disambiguation: customer invoice -> sale
+    const customerInv = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'invoices',
+        invoiceDirection: 'sale',
+        customerName: 'Neema Mushi',
+        documentNumber: 'INV-CUST-88',
+        paymentStatus: 'unpaid',
+        items: [{ name: 'Mchele 5kg', quantity: 2, sellingPrice: 15000 }],
+      },
+      { requestedMode: 'auto', fallbackCurrency: 'TZS' },
+    );
+    assert.equal(customerInv.detectedCategory, 'invoices');
+    assert.equal(customerInv.recommendedTargetForm, 'sale');
+
+    // Receipt content disambiguation: rental/commission receipt -> income
+    const incomeRcpt = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'receipts',
+        receiptDirection: 'income',
+        incomeTitle: 'Agency Commission Q4',
+        incomeSource: 'kamisheni',
+        incomePayer: 'Kilimanjaro Distributors',
+        grandTotal: 185000,
+        paymentEvidenceFound: true,
+        paymentEvidenceText: 'Paid via CRDB Bank ref 9912',
+      },
+      { requestedMode: 'auto', fallbackCurrency: 'TZS' },
+    );
+    assert.equal(incomeRcpt.detectedCategory, 'receipts');
+    assert.equal(incomeRcpt.recommendedTargetForm, 'income');
+    assert.equal(incomeRcpt.incomeSource, 'commission');
+    assert.equal(normalizeIncomeSource('ruzuku'), 'grant_subsidy');
+
+    // Other / Unknown forces manual selection (never silently saved)
+    const unknownDoc = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'other_unknown',
+        classificationConfidence: 'low',
+        classificationReason: 'Handwritten note mentions numbers without clear business direction.',
+        notes: 'Amana 45,000 - tarehe 24/11',
+        grandTotal: 45000,
+      },
+      { requestedMode: 'auto', fallbackCurrency: 'TZS' },
+    );
+    assert.equal(unknownDoc.detectedCategory, 'other_unknown');
+    assert.equal(unknownDoc.recommendedTargetForm, 'unassigned');
+    assert.equal(unknownDoc.requiresManualCategorySelection, true);
+    assert.ok(unknownDoc.missingFields.includes('targetCategory'));
+  });
+
+  await test('11. Strict financial & payment evidence enforcement across debts, orders, invoices, and receipts', () => {
+    // AI says paid, but explicitly reports no payment proof -> downgraded to unknown with warning
+    const noProof = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'invoices',
+        invoiceDirection: 'purchase',
+        supplierName: 'Bakhresa Flour Ltd',
+        paymentStatus: 'paid',
+        paymentEvidenceFound: false,
+        items: [{ name: 'Unga 25kg', quantity: 5, unitPrice: 38000 }],
+      },
+      { requestedMode: 'invoice', fallbackCurrency: 'TZS' },
+    );
+    assert.equal(noProof.paymentStatus, 'unknown');
+    assert.equal(noProof.paymentEvidenceFound, false);
+    assert.ok(noProof.warnings.some((w) => w.toLowerCase().includes('payment proof')));
+
+    // Ambiguous debt saying "paid" with no payment evidence text -> kept unpaid
+    const ambiguousDebt = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'debts',
+        debtDirection: 'receivable',
+        debtPartyName: 'Salim Bakery',
+        debtOriginalAmount: 250000,
+        debtOutstandingAmount: 150000,
+        debtDueDate: '30/11/2026',
+        paymentStatus: 'paid',
+        paymentEvidenceFound: undefined,
+        paymentEvidenceText: '',
+      },
+      { requestedMode: 'auto', fallbackCurrency: 'TZS' },
+    );
+    assert.equal(ambiguousDebt.recommendedTargetForm, 'debt');
+    assert.equal(ambiguousDebt.paymentStatus, 'unpaid');
+    assert.equal(ambiguousDebt.debtDueDate, '2026-11-30');
+    assert.equal(ambiguousDebt.debtOriginalAmount, 250000);
+    assert.equal(ambiguousDebt.debtOutstandingAmount, 150000);
+
+    // Order NEVER auto-completes (even if upstream payload asks for 'completed')
+    const orderDoc = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'orders',
+        customerName: 'Fatma Omar',
+        customerPhone: '+255712000111',
+        orderStatus: 'completed',
+        deliveryAddress: 'Sinza Mori, Dar es Salaam',
+        deliveryDate: '27/11/2026',
+        deliveryDetails: 'Call before arrival',
+        paymentStatus: 'paid',
+        items: [{ name: 'Mchele 5kg', quantity: 4, sellingPrice: 15000 }],
+      },
+      { requestedMode: 'auto', fallbackCurrency: 'TZS' },
+    );
+    assert.equal(orderDoc.recommendedTargetForm, 'order');
+    assert.equal(orderDoc.orderStatus, 'pending');
+    assert.equal(orderDoc.paymentStatus, 'unknown');
+    assert.equal(orderDoc.deliveryDate, '2026-11-27');
+  });
+
+  await test('12. Category switching (changeScanTargetCategory), supplier deduplication, and extended document duplicate check', () => {
+    const unknownOrExpense = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'expenses',
+        vendorName: 'Tanesco Regional Office',
+        expenseTitle: 'Payment Receipt',
+        grandTotal: 90000,
+        documentNumber: 'REF-INC-77',
+        paymentEvidenceFound: true,
+        paymentEvidenceText: 'Paid via M-Pesa',
+      },
+      { requestedMode: 'receipt', fallbackCurrency: 'TZS' },
+    );
+
+    const switchedToIncome = changeScanTargetCategory(unknownOrExpense, 'income', SAMPLE_PRODUCTS);
+    assert.equal(switchedToIncome.recommendedTargetForm, 'income');
+    assert.equal(switchedToIncome.detectedCategory, 'income');
+    assert.equal(switchedToIncome.requiresManualCategorySelection, false);
+    assert.equal(switchedToIncome.incomePayer, 'Tanesco Regional Office');
+    assert.equal(switchedToIncome.grandTotal, 90000);
+
+    const switchedToDebt = changeScanTargetCategory(unknownOrExpense, 'debt', SAMPLE_PRODUCTS);
+    assert.equal(switchedToDebt.recommendedTargetForm, 'debt');
+    assert.equal(switchedToDebt.debtOriginalAmount, 90000);
+    assert.equal(switchedToDebt.debtOutstandingAmount, 90000);
+
+    const suppliers: Supplier[] = [
+      {
+        id: 'sup_1',
+        businessId: 'biz_1',
+        ownerId: 'uid_owner',
+        createdBy: 'uid_owner',
+        name: 'Kilimanjaro Wholesalers',
+        category: 'Wholesale',
+        phone: '+255 754 111 222',
+        email: 'orders@kiliwholesale.co.tz',
+        country: 'Tanzania',
+        verified: true,
+      },
+    ];
+    assert.equal(
+      matchExistingSupplier('Other', '0754111222', '', suppliers).matchedSupplierId,
+      'sup_1',
+    );
+    assert.equal(
+      matchExistingSupplier('KILIMANJARO WHOLESALERS', '', '', suppliers).matchReason,
+      'name',
+    );
+
+    const incomes: Income[] = [
+      {
+        id: 'inc_1',
+        businessId: 'biz_1',
+        ownerId: 'uid_owner',
+        createdBy: 'uid_owner',
+        title: 'Rental Income',
+        source: 'rental',
+        amount: 500000,
+        paymentMethod: 'bank_transfer',
+        currency: 'TZS',
+        incomeDate: '2026-11-20',
+        notes: 'Ref #REF-INC-77',
+      },
+    ];
+    const mOrders: MarketplaceOrder[] = [
+      {
+        id: 'mo_1',
+        businessId: 'biz_1',
+        ownerId: 'uid_owner',
+        createdBy: 'uid_owner',
+        orderNumber: 'ORD-5501',
+        listingId: 'lst_1',
+        productTitle: 'Mchele 5kg',
+        buyerName: 'Ali',
+        supplierName: 'Kilimanjaro Wholesalers',
+        quantity: 2,
+        unitPrice: 15000,
+        totalAmount: 30000,
+        currency: 'TZS',
+        paymentStatus: 'pending',
+        orderStatus: 'pending',
+        orderDate: '2026-11-24',
+      },
+    ];
+    assert.equal(
+      checkDuplicateDocumentReference({
+        documentNumber: 'REF-INC-77',
+        targetForm: 'income',
+        sales: [],
+        purchases: [],
+        expenses: [],
+        incomes,
+      }).isDuplicate,
+      true,
+    );
+    assert.equal(
+      checkDuplicateDocumentReference({
+        documentNumber: 'ORD-5501',
+        targetForm: 'order',
+        sales: [],
+        purchases: [],
+        expenses: [],
+        marketplaceOrders: mOrders,
+      }).isDuplicate,
+      true,
+    );
+  });
+
+  await test('13. commitSmartScanToModule blocks unassigned, saves Orders/Income/Debts/Suppliers accurately, prevents duplicates, and records actor audit tag', async () => {
+    const calls: {
+      incomes: Array<Record<string, unknown>>;
+      suppliers: Array<Record<string, unknown>>;
+      debts: Array<Record<string, unknown>>;
+      orders: Array<Record<string, unknown>>;
+      marketplaceOrders: Array<Record<string, unknown>>;
+    } = {
+      incomes: [],
+      suppliers: [],
+      debts: [],
+      orders: [],
+      marketplaceOrders: [],
+    };
+
+    const mockDeps = {
+      createIncome: async (input: unknown) => {
+        calls.incomes.push(input as Record<string, unknown>);
+        return 'inc_created';
+      },
+      createSupplier: async (input: unknown) => {
+        calls.suppliers.push(input as Record<string, unknown>);
+        return 'sup_created';
+      },
+      recordScannedDebt: async (input: unknown) => {
+        calls.debts.push(input as Record<string, unknown>);
+        return 'debt_created';
+      },
+      recordScannedOrder: async (input: unknown) => {
+        calls.orders.push(input as Record<string, unknown>);
+        return 'ord_created';
+      },
+      createMarketplaceOrder: async (input: unknown) => {
+        calls.marketplaceOrders.push(input as Record<string, unknown>);
+        return 'mo_created';
+      },
+    };
+
+    // Unassigned must fail cleanly without touching Firestore
+    const unassigned = sanitizeAndNormalizeAiExtraction(
+      { blurryOrUnreadable: false, detectedCategory: 'other_unknown', notes: 'Note' },
+      { requestedMode: 'auto', fallbackCurrency: 'TZS' },
+    );
+    await assert.rejects(
+      () =>
+        commitSmartScanToModule({
+          extraction: unassigned,
+          businessId: 'biz_1',
+          ownerId: 'uid_owner',
+          actorUid: 'uid_owner',
+          actorLabel: 'Asha Owner',
+          currency: 'TZS',
+          todayBizDate: '2026-11-26',
+          existingProducts: SAMPLE_PRODUCTS,
+          existingCustomers: SAMPLE_CUSTOMERS,
+          deps: mockDeps,
+        }),
+      /choose the document category/i,
+    );
+
+    // Income commit
+    const incomeExtraction = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'income',
+        incomeTitle: 'Delivery Fee Payout',
+        incomeSource: 'service_fee',
+        incomePayer: 'Kariakoo Traders',
+        grandTotal: 75000,
+        paymentMethod: 'mobile_money',
+        documentNumber: 'INC-2026-9',
+      },
+      { requestedMode: 'auto', fallbackCurrency: 'TZS' },
+    );
+    const incRes = await commitSmartScanToModule({
+      extraction: incomeExtraction,
+      businessId: 'biz_1',
+      ownerId: 'uid_owner',
+      actorUid: 'uid_owner',
+      actorLabel: 'Asha Owner',
+      currency: 'TZS',
+      todayBizDate: '2026-11-26',
+      existingProducts: SAMPLE_PRODUCTS,
+      existingCustomers: SAMPLE_CUSTOMERS,
+      deps: mockDeps,
+    });
+    assert.equal(incRes.targetForm, 'income');
+    assert.equal(calls.incomes.length, 1);
+    assert.ok(String(calls.incomes[0].notes).includes('Confirmed by Asha Owner'));
+
+    // Debt commit (explicitPaidEvidence must stay false when paymentEvidenceFound is false)
+    const debtExtraction = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'debts',
+        debtDirection: 'payable',
+        debtPartyName: 'Mbeya Grain Depot',
+        debtOriginalAmount: 420000,
+        debtOutstandingAmount: 220000,
+        debtDueDate: '2026-12-10',
+        paymentStatus: 'paid',
+        paymentEvidenceFound: false,
+      },
+      { requestedMode: 'auto', fallbackCurrency: 'TZS' },
+    );
+    await commitSmartScanToModule({
+      extraction: debtExtraction,
+      businessId: 'biz_1',
+      ownerId: 'uid_owner',
+      actorUid: 'uid_owner',
+      actorLabel: 'Asha Owner',
+      currency: 'TZS',
+      todayBizDate: '2026-11-26',
+      existingProducts: SAMPLE_PRODUCTS,
+      existingCustomers: SAMPLE_CUSTOMERS,
+      deps: mockDeps,
+    });
+    assert.equal(calls.debts.length, 1);
+    assert.equal(calls.debts[0].direction, 'payable');
+    assert.equal(calls.debts[0].explicitPaidEvidence, false);
+    assert.equal(calls.debts[0].actorLabel, 'Asha Owner');
+
+    // Order commit (standalone pending order)
+    const orderExtraction = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'orders',
+        customerName: 'Hassan Mwinyi',
+        customerPhone: '+255718333444',
+        deliveryAddress: 'Mwenge Tower',
+        deliveryDate: '2026-11-28',
+        items: [{ name: 'Mchele 5kg', quantity: 3, sellingPrice: 15000 }],
+      },
+      { requestedMode: 'auto', fallbackCurrency: 'TZS' },
+    );
+    await commitSmartScanToModule({
+      extraction: orderExtraction,
+      businessId: 'biz_1',
+      ownerId: 'uid_owner',
+      actorUid: 'uid_owner',
+      actorLabel: 'Asha Owner',
+      currency: 'TZS',
+      todayBizDate: '2026-11-26',
+      existingProducts: SAMPLE_PRODUCTS,
+      existingCustomers: SAMPLE_CUSTOMERS,
+      deps: mockDeps,
+    });
+    assert.equal(calls.orders.length, 1);
+    assert.equal(calls.orders[0].orderStatus, 'pending');
+    assert.equal(calls.orders[0].amountPaid, 0);
+
+    // Order commit linked to a marketplace listing
+    const listing: MarketplaceListing = {
+      id: 'lst_1',
+      businessId: 'biz_1',
+      ownerId: 'uid_owner',
+      createdBy: 'uid_owner',
+      title: 'Mchele 5kg',
+      category: 'Grains',
+      listingType: 'wholesale',
+      unit: 'bag',
+      unitPrice: 15000,
+      availableQty: 20,
+      minOrderQty: 1,
+      sellerName: 'Kilimanjaro Wholesalers',
+      originCountry: 'Tanzania',
+      currency: 'TZS',
+      status: 'active',
+    };
+    await commitSmartScanToModule({
+      extraction: orderExtraction,
+      businessId: 'biz_1',
+      ownerId: 'uid_owner',
+      actorUid: 'uid_owner',
+      actorLabel: 'Asha Owner',
+      currency: 'TZS',
+      todayBizDate: '2026-11-26',
+      existingProducts: SAMPLE_PRODUCTS,
+      existingCustomers: SAMPLE_CUSTOMERS,
+      selectedOrderListing: listing,
+      deps: mockDeps,
+    });
+    assert.equal(calls.marketplaceOrders.length, 1);
+
+    // Supplier commit + duplicate supplier guard
+    const supExtraction = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'suppliers',
+        supplierName: 'Mwanza Foods Co',
+        supplierPhone: '+255766100200',
+        supplierCategory: 'Wholesale',
+        supplierCountry: 'Tanzania',
+      },
+      { requestedMode: 'auto', fallbackCurrency: 'TZS' },
+    );
+    const supRes = await commitSmartScanToModule({
+      extraction: supExtraction,
+      businessId: 'biz_1',
+      ownerId: 'uid_owner',
+      actorUid: 'uid_owner',
+      actorLabel: 'Asha Owner',
+      currency: 'TZS',
+      todayBizDate: '2026-11-26',
+      existingProducts: SAMPLE_PRODUCTS,
+      existingCustomers: SAMPLE_CUSTOMERS,
+      existingSuppliers: [],
+      deps: mockDeps,
+    });
+    assert.equal(supRes.createdCount, 1);
+    assert.equal(calls.suppliers.length, 1);
+
+    await assert.rejects(
+      () =>
+        commitSmartScanToModule({
+          extraction: supExtraction,
+          businessId: 'biz_1',
+          ownerId: 'uid_owner',
+          actorUid: 'uid_owner',
+          actorLabel: 'Asha Owner',
+          currency: 'TZS',
+          todayBizDate: '2026-11-26',
+          existingProducts: SAMPLE_PRODUCTS,
+          existingCustomers: SAMPLE_CUSTOMERS,
+          existingSuppliers: supRes.createdSupplier ? [supRes.createdSupplier] : [],
+          deps: mockDeps,
+        }),
+      /already exists/i,
+    );
+  });
+
+  await test('14. POST /api/ai/smart-scan returns 200 for readable other_unknown (requiring manual category) and classifies orders/debts', async () => {
+    const validBase64 = Buffer.from('fake-scan-bytes').toString('base64');
+    let scenario: 'unknown_readable' | 'debt_doc' = 'unknown_readable';
+
+    const app = createApiApp({
+      rateLimits: { generalMaxPerMin: 200, sensitiveMaxPerMin: 100 },
+      smartScanDeps: {
+        verifyToken: async () => ({
+          uid: 'uid_owner',
+          email: 'owner@example.com',
+          emailVerified: true,
+          disabled: false,
+        }),
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({ fields: { ownerId: { stringValue: 'uid_owner' } } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        extractWithAiFn: async () => {
+          if (scenario === 'unknown_readable') {
+            return {
+              blurryOrUnreadable: false,
+              detectedLanguage: 'sw',
+              detectedCategory: 'other_unknown',
+              classificationConfidence: 'low',
+              classificationReason: 'Note mentions amount only without clear category.',
+              requiresManualCategorySelection: true,
+              grandTotal: 12000,
+              notes: 'Kumbukumbu ya 12,000',
+              items: [],
+            };
+          }
+          return {
+            blurryOrUnreadable: false,
+            detectedLanguage: 'sw',
+            detectedCategory: 'debts',
+            classificationConfidence: 'high',
+            classificationReason: 'Document states Deni la Mteja and due date.',
+            debtDirection: 'receivable',
+            debtPartyName: 'Bakari Juma',
+            debtOriginalAmount: 95000,
+            debtOutstandingAmount: 95000,
+            debtDueDate: '2026-12-05',
+            paymentStatus: 'unpaid',
+            paymentEvidenceFound: false,
+            items: [],
+          };
+        },
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      scenario = 'unknown_readable';
+      const unknownRes = await fetch(`${baseUrl}/api/ai/smart-scan`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer owner-token',
+        },
+        body: JSON.stringify({
+          businessId: 'biz_1',
+          mode: 'auto',
+          language: 'sw',
+          currency: 'TZS',
+          imageBase64: validBase64,
+        }),
+      });
+      assert.equal(unknownRes.status, 200);
+      const unknownBody = (await unknownRes.json()) as {
+        extraction: {
+          detectedCategory: string;
+          recommendedTargetForm: string;
+          requiresManualCategorySelection: boolean;
+        };
+      };
+      assert.equal(unknownBody.extraction.detectedCategory, 'other_unknown');
+      assert.equal(unknownBody.extraction.recommendedTargetForm, 'unassigned');
+      assert.equal(unknownBody.extraction.requiresManualCategorySelection, true);
+
+      scenario = 'debt_doc';
+      const debtRes = await fetch(`${baseUrl}/api/ai/smart-scan`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer owner-token',
+        },
+        body: JSON.stringify({
+          businessId: 'biz_1',
+          mode: 'auto',
+          language: 'sw',
+          currency: 'TZS',
+          imageBase64: validBase64,
+        }),
+      });
+      assert.equal(debtRes.status, 200);
+      const debtBody = (await debtRes.json()) as {
+        extraction: {
+          detectedCategory: string;
+          recommendedTargetForm: string;
+          debtPartyName: string;
+          debtOutstandingAmount: number;
+        };
+      };
+      assert.equal(debtBody.extraction.detectedCategory, 'debts');
+      assert.equal(debtBody.extraction.recommendedTargetForm, 'debt');
+      assert.equal(debtBody.extraction.debtPartyName, 'Bakari Juma');
+      assert.equal(debtBody.extraction.debtOutstandingAmount, 95000);
     });
   });
 

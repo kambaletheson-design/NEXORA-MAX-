@@ -6,22 +6,35 @@ import {
   adjustProductStock,
   createCustomer,
   createExpense,
+  createIncome,
+  createMarketplaceOrder,
   createProduct,
   createPurchase,
+  createSupplier,
   receivePurchaseAtomic,
   recordSaleAtomic,
+  recordScannedDebt,
+  recordScannedOrder,
   updateCustomer,
+  updateSupplier,
 } from './firestoreService';
 import {
   attachCatalogMatches,
   matchExistingCustomer,
+  matchExistingSupplier,
   recalculateScanTotals,
   toExpensePaymentMethod,
   type SmartScanExtractionResult,
   type SmartScanMode,
   type SmartScanTargetForm,
 } from '../../shared/smartScanEngine';
-import type { Customer, Product, SupportedCurrency } from '../types/domain';
+import type {
+  Customer,
+  MarketplaceListing,
+  Product,
+  Supplier,
+  SupportedCurrency,
+} from '../types/domain';
 
 export interface PreparedScanImage {
   dataUrl: string;
@@ -160,18 +173,40 @@ export async function requestSmartScanExtraction(params: {
   return attachCatalogMatches(recalculateScanTotals(payload.extraction), params.products);
 }
 
+export interface CommitSmartScanDeps {
+  createProduct: typeof createProduct;
+  adjustProductStock: typeof adjustProductStock;
+  createPurchase: typeof createPurchase;
+  receivePurchaseAtomic: typeof receivePurchaseAtomic;
+  recordSaleAtomic: typeof recordSaleAtomic;
+  createExpense: typeof createExpense;
+  createIncome: typeof createIncome;
+  createCustomer: typeof createCustomer;
+  updateCustomer: typeof updateCustomer;
+  createSupplier: typeof createSupplier;
+  updateSupplier: typeof updateSupplier;
+  createMarketplaceOrder: typeof createMarketplaceOrder;
+  recordScannedDebt: typeof recordScannedDebt;
+  recordScannedOrder: typeof recordScannedOrder;
+}
+
 export interface CommitSmartScanOptions {
   extraction: SmartScanExtractionResult;
   businessId: string;
   ownerId: string;
   actorUid: string;
+  actorLabel?: string;
   currency: SupportedCurrency;
   todayBizDate: string;
   existingProducts: Product[];
   existingCustomers: Customer[];
+  existingSuppliers?: Supplier[];
+  selectedOrderListing?: MarketplaceListing;
   receivePurchaseImmediately?: boolean;
   autoCreateMissingSaleProducts?: boolean;
   updateMatchedCustomer?: boolean;
+  updateMatchedSupplier?: boolean;
+  deps?: Partial<CommitSmartScanDeps>;
 }
 
 export interface CommitSmartScanSummary {
@@ -183,6 +218,7 @@ export interface CommitSmartScanSummary {
   createdProducts?: Product[];
   updatedProductQuantities?: Record<string, number>;
   createdCustomer?: Customer;
+  createdSupplier?: Supplier;
 }
 
 function buildGeneratedSku(name: string): string {
@@ -195,13 +231,46 @@ function buildGeneratedSku(name: string): string {
   return `SCN-${prefix}-${Math.floor(1000 + Math.random() * 9000)}`;
 }
 
+function appendConfirmedNote(base: string | undefined, actorLabel: string): string {
+  const clean = (base || '').trim();
+  const auditTag = `Confirmed by ${actorLabel}`;
+  if (!clean) return auditTag;
+  return `${clean} · ${auditTag}`.slice(0, 500);
+}
+
 export async function commitSmartScanToModule(
   opts: CommitSmartScanOptions,
 ): Promise<CommitSmartScanSummary> {
   const normalized = recalculateScanTotals(opts.extraction);
+  const target = normalized.recommendedTargetForm;
+
+  if (target === 'unassigned') {
+    throw new Error(
+      'Please choose the document category and target NEXORA form before saving.',
+    );
+  }
+
+  const writers: CommitSmartScanDeps = {
+    createProduct,
+    adjustProductStock,
+    createPurchase,
+    receivePurchaseAtomic,
+    recordSaleAtomic,
+    createExpense,
+    createIncome,
+    createCustomer,
+    updateCustomer,
+    createSupplier,
+    updateSupplier,
+    createMarketplaceOrder,
+    recordScannedDebt,
+    recordScannedOrder,
+    ...opts.deps,
+  };
+
   const selectedItems = normalized.items.filter((i) => i.selected && i.name.trim());
   const docDate = normalized.documentDate || opts.todayBizDate;
-  const target = normalized.recommendedTargetForm;
+  const actorLabel = opts.actorLabel?.trim() || opts.actorUid;
   const productById = new Map<string, Product>(opts.existingProducts.map((p) => [p.id, p]));
 
   if (target === 'inventory') {
@@ -228,10 +297,10 @@ export async function commitSmartScanToModule(
         const existing = productById.get(row.matchedProductId);
         if (existing) {
           const nextQty = roundCurrency(existing.quantity + qty);
-          await adjustProductStock(
+          await writers.adjustProductStock(
             existing,
             nextQty,
-            `NEXORA SMART SCAN stock update (${normalized.documentNumber || normalized.scanId})`,
+            `NEXORA SMART SCAN stock update (${normalized.documentNumber || normalized.scanId}) · Confirmed by ${actorLabel}`,
             opts.actorUid,
           );
           updatedProductQuantities[existing.id] = nextQty;
@@ -242,7 +311,7 @@ export async function commitSmartScanToModule(
       }
 
       const sku = row.sku.trim() || buildGeneratedSku(row.name);
-      const newProdId = await createProduct({
+      const newProdId = await writers.createProduct({
         businessId: opts.businessId,
         ownerId: opts.ownerId,
         actorUid: opts.actorUid,
@@ -293,6 +362,12 @@ export async function commitSmartScanToModule(
       throw new Error('At least one purchased item is required.');
     }
     const supplier = normalized.supplierName.trim() || normalized.vendorName.trim() || 'Scanned Supplier';
+    // Strict financial rule: only mark paid when explicit payment proof exists
+    const purchasePaidStatus: 'paid' | 'unpaid' =
+      normalized.paymentStatus === 'paid' && normalized.paymentEvidenceFound
+        ? 'paid'
+        : 'unpaid';
+
     let createdCount = 0;
     let updatedCount = 0;
     const createdProducts: Product[] = [];
@@ -305,7 +380,7 @@ export async function commitSmartScanToModule(
 
       if (!product) {
         const sku = row.sku.trim() || buildGeneratedSku(row.name);
-        const newProdId = await createProduct({
+        const newProdId = await writers.createProduct({
           businessId: opts.businessId,
           ownerId: opts.ownerId,
           actorUid: opts.actorUid,
@@ -339,7 +414,7 @@ export async function commitSmartScanToModule(
         productById.set(product.id, product);
       }
 
-      const poId = await createPurchase({
+      const poId = await writers.createPurchase({
         businessId: opts.businessId,
         ownerId: opts.ownerId,
         actorUid: opts.actorUid,
@@ -347,19 +422,22 @@ export async function commitSmartScanToModule(
         product,
         quantity: qty,
         unitCost,
-        paymentStatus: normalized.paymentStatus === 'paid' ? 'paid' : 'unpaid',
+        paymentStatus: purchasePaidStatus,
         currency: opts.currency,
         purchaseDate: docDate,
-        notes: [
-          normalized.documentNumber ? `Invoice #${normalized.documentNumber}` : '',
-          normalized.notes,
-        ]
-          .filter(Boolean)
-          .join(' · ') || undefined,
+        notes: appendConfirmedNote(
+          [
+            normalized.documentNumber ? `Invoice #${normalized.documentNumber}` : '',
+            normalized.notes,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          actorLabel,
+        ),
       });
 
       if (opts.receivePurchaseImmediately) {
-        await receivePurchaseAtomic(
+        await writers.receivePurchaseAtomic(
           {
             id: poId,
             businessId: opts.businessId,
@@ -372,7 +450,7 @@ export async function commitSmartScanToModule(
             quantity: qty,
             unitCost,
             totalCost: roundCurrency(qty * unitCost),
-            paymentStatus: normalized.paymentStatus === 'paid' ? 'paid' : 'unpaid',
+            paymentStatus: purchasePaidStatus,
             status: 'ordered',
             currency: opts.currency,
             purchaseDate: docDate,
@@ -420,7 +498,7 @@ export async function commitSmartScanToModule(
           );
         }
         const sku = row.sku.trim() || buildGeneratedSku(row.name);
-        const newId = await createProduct({
+        const newId = await writers.createProduct({
           businessId: opts.businessId,
           ownerId: opts.ownerId,
           actorUid: opts.actorUid,
@@ -461,13 +539,13 @@ export async function commitSmartScanToModule(
 
     const totalVal = normalized.computedGrandTotal || normalized.grandTotal || 0;
     const paidVal =
-      normalized.paymentStatus === 'unpaid'
-        ? 0
+      normalized.paymentStatus === 'paid' && normalized.paymentEvidenceFound
+        ? totalVal
         : normalized.paymentStatus === 'partial'
           ? roundCurrency(totalVal / 2)
-          : totalVal;
+          : 0;
 
-    await recordSaleAtomic({
+    await writers.recordSaleAtomic({
       businessId: opts.businessId,
       ownerId: opts.ownerId,
       actorUid: opts.actorUid,
@@ -480,12 +558,15 @@ export async function commitSmartScanToModule(
       paymentMethod: normalized.paymentMethod,
       currency: opts.currency,
       saleDate: docDate,
-      notes: [
-        normalized.documentNumber ? `Scanned Receipt #${normalized.documentNumber}` : '',
-        normalized.notes,
-      ]
-        .filter(Boolean)
-        .join(' · ') || undefined,
+      notes: appendConfirmedNote(
+        [
+          normalized.documentNumber ? `Scanned Receipt #${normalized.documentNumber}` : '',
+          normalized.notes,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        actorLabel,
+      ),
     });
 
     return {
@@ -499,6 +580,90 @@ export async function commitSmartScanToModule(
     };
   }
 
+  if (target === 'order') {
+    const cleanCustomer = normalized.customerName.trim();
+    if (!cleanCustomer) {
+      throw new Error('Customer name is required to record an order.');
+    }
+    const orderTotal = roundCurrency(
+      normalized.computedGrandTotal || normalized.grandTotal || 0,
+    );
+    if (selectedItems.length === 0 && orderTotal <= 0) {
+      throw new Error('Add at least one order item or a positive order total before saving.');
+    }
+
+    if (opts.selectedOrderListing) {
+      const qty = Math.max(1, roundCurrency(selectedItems[0]?.quantity ?? 1));
+      await writers.createMarketplaceOrder({
+        businessId: opts.businessId,
+        ownerId: opts.ownerId,
+        actorUid: opts.actorUid,
+        listing: opts.selectedOrderListing,
+        buyerName: cleanCustomer,
+        quantity: qty,
+        currency: opts.currency,
+        orderDate: docDate,
+      });
+      return {
+        targetForm: 'order',
+        createdCount: 1,
+        updatedCount: 0,
+        skippedCount: 0,
+        summaryText: `Marketplace order for "${cleanCustomer}" created (pending)`,
+      };
+    }
+
+    const orderItems = selectedItems.map((row) => ({
+      productId: row.matchedProductId,
+      name: row.name.trim(),
+      sku: row.sku.trim() || undefined,
+      quantity: Math.max(0.01, roundCurrency(row.quantity ?? 1)),
+      unitPrice: Math.max(
+        0,
+        roundCurrency(row.sellingPrice ?? row.unitPrice ?? row.costPrice ?? 0),
+      ),
+    }));
+
+    // Strict accuracy: Orders NEVER automatically complete/settle unless explicit deposit evidence
+    const paidDeposit =
+      normalized.paymentStatus === 'paid' && normalized.paymentEvidenceFound
+        ? orderTotal
+        : normalized.paymentStatus === 'partial' && normalized.paymentEvidenceFound
+          ? roundCurrency(orderTotal / 2)
+          : 0;
+
+    await writers.recordScannedOrder({
+      businessId: opts.businessId,
+      ownerId: opts.ownerId,
+      actorUid: opts.actorUid,
+      actorLabel,
+      customerName: cleanCustomer,
+      customerPhone: normalized.customerPhone.trim() || undefined,
+      orderNumber: normalized.documentNumber.trim() || undefined,
+      items: orderItems,
+      fallbackTotalAmount: orderTotal,
+      taxAmount: Math.max(0, roundCurrency(normalized.taxAmount ?? 0)),
+      discountAmount: Math.max(0, roundCurrency(normalized.discountAmount ?? 0)),
+      paymentMethod: normalized.paymentMethod,
+      amountPaid: paidDeposit,
+      currency: opts.currency,
+      orderDate: docDate,
+      orderStatus: normalized.orderStatus === 'cancelled' ? 'cancelled' : 'pending',
+      deliveryAddress: normalized.deliveryAddress.trim() || undefined,
+      deliveryDate: normalized.deliveryDate.trim() || undefined,
+      deliveryDetails: normalized.deliveryDetails.trim() || undefined,
+      notes: normalized.notes.trim() || undefined,
+    });
+
+    return {
+      targetForm: 'order',
+      createdCount: 1,
+      updatedCount: 0,
+      skippedCount: 0,
+      summaryText: `Order for "${cleanCustomer}" saved (pending)`,
+    };
+  }
+
   if (target === 'expense') {
     const amount = roundCurrency(normalized.grandTotal ?? normalized.computedGrandTotal ?? 0);
     if (amount <= 0) {
@@ -508,7 +673,7 @@ export async function commitSmartScanToModule(
       normalized.expenseTitle.trim() ||
       (normalized.vendorName.trim() ? `${normalized.vendorName.trim()} Receipt` : 'Scanned Expense');
 
-    await createExpense({
+    await writers.createExpense({
       businessId: opts.businessId,
       ownerId: opts.ownerId,
       actorUid: opts.actorUid,
@@ -520,7 +685,7 @@ export async function commitSmartScanToModule(
       reference: normalized.documentNumber.trim() || undefined,
       currency: opts.currency,
       expenseDate: docDate,
-      notes: normalized.notes.trim() || undefined,
+      notes: appendConfirmedNote(normalized.notes, actorLabel),
     });
 
     return {
@@ -529,6 +694,166 @@ export async function commitSmartScanToModule(
       updatedCount: 0,
       skippedCount: 0,
       summaryText: `Expense "${title}" saved`,
+    };
+  }
+
+  if (target === 'income') {
+    const amount = roundCurrency(normalized.grandTotal ?? normalized.computedGrandTotal ?? 0);
+    if (amount <= 0) {
+      throw new Error('Income amount must be greater than zero.');
+    }
+    const title =
+      normalized.incomeTitle.trim() ||
+      (normalized.incomePayer.trim()
+        ? `Income from ${normalized.incomePayer.trim()}`
+        : 'Scanned Income');
+
+    await writers.createIncome({
+      businessId: opts.businessId,
+      ownerId: opts.ownerId,
+      actorUid: opts.actorUid,
+      title,
+      source: normalized.incomeSource,
+      amount,
+      payer: normalized.incomePayer.trim() || undefined,
+      paymentMethod: toExpensePaymentMethod(normalized.paymentMethod),
+      currency: opts.currency,
+      incomeDate: docDate,
+      notes: appendConfirmedNote(
+        [
+          normalized.documentNumber ? `Ref #${normalized.documentNumber}` : '',
+          normalized.notes,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        actorLabel,
+      ),
+    });
+
+    return {
+      targetForm: 'income',
+      createdCount: 1,
+      updatedCount: 0,
+      skippedCount: 0,
+      summaryText: `Income "${title}" saved`,
+    };
+  }
+
+  if (target === 'debt') {
+    const partyName =
+      normalized.debtPartyName.trim() ||
+      (normalized.debtDirection === 'payable'
+        ? normalized.supplierName.trim() || normalized.vendorName.trim()
+        : normalized.customerName.trim());
+    if (!partyName) {
+      throw new Error('Debtor or creditor name is required to record a debt.');
+    }
+    const originalAmt = roundCurrency(
+      normalized.debtOriginalAmount ?? normalized.grandTotal ?? normalized.computedGrandTotal ?? 0,
+    );
+    if (originalAmt <= 0) {
+      throw new Error('Original debt amount must be greater than zero.');
+    }
+    const outstandingAmt = roundCurrency(
+      normalized.debtOutstandingAmount ?? originalAmt,
+    );
+
+    await writers.recordScannedDebt({
+      businessId: opts.businessId,
+      ownerId: opts.ownerId,
+      actorUid: opts.actorUid,
+      actorLabel,
+      direction: normalized.debtDirection,
+      partyName,
+      partyPhone:
+        normalized.debtDirection === 'payable'
+          ? normalized.supplierPhone.trim() || undefined
+          : normalized.customerPhone.trim() || undefined,
+      originalAmount: originalAmt,
+      outstandingAmount: outstandingAmt,
+      debtDate: docDate,
+      dueDate: normalized.debtDueDate.trim() || undefined,
+      description: normalized.debtDescription.trim() || normalized.notes.trim() || undefined,
+      currency: opts.currency,
+      explicitPaidEvidence:
+        normalized.paymentStatus === 'paid' && normalized.paymentEvidenceFound,
+    });
+
+    return {
+      targetForm: 'debt',
+      createdCount: 1,
+      updatedCount: 0,
+      skippedCount: 0,
+      summaryText: `${normalized.debtDirection === 'payable' ? 'Payable' : 'Receivable'} debt for "${partyName}" recorded`,
+    };
+  }
+
+  if (target === 'supplier') {
+    const cleanSupName = normalized.supplierName.trim() || normalized.vendorName.trim();
+    if (!cleanSupName) {
+      throw new Error('Supplier name is required.');
+    }
+    const existingSuppliers = opts.existingSuppliers || [];
+    const existingSupMatch = matchExistingSupplier(
+      cleanSupName,
+      normalized.supplierPhone,
+      normalized.supplierEmail,
+      existingSuppliers,
+    );
+    if (existingSupMatch.matchedSupplierId) {
+      const existingSup = existingSuppliers.find(
+        (s) => s.id === existingSupMatch.matchedSupplierId,
+      );
+      if (existingSup && opts.updateMatchedSupplier) {
+        await writers.updateSupplier(existingSup, {
+          name: cleanSupName,
+          category: normalized.supplierCategory.trim() || existingSup.category || 'Wholesale',
+          phone: normalized.supplierPhone.trim() || existingSup.phone,
+          email: normalized.supplierEmail.trim() || existingSup.email,
+          country: normalized.supplierCountry.trim() || existingSup.country,
+          verified: existingSup.verified,
+        });
+        return {
+          targetForm: 'supplier',
+          createdCount: 0,
+          updatedCount: 1,
+          skippedCount: 0,
+          summaryText: `Updated existing supplier "${existingSup.name}"`,
+        };
+      }
+      throw new Error(`Supplier "${existingSupMatch.matchedSupplierName}" already exists.`);
+    }
+
+    const newSupId = await writers.createSupplier({
+      businessId: opts.businessId,
+      ownerId: opts.ownerId,
+      actorUid: opts.actorUid,
+      name: cleanSupName,
+      category: normalized.supplierCategory.trim() || 'Wholesale',
+      phone: normalized.supplierPhone.trim() || undefined,
+      email: normalized.supplierEmail.trim() || undefined,
+      country: normalized.supplierCountry.trim() || undefined,
+      verified: false,
+    });
+
+    return {
+      targetForm: 'supplier',
+      createdCount: 1,
+      updatedCount: 0,
+      skippedCount: 0,
+      summaryText: `Supplier "${cleanSupName}" created`,
+      createdSupplier: {
+        id: newSupId,
+        businessId: opts.businessId,
+        ownerId: opts.ownerId,
+        createdBy: opts.actorUid,
+        name: cleanSupName,
+        category: normalized.supplierCategory.trim() || 'Wholesale',
+        phone: normalized.supplierPhone.trim() || undefined,
+        email: normalized.supplierEmail.trim() || undefined,
+        country: normalized.supplierCountry.trim() || undefined,
+        verified: false,
+      },
     };
   }
 
@@ -546,7 +871,7 @@ export async function commitSmartScanToModule(
   if (existingMatch.matchedCustomerId) {
     const existingCust = opts.existingCustomers.find((c) => c.id === existingMatch.matchedCustomerId);
     if (existingCust && opts.updateMatchedCustomer) {
-      await updateCustomer(existingCust, {
+      await writers.updateCustomer(existingCust, {
         name: cleanName,
         phone: normalized.customerPhone.trim() || existingCust.phone,
         email: normalized.customerEmail.trim() || existingCust.email,
@@ -564,7 +889,7 @@ export async function commitSmartScanToModule(
     throw new Error(`Customer "${existingMatch.matchedCustomerName}" already exists.`);
   }
 
-  const newCustomerId = await createCustomer({
+  const newCustomerId = await writers.createCustomer({
     businessId: opts.businessId,
     ownerId: opts.ownerId,
     actorUid: opts.actorUid,

@@ -2328,3 +2328,295 @@ export async function deleteAiReport(reportId: string) {
     handleFirestoreError(error, OperationType.DELETE, `ai_reports/${reportId}`);
   }
 }
+
+// ---------------------------------------------------------------------------
+// NEXORA SMART SCAN: Scanned Debt & Customer Order Atomic Writers
+// ---------------------------------------------------------------------------
+export async function recordScannedDebt(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  actorLabel?: string;
+  direction: 'receivable' | 'payable';
+  partyName: string;
+  partyPhone?: string;
+  originalAmount: number;
+  outstandingAmount: number;
+  debtDate: string;
+  dueDate?: string;
+  description?: string;
+  currency?: SupportedCurrency;
+  explicitPaidEvidence?: boolean;
+}): Promise<string> {
+  const original = Math.max(0.01, roundCurrency(params.originalAmount));
+  const rawOut = Math.min(original, Math.max(0, roundCurrency(params.outstandingAmount)));
+  // Never mark a debt as settled unless explicit proof exists
+  const safeOutstanding =
+    rawOut <= 0 && !params.explicitPaidEvidence ? original : rawOut;
+  const confirmedBy = params.actorLabel ? `Confirmed by ${params.actorLabel}` : `Confirmed by ${params.actorUid}`;
+  const noteParts = [
+    '[Smart Scan Debt]',
+    params.dueDate ? `Due: ${params.dueDate}` : '',
+    safeOutstanding < original ? `Original: ${original}` : '',
+    params.description || '',
+    confirmedBy,
+  ].filter(Boolean);
+
+  if (params.direction === 'payable') {
+    const purchaseId = generateEntityId('po');
+    const logId = generateEntityId('log');
+    const orderNumber = generateInvoiceNumber('PAY');
+    const batch = writeBatch(db);
+    const payableAmt = Math.max(0.01, safeOutstanding > 0 ? safeOutstanding : original);
+
+    const payload: Record<string, unknown> = {
+      id: purchaseId,
+      businessId: params.businessId,
+      ownerId: params.ownerId,
+      createdBy: params.actorUid,
+      orderNumber,
+      supplierName: clampStr(params.partyName, FIELD_LIMITS.SUPPLIER_NAME_MAX),
+      productId: 'debt_payable_ledger',
+      productName: clampStr(params.description || `Payable to ${params.partyName}`, FIELD_LIMITS.PRODUCT_NAME_MAX),
+      quantity: 1,
+      unitCost: payableAmt,
+      totalCost: payableAmt,
+      paymentStatus: safeOutstanding === 0 && params.explicitPaidEvidence ? 'paid' : 'unpaid',
+      status: 'ordered',
+      purchaseDate: params.debtDate,
+      notes: clampStr(noteParts.join(' · '), FIELD_LIMITS.NOTES_MAX),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.currency) payload.currency = params.currency;
+
+    batch.set(doc(db, 'purchases', purchaseId), payload);
+    batch.set(doc(db, 'audit_logs', logId), {
+      id: logId,
+      businessId: params.businessId,
+      ownerId: params.ownerId,
+      actorUid: params.actorUid,
+      action: 'SMART_SCAN_PAYABLE_DEBT',
+      entityType: 'purchase',
+      entityId: purchaseId,
+      details: clampStr(
+        `Scanned payable debt ${orderNumber} to ${params.partyName}: ${payableAmt} (${confirmedBy})`,
+        500,
+      ),
+      createdAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      return purchaseId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `purchases/${purchaseId}`);
+    }
+  }
+
+  // Receivable (customer owes the business)
+  const saleId = generateEntityId('sale');
+  const logId = generateEntityId('log');
+  const invoiceNumber = generateInvoiceNumber('DEBT');
+  const amountPaid = Math.max(0, roundCurrency(original - safeOutstanding));
+  const paymentStatus: Sale['paymentStatus'] =
+    safeOutstanding === 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
+  const batch = writeBatch(db);
+
+  const salePayload: Record<string, unknown> = {
+    id: saleId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    invoiceNumber,
+    customerName: clampStr(params.partyName, FIELD_LIMITS.CUSTOMER_NAME_MAX),
+    items: [
+      {
+        productId: 'debt_receivable_ledger',
+        productName: clampStr(params.description || `Debt Balance (${params.partyName})`, 140),
+        sku: 'DEBT-REC',
+        quantity: 1,
+        unitPrice: original,
+        costPrice: 0,
+        lineTotal: original,
+      },
+    ],
+    subtotal: original,
+    taxAmount: 0,
+    discountAmount: 0,
+    totalAmount: original,
+    totalCost: 0,
+    amountPaid,
+    balanceDue: safeOutstanding,
+    paymentMethod: 'credit',
+    paymentStatus,
+    saleDate: params.debtDate,
+    notes: clampStr(noteParts.join(' · '), FIELD_LIMITS.NOTES_MAX),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.currency) salePayload.currency = params.currency;
+  if (params.partyPhone && params.partyPhone.trim()) {
+    salePayload.customerPhone = clampStr(params.partyPhone, FIELD_LIMITS.PHONE_MAX);
+  }
+
+  batch.set(doc(db, 'sales', saleId), salePayload);
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'SMART_SCAN_RECEIVABLE_DEBT',
+    entityType: 'sale',
+    entityId: saleId,
+    details: clampStr(
+      `Scanned receivable debt ${invoiceNumber} for ${params.partyName}: balance ${safeOutstanding} (${confirmedBy})`,
+      500,
+    ),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return saleId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `sales/${saleId}`);
+  }
+}
+
+export async function recordScannedOrder(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  actorLabel?: string;
+  customerName: string;
+  customerPhone?: string;
+  orderNumber?: string;
+  items: Array<{
+    productId?: string;
+    name: string;
+    sku?: string;
+    quantity: number;
+    unitPrice: number;
+  }>;
+  fallbackTotalAmount?: number;
+  taxAmount?: number;
+  discountAmount?: number;
+  paymentMethod: PaymentMethod;
+  amountPaid: number;
+  currency?: SupportedCurrency;
+  orderDate: string;
+  orderStatus: 'pending' | 'confirmed' | 'cancelled';
+  deliveryAddress?: string;
+  deliveryDate?: string;
+  deliveryDetails?: string;
+  notes?: string;
+}): Promise<string> {
+  const saleId = generateEntityId('sale');
+  const logId = generateEntityId('log');
+  const invoiceNumber =
+    params.orderNumber && params.orderNumber.trim().length >= 2
+      ? clampStr(params.orderNumber, 64)
+      : generateInvoiceNumber('ORD');
+
+  const lineItems =
+    params.items.length > 0
+      ? params.items.map((item, idx) => {
+          const qty = Math.max(0.01, roundCurrency(item.quantity));
+          const unitPrice = Math.max(0, roundCurrency(item.unitPrice));
+          return {
+            productId: item.productId || `ord_item_${idx + 1}`,
+            productName: clampStr(item.name, 140),
+            sku: clampStr(item.sku || `ORD-${idx + 1}`, 64),
+            quantity: qty,
+            unitPrice,
+            costPrice: 0,
+            lineTotal: roundCurrency(qty * unitPrice),
+          };
+        })
+      : [
+          {
+            productId: 'ord_summary_1',
+            productName: clampStr(params.deliveryDetails || `Customer Order (${params.customerName})`, 140),
+            sku: 'ORD-ITEM',
+            quantity: 1,
+            unitPrice: Math.max(0, roundCurrency(params.fallbackTotalAmount ?? 0)),
+            costPrice: 0,
+            lineTotal: Math.max(0, roundCurrency(params.fallbackTotalAmount ?? 0)),
+          },
+        ];
+
+  const subtotal = roundCurrency(lineItems.reduce((sum, l) => sum + l.lineTotal, 0));
+  const tax = Math.max(0, roundCurrency(params.taxAmount ?? 0));
+  const discount = Math.max(0, Math.min(subtotal, roundCurrency(params.discountAmount ?? 0)));
+  const totalAmount = Math.max(0, roundCurrency(subtotal + tax - discount));
+  const safePaid = Math.max(0, Math.min(totalAmount, roundCurrency(params.amountPaid)));
+  const balanceDue = Math.max(0, roundCurrency(totalAmount - safePaid));
+  const paymentStatus: Sale['paymentStatus'] =
+    totalAmount > 0 && balanceDue === 0
+      ? 'paid'
+      : safePaid > 0
+        ? 'partial'
+        : 'unpaid';
+
+  const confirmedBy = params.actorLabel ? `Confirmed by ${params.actorLabel}` : `Confirmed by ${params.actorUid}`;
+  const noteParts = [
+    `[ORDER - ${params.orderStatus === 'confirmed' ? 'CONFIRMED' : params.orderStatus === 'cancelled' ? 'CANCELLED' : 'PENDING'}]`,
+    params.deliveryAddress ? `Deliver to: ${params.deliveryAddress}` : '',
+    params.deliveryDate ? `Delivery date: ${params.deliveryDate}` : '',
+    params.deliveryDetails || '',
+    params.notes || '',
+    confirmedBy,
+  ].filter(Boolean);
+
+  const batch = writeBatch(db);
+  const salePayload: Record<string, unknown> = {
+    id: saleId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    invoiceNumber,
+    customerName: clampStr(params.customerName, FIELD_LIMITS.CUSTOMER_NAME_MAX),
+    items: lineItems,
+    subtotal,
+    taxAmount: tax,
+    discountAmount: discount,
+    totalAmount,
+    totalCost: 0,
+    amountPaid: safePaid,
+    balanceDue,
+    paymentMethod: params.paymentMethod,
+    paymentStatus,
+    saleDate: params.orderDate,
+    notes: clampStr(noteParts.join(' · '), FIELD_LIMITS.NOTES_MAX),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.currency) salePayload.currency = params.currency;
+  if (params.customerPhone && params.customerPhone.trim()) {
+    salePayload.customerPhone = clampStr(params.customerPhone, FIELD_LIMITS.PHONE_MAX);
+  }
+
+  batch.set(doc(db, 'sales', saleId), salePayload);
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    actorUid: params.actorUid,
+    action: 'SMART_SCAN_ORDER_RECORDED',
+    entityType: 'sale',
+    entityId: saleId,
+    details: clampStr(
+      `Scanned order ${invoiceNumber} for ${params.customerName} (${params.orderStatus}): ${totalAmount} (${confirmedBy})`,
+      500,
+    ),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return saleId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `sales/${saleId}`);
+  }
+}

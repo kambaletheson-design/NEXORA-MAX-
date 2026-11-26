@@ -2684,26 +2684,46 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
         const modeHint =
           mode === 'product_list'
-            ? 'The user indicated this is likely a PRODUCT LIST / INVENTORY RECORD (handwritten or printed).'
+            ? 'The user started from the Product List mode, which is often an inventory/stock sheet (but still classify based on actual document contents!).'
             : mode === 'receipt'
-              ? 'The user indicated this is likely a RECEIPT (determine whether it is a sales_receipt or expense_receipt from the layout/content).'
+              ? 'The user started from Receipt mode — carefully analyze contents to determine whether this is expenses, sales, income, or receipts.'
               : mode === 'invoice'
-                ? 'The user indicated this is likely an INVOICE (purchase_invoice or sales_receipt).'
-                : 'Auto-detect the exact document type from the image.';
+                ? 'The user started from Invoice mode — carefully analyze contents to determine whether this is purchases, sales, orders, debts, or invoices.'
+                : 'Auto-detect the exact document category purely from the actual document contents.';
 
         const smartScanPrompt = [
-          'You are an accurate multilingual business OCR & document-understanding engine for NEXORA MAX.',
-          'Analyze the attached photo of a business document (handwritten or printed, in Swahili, English, or mixed Swahili/English).',
+          'You are an intelligent multilingual business document classification, OCR, and data extraction engine for NEXORA MAX.',
+          'Analyze the actual text, headings, line items, and financial context of the attached image (printed or handwritten, in Kiswahili, English, or mixed Swahili/English).',
           modeHint,
-          `Workspace default currency is ${currency}. Respond with UI warnings/reasons in ${langCode === 'sw' ? 'Kiswahili' : 'English'}.`,
-          'STRICT EXTRACTION RULES:',
-          '1. Read handwritten notes, shop notebooks, thermal POS receipts, supplier invoices, delivery notes, stock sheets, and customer cards/lists carefully.',
-          '2. Classify detectedDocumentType accurately as one of: product_list, purchase_invoice, sales_receipt, expense_receipt, customer_document, unknown.',
-          '3. NEVER invent, guess, or hallucinate prices, quantities, dates, phone numbers, or product names that are not clearly visible. Leave unreadable text empty ("") and unreadable numbers as null, and record them in missingFields or uncertainFields.',
-          '4. If the photo is too blurry, dark, cropped, or completely unrelated/illegible to extract business data reliably, set blurryOrUnreadable=true and explain clearly in unreadableReason.',
-          '5. Preserve Swahili and English product names accurately (e.g., "Mchele 5kg", "Sukari", "Mafuta ya kupikia"). Do not translate proper product names unnecessarily.',
-          '6. For expense receipts, choose the closest expenseCategory: inventory_purchase, rent, utilities, payroll, transport, marketing, equipment, taxes_fees, other.',
-          '7. Set confidence ("high" | "medium" | "low") honestly based on handwriting/print legibility.',
+          `Workspace default currency is ${currency}. Provide classificationReason, warnings, and unreadableReason in ${langCode === 'sw' ? 'Kiswahili' : 'English'}.`,
+          '',
+          '1. INTELLIGENT 12-CATEGORY CLASSIFICATION (analyze CONTENTS, never appearance alone):',
+          'Set detectedCategory to EXACTLY one of:',
+          '- "orders": Customer orders / Oda / delivery requests / proforma order slips (items requested by customer, order date, delivery details). Never mark orderStatus="completed".',
+          '- "expenses": Outgoing business costs / Matumizi (utilities/LUKU/water, rent/pango, fuel/transport, payroll, repairs, supplies). Choose expenseCategory.',
+          '- "income": Incoming non-POS revenue / Kipato / Mapato (service fee receipts, commissions/kamisheni, grants/subsidies/ruzuku, investments, rental income, payer details).',
+          '- "sales": POS / counter / customer sales records / Mauzo (items sold to a customer, unit prices, total sale).',
+          '- "customers": Customer contact cards, buyer registers, client info notes / Wateja.',
+          '- "debts": Debt ledgers, IOU notes, credit balances / Madeni / Deni (debtor or creditor name, direction: "receivable" if customer owes the business OR "payable" if business owes supplier, original amount, outstanding balance, due date).',
+          '- "inventory": Stock sheets, product price lists, warehouse counts / Stoo / Bidhaa (product names, quantities, cost/selling prices, SKU).',
+          '- "purchases": Supplier stock restocking bills / Manunuzi (supplier name, products bought for resale, cost prices, total cost).',
+          '- "suppliers": Supplier / vendor directories, distributor cards, contact sheets / Wasambazaji.',
+          '- "invoices": Formal bills / Ankara where you must also set invoiceDirection ("purchase" | "sale" | "order" | "debt" | "unknown") and recommendedTargetForm ("purchase" | "sale" | "order" | "debt" | "unassigned") from the actual contents.',
+          '- "receipts": Payment or transaction receipts / Risiti where you must also set receiptDirection ("expense" | "sale" | "income" | "unknown") and recommendedTargetForm ("expense" | "sale" | "income" | "unassigned") from the actual contents.',
+          '- "other_unknown": Readable document whose business category is unclear or outside standard categories (set requiresManualCategorySelection=true).',
+          '',
+          '2. STRICT EXTRACTION & ANTI-HALLUCINATION RULES:',
+          '- NEVER invent, guess, or fabricate numbers, quantities, dates, phone numbers, or item names not clearly readable. Leave missing strings "" and unreadable numbers null.',
+          '- Preserve Swahili & English item names accurately without unnecessary translation.',
+          '- Set classificationConfidence ("high" | "medium" | "low") and explain why in classificationReason.',
+          '- If classificationConfidence is "low" or category is ambiguous, set requiresManualCategorySelection=true.',
+          '- Set blurryOrUnreadable=true ONLY if the photo is too blurry, dark, cropped, or contains no readable business content.',
+          '',
+          '3. PAYMENT & COMPLETION ACCURACY:',
+          '- Distinguish paymentStatus strictly as "paid", "partial", "unpaid", or "unknown".',
+          '- Set paymentEvidenceFound=true ONLY if explicit proof exists in the text (e.g., "PAID", "CASH RECEIVED", "M-PESA CONFIRMED", "AMELIPA YOTE", "RECEIPT PAID"). Quote that exact text in paymentEvidenceText.',
+          '- NEVER assume a receipt, invoice, order, or debt is "paid" without explicit evidence. If unclear, use paymentStatus="unknown" and paymentEvidenceFound=false.',
+          '- Never mark debts paid unless explicit settlement proof is visible; never set orderStatus="completed".',
         ].join('\n');
 
         const smartScanResponseSchema = {
@@ -2712,7 +2732,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             blurryOrUnreadable: { type: Type.BOOLEAN },
             unreadableReason: { type: Type.STRING },
             detectedLanguage: { type: Type.STRING },
+            detectedCategory: { type: Type.STRING },
             detectedDocumentType: { type: Type.STRING },
+            classificationConfidence: { type: Type.STRING },
+            classificationReason: { type: Type.STRING },
+            requiresManualCategorySelection: { type: Type.BOOLEAN },
+            recommendedTargetForm: { type: Type.STRING },
+            invoiceDirection: { type: Type.STRING },
+            receiptDirection: { type: Type.STRING },
             overallConfidence: { type: Type.STRING },
             documentNumber: { type: Type.STRING },
             documentDate: { type: Type.STRING },
@@ -2720,13 +2747,33 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             customerPhone: { type: Type.STRING },
             customerEmail: { type: Type.STRING },
             customerLocation: { type: Type.STRING },
+            customerNotes: { type: Type.STRING },
             supplierName: { type: Type.STRING },
             supplierPhone: { type: Type.STRING },
+            supplierEmail: { type: Type.STRING },
+            supplierCategory: { type: Type.STRING },
+            supplierCountry: { type: Type.STRING },
+            supplierNotes: { type: Type.STRING },
             vendorName: { type: Type.STRING },
             expenseTitle: { type: Type.STRING },
             expenseCategory: { type: Type.STRING },
+            incomeTitle: { type: Type.STRING },
+            incomeSource: { type: Type.STRING },
+            incomePayer: { type: Type.STRING },
+            orderStatus: { type: Type.STRING },
+            deliveryAddress: { type: Type.STRING },
+            deliveryDate: { type: Type.STRING },
+            deliveryDetails: { type: Type.STRING },
+            debtDirection: { type: Type.STRING },
+            debtPartyName: { type: Type.STRING },
+            debtOriginalAmount: { type: Type.NUMBER, nullable: true },
+            debtOutstandingAmount: { type: Type.NUMBER, nullable: true },
+            debtDueDate: { type: Type.STRING },
+            debtDescription: { type: Type.STRING },
             paymentMethod: { type: Type.STRING },
             paymentStatus: { type: Type.STRING },
+            paymentEvidenceFound: { type: Type.BOOLEAN },
+            paymentEvidenceText: { type: Type.STRING },
             currency: { type: Type.STRING },
             subtotal: { type: Type.NUMBER, nullable: true },
             taxAmount: { type: Type.NUMBER, nullable: true },
@@ -2758,8 +2805,11 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           },
           required: [
             'blurryOrUnreadable',
-            'detectedDocumentType',
+            'detectedCategory',
+            'classificationConfidence',
             'overallConfidence',
+            'paymentStatus',
+            'paymentEvidenceFound',
             'items',
           ],
         };
@@ -2797,6 +2847,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         Boolean(normalized.customerName) ||
         Boolean(normalized.supplierName) ||
         Boolean(normalized.vendorName) ||
+        Boolean(normalized.incomeTitle) ||
+        Boolean(normalized.incomePayer) ||
+        Boolean(normalized.debtPartyName) ||
+        Boolean(normalized.expenseTitle) ||
+        Boolean(normalized.documentNumber) ||
+        Boolean(normalized.notes) ||
+        (normalized.debtOriginalAmount !== null && normalized.debtOriginalAmount > 0) ||
         (normalized.grandTotal !== null && normalized.grandTotal > 0);
 
       if (normalized.blurryOrUnreadable || !hasAnyStructuredData) {

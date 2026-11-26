@@ -3,13 +3,34 @@ import type {
   Expense,
   ExpenseCategory,
   ExpensePaymentMethod,
+  Income,
+  IncomeSource,
+  MarketplaceOrder,
   PaymentMethod,
   Product,
   Purchase,
   Sale,
+  Supplier,
 } from '../src/types/domain.js';
 
 export type SmartScanMode = 'auto' | 'document' | 'product_list' | 'receipt' | 'invoice';
+
+export const SMART_SCAN_DOCUMENT_CATEGORIES = [
+  'orders',
+  'expenses',
+  'income',
+  'sales',
+  'customers',
+  'debts',
+  'inventory',
+  'purchases',
+  'suppliers',
+  'invoices',
+  'receipts',
+  'other_unknown',
+] as const;
+
+export type SmartScanDocumentCategory = (typeof SMART_SCAN_DOCUMENT_CATEGORIES)[number];
 
 export type SmartScanDocumentType =
   | 'product_list'
@@ -17,11 +38,34 @@ export type SmartScanDocumentType =
   | 'sales_receipt'
   | 'expense_receipt'
   | 'customer_document'
+  | 'orders'
+  | 'expenses'
+  | 'income'
+  | 'sales'
+  | 'customers'
+  | 'debts'
+  | 'inventory'
+  | 'purchases'
+  | 'suppliers'
+  | 'invoices'
+  | 'receipts'
+  | 'other_unknown'
   | 'unknown';
 
-export type SmartScanTargetForm = 'inventory' | 'purchase' | 'sale' | 'expense' | 'customer';
+export type SmartScanTargetForm =
+  | 'inventory'
+  | 'purchase'
+  | 'sale'
+  | 'order'
+  | 'expense'
+  | 'income'
+  | 'debt'
+  | 'customer'
+  | 'supplier'
+  | 'unassigned';
 
 export type ScanConfidence = 'high' | 'medium' | 'low';
+export type SmartScanPaymentStatus = 'paid' | 'partial' | 'unpaid' | 'unknown';
 
 export type DuplicateMatchType = 'none' | 'exact_sku' | 'exact_name' | 'fuzzy_name';
 export type DuplicateAction = 'restock' | 'create_new' | 'skip';
@@ -55,12 +99,22 @@ export interface SmartScanCustomerMatch {
   matchReason?: 'phone' | 'email' | 'name' | 'none';
 }
 
+export interface SmartScanSupplierMatch {
+  matchedSupplierId?: string;
+  matchedSupplierName?: string;
+  matchReason?: 'phone' | 'email' | 'name' | 'none';
+}
+
 export interface SmartScanExtractionResult {
   scanId: string;
   blurryOrUnreadable: boolean;
   unreadableReason?: string;
   detectedLanguage: 'sw' | 'en' | 'mixed' | 'unknown';
+  detectedCategory: SmartScanDocumentCategory;
   detectedDocumentType: SmartScanDocumentType;
+  classificationConfidence: ScanConfidence;
+  classificationReason: string;
+  requiresManualCategorySelection: boolean;
   recommendedTargetForm: SmartScanTargetForm;
   overallConfidence: ScanConfidence;
   documentNumber: string;
@@ -69,13 +123,33 @@ export interface SmartScanExtractionResult {
   customerPhone: string;
   customerEmail: string;
   customerLocation: string;
+  customerNotes: string;
   supplierName: string;
   supplierPhone: string;
+  supplierEmail: string;
+  supplierCategory: string;
+  supplierCountry: string;
+  supplierNotes: string;
   vendorName: string;
   expenseTitle: string;
   expenseCategory: ExpenseCategory;
+  incomeTitle: string;
+  incomeSource: IncomeSource;
+  incomePayer: string;
+  orderStatus: 'pending' | 'confirmed' | 'cancelled';
+  deliveryAddress: string;
+  deliveryDate: string;
+  deliveryDetails: string;
+  debtDirection: 'receivable' | 'payable';
+  debtPartyName: string;
+  debtOriginalAmount: number | null;
+  debtOutstandingAmount: number | null;
+  debtDueDate: string;
+  debtDescription: string;
   paymentMethod: PaymentMethod;
-  paymentStatus: 'paid' | 'partial' | 'unpaid';
+  paymentStatus: SmartScanPaymentStatus;
+  paymentEvidenceFound: boolean;
+  paymentEvidenceText: string;
   currency: string;
   subtotal: number | null;
   taxAmount: number | null;
@@ -101,6 +175,15 @@ const VALID_EXPENSE_CATEGORIES: ExpenseCategory[] = [
   'marketing',
   'equipment',
   'taxes_fees',
+  'other',
+];
+
+const VALID_INCOME_SOURCES: IncomeSource[] = [
+  'service_fee',
+  'commission',
+  'grant_subsidy',
+  'investment',
+  'rental',
   'other',
 ];
 
@@ -188,6 +271,20 @@ export function normalizeExpenseCategory(raw: unknown, hintText = ''): ExpenseCa
   return 'other';
 }
 
+export function normalizeIncomeSource(raw: unknown, hintText = ''): IncomeSource {
+  const s = sanitizeScanString(raw, 64).toLowerCase();
+  if ((VALID_INCOME_SOURCES as string[]).includes(s)) {
+    return s as IncomeSource;
+  }
+  const combined = `${s} ${hintText.toLowerCase()}`;
+  if (/commission|kamisheni|broker|wakala|agent/.test(combined)) return 'commission';
+  if (/grant|subsidy|ruzuku|msaada|donor/.test(combined)) return 'grant_subsidy';
+  if (/invest|capital|mtaji|dividend|share/.test(combined)) return 'investment';
+  if (/rent|rental|pango|ukodishaji|lease/.test(combined)) return 'rental';
+  if (/service|huduma|fee|ada|repair|consult/.test(combined)) return 'service_fee';
+  return 'other';
+}
+
 export function normalizePaymentMethod(raw: unknown): PaymentMethod {
   const s = sanitizeScanString(raw, 48).toLowerCase();
   if ((VALID_PAYMENT_METHODS as string[]).includes(s)) {
@@ -204,20 +301,171 @@ export function toExpensePaymentMethod(method: PaymentMethod): ExpensePaymentMet
   return method === 'credit' ? 'cash' : method;
 }
 
+export function normalizeDocumentCategory(raw: unknown): SmartScanDocumentCategory {
+  const s = sanitizeScanString(raw, 48).toLowerCase().replace(/[\s-]+/g, '_');
+  if (s === 'orders' || s === 'order' || s === 'oda') return 'orders';
+  if (s === 'expenses' || s === 'expense' || s === 'expense_receipt' || s === 'matumizi') {
+    return 'expenses';
+  }
+  if (s === 'income' || s === 'kipato' || s === 'mapato') return 'income';
+  if (s === 'sales' || s === 'sale' || s === 'sales_receipt' || s === 'mauzo') return 'sales';
+  if (s === 'customers' || s === 'customer' || s === 'customer_document' || s === 'wateja') {
+    return 'customers';
+  }
+  if (s === 'debts' || s === 'debt' || s === 'madeni' || s === 'deni') return 'debts';
+  if (s === 'inventory' || s === 'stock' || s === 'product_list' || s === 'stoo') {
+    return 'inventory';
+  }
+  if (s === 'purchases' || s === 'purchase' || s === 'purchase_invoice' || s === 'manunuzi') {
+    return 'purchases';
+  }
+  if (s === 'suppliers' || s === 'supplier' || s === 'supplier_records' || s === 'wasambazaji') {
+    return 'suppliers';
+  }
+  if (s === 'invoices' || s === 'invoice' || s === 'ankara') return 'invoices';
+  if (s === 'receipts' || s === 'receipt' || s === 'risiti') return 'receipts';
+  return 'other_unknown';
+}
+
+export function mapCategoryToLegacyDocType(
+  category: SmartScanDocumentCategory,
+  targetForm: SmartScanTargetForm,
+): SmartScanDocumentType {
+  if (category === 'inventory') return 'product_list';
+  if (category === 'purchases') return 'purchase_invoice';
+  if (category === 'sales') return 'sales_receipt';
+  if (category === 'expenses') return 'expense_receipt';
+  if (category === 'customers') return 'customer_document';
+  if (category === 'invoices') {
+    if (targetForm === 'purchase') return 'purchase_invoice';
+    if (targetForm === 'sale') return 'sales_receipt';
+    return 'invoices';
+  }
+  if (category === 'receipts') {
+    if (targetForm === 'sale') return 'sales_receipt';
+    if (targetForm === 'expense') return 'expense_receipt';
+    return 'receipts';
+  }
+  if (category === 'other_unknown') return 'unknown';
+  return category;
+}
+
+export function inferTargetFormFromCategoryAndContent(
+  category: SmartScanDocumentCategory,
+  requestedMode: SmartScanMode,
+  hints: {
+    recommendedTarget?: string;
+    invoiceDirection?: string;
+    receiptDirection?: string;
+    supplierName?: string;
+    vendorName?: string;
+    customerName?: string;
+    expenseTitle?: string;
+    incomeTitle?: string;
+    incomePayer?: string;
+    debtPartyName?: string;
+    deliveryDetails?: string;
+    paymentStatus?: string;
+    textHint?: string;
+  } = {},
+): SmartScanTargetForm {
+  const directTarget = sanitizeScanString(hints.recommendedTarget, 24).toLowerCase();
+  const validTargets: SmartScanTargetForm[] = [
+    'inventory',
+    'purchase',
+    'sale',
+    'order',
+    'expense',
+    'income',
+    'debt',
+    'customer',
+    'supplier',
+    'unassigned',
+  ];
+
+  if (category === 'orders') return 'order';
+  if (category === 'expenses') return 'expense';
+  if (category === 'income') return 'income';
+  if (category === 'sales') return 'sale';
+  if (category === 'customers') return 'customer';
+  if (category === 'debts') return 'debt';
+  if (category === 'inventory') return 'inventory';
+  if (category === 'purchases') return 'purchase';
+  if (category === 'suppliers') return 'supplier';
+  if (category === 'other_unknown') return 'unassigned';
+
+  const combined = `${hints.textHint || ''} ${hints.expenseTitle || ''} ${hints.incomeTitle || ''}`.toLowerCase();
+
+  if (category === 'invoices') {
+    if (
+      (validTargets as string[]).includes(directTarget) &&
+      ['purchase', 'sale', 'order', 'debt', 'expense'].includes(directTarget)
+    ) {
+      return directTarget as SmartScanTargetForm;
+    }
+    const invDir = sanitizeScanString(hints.invoiceDirection, 24).toLowerCase();
+    if (invDir === 'purchase' || invDir === 'supplier') return 'purchase';
+    if (invDir === 'sale' || invDir === 'customer') return 'sale';
+    if (invDir === 'order') return 'order';
+    if (invDir === 'debt') return 'debt';
+    if (hints.debtPartyName || /deni|credit note|unpaid balance|balance due|baki/.test(combined)) {
+      return 'debt';
+    }
+    if (hints.supplierName || hints.vendorName || requestedMode === 'invoice') return 'purchase';
+    if (hints.customerName) return 'sale';
+    return 'unassigned';
+  }
+
+  if (category === 'receipts') {
+    if (
+      (validTargets as string[]).includes(directTarget) &&
+      ['expense', 'sale', 'income', 'purchase'].includes(directTarget)
+    ) {
+      return directTarget as SmartScanTargetForm;
+    }
+    const rcptDir = sanitizeScanString(hints.receiptDirection, 24).toLowerCase();
+    if (rcptDir === 'sale' || rcptDir === 'sales') return 'sale';
+    if (rcptDir === 'income') return 'income';
+    if (rcptDir === 'expense') return 'expense';
+    if (hints.incomeTitle || hints.incomePayer || /commission|grant|dividend|rental income|kamisheni/.test(combined)) {
+      return 'income';
+    }
+    if (hints.expenseTitle || hints.vendorName || /luku|umeme|fuel|mafuta|rent|kodi|expense|matumizi/.test(combined)) {
+      return 'expense';
+    }
+    if (hints.customerName && !hints.vendorName) return 'sale';
+    return 'unassigned';
+  }
+
+  return 'unassigned';
+}
+
 export function mapDocumentTypeToTargetForm(
   docType: SmartScanDocumentType,
   requestedMode: SmartScanMode,
 ): SmartScanTargetForm {
-  if (docType === 'product_list') return 'inventory';
-  if (docType === 'purchase_invoice') return 'purchase';
-  if (docType === 'sales_receipt') return 'sale';
-  if (docType === 'expense_receipt') return 'expense';
-  if (docType === 'customer_document') return 'customer';
-
+  const category = normalizeDocumentCategory(docType);
+  if (category !== 'other_unknown') {
+    const inferred = inferTargetFormFromCategoryAndContent(category, requestedMode);
+    if (inferred !== 'unassigned') return inferred;
+  }
   if (requestedMode === 'product_list') return 'inventory';
   if (requestedMode === 'invoice') return 'purchase';
   if (requestedMode === 'receipt') return 'expense';
-  return 'inventory';
+  return 'unassigned';
+}
+
+export function mapTargetFormToCategory(target: SmartScanTargetForm): SmartScanDocumentCategory {
+  if (target === 'order') return 'orders';
+  if (target === 'expense') return 'expenses';
+  if (target === 'income') return 'income';
+  if (target === 'sale') return 'sales';
+  if (target === 'customer') return 'customers';
+  if (target === 'debt') return 'debts';
+  if (target === 'inventory') return 'inventory';
+  if (target === 'purchase') return 'purchases';
+  if (target === 'supplier') return 'suppliers';
+  return 'other_unknown';
 }
 
 export function normalizeCatalogText(value: string): string {
@@ -327,27 +575,77 @@ export function matchExistingCustomer(
   return { matchReason: 'none' };
 }
 
+export function matchExistingSupplier(
+  name: string,
+  phone: string,
+  email: string,
+  suppliers: Supplier[],
+): SmartScanSupplierMatch {
+  const cleanName = normalizeCatalogText(name);
+  const phoneDigits = normalizePhoneDigits(phone);
+  const cleanEmail = email.trim().toLowerCase();
+
+  for (const sup of suppliers) {
+    const supDigits = normalizePhoneDigits(sup.phone || '');
+    if (phoneDigits.length >= 7 && supDigits && supDigits.slice(-9) === phoneDigits.slice(-9)) {
+      return {
+        matchedSupplierId: sup.id,
+        matchedSupplierName: sup.name,
+        matchReason: 'phone',
+      };
+    }
+    if (cleanEmail && (sup.email || '').trim().toLowerCase() === cleanEmail) {
+      return {
+        matchedSupplierId: sup.id,
+        matchedSupplierName: sup.name,
+        matchReason: 'email',
+      };
+    }
+    if (cleanName && normalizeCatalogText(sup.name) === cleanName) {
+      return {
+        matchedSupplierId: sup.id,
+        matchedSupplierName: sup.name,
+        matchReason: 'name',
+      };
+    }
+  }
+
+  return { matchReason: 'none' };
+}
+
 export function checkDuplicateDocumentReference(params: {
   documentNumber: string;
   targetForm: SmartScanTargetForm;
   sales: Sale[];
   purchases: Purchase[];
   expenses: Expense[];
+  incomes?: Income[];
+  marketplaceOrders?: MarketplaceOrder[];
 }): { isDuplicate: boolean; existingLabel?: string } {
   const ref = params.documentNumber.trim().toLowerCase();
   if (!ref || ref.length < 3) return { isDuplicate: false };
 
-  if (params.targetForm === 'sale') {
+  if (params.targetForm === 'sale' || params.targetForm === 'debt' || params.targetForm === 'order') {
     const match = params.sales.find((s) => s.invoiceNumber.trim().toLowerCase() === ref);
     if (match) return { isDuplicate: true, existingLabel: match.invoiceNumber };
   }
-  if (params.targetForm === 'purchase') {
+  if (params.targetForm === 'order' && params.marketplaceOrders) {
+    const match = params.marketplaceOrders.find((o) => o.orderNumber.trim().toLowerCase() === ref);
+    if (match) return { isDuplicate: true, existingLabel: match.orderNumber };
+  }
+  if (params.targetForm === 'purchase' || params.targetForm === 'debt') {
     const match = params.purchases.find((p) => p.orderNumber.trim().toLowerCase() === ref);
     if (match) return { isDuplicate: true, existingLabel: match.orderNumber };
   }
   if (params.targetForm === 'expense') {
     const match = params.expenses.find((e) => (e.reference || '').trim().toLowerCase() === ref);
     if (match) return { isDuplicate: true, existingLabel: match.reference };
+  }
+  if (params.targetForm === 'income' && params.incomes) {
+    const match = params.incomes.find(
+      (i) => (i.notes || '').toLowerCase().includes(ref) || i.title.trim().toLowerCase() === ref,
+    );
+    if (match) return { isDuplicate: true, existingLabel: match.title };
   }
   return { isDuplicate: false };
 }
@@ -393,14 +691,89 @@ export function attachCatalogMatches(
   });
 }
 
+export function changeScanTargetCategory(
+  result: SmartScanExtractionResult,
+  nextTarget: SmartScanTargetForm,
+  products: Product[] = [],
+  nextCategoryOverride?: SmartScanDocumentCategory,
+): SmartScanExtractionResult {
+  const resolvedCategory =
+    nextCategoryOverride ?? mapTargetFormToCategory(nextTarget);
+  const updatedItems = result.items.map((item) => {
+    const unitPrice =
+      item.unitPrice ??
+      (nextTarget === 'sale' || nextTarget === 'order'
+        ? item.sellingPrice ?? item.costPrice
+        : item.costPrice ?? item.sellingPrice);
+    const sellingPrice =
+      nextTarget === 'sale' || nextTarget === 'order'
+        ? item.sellingPrice ?? item.unitPrice ?? item.costPrice
+        : item.sellingPrice;
+    const costPrice =
+      nextTarget === 'purchase' || nextTarget === 'inventory'
+        ? item.costPrice ?? item.unitPrice ?? item.sellingPrice
+        : item.costPrice;
+    return {
+      ...item,
+      unitPrice,
+      sellingPrice,
+      costPrice,
+    };
+  });
+
+  const switched: SmartScanExtractionResult = {
+    ...result,
+    detectedCategory: resolvedCategory,
+    detectedDocumentType: mapCategoryToLegacyDocType(resolvedCategory, nextTarget),
+    recommendedTargetForm: nextTarget,
+    requiresManualCategorySelection: nextTarget === 'unassigned',
+    items: updatedItems,
+    // Populate reasonable cross-form defaults from existing parsed fields without fabricating numbers
+    debtPartyName:
+      result.debtPartyName ||
+      (result.debtDirection === 'payable'
+        ? result.supplierName || result.vendorName
+        : result.customerName) ||
+      '',
+    debtOriginalAmount:
+      result.debtOriginalAmount ??
+      result.grandTotal ??
+      (result.computedGrandTotal > 0 ? result.computedGrandTotal : null),
+    debtOutstandingAmount:
+      result.debtOutstandingAmount ??
+      result.debtOriginalAmount ??
+      result.grandTotal ??
+      (result.computedGrandTotal > 0 ? result.computedGrandTotal : null),
+    incomeTitle:
+      result.incomeTitle ||
+      result.expenseTitle ||
+      (result.incomePayer ? `Income from ${result.incomePayer}` : '') ||
+      (result.customerName ? `Payment from ${result.customerName}` : ''),
+    incomePayer:
+      result.incomePayer || result.customerName || result.vendorName || '',
+    expenseTitle:
+      result.expenseTitle ||
+      result.incomeTitle ||
+      (result.vendorName ? `${result.vendorName} Receipt` : ''),
+    supplierName:
+      result.supplierName || result.vendorName || result.debtPartyName || '',
+  };
+
+  return products.length > 0
+    ? attachCatalogMatches(switched, products)
+    : recalculateScanTotals(switched);
+}
+
 export function recalculateScanTotals(
   result: SmartScanExtractionResult,
 ): SmartScanExtractionResult {
+  const isSaleOrOrder =
+    result.recommendedTargetForm === 'sale' || result.recommendedTargetForm === 'order';
   const updatedItems = result.items.map((item) => {
     const qty = item.quantity;
     const effectiveUnitPrice =
       item.unitPrice ??
-      (result.recommendedTargetForm === 'sale'
+      (isSaleOrOrder
         ? item.sellingPrice ?? item.costPrice
         : item.costPrice ?? item.sellingPrice);
 
@@ -419,7 +792,9 @@ export function recalculateScanTotals(
     ) {
       itemMissing.push('price');
     } else if (
-      (result.recommendedTargetForm === 'purchase' || result.recommendedTargetForm === 'sale') &&
+      (result.recommendedTargetForm === 'purchase' ||
+        result.recommendedTargetForm === 'sale' ||
+        result.recommendedTargetForm === 'order') &&
       effectiveUnitPrice === null
     ) {
       itemMissing.push('unitPrice');
@@ -453,20 +828,37 @@ export function recalculateScanTotals(
       : 0;
 
   const docMissing = new Set<string>();
-  if (result.recommendedTargetForm === 'purchase') {
+  if (result.recommendedTargetForm === 'unassigned') {
+    docMissing.add('targetCategory');
+  } else if (result.recommendedTargetForm === 'purchase') {
     if (!result.supplierName.trim()) docMissing.add('supplierName');
     if (selectedItems.length === 0) docMissing.add('items');
   } else if (result.recommendedTargetForm === 'sale') {
     if (!result.customerName.trim()) docMissing.add('customerName');
     if (selectedItems.length === 0) docMissing.add('items');
+  } else if (result.recommendedTargetForm === 'order') {
+    if (!result.customerName.trim()) docMissing.add('customerName');
+    if (selectedItems.length === 0 && (result.grandTotal ?? computedGrandTotal) <= 0) {
+      docMissing.add('items');
+    }
   } else if (result.recommendedTargetForm === 'expense') {
     if (!result.expenseTitle.trim() && !result.vendorName.trim()) docMissing.add('expenseTitle');
     if ((result.grandTotal ?? computedGrandTotal) <= 0) docMissing.add('amount');
+  } else if (result.recommendedTargetForm === 'income') {
+    if (!result.incomeTitle.trim() && !result.incomePayer.trim()) docMissing.add('incomeTitle');
+    if ((result.grandTotal ?? computedGrandTotal) <= 0) docMissing.add('amount');
+  } else if (result.recommendedTargetForm === 'debt') {
+    if (!result.debtPartyName.trim()) docMissing.add('debtPartyName');
+    const origAmt = result.debtOriginalAmount ?? result.grandTotal ?? computedGrandTotal;
+    const outAmt = result.debtOutstandingAmount ?? origAmt;
+    if ((origAmt ?? 0) <= 0 || (outAmt ?? 0) < 0) docMissing.add('debtAmount');
   } else if (result.recommendedTargetForm === 'customer') {
     if (!result.customerName.trim()) docMissing.add('customerName');
     if (!result.customerPhone.trim() && !result.customerEmail.trim()) {
       docMissing.add('customerContact');
     }
+  } else if (result.recommendedTargetForm === 'supplier') {
+    if (!result.supplierName.trim()) docMissing.add('supplierName');
   } else if (result.recommendedTargetForm === 'inventory') {
     if (selectedItems.length === 0) docMissing.add('items');
   }
@@ -503,33 +895,97 @@ export function sanitizeAndNormalizeAiExtraction(
   const detectedLanguage: SmartScanExtractionResult['detectedLanguage'] =
     rawLang === 'sw' || rawLang === 'en' || rawLang === 'mixed' ? rawLang : 'unknown';
 
-  const rawDocType = sanitizeScanString(raw.detectedDocumentType, 40).toLowerCase();
-  const validDocTypes: SmartScanDocumentType[] = [
-    'product_list',
-    'purchase_invoice',
-    'sales_receipt',
-    'expense_receipt',
-    'customer_document',
-    'unknown',
-  ];
-  const detectedDocumentType: SmartScanDocumentType = (validDocTypes as string[]).includes(
-    rawDocType,
-  )
-    ? (rawDocType as SmartScanDocumentType)
-    : options.requestedMode === 'product_list'
-      ? 'product_list'
-      : options.requestedMode === 'invoice'
-        ? 'purchase_invoice'
-        : options.requestedMode === 'receipt'
-          ? 'expense_receipt'
-          : 'unknown';
+  const rawCategorySource =
+    raw.detectedCategory !== undefined && raw.detectedCategory !== ''
+      ? raw.detectedCategory
+      : raw.detectedDocumentType;
 
-  const recommendedTargetForm = mapDocumentTypeToTargetForm(
-    detectedDocumentType,
+  let detectedCategory = normalizeDocumentCategory(rawCategorySource);
+  if (detectedCategory === 'other_unknown' && !rawCategorySource) {
+    if (options.requestedMode === 'product_list') detectedCategory = 'inventory';
+    else if (options.requestedMode === 'invoice') detectedCategory = 'invoices';
+    else if (options.requestedMode === 'receipt') detectedCategory = 'receipts';
+  }
+
+  const documentNumber = sanitizeScanString(raw.documentNumber, 64);
+  const documentDate = normalizeDocumentDate(raw.documentDate);
+  const customerName = sanitizeScanString(raw.customerName, 120);
+  const customerPhone = sanitizeScanString(raw.customerPhone, 40);
+  const customerEmail = sanitizeScanString(raw.customerEmail, 120);
+  const customerLocation = sanitizeScanString(raw.customerLocation, 120);
+  const customerNotes = sanitizeScanString(raw.customerNotes, 300);
+
+  const supplierName = sanitizeScanString(raw.supplierName, 120);
+  const supplierPhone = sanitizeScanString(raw.supplierPhone, 40);
+  const supplierEmail = sanitizeScanString(raw.supplierEmail, 120);
+  const supplierCategory = sanitizeScanString(raw.supplierCategory, 80) || 'Wholesale';
+  const supplierCountry = sanitizeScanString(raw.supplierCountry, 80);
+  const supplierNotes = sanitizeScanString(raw.supplierNotes, 300);
+
+  const vendorName = sanitizeScanString(raw.vendorName, 120) || supplierName;
+  const expenseTitle =
+    sanitizeScanString(raw.expenseTitle, 140) ||
+    (vendorName && (detectedCategory === 'expenses' || detectedCategory === 'receipts')
+      ? `${vendorName} Receipt`
+      : '');
+  const incomeTitle = sanitizeScanString(raw.incomeTitle, 140);
+  const incomePayer = sanitizeScanString(raw.incomePayer, 120) || customerName;
+  const notes = sanitizeScanString(raw.notes, 500);
+
+  const deliveryAddress = sanitizeScanString(raw.deliveryAddress, 180);
+  const deliveryDate = normalizeDocumentDate(raw.deliveryDate);
+  const deliveryDetails = sanitizeScanString(raw.deliveryDetails, 240);
+
+  const rawDebtDir = sanitizeScanString(raw.debtDirection, 24).toLowerCase();
+  const debtDirection: 'receivable' | 'payable' =
+    rawDebtDir === 'payable' || (supplierName && !customerName && rawDebtDir !== 'receivable')
+      ? 'payable'
+      : 'receivable';
+  const debtPartyName =
+    sanitizeScanString(raw.debtPartyName, 120) ||
+    (debtDirection === 'payable' ? supplierName || vendorName : customerName);
+  const debtOriginalAmount = sanitizeScanNumber(raw.debtOriginalAmount, false);
+  const debtOutstandingAmount = sanitizeScanNumber(raw.debtOutstandingAmount, true);
+  const debtDueDate = normalizeDocumentDate(raw.debtDueDate);
+  const debtDescription = sanitizeScanString(raw.debtDescription, 240) || notes;
+
+  const recommendedTargetForm = inferTargetFormFromCategoryAndContent(
+    detectedCategory,
     options.requestedMode,
+    {
+      recommendedTarget: sanitizeScanString(raw.recommendedTargetForm, 24),
+      invoiceDirection: sanitizeScanString(raw.invoiceDirection, 24),
+      receiptDirection: sanitizeScanString(raw.receiptDirection, 24),
+      supplierName,
+      vendorName,
+      customerName,
+      expenseTitle,
+      incomeTitle,
+      incomePayer,
+      debtPartyName,
+      deliveryDetails,
+      paymentStatus: sanitizeScanString(raw.paymentStatus, 24),
+      textHint: `${notes} ${raw.classificationReason || ''}`,
+    },
   );
 
+  const detectedDocumentType = mapCategoryToLegacyDocType(
+    detectedCategory,
+    recommendedTargetForm,
+  );
+
+  const classificationConfidence = normalizeConfidence(
+    raw.classificationConfidence ?? raw.overallConfidence,
+  );
+  const classificationReason = sanitizeScanString(raw.classificationReason, 280);
+  const requiresManualCategorySelection =
+    recommendedTargetForm === 'unassigned' ||
+    detectedCategory === 'other_unknown' ||
+    Boolean(raw.requiresManualCategorySelection);
+
   const rawItems = Array.isArray(raw.items) ? raw.items.slice(0, 100) : [];
+  const isSaleOrOrder =
+    recommendedTargetForm === 'sale' || recommendedTargetForm === 'order';
   const items: SmartScanItem[] = rawItems
     .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
     .map((entry, index) => {
@@ -543,7 +999,7 @@ export function sanitizeAndNormalizeAiExtraction(
 
       const resolvedUnitPrice =
         unitPrice ??
-        (recommendedTargetForm === 'sale'
+        (isSaleOrOrder
           ? sellingPrice ?? costPrice
           : costPrice ?? sellingPrice);
 
@@ -553,7 +1009,7 @@ export function sanitizeAndNormalizeAiExtraction(
           ? unitPrice
           : null);
       const resolvedSelling =
-        sellingPrice ?? (recommendedTargetForm === 'sale' ? unitPrice : null);
+        sellingPrice ?? (isSaleOrOrder ? unitPrice : null);
 
       const uncertain = Array.isArray(entry.uncertainFields)
         ? entry.uncertainFields.map((f) => sanitizeScanString(f, 40)).filter(Boolean)
@@ -586,29 +1042,54 @@ export function sanitizeAndNormalizeAiExtraction(
       };
     });
 
-  const documentNumber = sanitizeScanString(raw.documentNumber, 64);
-  const documentDate = normalizeDocumentDate(raw.documentDate);
-  const customerName = sanitizeScanString(raw.customerName, 120);
-  const customerPhone = sanitizeScanString(raw.customerPhone, 40);
-  const customerEmail = sanitizeScanString(raw.customerEmail, 120);
-  const customerLocation = sanitizeScanString(raw.customerLocation, 120);
-  const supplierName = sanitizeScanString(raw.supplierName, 120);
-  const supplierPhone = sanitizeScanString(raw.supplierPhone, 40);
-  const vendorName = sanitizeScanString(raw.vendorName, 120) || supplierName;
-  const expenseTitle =
-    sanitizeScanString(raw.expenseTitle, 140) ||
-    (vendorName ? `${vendorName} Receipt` : '');
-  const notes = sanitizeScanString(raw.notes, 500);
   const currency =
     sanitizeScanString(raw.currency, 8).toUpperCase() || options.fallbackCurrency;
   const paymentMethod = normalizePaymentMethod(raw.paymentMethod);
-  const rawPayStatus = sanitizeScanString(raw.paymentStatus, 16).toLowerCase();
-  const paymentStatus: SmartScanExtractionResult['paymentStatus'] =
-    rawPayStatus === 'paid' || rawPayStatus === 'partial' || rawPayStatus === 'unpaid'
-      ? rawPayStatus
-      : paymentMethod === 'credit'
-        ? 'unpaid'
-        : 'paid';
+
+  // Strict financial accuracy: NEVER assume paid without explicit payment evidence.
+  const rawPayStatus = sanitizeScanString(raw.paymentStatus, 24).toLowerCase();
+  const rawEvidenceText = sanitizeScanString(raw.paymentEvidenceText, 200);
+  const explicitEvidenceFlag =
+    typeof raw.paymentEvidenceFound === 'boolean' ? raw.paymentEvidenceFound : undefined;
+
+  let paymentStatus: SmartScanPaymentStatus;
+  let paymentEvidenceFound = false;
+
+  if (rawPayStatus === 'unpaid' || paymentMethod === 'credit') {
+    paymentStatus = 'unpaid';
+    paymentEvidenceFound = explicitEvidenceFlag ?? false;
+  } else if (rawPayStatus === 'partial') {
+    paymentStatus = 'partial';
+    paymentEvidenceFound = explicitEvidenceFlag ?? Boolean(rawEvidenceText);
+  } else if (rawPayStatus === 'paid') {
+    if (explicitEvidenceFlag === false) {
+      // AI explicitly flagged that no payment proof exists; refuse to assume paid
+      paymentStatus = 'unknown';
+      paymentEvidenceFound = false;
+    } else if (detectedCategory === 'debts' && explicitEvidenceFlag !== true && !rawEvidenceText) {
+      // Never mark a debt as paid based on an ambiguous document
+      paymentStatus = 'unpaid';
+      paymentEvidenceFound = false;
+    } else if (detectedCategory === 'orders' && explicitEvidenceFlag !== true && !rawEvidenceText) {
+      paymentStatus = 'unknown';
+      paymentEvidenceFound = false;
+    } else {
+      paymentStatus = 'paid';
+      paymentEvidenceFound = explicitEvidenceFlag ?? true;
+    }
+  } else {
+    paymentStatus = 'unknown';
+    paymentEvidenceFound = false;
+  }
+
+  // Orders never automatically transition to 'completed'
+  const rawOrderStatus = sanitizeScanString(raw.orderStatus, 24).toLowerCase();
+  const orderStatus: SmartScanExtractionResult['orderStatus'] =
+    rawOrderStatus === 'confirmed'
+      ? 'confirmed'
+      : rawOrderStatus === 'cancelled'
+        ? 'cancelled'
+        : 'pending';
 
   const subtotal = sanitizeScanNumber(raw.subtotal, true);
   const taxAmount = sanitizeScanNumber(raw.taxAmount, true);
@@ -622,12 +1103,22 @@ export function sanitizeAndNormalizeAiExtraction(
     ? raw.warnings.map((w) => sanitizeScanString(w, 200)).filter(Boolean)
     : [];
 
+  if (rawPayStatus === 'paid' && paymentStatus !== 'paid') {
+    rawWarnings.push(
+      'Payment status was reset because no explicit payment proof was found in the document.',
+    );
+  }
+
   const baseResult: SmartScanExtractionResult = {
     scanId: options.scanId || `scan_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     blurryOrUnreadable,
     ...(unreadableReason ? { unreadableReason } : {}),
     detectedLanguage,
+    detectedCategory,
     detectedDocumentType,
+    classificationConfidence,
+    classificationReason,
+    requiresManualCategorySelection,
     recommendedTargetForm,
     overallConfidence: normalizeConfidence(raw.overallConfidence),
     documentNumber,
@@ -636,16 +1127,43 @@ export function sanitizeAndNormalizeAiExtraction(
     customerPhone,
     customerEmail,
     customerLocation,
+    customerNotes,
     supplierName,
     supplierPhone,
+    supplierEmail,
+    supplierCategory,
+    supplierCountry,
+    supplierNotes,
     vendorName,
     expenseTitle,
     expenseCategory: normalizeExpenseCategory(
       raw.expenseCategory,
       `${expenseTitle} ${vendorName} ${notes}`,
     ),
+    incomeTitle,
+    incomeSource: normalizeIncomeSource(
+      raw.incomeSource,
+      `${incomeTitle} ${incomePayer} ${notes}`,
+    ),
+    incomePayer,
+    orderStatus,
+    deliveryAddress,
+    deliveryDate,
+    deliveryDetails,
+    debtDirection,
+    debtPartyName,
+    debtOriginalAmount:
+      debtOriginalAmount ?? (detectedCategory === 'debts' ? grandTotal : null),
+    debtOutstandingAmount:
+      debtOutstandingAmount ??
+      debtOriginalAmount ??
+      (detectedCategory === 'debts' ? grandTotal : null),
+    debtDueDate,
+    debtDescription,
     paymentMethod,
     paymentStatus,
+    paymentEvidenceFound,
+    paymentEvidenceText: rawEvidenceText,
     currency,
     subtotal,
     taxAmount,

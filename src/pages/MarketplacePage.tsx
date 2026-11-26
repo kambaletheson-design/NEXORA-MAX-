@@ -14,6 +14,7 @@ import {
   toggleListingStatus,
   updateMarketplaceOrder,
 } from '../services/firestoreService';
+import { consumeSmartScanHandoff } from '../services/smartScanService';
 import { roundCurrency } from '../lib/format';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
@@ -132,6 +133,33 @@ export function MarketplacePage() {
     () => marketplaceListings.filter((l) => l.status === 'active'),
     [marketplaceListings],
   );
+
+  useEffect(() => {
+    if (!activeBusiness || !user) return;
+    if (searchParams.get('smartScan') !== '1') return;
+    const draft = consumeSmartScanHandoff(activeBusiness.id);
+    const next = new URLSearchParams(searchParams);
+    next.delete('smartScan');
+    setSearchParams(next, { replace: true });
+    if (draft && activeListings.length > 0) {
+      const firstItem = draft.items.find((i) => i.selected) || draft.items[0];
+      const matchedListing =
+        activeListings.find(
+          (l) =>
+            firstItem?.name &&
+            l.title.toLowerCase().includes(firstItem.name.trim().toLowerCase()),
+        ) || activeListings[0];
+      setTab('orders');
+      setOrderError(null);
+      orderForm.reset({
+        listingId: matchedListing.id,
+        buyerName: draft.customerName || activeBusiness.name || '',
+        quantity: Math.max(1, firstItem?.quantity ?? matchedListing.minOrderQty),
+        orderDate: draft.documentDate || todayBizDate,
+      });
+      setOrderModalOpen(true);
+    }
+  }, [activeBusiness, user, searchParams, setSearchParams, activeListings, orderForm, todayBizDate]);
 
   const buyersDirectory = useMemo(() => {
     const map = new Map<
