@@ -2542,6 +2542,179 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     }
   });
 
+  function isNexoraDebugHeaderEnabled(req: Request): boolean {
+    const headerVal = req.header('x-nexora-debug');
+    return typeof headerVal === 'string' && headerVal.trim().toLowerCase() === 'true';
+  }
+
+  function buildDebugSmartScanRawExtraction(params: {
+    mode: SmartScanMode;
+    language: 'en' | 'sw';
+    currency: string;
+  }): Record<string, unknown> {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const debugWarning =
+      params.language === 'sw'
+        ? 'Hali ya majaribio (X-NEXORA-DEBUG: true) imetumika — data hizi ni mfano wa ukaguzi tu, hazijasomwa na Gemini AI.'
+        : 'Debug mock mode active (X-NEXORA-DEBUG: true) — sample payload returned without calling Gemini AI.';
+
+    if (params.mode === 'product_list') {
+      return {
+        blurryOrUnreadable: false,
+        detectedLanguage: params.language,
+        detectedCategory: 'inventory',
+        detectedDocumentType: 'product_list',
+        classificationConfidence: 'high',
+        classificationReason:
+          params.language === 'sw'
+            ? 'Orodha ya bidhaa za stoo (mfano wa majaribio ya X-NEXORA-DEBUG).'
+            : 'Inventory product list (X-NEXORA-DEBUG mock payload).',
+        requiresManualCategorySelection: false,
+        recommendedTargetForm: 'inventory',
+        overallConfidence: 'high',
+        documentNumber: 'DBG-STK-001',
+        documentDate: todayIso,
+        currency: params.currency,
+        paymentMethod: 'cash',
+        paymentStatus: 'unknown',
+        paymentEvidenceFound: false,
+        paymentEvidenceText: '',
+        notes: 'NEXORA SMART SCAN Debug Mock (Inventory)',
+        warnings: [debugWarning],
+        items: [
+          {
+            name: 'Mchele 5kg (Debug Sample)',
+            sku: 'DBG-RIC-005',
+            quantity: 12,
+            costPrice: 12000,
+            sellingPrice: 15000,
+            category: 'Grains',
+            unit: 'bag',
+            confidence: 'high',
+          },
+          {
+            name: 'Cooking Oil 2L (Debug Sample)',
+            sku: 'DBG-OIL-002',
+            quantity: 8,
+            costPrice: 8500,
+            sellingPrice: 10500,
+            category: 'Pantry',
+            unit: 'btl',
+            confidence: 'high',
+          },
+        ],
+      };
+    }
+
+    if (params.mode === 'invoice') {
+      return {
+        blurryOrUnreadable: false,
+        detectedLanguage: params.language,
+        detectedCategory: 'invoices',
+        detectedDocumentType: 'purchase_invoice',
+        invoiceDirection: 'purchase',
+        classificationConfidence: 'high',
+        classificationReason:
+          params.language === 'sw'
+            ? 'Ankara ya manunuzi ya stoo (mfano wa majaribio ya X-NEXORA-DEBUG).'
+            : 'Supplier purchase invoice (X-NEXORA-DEBUG mock payload).',
+        requiresManualCategorySelection: false,
+        recommendedTargetForm: 'purchase',
+        overallConfidence: 'high',
+        documentNumber: 'DBG-INV-2026-01',
+        documentDate: todayIso,
+        supplierName: 'Kibo Wholesale Debug Ltd',
+        supplierPhone: '+255700000111',
+        paymentMethod: 'bank_transfer',
+        paymentStatus: 'unpaid',
+        paymentEvidenceFound: false,
+        paymentEvidenceText: '',
+        currency: params.currency,
+        subtotal: 94000,
+        taxAmount: 0,
+        discountAmount: 0,
+        grandTotal: 94000,
+        notes: 'NEXORA SMART SCAN Debug Mock (Purchase Invoice)',
+        warnings: [debugWarning],
+        items: [
+          {
+            name: 'Mchele 5kg (Debug Sample)',
+            sku: 'DBG-RIC-005',
+            quantity: 5,
+            unitPrice: 12000,
+            costPrice: 12000,
+            category: 'Grains',
+            unit: 'bag',
+            confidence: 'high',
+          },
+          {
+            name: 'Cooking Oil 2L (Debug Sample)',
+            sku: 'DBG-OIL-002',
+            quantity: 4,
+            unitPrice: 8500,
+            costPrice: 8500,
+            category: 'Pantry',
+            unit: 'btl',
+            confidence: 'high',
+          },
+        ],
+      };
+    }
+
+    return {
+      blurryOrUnreadable: false,
+      detectedLanguage: params.language,
+      detectedCategory: 'sales',
+      detectedDocumentType: 'sales_receipt',
+      receiptDirection: 'sale',
+      classificationConfidence: 'high',
+      classificationReason:
+        params.language === 'sw'
+          ? 'Risiti ya mauzo kwa mteja (mfano wa majaribio ya X-NEXORA-DEBUG).'
+          : 'Customer sales receipt (X-NEXORA-DEBUG mock payload).',
+      requiresManualCategorySelection: false,
+      recommendedTargetForm: 'sale',
+      overallConfidence: 'high',
+      documentNumber: 'DBG-RCPT-2026-01',
+      documentDate: todayIso,
+      customerName: 'Amina Debug Customer',
+      customerPhone: '+255700000222',
+      paymentMethod: 'mobile_money',
+      paymentStatus: 'paid',
+      paymentEvidenceFound: true,
+      paymentEvidenceText: 'PAID M-PESA DEBUG MOCK',
+      currency: params.currency,
+      subtotal: 40500,
+      taxAmount: 0,
+      discountAmount: 0,
+      grandTotal: 40500,
+      notes: 'NEXORA SMART SCAN Debug Mock (Sales Receipt)',
+      warnings: [debugWarning],
+      items: [
+        {
+          name: 'Mchele 5kg (Debug Sample)',
+          sku: 'DBG-RIC-005',
+          quantity: 2,
+          unitPrice: 15000,
+          sellingPrice: 15000,
+          category: 'Grains',
+          unit: 'bag',
+          confidence: 'high',
+        },
+        {
+          name: 'Sukari 1kg (Debug Sample)',
+          sku: 'DBG-SUG-001',
+          quantity: 3,
+          unitPrice: 3500,
+          sellingPrice: 3500,
+          category: 'Groceries',
+          unit: 'kg',
+          confidence: 'high',
+        },
+      ],
+    };
+  }
+
   // ---------------------------------------------------------------------------
   // MODULE: AI SMART STOCK SCANNER (Multimodal OCR + Structured Extraction)
   // ---------------------------------------------------------------------------
@@ -2553,7 +2726,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return;
       }
       const token = authHeader.slice(7).trim();
-      const verified = await verifyFirebaseIdToken(token);
+      const verifyFn = options?.smartScanDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verified = await verifyFn(token);
       if (!verified) {
         res.status(401).json({ error: 'Invalid or expired authentication token.' });
         return;
@@ -2566,6 +2740,37 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       const parsedBody = scanStockRequestSchema.safeParse(req.body);
       if (!parsedBody.success) {
         res.status(400).json({ error: 'Provide a valid image under 6MB (JPEG, PNG, or WEBP).' });
+        return;
+      }
+
+      if (isNexoraDebugHeaderEnabled(req)) {
+        res.json({
+          items: [
+            {
+              name: 'Mchele 5kg (Debug Sample)',
+              quantity: 12,
+              costPrice: 12000,
+              sellingPrice: 15000,
+              category: 'Grains',
+              unit: 'bag',
+              confidence: 'high',
+              missingFields: [],
+            },
+            {
+              name: 'Cooking Oil 2L (Debug Sample)',
+              quantity: 8,
+              costPrice: 8500,
+              sellingPrice: 10500,
+              category: 'Pantry',
+              unit: 'btl',
+              confidence: 'medium',
+              missingFields: [],
+            },
+          ],
+          model: 'nexora-debug-mock',
+          requiresVerification: true,
+          debugMock: true,
+        });
         return;
       }
 
@@ -2701,10 +2906,17 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return;
       }
 
+      const debugMockEnabled = isNexoraDebugHeaderEnabled(req);
       let rawExtraction: Record<string, unknown>;
-      const modelUsed = 'gemini-4-hydrogen';
+      const modelUsed = debugMockEnabled ? 'nexora-debug-mock' : 'gemini-4-hydrogen';
 
-      if (options?.smartScanDeps?.extractWithAiFn) {
+      if (debugMockEnabled) {
+        rawExtraction = buildDebugSmartScanRawExtraction({
+          mode,
+          language: langCode,
+          currency,
+        });
+      } else if (options?.smartScanDeps?.extractWithAiFn) {
         rawExtraction = await options.smartScanDeps.extractWithAiFn({
           imageBase64: imageBase64.trim(),
           mimeType,
@@ -2914,6 +3126,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       res.json({
         extraction: normalized,
         requiresVerification: true,
+        ...(debugMockEnabled ? { debugMock: true } : {}),
       });
     } catch (err) {
       const { statusCode, message } = formatGeminiErrorResponse(

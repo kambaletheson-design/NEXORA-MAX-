@@ -1515,6 +1515,204 @@ async function runSmartScanTests() {
     assert.equal(getSmartScanTargetRoute('debt'), '/reports');
   });
 
+  await test('16. X-NEXORA-DEBUG: true returns pre-defined valid JSON on /api/ai/scan-stock and /api/ai/smart-scan while enforcing auth & ownership', async () => {
+    const validBase64 = Buffer.from('debug-mock-jpeg-bytes').toString('base64');
+    let aiCallCount = 0;
+
+    const app = createApiApp({
+      rateLimits: { generalMaxPerMin: 200, sensitiveMaxPerMin: 100 },
+      smartScanDeps: {
+        verifyToken: async (token) => {
+          if (token === 'owner-token') {
+            return {
+              uid: 'uid_owner',
+              email: 'owner@example.com',
+              emailVerified: true,
+              disabled: false,
+            };
+          }
+          if (token === 'attacker-token') {
+            return {
+              uid: 'uid_attacker',
+              email: 'attacker@example.com',
+              emailVerified: true,
+              disabled: false,
+            };
+          }
+          return null;
+        },
+        fetchFn: async (input) => {
+          const url = String(input);
+          if (url.includes('/documents/businesses/biz_1')) {
+            return new Response(
+              JSON.stringify({ fields: { ownerId: { stringValue: 'uid_owner' } } }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response('{}', { status: 404 });
+        },
+        extractWithAiFn: async () => {
+          aiCallCount += 1;
+          throw new Error('Gemini should NOT be called when X-NEXORA-DEBUG: true is set');
+        },
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      // Unauthenticated debug request must STILL return 401
+      const unauthScanStock = await fetch(`${baseUrl}/api/ai/scan-stock`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-NEXORA-DEBUG': 'true',
+        },
+        body: JSON.stringify({ imageBase64: validBase64, mimeType: 'image/jpeg' }),
+      });
+      assert.equal(unauthScanStock.status, 401);
+
+      const unauthSmartScan = await fetch(`${baseUrl}/api/ai/smart-scan`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-NEXORA-DEBUG': 'true',
+        },
+        body: JSON.stringify({ businessId: 'biz_1', imageBase64: validBase64 }),
+      });
+      assert.equal(unauthSmartScan.status, 401);
+
+      // Cross-business debug request must STILL return 403
+      const crossBizDebug = await fetch(`${baseUrl}/api/ai/smart-scan`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer attacker-token',
+          'X-NEXORA-DEBUG': 'true',
+        },
+        body: JSON.stringify({ businessId: 'biz_1', imageBase64: validBase64 }),
+      });
+      assert.equal(crossBizDebug.status, 403);
+
+      // Authenticated /api/ai/scan-stock with X-NEXORA-DEBUG: true returns pre-defined items
+      const stockRes = await fetch(`${baseUrl}/api/ai/scan-stock`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer owner-token',
+          'X-NEXORA-DEBUG': 'true',
+        },
+        body: JSON.stringify({ imageBase64: validBase64, mimeType: 'image/jpeg' }),
+      });
+      assert.equal(stockRes.status, 200);
+      const stockBody = (await stockRes.json()) as {
+        items: Array<{ name: string; quantity: number; costPrice: number; sellingPrice: number }>;
+        model: string;
+        requiresVerification: boolean;
+        debugMock?: boolean;
+      };
+      assert.equal(stockBody.debugMock, true);
+      assert.equal(stockBody.model, 'nexora-debug-mock');
+      assert.equal(stockBody.requiresVerification, true);
+      assert.equal(stockBody.items.length, 2);
+      assert.ok(stockBody.items[0].name.length > 0);
+
+      // Authenticated /api/ai/smart-scan with X-NEXORA-DEBUG: true (receipt mode -> sales)
+      const receiptRes = await fetch(`${baseUrl}/api/ai/smart-scan`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer owner-token',
+          'X-NEXORA-DEBUG': 'true',
+        },
+        body: JSON.stringify({
+          businessId: 'biz_1',
+          mode: 'receipt',
+          language: 'sw',
+          currency: 'TZS',
+          imageBase64: validBase64,
+          mimeType: 'image/jpeg',
+        }),
+      });
+      assert.equal(receiptRes.status, 200);
+      const receiptBody = (await receiptRes.json()) as {
+        debugMock?: boolean;
+        requiresVerification: boolean;
+        extraction: {
+          model: string;
+          detectedCategory: string;
+          recommendedTargetForm: string;
+          computedGrandTotal: number;
+          items: Array<{ name: string }>;
+        };
+      };
+      assert.equal(receiptBody.debugMock, true);
+      assert.equal(receiptBody.requiresVerification, true);
+      assert.equal(receiptBody.extraction.model, 'nexora-debug-mock');
+      assert.equal(receiptBody.extraction.detectedCategory, 'sales');
+      assert.equal(receiptBody.extraction.recommendedTargetForm, 'sale');
+      assert.equal(receiptBody.extraction.computedGrandTotal, 40500);
+      assert.equal(receiptBody.extraction.items.length, 2);
+
+      // Authenticated /api/ai/smart-scan with X-NEXORA-DEBUG: true (product_list mode -> inventory)
+      const listRes = await fetch(`${baseUrl}/api/ai/smart-scan`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer owner-token',
+          'X-NEXORA-DEBUG': 'true',
+        },
+        body: JSON.stringify({
+          businessId: 'biz_1',
+          mode: 'product_list',
+          language: 'en',
+          currency: 'TZS',
+          imageBase64: validBase64,
+          mimeType: 'image/jpeg',
+        }),
+      });
+      assert.equal(listRes.status, 200);
+      const listBody = (await listRes.json()) as {
+        extraction: {
+          detectedCategory: string;
+          recommendedTargetForm: string;
+          items: Array<{ name: string }>;
+        };
+      };
+      assert.equal(listBody.extraction.detectedCategory, 'inventory');
+      assert.equal(listBody.extraction.recommendedTargetForm, 'inventory');
+      assert.equal(listBody.extraction.items.length, 2);
+
+      // Authenticated /api/ai/smart-scan with X-NEXORA-DEBUG: true (invoice mode -> purchase)
+      const invRes = await fetch(`${baseUrl}/api/ai/smart-scan`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer owner-token',
+          'X-NEXORA-DEBUG': 'true',
+        },
+        body: JSON.stringify({
+          businessId: 'biz_1',
+          mode: 'invoice',
+          language: 'en',
+          currency: 'TZS',
+          imageBase64: validBase64,
+          mimeType: 'image/jpeg',
+        }),
+      });
+      assert.equal(invRes.status, 200);
+      const invBody = (await invRes.json()) as {
+        extraction: {
+          detectedCategory: string;
+          recommendedTargetForm: string;
+          computedGrandTotal: number;
+        };
+      };
+      assert.equal(invBody.extraction.detectedCategory, 'invoices');
+      assert.equal(invBody.extraction.recommendedTargetForm, 'purchase');
+      assert.equal(invBody.extraction.computedGrandTotal, 94000);
+      assert.equal(aiCallCount, 0);
+    });
+  });
+
   console.log(`\nALL ${passed} NEXORA SMART SCAN TESTS PASSED.`);
 }
 
