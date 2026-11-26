@@ -602,6 +602,33 @@ service cloud.firestore {
       return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidSmartScanRecord(data, scanRecordId) {
+      return data.keys().hasAll(['id', 'scanId', 'businessId', 'ownerId', 'createdBy', 'detectedCategory', 'targetForm', 'title', 'documentDate', 'summaryText', 'totalAmount', 'paymentStatus', 'paymentEvidenceFound', 'itemCount', 'confirmedBy', 'confirmedAtIso', 'createdAt'])
+        && data.keys().hasOnly(['id', 'scanId', 'businessId', 'ownerId', 'createdBy', 'detectedCategory', 'targetForm', 'title', 'documentNumber', 'documentDate', 'counterpartyName', 'summaryText', 'totalAmount', 'currency', 'paymentStatus', 'paymentEvidenceFound', 'itemCount', 'itemsSummary', 'imageUrl', 'confirmedBy', 'confirmedAtIso', 'notes', 'createdAt'])
+        && data.id == scanRecordId
+        && data.scanId is string
+        && data.detectedCategory is string
+        && data.targetForm in ['inventory', 'purchase', 'sale', 'order', 'expense', 'income', 'debt', 'customer', 'supplier']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.summaryText is string && data.summaryText.size() <= 240
+        && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount >= 0
+        && data.paymentStatus in ['paid', 'partial', 'unpaid', 'unknown']
+        && data.paymentEvidenceFound is bool
+        && data.itemCount is int && data.itemCount >= 0
+        && data.confirmedBy is string && data.confirmedBy.size() >= 1 && data.confirmedBy.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isDriverOfShipmentDoc(shipmentId, data) {
+      let s = get(/databases/$(database)/documents/shipments/$(shipmentId)).data;
+      return exists(/databases/$(database)/documents/shipments/$(shipmentId))
+        && s.ownerId == data.ownerId
+        && s.businessId == data.businessId
+        && !(s.status in ['delivered', 'cancelled', 'returned'])
+        && matchesDriverIdentity(s)
+        && matchesDriverIdentity(data);
+    }
+
     function isCommunityCategory(cat) {
       return cat is string && cat in ['Agriculture', 'Transport', 'Logistics', 'Retail', 'Wholesale', 'Technology', 'Finance', 'Entrepreneurship'];
     }
@@ -1237,6 +1264,16 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    match /smart_scans/{scanRecordId} {
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(scanRecordId) && isValidSmartScanRecord(incoming(), scanRecordId)
+        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && isBusinessOwner(incoming().businessId);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
     // -------------------------------------------------------------------------
     // NEXORA MAX Community Collections
     // -------------------------------------------------------------------------
@@ -1276,20 +1313,19 @@ service cloud.firestore {
         && isValidCommunityPost(incoming(), postId)
         && (
           isAdmin() || (
-            existing().authorUid == request.auth.uid
-            && incoming().id == existing().id
-            && incoming().authorUid == existing().authorUid
-            && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'postType', 'country', 'groupId', 'groupName', 'imageUrl', 'partnershipNeed', 'isResolved', 'acceptedCommentId', 'updatedAt'])
-          ) || (
             incoming().id == existing().id
             && incoming().authorUid == existing().authorUid
             && incoming().createdAt == existing().createdAt
             && (
-              (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1) && incoming().likesCount >= 0) ||
-              (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) && (incoming().commentsCount == existing().commentsCount + 1 || incoming().commentsCount == existing().commentsCount - 1) && incoming().commentsCount >= 0) ||
-              (incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount']) && incoming().sharesCount == existing().sharesCount + 1)
+              (
+                existing().authorUid == request.auth.uid
+                && incoming().updatedAt == request.time
+                && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'postType', 'country', 'groupId', 'groupName', 'imageUrl', 'partnershipNeed', 'isResolved', 'acceptedCommentId', 'updatedAt'])
+              ) || (
+                (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1) && incoming().likesCount >= 0) ||
+                (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) && (incoming().commentsCount == existing().commentsCount + 1 || incoming().commentsCount == existing().commentsCount - 1) && incoming().commentsCount >= 0) ||
+                (incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount']) && incoming().sharesCount == existing().sharesCount + 1)
+              )
             )
           )
         );
@@ -1320,22 +1356,21 @@ service cloud.firestore {
         && isValidCommunityComment(incoming(), commentId)
         && (
           isAdmin() || (
-            existing().authorUid == request.auth.uid
-            && incoming().id == existing().id
-            && incoming().postId == existing().postId
-            && incoming().authorUid == existing().authorUid
-            && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt'])
-          ) || (
             incoming().id == existing().id
             && incoming().postId == existing().postId
             && incoming().authorUid == existing().authorUid
             && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['isAcceptedAnswer', 'updatedAt'])
-            && exists(/databases/$(database)/documents/community_posts/$(existing().postId))
-            && get(/databases/$(database)/documents/community_posts/$(existing().postId)).data.authorUid == request.auth.uid
+            && (
+              (
+                existing().authorUid == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt'])
+              ) || (
+                incoming().diff(existing()).affectedKeys().hasOnly(['isAcceptedAnswer', 'updatedAt'])
+                && exists(/databases/$(database)/documents/community_posts/$(existing().postId))
+                && get(/databases/$(database)/documents/community_posts/$(existing().postId)).data.authorUid == request.auth.uid
+              )
+            )
           )
         );
       allow delete: if isVerifiedUser() && (existing().authorUid == request.auth.uid || isAdmin());
@@ -1354,20 +1389,20 @@ service cloud.firestore {
         && isValidCommunityGroup(incoming(), groupId)
         && (
           isAdmin() || (
-            existing().createdBy == request.auth.uid
-            && incoming().id == existing().id
-            && incoming().createdBy == existing().createdBy
-            && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'country', 'updatedAt'])
-          ) || (
             incoming().id == existing().id
             && incoming().createdBy == existing().createdBy
             && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['membersCount', 'updatedAt'])
-            && (incoming().membersCount == existing().membersCount + 1 || incoming().membersCount == existing().membersCount - 1)
-            && incoming().membersCount >= 0
+            && (
+              (
+                existing().createdBy == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'country', 'updatedAt'])
+              ) || (
+                incoming().diff(existing()).affectedKeys().hasOnly(['membersCount', 'updatedAt'])
+                && (incoming().membersCount == existing().membersCount + 1 || incoming().membersCount == existing().membersCount - 1)
+                && incoming().membersCount >= 0
+              )
+            )
           )
         );
       allow delete: if isVerifiedUser() && (existing().createdBy == request.auth.uid || isAdmin());
@@ -1797,14 +1832,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (
           (incoming().ownerId == request.auth.uid && isBusinessOwner(incoming().businessId))
-          || (
-            exists(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
-            && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId == incoming().ownerId
-            && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.businessId == incoming().businessId
-            && !(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.status in ['delivered', 'cancelled', 'returned'])
-            && matchesDriverIdentity(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
-            && matchesDriverIdentity(incoming())
-          )
+          || isDriverOfShipmentDoc(incoming().shipmentId, incoming())
         );
       allow update, delete: if false;
     }
@@ -1935,14 +1963,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (
           (incoming().ownerId == request.auth.uid && isBusinessOwner(incoming().businessId))
-          || (
-            exists(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
-            && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId == incoming().ownerId
-            && get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.businessId == incoming().businessId
-            && !(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.status in ['delivered', 'cancelled', 'returned'])
-            && matchesDriverIdentity(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
-            && matchesDriverIdentity(incoming())
-          )
+          || isDriverOfShipmentDoc(incoming().shipmentId, incoming())
         );
       allow update: if false;
       allow delete: if isAdmin();
@@ -2004,26 +2025,23 @@ service cloud.firestore {
         && isValidDeliveryAssignment(incoming(), assignmentId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid
-            && incoming().id == existing().id
+            incoming().id == existing().id
             && incoming().businessId == existing().businessId
             && incoming().ownerId == existing().ownerId
             && incoming().shipmentId == existing().shipmentId
             && incoming().createdBy == existing().createdBy
             && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'vehicleId', 'vehicleReg', 'scheduledWindowStart', 'scheduledWindowEnd', 'attemptCount', 'status', 'lastAttemptNotes', 'podCompleted', 'updatedAt'])
-          ) || (
-            matchesDriverIdentity(existing())
-            && incoming().id == existing().id
-            && incoming().businessId == existing().businessId
-            && incoming().ownerId == existing().ownerId
-            && incoming().shipmentId == existing().shipmentId
-            && incoming().trackingCode == existing().trackingCode
-            && incoming().createdBy == existing().createdBy
-            && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attemptCount', 'lastAttemptNotes', 'podCompleted', 'updatedAt'])
+            && (
+              (
+                existing().ownerId == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'vehicleId', 'vehicleReg', 'scheduledWindowStart', 'scheduledWindowEnd', 'attemptCount', 'status', 'lastAttemptNotes', 'podCompleted', 'updatedAt'])
+              ) || (
+                matchesDriverIdentity(existing())
+                && incoming().trackingCode == existing().trackingCode
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attemptCount', 'lastAttemptNotes', 'podCompleted', 'updatedAt'])
+              )
+            )
           )
         );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());

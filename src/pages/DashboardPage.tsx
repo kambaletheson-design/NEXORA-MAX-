@@ -37,6 +37,7 @@ import {
   type ActivityItemKind,
 } from '../../shared/dashboardFeed';
 import { RightInfoRail } from '../components/dashboard/RightInfoRail';
+import { SmartScanHistoryCard } from '../components/dashboard/SmartScanHistoryCard';
 import { InvoiceModal } from '../components/ui/InvoiceModal';
 import { DashboardSkeleton } from '../components/ui/LoadingSkeleton';
 import { DataFreshnessBar } from '../components/offline/DataFreshnessBar';
@@ -688,7 +689,10 @@ export function DashboardPage() {
               </Suspense>
             )}
 
-            {/* 4. Recent Activity Feed */}
+            {/* 4. Smart Scan History */}
+            <SmartScanHistoryCard />
+
+            {/* 5. Recent Activity Feed */}
             <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
               <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 space-y-3">
                 <div className="flex items-center justify-between gap-2">

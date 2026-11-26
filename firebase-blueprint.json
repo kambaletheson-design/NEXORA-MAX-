@@ -1206,6 +1206,37 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "blockerUid", "blockedOwnerUid", "blockedBusinessName", "createdAt"]
+    },
+    "SmartScanHistory": {
+      "title": "SmartScanHistory",
+      "description": "Confirmed NEXORA SMART SCAN document metadata and reference history scoped to a private business.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scanId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "detectedCategory": { "type": "string", "enum": ["orders", "expenses", "income", "sales", "customers", "debts", "inventory", "purchases", "suppliers", "invoices", "receipts", "other_unknown"] },
+        "targetForm": { "type": "string", "enum": ["inventory", "purchase", "sale", "order", "expense", "income", "debt", "customer", "supplier"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "documentNumber": { "type": "string", "maxLength": 64 },
+        "documentDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "counterpartyName": { "type": "string", "maxLength": 120 },
+        "summaryText": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "totalAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "paymentStatus": { "type": "string", "enum": ["paid", "partial", "unpaid", "unknown"] },
+        "paymentEvidenceFound": { "type": "boolean" },
+        "itemCount": { "type": "integer" },
+        "itemsSummary": { "type": "string", "maxLength": 300 },
+        "imageUrl": { "type": "string", "maxLength": 600 },
+        "confirmedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "confirmedAtIso": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "scanId", "businessId", "ownerId", "createdBy", "detectedCategory", "targetForm", "title", "documentDate", "summaryText", "totalAmount", "paymentStatus", "paymentEvidenceFound", "itemCount", "confirmedBy", "confirmedAtIso", "createdAt"]
     }
   },
   "firestore": {
@@ -1265,6 +1296,7 @@
     "/social_comments/{commentId}": { "schema": { "$ref": "#/entities/SocialComment" }, "description": "Comments and replies on social commerce posts." },
     "/social_inquiries/{inquiryId}": { "schema": { "$ref": "#/entities/SocialInquiry" }, "description": "Private buyer-to-business product inquiries and order requests." },
     "/social_reports/{reportId}": { "schema": { "$ref": "#/entities/SocialReport" }, "description": "Social commerce moderation reports." },
-    "/social_blocks/{blockId}": { "schema": { "$ref": "#/entities/SocialBlock" }, "description": "Blocked social business owners indexed as blockerUid_blockedOwnerUid." }
+    "/social_blocks/{blockId}": { "schema": { "$ref": "#/entities/SocialBlock" }, "description": "Blocked social business owners indexed as blockerUid_blockedOwnerUid." },
+    "/smart_scans/{scanRecordId}": { "schema": { "$ref": "#/entities/SmartScanHistory" }, "description": "Confirmed NEXORA SMART SCAN history records scoped strictly to business owner." }
   }
 }

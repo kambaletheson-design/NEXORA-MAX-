@@ -889,6 +889,7 @@ export function SmartScanPage() {
           autoCreateMissingSaleProducts,
           updateMatchedCustomer,
           updateMatchedSupplier,
+          storedImageUrl: retainCloudPhoto ? activeBatchItem.storedImageRef?.downloadUrl : undefined,
         });
 
         if (activeBatchItem.storedImageRef && !retainCloudPhoto) {
@@ -952,6 +953,7 @@ export function SmartScanPage() {
         autoCreateMissingSaleProducts,
         updateMatchedCustomer,
         updateMatchedSupplier,
+        storedImageUrl: retainCloudPhoto ? storedImageRef?.downloadUrl : undefined,
       });
 
       if (storedImageRef && !retainCloudPhoto) {
@@ -1069,6 +1071,7 @@ export function SmartScanPage() {
             autoCreateMissingSaleProducts,
             updateMatchedCustomer,
             updateMatchedSupplier,
+            storedImageUrl: retainCloudPhoto ? item.storedImageRef?.downloadUrl : undefined,
           });
 
           if (summary.createdProducts && summary.createdProducts.length > 0) {

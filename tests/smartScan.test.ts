@@ -26,7 +26,13 @@ import {
   type BatchQueueItemLike,
 } from '../shared/smartScanEngine.js';
 import { commitSmartScanToModule } from '../src/services/smartScanService.js';
+import {
+  buildSmartScanHistoryEntries,
+  filterSmartScanHistoryEntries,
+  getSmartScanTargetRoute,
+} from '../shared/smartScanHistory.js';
 import type {
+  AuditLog,
   Customer,
   Expense,
   Income,
@@ -35,6 +41,7 @@ import type {
   Product,
   Purchase,
   Sale,
+  SmartScanHistoryRecord,
   Supplier,
 } from '../src/types/domain.js';
 
@@ -1040,6 +1047,7 @@ async function runSmartScanTests() {
         calls.marketplaceOrders.push(input as Record<string, unknown>);
         return 'mo_created';
       },
+      recordSmartScanHistory: async () => 'scan_mock_13',
     };
 
     // Unassigned must fail cleanly without touching Firestore
@@ -1343,6 +1351,168 @@ async function runSmartScanTests() {
       assert.equal(debtBody.extraction.debtPartyName, 'Bakari Juma');
       assert.equal(debtBody.extraction.debtOutstandingAmount, 95000);
     });
+  });
+
+  await test('15. Smart Scan History records, deduplicates backfill, filters by group & search, and routes to modules', async () => {
+    const historyCalls: Array<Record<string, unknown>> = [];
+    const mockDepsWithHistory = {
+      createIncome: async () => 'inc_hist_1',
+      recordSmartScanHistory: async (input: unknown) => {
+        historyCalls.push(input as Record<string, unknown>);
+        return 'scan_hist_1';
+      },
+    };
+
+    const incExtraction = sanitizeAndNormalizeAiExtraction(
+      {
+        blurryOrUnreadable: false,
+        detectedCategory: 'income',
+        incomeTitle: 'Shop Rent Sublease',
+        incomeSource: 'rental',
+        incomePayer: 'Zainab Traders',
+        grandTotal: 320000,
+        paymentMethod: 'bank_transfer',
+        documentNumber: 'RENT-102',
+        paymentEvidenceFound: true,
+        paymentEvidenceText: 'Paid via NMB Bank',
+      },
+      { requestedMode: 'auto', fallbackCurrency: 'TZS' },
+    );
+
+    await commitSmartScanToModule({
+      extraction: incExtraction,
+      businessId: 'biz_1',
+      ownerId: 'uid_owner',
+      actorUid: 'uid_owner',
+      actorLabel: 'Asha Owner',
+      currency: 'TZS',
+      todayBizDate: '2026-11-26',
+      existingProducts: SAMPLE_PRODUCTS,
+      existingCustomers: SAMPLE_CUSTOMERS,
+      storedImageUrl: 'https://storage.googleapis.com/nexora-test/scan.jpg',
+      deps: mockDepsWithHistory,
+    });
+
+    assert.equal(historyCalls.length, 1);
+    assert.equal(historyCalls[0].targetForm, 'income');
+    assert.equal(historyCalls[0].documentNumber, 'RENT-102');
+    assert.equal(historyCalls[0].confirmedBy, 'Asha Owner');
+    assert.equal(historyCalls[0].imageUrl, 'https://storage.googleapis.com/nexora-test/scan.jpg');
+
+    const persisted: SmartScanHistoryRecord[] = [
+      {
+        id: 'scan_hist_1',
+        scanId: incExtraction.scanId,
+        businessId: 'biz_1',
+        ownerId: 'uid_owner',
+        createdBy: 'uid_owner',
+        detectedCategory: 'income',
+        targetForm: 'income',
+        title: 'Shop Rent Sublease · Zainab Traders',
+        documentNumber: 'RENT-102',
+        documentDate: '2026-11-26',
+        counterpartyName: 'Zainab Traders',
+        summaryText: 'Income recorded',
+        totalAmount: 320000,
+        currency: 'TZS',
+        paymentStatus: 'paid',
+        paymentEvidenceFound: true,
+        itemCount: 0,
+        imageUrl: 'https://storage.googleapis.com/nexora-test/scan.jpg',
+        confirmedBy: 'Asha Owner',
+        confirmedAtIso: '2026-11-26T10:15:00.000Z',
+      },
+    ];
+
+    const ledgerIncomes: Income[] = [
+      {
+        id: 'inc_hist_1',
+        businessId: 'biz_1',
+        ownerId: 'uid_owner',
+        createdBy: 'uid_owner',
+        title: 'Shop Rent Sublease',
+        source: 'rental',
+        amount: 320000,
+        payer: 'Zainab Traders',
+        paymentMethod: 'bank_transfer',
+        currency: 'TZS',
+        incomeDate: '2026-11-26',
+        notes: 'Ref #RENT-102 · Confirmed by Asha Owner',
+      },
+    ];
+
+    const backfilledSales: Sale[] = [
+      {
+        id: 'sale_bf_1',
+        businessId: 'biz_1',
+        ownerId: 'uid_owner',
+        createdBy: 'uid_owner',
+        invoiceNumber: 'INV-9001',
+        customerName: 'Juma Ally',
+        items: [
+          {
+            productId: 'prod_rice',
+            sku: 'RICE-5KG',
+            productName: 'Mchele 5kg',
+            unit: 'bag',
+            quantity: 2,
+            unitPrice: 15000,
+            costPrice: 12000,
+            lineTotal: 30000,
+          },
+        ],
+        subtotal: 30000,
+        taxAmount: 0,
+        discountAmount: 0,
+        totalAmount: 30000,
+        totalCost: 24000,
+        amountPaid: 30000,
+        balanceDue: 0,
+        paymentMethod: 'cash',
+        paymentStatus: 'paid',
+        currency: 'TZS',
+        saleDate: '2026-11-25',
+        notes: 'NEXORA SMART SCAN · Confirmed by Musa Staff',
+      },
+    ];
+
+    const auditLogs: AuditLog[] = [
+      {
+        id: 'log_1',
+        businessId: 'biz_1',
+        ownerId: 'uid_owner',
+        actorUid: 'uid_owner',
+        action: 'SMART_SCAN_INVENTORY_SAVED',
+        entityType: 'product',
+        entityId: 'prod_rice',
+        details: 'Restocked Mchele 5kg ×10 · Confirmed by Asha Owner',
+      },
+    ];
+
+    const entries = buildSmartScanHistoryEntries({
+      smartScans: persisted,
+      incomes: ledgerIncomes,
+      sales: backfilledSales,
+      auditLogs,
+      language: 'en',
+    });
+
+    // Duplicate income backfill (RENT-102) must be deduplicated against persisted smart_scans record
+    assert.equal(entries.length, 3);
+    assert.equal(entries[0].id, 'scan_hist_1');
+    assert.equal(entries[0].source, 'smart_scans');
+
+    const salesOnly = filterSmartScanHistoryEntries(entries, { group: 'sales_orders', query: '' });
+    assert.equal(salesOnly.length, 1);
+    assert.equal(salesOnly[0].documentNumber, 'INV-9001');
+    assert.equal(salesOnly[0].confirmedBy, 'Musa Staff');
+
+    const searchMatched = filterSmartScanHistoryEntries(entries, { group: 'all', query: 'mchele' });
+    assert.equal(searchMatched.length, 2);
+
+    assert.equal(getSmartScanTargetRoute('inventory'), '/inventory');
+    assert.equal(getSmartScanTargetRoute('supplier'), '/partners?tab=suppliers');
+    assert.equal(getSmartScanTargetRoute('debt'), '/reports');
   });
 
   console.log(`\nALL ${passed} NEXORA SMART SCAN TESTS PASSED.`);

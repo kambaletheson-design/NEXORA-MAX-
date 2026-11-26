@@ -51,6 +51,7 @@ import {
   type Sale,
   type SaleLineItem,
   type Shipment,
+  type SmartScanHistoryTargetForm,
   type Supplier,
   type SupportedCurrency,
   type SupportedLanguage,
@@ -2620,3 +2621,84 @@ export async function recordScannedOrder(params: {
     handleFirestoreError(error, OperationType.CREATE, `sales/${saleId}`);
   }
 }
+
+export async function createSmartScanHistoryRecord(params: {
+  scanId: string;
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  detectedCategory: string;
+  targetForm: SmartScanHistoryTargetForm;
+  title: string;
+  documentNumber?: string;
+  documentDate: string;
+  counterpartyName?: string;
+  summaryText: string;
+  totalAmount: number;
+  currency?: SupportedCurrency;
+  paymentStatus: 'paid' | 'partial' | 'unpaid' | 'unknown';
+  paymentEvidenceFound: boolean;
+  itemCount: number;
+  itemsSummary?: string;
+  imageUrl?: string;
+  confirmedBy: string;
+  confirmedAtIso: string;
+  notes?: string;
+}): Promise<string> {
+  const recordId = generateEntityId('scan');
+  const safeScanId = clampStr(params.scanId.replace(/[^a-zA-Z0-9_-]/g, ''), 128) || recordId;
+  const payload: Record<string, unknown> = {
+    id: recordId,
+    scanId: safeScanId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    detectedCategory: params.detectedCategory,
+    targetForm: params.targetForm,
+    title: clampStr(params.title || 'Scanned Document', 160),
+    documentDate: clampStr(params.documentDate, 32),
+    summaryText: clampStr(params.summaryText || 'Confirmed scan', 240),
+    totalAmount: Math.max(0, roundCurrency(params.totalAmount)),
+    paymentStatus: params.paymentStatus,
+    paymentEvidenceFound: Boolean(params.paymentEvidenceFound),
+    itemCount: Math.max(0, Math.min(1000, Math.round(params.itemCount))),
+    confirmedBy: clampStr(params.confirmedBy || params.actorUid, 120),
+    confirmedAtIso: clampStr(params.confirmedAtIso, 40),
+    createdAt: serverTimestamp(),
+  };
+
+  if (params.documentNumber && params.documentNumber.trim()) {
+    payload.documentNumber = clampStr(params.documentNumber, 64);
+  }
+  if (params.counterpartyName && params.counterpartyName.trim()) {
+    payload.counterpartyName = clampStr(params.counterpartyName, 120);
+  }
+  if (params.currency) {
+    payload.currency = params.currency;
+  }
+  if (params.itemsSummary && params.itemsSummary.trim()) {
+    payload.itemsSummary = clampStr(params.itemsSummary, 300);
+  }
+  if (params.imageUrl && params.imageUrl.trim().startsWith('https://')) {
+    payload.imageUrl = clampStr(params.imageUrl, 600);
+  }
+  if (params.notes && params.notes.trim()) {
+    payload.notes = clampStr(params.notes, 500);
+  }
+
+  try {
+    await setDoc(doc(db, 'smart_scans', recordId), payload);
+    return recordId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `smart_scans/${recordId}`);
+  }
+}
+
+export async function deleteSmartScanHistoryRecord(recordId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'smart_scans', recordId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `smart_scans/${recordId}`);
+  }
+}
+

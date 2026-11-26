@@ -1605,4 +1605,39 @@ export interface SocialBlock {
   createdAt?: unknown;
 }
 
+export type SmartScanHistoryTargetForm =
+  | 'inventory'
+  | 'purchase'
+  | 'sale'
+  | 'order'
+  | 'expense'
+  | 'income'
+  | 'debt'
+  | 'customer'
+  | 'supplier';
 
+export interface SmartScanHistoryRecord {
+  id: string;
+  scanId: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  detectedCategory: string;
+  targetForm: SmartScanHistoryTargetForm;
+  title: string;
+  documentNumber?: string;
+  documentDate: string;
+  counterpartyName?: string;
+  summaryText: string;
+  totalAmount: number;
+  currency?: SupportedCurrency;
+  paymentStatus: 'paid' | 'partial' | 'unpaid' | 'unknown';
+  paymentEvidenceFound: boolean;
+  itemCount: number;
+  itemsSummary?: string;
+  imageUrl?: string;
+  confirmedBy: string;
+  confirmedAtIso: string;
+  notes?: string;
+  createdAt?: unknown;
+}

@@ -10,6 +10,7 @@ import {
   createMarketplaceOrder,
   createProduct,
   createPurchase,
+  createSmartScanHistoryRecord,
   createSupplier,
   receivePurchaseAtomic,
   recordSaleAtomic,
@@ -18,6 +19,7 @@ import {
   updateCustomer,
   updateSupplier,
 } from './firestoreService';
+import { formatSmartScanItemsSummary } from '../../shared/smartScanHistory';
 import {
   attachCatalogMatches,
   matchExistingCustomer,
@@ -188,6 +190,7 @@ export interface CommitSmartScanDeps {
   createMarketplaceOrder: typeof createMarketplaceOrder;
   recordScannedDebt: typeof recordScannedDebt;
   recordScannedOrder: typeof recordScannedOrder;
+  recordSmartScanHistory: typeof createSmartScanHistoryRecord;
 }
 
 export interface CommitSmartScanOptions {
@@ -202,6 +205,7 @@ export interface CommitSmartScanOptions {
   existingCustomers: Customer[];
   existingSuppliers?: Supplier[];
   selectedOrderListing?: MarketplaceListing;
+  storedImageUrl?: string;
   receivePurchaseImmediately?: boolean;
   autoCreateMissingSaleProducts?: boolean;
   updateMatchedCustomer?: boolean;
@@ -265,6 +269,7 @@ export async function commitSmartScanToModule(
     createMarketplaceOrder,
     recordScannedDebt,
     recordScannedOrder,
+    recordSmartScanHistory: createSmartScanHistoryRecord,
     ...opts.deps,
   };
 
@@ -272,6 +277,101 @@ export async function commitSmartScanToModule(
   const docDate = normalized.documentDate || opts.todayBizDate;
   const actorLabel = opts.actorLabel?.trim() || opts.actorUid;
   const productById = new Map<string, Product>(opts.existingProducts.map((p) => [p.id, p]));
+
+  const resolveHistoryCounterparty = (): string | undefined => {
+    if (target === 'purchase' || target === 'supplier') {
+      return normalized.supplierName.trim() || normalized.vendorName.trim() || undefined;
+    }
+    if (target === 'sale' || target === 'order' || target === 'customer') {
+      return normalized.customerName.trim() || undefined;
+    }
+    if (target === 'expense') {
+      return normalized.vendorName.trim() || normalized.supplierName.trim() || undefined;
+    }
+    if (target === 'income') {
+      return normalized.incomePayer.trim() || normalized.customerName.trim() || undefined;
+    }
+    if (target === 'debt') {
+      return (
+        normalized.debtPartyName.trim() ||
+        normalized.customerName.trim() ||
+        normalized.supplierName.trim() ||
+        undefined
+      );
+    }
+    return normalized.supplierName.trim() || normalized.customerName.trim() || undefined;
+  };
+
+  const resolveHistoryTitle = (fallbackSummary: string): string => {
+    const party = resolveHistoryCounterparty();
+    const docRef = normalized.documentNumber.trim();
+    if (target === 'expense' && normalized.expenseTitle.trim()) {
+      return party ? `${normalized.expenseTitle.trim()} · ${party}` : normalized.expenseTitle.trim();
+    }
+    if (target === 'income' && normalized.incomeTitle.trim()) {
+      return party ? `${normalized.incomeTitle.trim()} · ${party}` : normalized.incomeTitle.trim();
+    }
+    if (party && docRef) return `${party} · ${docRef}`;
+    if (party) return party;
+    if (selectedItems.length > 0) {
+      return selectedItems.length === 1
+        ? selectedItems[0].name.trim()
+        : `${selectedItems[0].name.trim()} +${selectedItems.length - 1}`;
+    }
+    if (docRef) return `Document #${docRef}`;
+    return fallbackSummary;
+  };
+
+  const resolveHistoryAmount = (): number => {
+    if (target === 'debt') {
+      return roundCurrency(
+        normalized.debtOutstandingAmount ??
+          normalized.debtOriginalAmount ??
+          normalized.grandTotal ??
+          normalized.computedGrandTotal ??
+          0,
+      );
+    }
+    if (target === 'expense' || target === 'income') {
+      return roundCurrency(normalized.grandTotal ?? normalized.computedGrandTotal ?? 0);
+    }
+    if (target === 'customer' || target === 'supplier') {
+      return 0;
+    }
+    return roundCurrency(normalized.computedGrandTotal || normalized.grandTotal || 0);
+  };
+
+  const persistScanHistory = async (summary: CommitSmartScanSummary): Promise<CommitSmartScanSummary> => {
+    if (summary.targetForm === 'unassigned') return summary;
+    try {
+      await writers.recordSmartScanHistory({
+        scanId: normalized.scanId,
+        businessId: opts.businessId,
+        ownerId: opts.ownerId,
+        actorUid: opts.actorUid,
+        detectedCategory: normalized.detectedCategory,
+        targetForm: summary.targetForm,
+        title: resolveHistoryTitle(summary.summaryText),
+        documentNumber: normalized.documentNumber.trim() || undefined,
+        documentDate: docDate,
+        counterpartyName: resolveHistoryCounterparty(),
+        summaryText: summary.summaryText,
+        totalAmount: resolveHistoryAmount(),
+        currency: opts.currency,
+        paymentStatus: normalized.paymentStatus,
+        paymentEvidenceFound: normalized.paymentEvidenceFound,
+        itemCount: selectedItems.length,
+        itemsSummary: formatSmartScanItemsSummary(selectedItems),
+        imageUrl: opts.storedImageUrl,
+        confirmedBy: actorLabel,
+        confirmedAtIso: new Date().toISOString(),
+        notes: normalized.notes.trim() || undefined,
+      });
+    } catch {
+      // History metadata write is secondary; never fail a confirmed primary ledger write
+    }
+    return summary;
+  };
 
   if (target === 'inventory') {
     if (selectedItems.length === 0) {
@@ -346,7 +446,7 @@ export async function commitSmartScanToModule(
       createdCount += 1;
     }
 
-    return {
+    return persistScanHistory({
       targetForm: 'inventory',
       createdCount,
       updatedCount,
@@ -354,7 +454,7 @@ export async function commitSmartScanToModule(
       summaryText: `${createdCount} created, ${updatedCount} restocked, ${skippedCount} skipped`,
       createdProducts,
       updatedProductQuantities,
-    };
+    });
   }
 
   if (target === 'purchase') {
@@ -467,7 +567,7 @@ export async function commitSmartScanToModule(
       createdCount += 1;
     }
 
-    return {
+    return persistScanHistory({
       targetForm: 'purchase',
       createdCount,
       updatedCount,
@@ -475,7 +575,7 @@ export async function commitSmartScanToModule(
       summaryText: `${createdCount} purchase order(s) created`,
       createdProducts,
       updatedProductQuantities,
-    };
+    });
   }
 
   if (target === 'sale') {
@@ -569,7 +669,7 @@ export async function commitSmartScanToModule(
       ),
     });
 
-    return {
+    return persistScanHistory({
       targetForm: 'sale',
       createdCount: 1,
       updatedCount: 0,
@@ -577,7 +677,7 @@ export async function commitSmartScanToModule(
       summaryText: 'Sale recorded',
       createdProducts,
       updatedProductQuantities,
-    };
+    });
   }
 
   if (target === 'order') {
@@ -604,13 +704,13 @@ export async function commitSmartScanToModule(
         currency: opts.currency,
         orderDate: docDate,
       });
-      return {
+      return persistScanHistory({
         targetForm: 'order',
         createdCount: 1,
         updatedCount: 0,
         skippedCount: 0,
         summaryText: `Marketplace order for "${cleanCustomer}" created (pending)`,
-      };
+      });
     }
 
     const orderItems = selectedItems.map((row) => ({
@@ -655,13 +755,13 @@ export async function commitSmartScanToModule(
       notes: normalized.notes.trim() || undefined,
     });
 
-    return {
+    return persistScanHistory({
       targetForm: 'order',
       createdCount: 1,
       updatedCount: 0,
       skippedCount: 0,
       summaryText: `Order for "${cleanCustomer}" saved (pending)`,
-    };
+    });
   }
 
   if (target === 'expense') {
@@ -688,13 +788,13 @@ export async function commitSmartScanToModule(
       notes: appendConfirmedNote(normalized.notes, actorLabel),
     });
 
-    return {
+    return persistScanHistory({
       targetForm: 'expense',
       createdCount: 1,
       updatedCount: 0,
       skippedCount: 0,
       summaryText: `Expense "${title}" saved`,
-    };
+    });
   }
 
   if (target === 'income') {
@@ -730,13 +830,13 @@ export async function commitSmartScanToModule(
       ),
     });
 
-    return {
+    return persistScanHistory({
       targetForm: 'income',
       createdCount: 1,
       updatedCount: 0,
       skippedCount: 0,
       summaryText: `Income "${title}" saved`,
-    };
+    });
   }
 
   if (target === 'debt') {
@@ -779,13 +879,13 @@ export async function commitSmartScanToModule(
         normalized.paymentStatus === 'paid' && normalized.paymentEvidenceFound,
     });
 
-    return {
+    return persistScanHistory({
       targetForm: 'debt',
       createdCount: 1,
       updatedCount: 0,
       skippedCount: 0,
       summaryText: `${normalized.debtDirection === 'payable' ? 'Payable' : 'Receivable'} debt for "${partyName}" recorded`,
-    };
+    });
   }
 
   if (target === 'supplier') {
@@ -813,13 +913,13 @@ export async function commitSmartScanToModule(
           country: normalized.supplierCountry.trim() || existingSup.country,
           verified: existingSup.verified,
         });
-        return {
+        return persistScanHistory({
           targetForm: 'supplier',
           createdCount: 0,
           updatedCount: 1,
           skippedCount: 0,
           summaryText: `Updated existing supplier "${existingSup.name}"`,
-        };
+        });
       }
       throw new Error(`Supplier "${existingSupMatch.matchedSupplierName}" already exists.`);
     }
@@ -836,7 +936,7 @@ export async function commitSmartScanToModule(
       verified: false,
     });
 
-    return {
+    return persistScanHistory({
       targetForm: 'supplier',
       createdCount: 1,
       updatedCount: 0,
@@ -854,7 +954,7 @@ export async function commitSmartScanToModule(
         country: normalized.supplierCountry.trim() || undefined,
         verified: false,
       },
-    };
+    });
   }
 
   // customer
@@ -878,13 +978,13 @@ export async function commitSmartScanToModule(
         location: normalized.customerLocation.trim() || existingCust.location,
         creditLimit: existingCust.creditLimit ?? 0,
       });
-      return {
+      return persistScanHistory({
         targetForm: 'customer',
         createdCount: 0,
         updatedCount: 1,
         skippedCount: 0,
         summaryText: `Updated existing customer "${existingCust.name}"`,
-      };
+      });
     }
     throw new Error(`Customer "${existingMatch.matchedCustomerName}" already exists.`);
   }
@@ -900,7 +1000,7 @@ export async function commitSmartScanToModule(
     creditLimit: 0,
   });
 
-  return {
+  return persistScanHistory({
     targetForm: 'customer',
     createdCount: 1,
     updatedCount: 0,
@@ -917,7 +1017,7 @@ export async function commitSmartScanToModule(
       location: normalized.customerLocation.trim() || undefined,
       creditLimit: 0,
     },
-  };
+  });
 }
 
 const SMART_SCAN_HANDOFF_KEY = 'nexora_smart_scan_handoff_v1';
