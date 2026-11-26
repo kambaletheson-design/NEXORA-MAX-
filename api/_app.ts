@@ -220,21 +220,27 @@ interface CommunityAiRequestBody {
   contextText?: string;
 }
 
+const PLACEHOLDER_GEMINI_KEYS = new Set([
+  'MY_GEMINI_API_KEY',
+  'MY_VITE_GEMINI_API_KEY',
+  'YOUR_GEMINI_API_KEY',
+  '<GEMINI_API_KEY>',
+  'GEMINI_API_KEY',
+]);
+
 export function getResolvedGeminiApiKeys(): string[] {
   const candidates = [
     process.env.GEMINI_API_KEY,
-    process.env.VITE_GEMINI_API_KEY,
     process.env.GOOGLE_API_KEY,
+    process.env.VITE_GEMINI_API_KEY,
+    process.env.GOOGLE_GEMINI_API_KEY,
+    process.env.GEMINI_KEY,
+    process.env.GOOGLE_AI_API_KEY,
   ];
   const uniqueKeys: string[] = [];
   for (const candidate of candidates) {
     const cleaned = (candidate || '').trim().replace(/^['"]|['"]$/g, '');
-    if (
-      !cleaned ||
-      cleaned === 'MY_GEMINI_API_KEY' ||
-      cleaned === 'MY_VITE_GEMINI_API_KEY' ||
-      uniqueKeys.includes(cleaned)
-    ) {
+    if (!cleaned || PLACEHOLDER_GEMINI_KEYS.has(cleaned) || uniqueKeys.includes(cleaned)) {
       continue;
     }
     uniqueKeys.push(cleaned);
@@ -326,6 +332,24 @@ async function runGeminiGenerateContent(
   throw lastError instanceof Error ? lastError : new Error('Unable to complete AI generation.');
 }
 
+function parseGeminiJsonPayload<T = Record<string, unknown>>(rawText: string): T {
+  const trimmed = rawText.trim();
+  const withoutFences = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(withoutFences) as T;
+  } catch {
+    const firstBrace = withoutFences.indexOf('{');
+    const lastBrace = withoutFences.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(withoutFences.slice(firstBrace, lastBrace + 1)) as T;
+    }
+    throw new Error('Gemini returned malformed JSON.');
+  }
+}
+
 function formatGeminiErrorResponse(
   error: unknown,
   fallbackMessage: string,
@@ -335,21 +359,37 @@ function formatGeminiErrorResponse(
   const statusCode =
     typeof errObj?.status === 'number' && errObj.status >= 400 && errObj.status < 600
       ? errObj.status
-      : rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')
+      : rawMessage.includes('PERMISSION_DENIED') ||
+          rawMessage.includes('API_KEY_INVALID') ||
+          rawMessage.includes('API key not valid')
         ? 403
         : rawMessage.includes('RESOURCE_EXHAUSTED')
           ? 429
           : rawMessage.includes('NOT_FOUND')
             ? 404
-            : 500;
+            : /timeout|timed out|abort/i.test(rawMessage)
+              ? 504
+              : 500;
 
   let message = fallbackMessage;
   if (statusCode === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
     message = 'AI rate limit reached. Please retry in a moment.';
-  } else if (statusCode === 408 || /timeout|timed out|abort/i.test(rawMessage)) {
+  } else if (statusCode === 408 || statusCode === 504 || /timeout|timed out|abort/i.test(rawMessage)) {
     message = 'Request timed out while contacting the AI service. Please retry.';
+  } else if (
+    statusCode === 401 ||
+    statusCode === 403 ||
+    rawMessage.includes('PERMISSION_DENIED') ||
+    rawMessage.includes('API_KEY_INVALID') ||
+    rawMessage.includes('API key not valid')
+  ) {
+    message =
+      'AI service authentication failed on the server. Verify GEMINI_API_KEY permissions in server environment settings.';
+  } else if (statusCode === 404 || rawMessage.includes('NOT_FOUND')) {
+    message = 'Configured Gemini AI model was not found or is unavailable on the server.';
   }
 
+  console.error(`Gemini API failure (${statusCode}):`, rawMessage.slice(0, 240));
   return { statusCode, message };
 }
 
@@ -2476,7 +2516,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           contents: prompt,
           config: {
             systemInstruction,
-            temperature: 0.3,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         });
         const reply = (response.text || '').trim() || buildGroundedChatFallback();
@@ -2535,7 +2575,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
       if (getResolvedGeminiApiKeys().length === 0) {
         res.status(503).json({
-          error: 'AI OCR service is not configured on the server. Add GEMINI_API_KEY in server environment settings.',
+          error:
+            'AI OCR service is not configured on the server. Configure GEMINI_API_KEY in Vercel Production Environment Variables and redeploy.',
           items: [],
         });
         return;
@@ -2567,7 +2608,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       });
 
       const rawText = (response.text || '').trim();
-      const parsed = JSON.parse(rawText) as { items?: unknown[] };
+      const parsed = parseGeminiJsonPayload<{ items?: unknown[] }>(rawText);
       const items = Array.isArray(parsed.items) ? parsed.items.slice(0, 100) : [];
 
       res.json({
@@ -2676,8 +2717,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           res.status(503).json({
             error:
               langCode === 'sw'
-                ? 'Huduma ya AI OCR haijasanidiwa kwenye seva. Weka GEMINI_API_KEY.'
-                : 'AI OCR service is not configured on the server. Add GEMINI_API_KEY in server environment settings.',
+                ? 'Huduma ya AI OCR haijasanidiwa kwenye seva. Weka GEMINI_API_KEY kwenye mipangilio ya seva (Vercel Production) kisha udeploy tena.'
+                : 'AI OCR service is not configured on the server. Set GEMINI_API_KEY in Vercel Production Environment Variables and redeploy.',
           });
           return;
         }
@@ -2833,7 +2874,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         });
 
         const rawText = (response.text || '').trim();
-        rawExtraction = JSON.parse(rawText) as Record<string, unknown>;
+        rawExtraction = parseGeminiJsonPayload<Record<string, unknown>>(rawText);
       }
 
       const normalized = sanitizeAndNormalizeAiExtraction(rawExtraction, {

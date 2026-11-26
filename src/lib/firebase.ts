@@ -11,9 +11,11 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
   type Firestore,
+  type FirestoreSettings,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -76,15 +78,49 @@ export const firebaseProjectInfo = {
   measurementId: firebaseConfig.measurementId,
 } as const;
 
+function canUseBrowserPersistentCache(): boolean {
+  try {
+    if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
+      return false;
+    }
+    const probeKey = '__nexora_firestore_ls_probe__';
+    window.localStorage.setItem(probeKey, '1');
+    window.localStorage.removeItem(probeKey);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function initResilientFirestore(): Firestore {
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    const baseSettings: FirestoreSettings = {
+      experimentalForceLongPolling: true,
+    };
+
+    if (canUseBrowserPersistentCache()) {
+      try {
+        return initializeFirestore(
+          app,
+          {
+            ...baseSettings,
+            localCache: persistentLocalCache({
+              tabManager: persistentMultipleTabManager(),
+            }),
+          },
+          firebaseConfig.firestoreDatabaseId,
+        );
+      } catch {
+        // Fall through to memory cache or already-initialized instance
+      }
+    }
+
     try {
       return initializeFirestore(
         app,
         {
-          localCache: persistentLocalCache({
-            tabManager: persistentMultipleTabManager(),
-          }),
+          ...baseSettings,
+          localCache: memoryLocalCache(),
         },
         firebaseConfig.firestoreDatabaseId,
       );

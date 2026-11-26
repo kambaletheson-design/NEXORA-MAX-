@@ -164,12 +164,19 @@ export async function requestSmartScanExtraction(params: {
   } | null;
 
   if (!res.ok || !payload?.extraction) {
-    throw new Error(
-      payload?.error ||
-        (params.language === 'sw'
-          ? 'Imeshindwa kusoma nyaraka hii. Tafadhali jaribu tena.'
-          : 'Unable to extract fields from this image. Please try again.'),
-    );
+    const fallbackStatusError =
+      res.status === 413
+        ? params.language === 'sw'
+          ? 'Picha ni kubwa mno kupakiwa. Tafadhali kata au piga picha ya karibu zaidi.'
+          : 'Image file is too large for upload. Please crop closer or retake the photo.'
+        : res.status === 502 || res.status === 504
+          ? params.language === 'sw'
+            ? 'Muda wa kusubiri huduma ya AI OCR umeisha. Tafadhali jaribu tena.'
+            : 'OCR request timed out on the server. Please retry.'
+          : params.language === 'sw'
+            ? 'Imeshindwa kusoma nyaraka hii. Tafadhali jaribu tena.'
+            : 'Unable to extract fields from this image. Please try again.';
+    throw new Error(payload?.error || fallbackStatusError);
   }
 
   return attachCatalogMatches(recalculateScanTotals(payload.extraction), params.products);
