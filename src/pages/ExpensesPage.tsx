@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -93,6 +94,31 @@ export function ExpensesPage() {
     () => roundCurrency(filteredExpenses.reduce((acc, e) => acc + e.amount, 0)),
     [filteredExpenses],
   );
+
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  useEffect(() => {
+    if (!activeBusiness || !user) return;
+    if (searchParams.get('new') !== '1') return;
+
+    setEditingExpense(null);
+    setFormError(null);
+    form.reset({
+      title: '',
+      category: 'other',
+      amount: 0,
+      vendor: '',
+      paymentMethod: 'cash',
+      reference: '',
+      expenseDate: todayBizDate,
+      notes: '',
+    });
+    setModalOpen(true);
+
+    const next = new URLSearchParams(searchParams);
+    next.delete('new');
+    setSearchParams(next, { replace: true });
+  }, [activeBusiness, user, searchParams, setSearchParams, todayBizDate, form]);
 
   if (!activeBusiness || !user) return null;
 
