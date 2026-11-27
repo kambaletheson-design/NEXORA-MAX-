@@ -6,8 +6,6 @@ import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
-  ArrowUpRight,
-  Bell,
   CheckCircle2,
   Clock,
   Download,
@@ -21,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { CurrencySelector } from '../components/ui/CurrencySelector';
+import { NotificationPreferences } from '../components/ui/NotificationPreferences';
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
 import { formatLiveTimezoneClock } from '../lib/format';
 import { updateBusinessWorkspace, upsertUserProfile } from '../services/firestoreService';
@@ -32,7 +31,6 @@ import {
 import {
   DATE_FORMATS,
   DEFAULT_BUSINESS_NOTIFICATIONS,
-  DEFAULT_NOTIFICATION_CATEGORIES,
   GLOBAL_COUNTRIES,
   LANGUAGE_OPTIONS,
   NUMBER_FORMATS,
@@ -104,8 +102,6 @@ export function ProfileSettingsPage() {
     language,
     changeLanguage,
     updateActiveBusinessSettings,
-    notificationPreferences,
-    saveNotificationPreferences,
     idleTimeoutMinutes,
     setIdleTimeoutMinutes,
     loginActivity,
@@ -118,11 +114,8 @@ export function ProfileSettingsPage() {
   const [bizSaved, setBizSaved] = useState(false);
   const [bizError, setBizError] = useState<string | null>(null);
   const [instantMsg, setInstantMsg] = useState<string | null>(null);
-  const [notifSaved, setNotifSaved] = useState(false);
-  const [notifError, setNotifError] = useState<string | null>(null);
   const [profileBusy, setProfileBusy] = useState(false);
   const [bizBusy, setBizBusy] = useState(false);
-  const [notifBusy, setNotifBusy] = useState(false);
   const [privacyMsg, setPrivacyMsg] = useState<string | null>(null);
   const [privacyError, setPrivacyError] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState<'json' | 'csv' | null>(null);
@@ -289,41 +282,6 @@ export function ProfileSettingsPage() {
       setInstantMsg(t('settings.instantSaved'));
     } catch (err) {
       setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
-    }
-  };
-
-  const handleToggleNotification = async (key: keyof BusinessNotifications) => {
-    if (notifBusy) return;
-    setNotifSaved(false);
-    setNotifError(null);
-    setNotifBusy(true);
-    try {
-      const updated: BusinessNotifications = {
-        ...notifications,
-        [key]: !notifications[key],
-      };
-      await updateActiveBusinessSettings({ notifications: updated });
-      if (notificationPreferences) {
-        const nextCats = {
-          ...DEFAULT_NOTIFICATION_CATEGORIES,
-          ...notificationPreferences.categories,
-          lowStock: updated.lowStock,
-          payments: updated.debts,
-          dailySummary: updated.dailyDigest,
-          salesReports: updated.dailyDigest,
-        };
-        await saveNotificationPreferences({
-          enabled: notificationPreferences.enabled,
-          preferredTime: notificationPreferences.preferredTime || '08:00',
-          pushEnabled: notificationPreferences.pushEnabled,
-          categories: nextCats,
-        });
-      }
-      setNotifSaved(true);
-    } catch (err) {
-      setNotifError(err instanceof Error ? err.message : t('common.errorOccurred'));
-    } finally {
-      setNotifBusy(false);
     }
   };
 
@@ -636,116 +594,8 @@ export function ProfileSettingsPage() {
         </form>
       </div>
 
-      {/* Notifications Settings */}
-      <div
-        id="section-notifications"
-        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 space-y-4 scroll-mt-20 ${highlightSection([
-          'notifications',
-        ])}`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
-          <div className="flex items-start gap-2.5">
-            <Bell className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
-            <div>
-              <h2 className="text-base font-display font-semibold">
-                {t('settings.notificationsTitle')}
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {t('settings.notificationsSubtitle')}
-              </p>
-            </div>
-          </div>
-          {notifSaved && (
-            <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
-              <CheckCircle2 className="w-4 h-4" />
-              {t('common.savedSuccess')}
-            </span>
-          )}
-        </div>
-
-        {notifError && (
-          <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{notifError}</span>
-          </div>
-        )}
-
-        <div className="divide-y divide-slate-100 dark:divide-slate-800">
-          {(
-            [
-              {
-                key: 'lowStock',
-                label: t('settings.notifyLowStock'),
-                desc: t('settings.notifyLowStockDesc'),
-              },
-              {
-                key: 'debts',
-                label: t('settings.notifyDebts'),
-                desc: t('settings.notifyDebtsDesc'),
-              },
-              {
-                key: 'orders',
-                label: t('settings.notifyOrders'),
-                desc: t('settings.notifyOrdersDesc'),
-              },
-              {
-                key: 'dailyDigest',
-                label: t('settings.notifyDailyDigest'),
-                desc: t('settings.notifyDailyDigestDesc'),
-              },
-            ] as Array<{ key: keyof BusinessNotifications; label: string; desc: string }>
-          ).map((item) => {
-            const enabled = notifications[item.key];
-            return (
-              <div
-                key={item.key}
-                className="py-3.5 first:pt-0 last:pb-0 flex items-center justify-between gap-4"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                    {item.label}
-                  </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {item.desc}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={enabled}
-                  disabled={notifBusy}
-                  onClick={() => void handleToggleNotification(item.key)}
-                  className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:opacity-50 ${
-                    enabled ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
-                      enabled
-                        ? 'translate-x-5 rtl:-translate-x-5'
-                        : 'translate-x-0.5 rtl:-translate-x-0.5'
-                    }`}
-                  />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            {t('dailyNotifications.settingsSubtitle')}
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate('/notifications?tab=settings')}
-            className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-          >
-            <span>{t('dailyNotifications.tabs.settings')}</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+      {/* Notification Preferences Component */}
+      <NotificationPreferences highlighted={sectionParam === 'notifications'} />
 
       {/* User Profile & Account Settings */}
       <div

@@ -363,6 +363,7 @@ export interface Sale {
   paymentStatus: 'paid' | 'partial' | 'unpaid';
   currency?: SupportedCurrency;
   saleDate: string;
+  dueDate?: string;
   notes?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -1046,11 +1047,97 @@ export type DailyReportGenerationSource =
   | 'scheduled_cloud_function'
   | 'scheduled_cron';
 
+export type BusinessAlertPriority = 'high' | 'medium' | 'low';
+
+export interface DailyDebtAlertItem {
+  saleId: string;
+  invoiceNumber: string;
+  customerName: string;
+  customerPhone?: string;
+  amountDue: number;
+  saleDate: string;
+  dueDate: string | null;
+  status: 'overdue' | 'due_today' | 'approaching' | 'no_due_date';
+  daysDelta: number;
+  priority: BusinessAlertPriority;
+  recommendedAction: string;
+  route: string;
+}
+
+export interface DailyDebtSummary {
+  totalOutstandingDebt: number;
+  openInvoicesCount: number;
+  overdueCount: number;
+  overdueAmount: number;
+  dueTodayCount: number;
+  dueTodayAmount: number;
+  approachingCount: number;
+  approachingAmount: number;
+  noDueDateCount: number;
+  noDueDateAmount: number;
+  alerts: DailyDebtAlertItem[];
+}
+
+export interface DailyStockForecastItem {
+  productId: string;
+  name: string;
+  sku: string;
+  unit: string;
+  currentStock: number;
+  minStockLevel: number;
+  unitsSold30d: number;
+  activeSaleDays30d: number;
+  avgDailyUnitsSold: number | null;
+  estimatedDaysRemaining: number | null;
+  suggestedRestockQty: number | null;
+  dataSufficiency: 'sufficient' | 'insufficient_history';
+  status:
+    | 'out_of_stock'
+    | 'low_stock'
+    | 'running_out_soon'
+    | 'approaching_low'
+    | 'slow_moving'
+    | 'healthy';
+  isApproachingLow: boolean;
+  isRunningOutSoon: boolean;
+  isSlowMoving: boolean;
+  lastSoldDate: string | null;
+  priority: BusinessAlertPriority;
+  note: string;
+  route: string;
+}
+
+export interface DailyPreviousDaySummary {
+  reportDate: string;
+  totalSales: number;
+  salesCount: number;
+  otherIncome: number;
+  cogs: number;
+  totalExpenses: number;
+  expensesCount: number;
+  profitOrLoss: number;
+  salesDelta: number;
+  salesChangePct: number | null;
+  expensesDelta: number;
+  expensesChangePct: number | null;
+  profitDelta: number;
+}
+
+export interface DailyStockForecastSummary {
+  sufficientHistoryProductsCount: number;
+  insufficientHistoryProductsCount: number;
+  approachingLowCount: number;
+  runningOutSoonCount: number;
+  slowMovingCount: number;
+  hasSufficientHistoryForSlowMovers: boolean;
+}
+
 export interface DailyBusinessReport {
   id: string;
   businessId: string;
   ownerId: string;
   reportDate: string; // YYYY-MM-DD
+  reportPeriod?: string;
   timezone: string;
   currency: SupportedCurrency;
   totalDailySales: number;
@@ -1060,15 +1147,23 @@ export interface DailyBusinessReport {
   totalDailyExpenses: number;
   expensesCount: number;
   dailyProfitOrLoss: number;
+  previousDaySummary?: DailyPreviousDaySummary;
   productsSold: DailyProductSoldSummary[];
   lowStockProducts: DailyLowStockItem[];
   totalRemainingStockUnits: number;
+  availableStockValue?: number | null;
+  productsWithCostCount?: number;
+  hasReliableStockCostData?: boolean;
   activeProductCount: number;
   outOfStockCount: number;
   baselineDailyExpenseAvg: number;
   expenseChangePct: number;
   outstandingDebts: number;
   unpaidSalesCount: number;
+  debtSummary?: DailyDebtSummary;
+  stockForecasts?: DailyStockForecastItem[];
+  slowMovingProducts?: DailyStockForecastItem[];
+  stockForecastSummary?: DailyStockForecastSummary;
   importantChanges: string[];
   aiInsights: DailyBusinessAiInsights;
   model: string;
@@ -1081,8 +1176,10 @@ export type BusinessNotificationCategory =
   | 'daily_summary'
   | 'sales_report'
   | 'low_stock'
+  | 'stock_forecast'
   | 'expense_alert'
   | 'payment_alert'
+  | 'debt_alert'
   | 'shipment_update';
 
 export type BusinessNotificationSeverity = 'info' | 'warning' | 'critical';
@@ -1093,9 +1190,11 @@ export interface BusinessNotification {
   businessId: string;
   reportId: string;
   reportDate: string;
+  reportPeriod?: string;
   shipmentId?: string;
   category: BusinessNotificationCategory;
   severity: BusinessNotificationSeverity;
+  priority?: BusinessAlertPriority;
   title: string;
   message: string;
   route: string;

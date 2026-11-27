@@ -6,6 +6,7 @@ import {
   buildGroundedDailySummaryBrief,
   buildNotificationPayloadsFromReport,
   computeDailyBusinessMetrics,
+  DEFAULT_DAILY_NOTIFICATION_TIME,
   getBusinessDateAndTime,
   isScheduleDue,
   isValidPreferredTime,
@@ -22,7 +23,9 @@ async function runTests() {
         console.log(`PASS: ${name}`);
       });
 
-  await test('isValidPreferredTime validates HH:MM 24h strings strictly', () => {
+  await test('isValidPreferredTime validates HH:MM 24h strings strictly and defaults to 07:00 AM', () => {
+    assert.equal(DEFAULT_DAILY_NOTIFICATION_TIME, '07:00');
+    assert.equal(isValidPreferredTime('07:00'), true);
     assert.equal(isValidPreferredTime('08:00'), true);
     assert.equal(isValidPreferredTime('23:59'), true);
     assert.equal(isValidPreferredTime('00:05'), true);
@@ -31,7 +34,26 @@ async function runTests() {
     assert.equal(isValidPreferredTime('invalid'), false);
   });
 
-  await test('isScheduleDue handles timezones and same-day deduplication accurately', () => {
+  await test('isScheduleDue handles 7:00 AM boundaries across timezones and prevents duplicates', () => {
+    // 2026-05-10T04:00:00Z is 07:00 in Africa/Dar_es_Salaam (UTC+3), 00:00 in America/New_York (EDT UTC-4), 13:00 in Asia/Tokyo (UTC+9)
+    const exact7AmDar = new Date('2026-05-10T04:00:00.000Z');
+    const dar = getBusinessDateAndTime('Africa/Dar_es_Salaam', exact7AmDar);
+    assert.equal(dar.isoDate, '2026-05-10');
+    assert.equal(dar.timeHHMM, '07:00');
+    assert.equal(dar.greetingPeriod, 'morning');
+
+    const before7AmDar = new Date('2026-05-10T03:59:00.000Z');
+    assert.equal(isScheduleDue('07:00', 'Africa/Dar_es_Salaam', '2026-05-09', before7AmDar), false);
+    assert.equal(isScheduleDue('07:00', 'Africa/Dar_es_Salaam', '2026-05-09', exact7AmDar), true);
+    // Already sent today -> strict deduplication
+    assert.equal(isScheduleDue('07:00', 'Africa/Dar_es_Salaam', '2026-05-10', exact7AmDar), false);
+    // Fallback when invalid preferredTime is passed defaults to 07:00
+    assert.equal(isScheduleDue('invalid', 'Africa/Dar_es_Salaam', '2026-05-09', before7AmDar), false);
+    assert.equal(isScheduleDue('invalid', 'Africa/Dar_es_Salaam', '2026-05-09', exact7AmDar), true);
+    // Tokyo is 13:00 -> due; New York is 00:00 -> not due
+    assert.equal(isScheduleDue('07:00', 'Asia/Tokyo', '2026-05-09', exact7AmDar), true);
+    assert.equal(isScheduleDue('07:00', 'America/New_York', '2026-05-09', exact7AmDar), false);
+
     // 2026-05-10T05:15:00Z is 08:15 in Africa/Nairobi (UTC+3), 01:15 in America/New_York (EDT UTC-4)
     const nowUtc = new Date('2026-05-10T05:15:00.000Z');
     const nairobi = getBusinessDateAndTime('Africa/Nairobi', nowUtc);
@@ -43,11 +65,8 @@ async function runTests() {
     assert.equal(ny.isoDate, '2026-05-10');
     assert.equal(ny.timeHHMM, '01:15');
 
-    // Due at 08:00 in Nairobi when not sent today
     assert.equal(isScheduleDue('08:00', 'Africa/Nairobi', '2026-05-09', nowUtc), true);
-    // Already sent today -> not due
     assert.equal(isScheduleDue('08:00', 'Africa/Nairobi', '2026-05-10', nowUtc), false);
-    // Not due yet at 08:00 in New York (currently 01:15 local)
     assert.equal(isScheduleDue('08:00', 'America/New_York', '2026-05-09', nowUtc), false);
   });
 
@@ -67,6 +86,7 @@ async function runTests() {
           unit: 'bags',
           quantity: 12,
           minStockLevel: 5,
+          costPrice: 2000,
           status: 'active',
         },
         {
@@ -76,6 +96,7 @@ async function runTests() {
           unit: 'pcs',
           quantity: 3,
           minStockLevel: 10,
+          costPrice: 300,
           status: 'active',
         },
         {
@@ -85,6 +106,7 @@ async function runTests() {
           unit: 'bottles',
           quantity: 0,
           minStockLevel: 8,
+          costPrice: 400,
           status: 'active',
         },
         {
@@ -94,6 +116,7 @@ async function runTests() {
           unit: 'pcs',
           quantity: 50,
           minStockLevel: 5,
+          costPrice: 100,
           status: 'archived',
         },
       ],
@@ -127,9 +150,9 @@ async function runTests() {
           id: 's_prev',
           invoiceNumber: 'INV-099',
           customerName: 'Past Customer',
-          saleDate: '2026-05-08',
-          totalAmount: 8000,
-          totalCost: 5000,
+          saleDate: '2026-05-09',
+          totalAmount: 10000,
+          totalCost: 6000,
           balanceDue: 0,
           items: [],
         },
@@ -172,9 +195,22 @@ async function runTests() {
     assert.equal(metrics.expensesCount, 2);
     // Profit = 15000 + 500 - 9000 - 4500 = 2000
     assert.equal(metrics.dailyProfitOrLoss, 2000);
+    // Day-over-day vs 2026-05-09 (10000 sales, 6000 cogs, 0 exp -> 4000 profit)
+    assert.equal(metrics.previousDaySummary.reportDate, '2026-05-09');
+    assert.equal(metrics.previousDaySummary.totalSales, 10000);
+    assert.equal(metrics.previousDaySummary.salesDelta, 5000);
+    assert.equal(metrics.previousDaySummary.salesChangePct, 50);
+    assert.equal(metrics.previousDaySummary.profitOrLoss, 4000);
+    assert.equal(metrics.previousDaySummary.profitDelta, -2000);
+
     assert.equal(metrics.activeProductCount, 3);
     // Remaining active stock = 12 + 3 + 0 = 15 (archived 50 excluded)
     assert.equal(metrics.totalRemainingStockUnits, 15);
+    // Stock cost value = 12*2000 + 3*300 + 0*400 = 24900 (archived excluded)
+    assert.equal(metrics.hasReliableStockCostData, true);
+    assert.equal(metrics.productsWithCostCount, 3);
+    assert.equal(metrics.availableStockValue, 24900);
+
     assert.equal(metrics.outOfStockCount, 1);
     assert.equal(metrics.lowStockProducts.length, 2);
     assert.equal(metrics.productsSold.length, 2);
@@ -189,7 +225,220 @@ async function runTests() {
     assert.ok(metrics.importantChanges.some((c) => c.includes('200%')));
   });
 
-  await test('computeDailyBusinessMetrics returns strict zeros on empty workspace ledger', () => {
+  await test('debtSummary categorizes overdue, due_today, approaching, and unscheduled debts honestly', () => {
+    const metrics = computeDailyBusinessMetrics({
+      businessId: 'biz_debts',
+      businessName: 'Mambo Traders',
+      ownerId: 'owner_debts',
+      currency: 'TZS',
+      timezone: 'Africa/Dar_es_Salaam',
+      reportDate: '2026-05-10',
+      products: [],
+      expenses: [],
+      sales: [
+        {
+          id: 's_over',
+          invoiceNumber: 'INV-201',
+          customerName: 'Juma Hardware',
+          customerPhone: '+255712000111',
+          saleDate: '2026-04-20',
+          dueDate: '2026-05-05',
+          totalAmount: 100000,
+          totalCost: 60000,
+          balanceDue: 65000,
+          items: [],
+        },
+        {
+          id: 's_today',
+          invoiceNumber: 'INV-202',
+          customerName: 'Asha MiniMart',
+          saleDate: '2026-05-01',
+          dueDate: '2026-05-10',
+          totalAmount: 50000,
+          totalCost: 30000,
+          balanceDue: 50000,
+          items: [],
+        },
+        {
+          id: 's_soon',
+          invoiceNumber: 'INV-203',
+          customerName: 'Kariakoo Supplies',
+          saleDate: '2026-05-08',
+          dueDate: '2026-05-14',
+          totalAmount: 40000,
+          totalCost: 20000,
+          balanceDue: 40000,
+          items: [],
+        },
+        {
+          id: 's_nodate',
+          invoiceNumber: 'INV-204',
+          customerName: 'Mwinyi Kiosk',
+          saleDate: '2026-05-09',
+          totalAmount: 25000,
+          totalCost: 15000,
+          balanceDue: 25000,
+          items: [],
+        },
+      ],
+    });
+
+    assert.equal(metrics.debtSummary.openInvoicesCount, 4);
+    assert.equal(metrics.debtSummary.totalOutstandingDebt, 180000);
+    assert.equal(metrics.debtSummary.overdueCount, 1);
+    assert.equal(metrics.debtSummary.overdueAmount, 65000);
+    assert.equal(metrics.debtSummary.dueTodayCount, 1);
+    assert.equal(metrics.debtSummary.dueTodayAmount, 50000);
+    assert.equal(metrics.debtSummary.approachingCount, 1);
+    assert.equal(metrics.debtSummary.approachingAmount, 40000);
+    assert.equal(metrics.debtSummary.noDueDateCount, 1);
+    assert.equal(metrics.debtSummary.noDueDateAmount, 25000);
+
+    const overdueItem = metrics.debtSummary.alerts.find((a) => a.saleId === 's_over');
+    assert.equal(overdueItem?.priority, 'high');
+    assert.equal(overdueItem?.daysDelta, 5);
+    assert.ok(overdueItem?.recommendedAction.includes('Juma Hardware'));
+    assert.ok(overdueItem?.recommendedAction.includes('+255712000111'));
+
+    const todayItem = metrics.debtSummary.alerts.find((a) => a.saleId === 's_today');
+    assert.equal(todayItem?.priority, 'high');
+    assert.equal(todayItem?.status, 'due_today');
+
+    const soonItem = metrics.debtSummary.alerts.find((a) => a.saleId === 's_soon');
+    assert.equal(soonItem?.priority, 'medium');
+    assert.equal(soonItem?.daysDelta, -4);
+
+    const noDateItem = metrics.debtSummary.alerts.find((a) => a.saleId === 's_nodate');
+    assert.equal(noDateItem?.dueDate, null);
+    assert.equal(noDateItem?.status, 'no_due_date');
+    assert.equal(noDateItem?.priority, 'low');
+  });
+
+  await test('smart stock forecasting computes demand velocity when sufficient and returns nulls when insufficient history', () => {
+    const products = [
+      {
+        id: 'p_fast',
+        sku: 'FAST-1',
+        name: 'Fast Rice 5kg',
+        unit: 'bags',
+        quantity: 12,
+        minStockLevel: 5,
+        status: 'active',
+      },
+      {
+        id: 'p_slow',
+        sku: 'SLOW-1',
+        name: 'Slow Kettle',
+        unit: 'pcs',
+        quantity: 30,
+        minStockLevel: 3,
+        status: 'active',
+      },
+      {
+        id: 'p_new',
+        sku: 'NEW-1',
+        name: 'New Mug (1 sale day)',
+        unit: 'pcs',
+        quantity: 8,
+        minStockLevel: 2,
+        status: 'active',
+      },
+    ];
+
+    // 5+ sales spanning >= 14 days so slow-movers check activates
+    const sales = [
+      {
+        id: 'h1',
+        invoiceNumber: 'INV-1',
+        customerName: 'C1',
+        saleDate: '2026-04-15',
+        totalAmount: 100,
+        totalCost: 60,
+        balanceDue: 0,
+        items: [{ productId: 'p_fast', productName: 'Fast Rice 5kg', sku: 'FAST-1', quantity: 20, lineTotal: 100 }],
+      },
+      {
+        id: 'h2',
+        invoiceNumber: 'INV-2',
+        customerName: 'C2',
+        saleDate: '2026-04-22',
+        totalAmount: 100,
+        totalCost: 60,
+        balanceDue: 0,
+        items: [{ productId: 'p_fast', productName: 'Fast Rice 5kg', sku: 'FAST-1', quantity: 20, lineTotal: 100 }],
+      },
+      {
+        id: 'h3',
+        invoiceNumber: 'INV-3',
+        customerName: 'C3',
+        saleDate: '2026-04-29',
+        totalAmount: 100,
+        totalCost: 60,
+        balanceDue: 0,
+        items: [{ productId: 'p_fast', productName: 'Fast Rice 5kg', sku: 'FAST-1', quantity: 20, lineTotal: 100 }],
+      },
+      {
+        id: 'h4',
+        invoiceNumber: 'INV-4',
+        customerName: 'C4',
+        saleDate: '2026-05-04',
+        totalAmount: 100,
+        totalCost: 60,
+        balanceDue: 0,
+        items: [{ productId: 'p_fast', productName: 'Fast Rice 5kg', sku: 'FAST-1', quantity: 20, lineTotal: 100 }],
+      },
+      {
+        id: 'h5',
+        invoiceNumber: 'INV-5',
+        customerName: 'C5',
+        saleDate: '2026-05-09',
+        totalAmount: 150,
+        totalCost: 90,
+        balanceDue: 0,
+        items: [
+          { productId: 'p_fast', productName: 'Fast Rice 5kg', sku: 'FAST-1', quantity: 24, lineTotal: 100 },
+          { productId: 'p_new', productName: 'New Mug (1 sale day)', sku: 'NEW-1', quantity: 2, lineTotal: 50 },
+        ],
+      },
+    ];
+
+    const metrics = computeDailyBusinessMetrics({
+      businessId: 'biz_forecast',
+      businessName: 'Coastal Supply',
+      ownerId: 'owner_f',
+      currency: 'USD',
+      timezone: 'UTC',
+      reportDate: '2026-05-10',
+      products,
+      sales,
+      expenses: [],
+    });
+
+    // No costPrice on any product -> availableStockValue must be strictly null
+    assert.equal(metrics.hasReliableStockCostData, false);
+    assert.equal(metrics.availableStockValue, null);
+
+    const fastForecast = metrics.stockForecasts.find((f) => f.productId === 'p_fast');
+    assert.equal(fastForecast?.dataSufficiency, 'sufficient');
+    assert.equal(fastForecast?.status, 'running_out_soon');
+    assert.equal(fastForecast?.priority, 'high');
+    assert.ok(fastForecast?.avgDailyUnitsSold !== null && fastForecast.avgDailyUnitsSold > 0);
+    assert.ok(fastForecast?.estimatedDaysRemaining !== null && fastForecast.estimatedDaysRemaining <= 4);
+    assert.ok(fastForecast?.suggestedRestockQty !== null && fastForecast.suggestedRestockQty > 0);
+
+    // Only 1 distinct sale day for p_new -> strictly null forecast values (never fabricated)
+    const newForecast = metrics.stockForecasts.find((f) => f.productId === 'p_new');
+    assert.equal(newForecast?.dataSufficiency, 'insufficient_history');
+    assert.equal(newForecast?.avgDailyUnitsSold, null);
+    assert.equal(newForecast?.estimatedDaysRemaining, null);
+    assert.equal(newForecast?.suggestedRestockQty, null);
+
+    // Slow mover identified since workspace history >= 14 days and >= 5 invoices
+    assert.equal(metrics.stockForecastSummary.hasSufficientHistoryForSlowMovers, true);
+    assert.ok(metrics.slowMovingProducts.some((s) => s.productId === 'p_slow'));
+  });
+
+  await test('computeDailyBusinessMetrics returns strict zeros and nulls on empty workspace ledger', () => {
     const empty = computeDailyBusinessMetrics({
       businessId: 'biz_empty',
       businessName: 'New Store',
@@ -206,12 +455,15 @@ async function runTests() {
     assert.equal(empty.dailyProfitOrLoss, 0);
     assert.equal(empty.productsSold.length, 0);
     assert.equal(empty.totalRemainingStockUnits, 0);
+    assert.equal(empty.availableStockValue, null);
+    assert.equal(empty.hasReliableStockCostData, false);
+    assert.equal(empty.stockForecastSummary.hasSufficientHistoryForSlowMovers, false);
 
     const fallback = buildFallbackDailyAiInsights(empty, 'en');
     assert.ok(fallback.dailyInsight.includes('No sales or expenses'));
   });
 
-  await test('buildNotificationPayloadsFromReport produces exact required notifications and respects category toggles', () => {
+  await test('buildNotificationPayloadsFromReport produces exact required notifications, priorities, and respects category toggles', () => {
     const metrics = computeDailyBusinessMetrics({
       businessId: 'biz_alpha',
       businessName: 'Zuri AgroMart',
@@ -227,18 +479,42 @@ async function runTests() {
           unit: 'pcs',
           quantity: 2,
           minStockLevel: 5,
+          costPrice: 10,
+        },
+        {
+          id: 'p2',
+          sku: 'SKU-2',
+          name: 'Product B Approaching',
+          unit: 'pcs',
+          quantity: 6,
+          minStockLevel: 5,
+          costPrice: 15,
         },
       ],
       sales: [
+        {
+          id: 's0',
+          invoiceNumber: 'INV-0',
+          customerName: 'Early Buyer',
+          saleDate: '2026-05-05',
+          totalAmount: 150,
+          totalCost: 90,
+          balanceDue: 0,
+          items: [{ productId: 'p2', productName: 'Product B Approaching', sku: 'SKU-2', quantity: 6, lineTotal: 150 }],
+        },
         {
           id: 's1',
           invoiceNumber: 'INV-1',
           customerName: 'Buyer A',
           saleDate: '2026-05-10',
+          dueDate: '2026-05-10',
           totalAmount: 100,
           totalCost: 60,
           balanceDue: 20,
-          items: [{ productId: 'p1', productName: 'Product A', sku: 'SKU-1', quantity: 2, lineTotal: 100 }],
+          items: [
+            { productId: 'p1', productName: 'Product A', sku: 'SKU-1', quantity: 2, lineTotal: 50 },
+            { productId: 'p2', productName: 'Product B Approaching', sku: 'SKU-2', quantity: 2, lineTotal: 50 },
+          ],
         },
       ],
       expenses: [
@@ -247,7 +523,7 @@ async function runTests() {
       ],
     });
 
-    const morningNow = new Date('2026-05-10T08:00:00.000Z');
+    const morningNow = new Date('2026-05-10T07:05:00.000Z');
     const allEnabled = buildNotificationPayloadsFromReport(
       metrics,
       'rep_biz_alpha_20260510',
@@ -268,6 +544,12 @@ async function runTests() {
     assert.ok(titles.includes('Your stock is running low.'));
     assert.ok(titles.includes('Your business expenses have increased.'));
     assert.ok(allEnabled.some((n) => n.category === 'payment_alert'));
+    assert.ok(allEnabled.some((n) => n.category === 'stock_forecast'));
+
+    const debtNotif = allEnabled.find((n) => n.category === 'payment_alert');
+    assert.equal(debtNotif?.priority, 'high');
+    assert.equal(debtNotif?.route, '/reports?section=debts');
+    assert.ok(debtNotif?.reportPeriod.includes('2026-05-10'));
 
     const filtered = buildNotificationPayloadsFromReport(
       metrics,
@@ -284,7 +566,40 @@ async function runTests() {
     );
     assert.equal(filtered.length, 1);
     assert.equal(filtered[0].category, 'sales_report');
+    assert.equal(filtered[0].priority, 'low');
     assert.ok(filtered[0].title.includes('Ripoti'));
+  });
+
+  await test('multi-business metrics remain strictly isolated per businessId and ownerId', () => {
+    const bizA = computeDailyBusinessMetrics({
+      businessId: 'biz_A',
+      businessName: 'Alpha Bakery',
+      ownerId: 'owner_A',
+      currency: 'USD',
+      timezone: 'UTC',
+      reportDate: '2026-05-10',
+      products: [{ id: 'pa', sku: 'BREAD', name: 'Bread', unit: 'pcs', quantity: 5, minStockLevel: 2 }],
+      sales: [{ id: 'sa', invoiceNumber: 'A-1', customerName: 'Cust A', saleDate: '2026-05-10', totalAmount: 400, totalCost: 200, balanceDue: 100, items: [] }],
+      expenses: [],
+    });
+    const bizB = computeDailyBusinessMetrics({
+      businessId: 'biz_B',
+      businessName: 'Beta Hardware',
+      ownerId: 'owner_B',
+      currency: 'KES',
+      timezone: 'Africa/Nairobi',
+      reportDate: '2026-05-10',
+      products: [],
+      sales: [],
+      expenses: [],
+    });
+
+    assert.equal(bizA.ownerId, 'owner_A');
+    assert.equal(bizA.totalDailySales, 400);
+    assert.equal(bizB.ownerId, 'owner_B');
+    assert.equal(bizB.totalDailySales, 0);
+    assert.equal(bizB.outstandingDebts, 0);
+    assert.equal(bizB.activeProductCount, 0);
   });
 
   await test('API endpoints enforce Firebase auth, reject unauthenticated cron requests, and respond cleanly', async () => {

@@ -37,6 +37,7 @@ import {
   buildFallbackDailyAiInsights,
   buildNotificationPayloadsFromReport,
   computeDailyBusinessMetrics,
+  DEFAULT_DAILY_NOTIFICATION_TIME,
 } from '../../shared/dailyReportCalculator';
 
 function clampStr(val: string | undefined | null, maxLen: number): string {
@@ -72,7 +73,7 @@ export async function upsertNotificationPreferences(params: {
 
   const cleanTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(params.preferredTime.trim())
     ? params.preferredTime.trim()
-    : '08:00';
+    : DEFAULT_DAILY_NOTIFICATION_TIME;
 
   const basePayload: Record<string, unknown> = {
     id,
@@ -215,6 +216,7 @@ export async function generateAndPersistDailyReport(params: {
     businessId: params.business.id,
     ownerId: params.ownerId,
     reportDate: metrics.reportDate,
+    reportPeriod: clampStr(metrics.reportPeriod, 64),
     timezone,
     currency: params.business.currency,
     totalDailySales: metrics.totalDailySales,
@@ -224,15 +226,26 @@ export async function generateAndPersistDailyReport(params: {
     totalDailyExpenses: metrics.totalDailyExpenses,
     expensesCount: metrics.expensesCount,
     dailyProfitOrLoss: metrics.dailyProfitOrLoss,
+    previousDaySummary: metrics.previousDaySummary,
     productsSold: metrics.productsSold.slice(0, 50),
     lowStockProducts: metrics.lowStockProducts.slice(0, 50),
     totalRemainingStockUnits: metrics.totalRemainingStockUnits,
+    availableStockValue: metrics.availableStockValue,
+    productsWithCostCount: metrics.productsWithCostCount,
+    hasReliableStockCostData: metrics.hasReliableStockCostData,
     activeProductCount: metrics.activeProductCount,
     outOfStockCount: metrics.outOfStockCount,
     baselineDailyExpenseAvg: metrics.baselineDailyExpenseAvg,
     expenseChangePct: metrics.expenseChangePct,
     outstandingDebts: metrics.outstandingDebts,
     unpaidSalesCount: metrics.unpaidSalesCount,
+    debtSummary: {
+      ...metrics.debtSummary,
+      alerts: metrics.debtSummary.alerts.slice(0, 30),
+    },
+    stockForecasts: metrics.stockForecasts.slice(0, 50),
+    slowMovingProducts: metrics.slowMovingProducts.slice(0, 30),
+    stockForecastSummary: metrics.stockForecastSummary,
     importantChanges: metrics.importantChanges.slice(0, 15),
     aiInsights,
     model,
@@ -273,8 +286,10 @@ export async function generateAndPersistDailyReport(params: {
       businessId: params.business.id,
       reportId,
       reportDate: metrics.reportDate,
+      reportPeriod: clampStr(cand.reportPeriod, 64),
       category: cand.category,
       severity: cand.severity,
+      priority: cand.priority,
       title: clampStr(cand.title, 180),
       message: clampStr(cand.message, 600),
       route: clampStr(cand.route, 200),
@@ -289,6 +304,8 @@ export async function generateAndPersistDailyReport(params: {
           title: baseNotif.title,
           message: baseNotif.message,
           severity: baseNotif.severity,
+          priority: baseNotif.priority,
+          reportPeriod: baseNotif.reportPeriod,
           route: baseNotif.route,
           updatedAt: serverTimestamp(),
         });
@@ -310,7 +327,7 @@ export async function generateAndPersistDailyReport(params: {
     business: params.business,
     language: params.language,
     enabled: params.preferences?.enabled ?? params.business.notifications?.dailyDigest ?? true,
-    preferredTime: params.preferences?.preferredTime || '08:00',
+    preferredTime: params.preferences?.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME,
     pushEnabled: params.preferences?.pushEnabled ?? false,
     categories: activeCategories,
     lastSentDate: metrics.reportDate,

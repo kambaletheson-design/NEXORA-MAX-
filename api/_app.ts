@@ -10,6 +10,7 @@ import {
   buildGroundedDailySummaryBrief,
   buildNotificationPayloadsFromReport,
   computeDailyBusinessMetrics,
+  DEFAULT_DAILY_NOTIFICATION_TIME,
   isScheduleDue,
   type ComputedDailyReportMetrics,
 } from '../shared/dailyReportCalculator.js';
@@ -1660,8 +1661,10 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       const systemInstruction = [
         'You are the NEXORA MAX AI Business Assistant generating a Daily Business Report.',
         `LANGUAGE REQUIREMENT: Write every field in clear, natural ${targetLanguage}.`,
-        'CRITICAL GROUNDING RULE: ONLY cite numbers, currency amounts, SKU names, and percentages present in the provided JSON businessMetrics.',
-        'NEVER invent, fabricate, or guess any sales figure, expense amount, stock count, or customer debt not explicitly present in the input.',
+        'CRITICAL GROUNDING RULE: ONLY cite numbers, currency amounts, SKU names, customer names, due dates, and percentages present in the provided JSON businessMetrics.',
+        'NEVER invent, fabricate, or guess any transaction, customer, debt, inventory item, or stock forecast figure not explicitly present in the input.',
+        'If a stock item has dataSufficiency === "insufficient_history", explicitly state that historical sales data is insufficient rather than inventing days remaining or restock quantities.',
+        'When verified data exists, incorporate: (1) today vs previousDaySummary performance changes, (2) urgent follow-up for debtSummary overdue or due-today customers, (3) restock quantities from stockForecasts and slowMovingProducts review, and (4) rising expenses when expenseChangePct is elevated.',
         'If totalDailySales and totalDailyExpenses are 0, NEVER say unavailable; warmly explain that the business is at an early stage (e.g. "Biashara yako iko mwanzoni, hivi ndivyo vya kufanya..." in Swahili) and offer practical steps to record starter stock, first sales, and expenses.',
         'Keep every recommendation practical, specific to the recorded data, and easy to act on today.',
       ].join(' ');
@@ -1956,6 +1959,21 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           }));
       };
 
+      const getSingleDoc = async (collectionId: string, docId: string) => {
+        const r = await fetch(
+          `https://firestore.googleapis.com/v1/${baseDocPath}/${encodeURIComponent(collectionId)}/${encodeURIComponent(docId)}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          },
+        );
+        if (!r.ok) return null;
+        const docJson = (await r.json()) as { fields?: Record<string, Record<string, unknown>> };
+        return decodeFirestoreFields(docJson.fields);
+      };
+
       const prefsDocs = await runStructuredQuery({
         from: [{ collectionId: 'notification_preferences' }],
         where: {
@@ -1976,12 +1994,28 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         const ownerId = String(pref.ownerId || '');
         const businessId = String(pref.businessId || '');
         const timezone = String(pref.timezone || 'UTC');
-        const preferredTime = String(pref.preferredTime || '08:00');
+        const preferredTime = String(pref.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME);
         const lastSentDate = typeof pref.lastSentDate === 'string' ? pref.lastSentDate : undefined;
 
         if (!ownerId || !businessId || !isScheduleDue(preferredTime, timezone, lastSentDate, now)) {
           continue;
         }
+
+        const [ownerDoc, bizDoc] = await Promise.all([
+          getSingleDoc('users', ownerId),
+          getSingleDoc('businesses', businessId),
+        ]);
+        if (ownerDoc && ownerDoc.accountStatus === 'suspended') {
+          continue;
+        }
+        if (!bizDoc || String(bizDoc.ownerId || '') !== ownerId) {
+          continue;
+        }
+
+        const effectiveTimezone = String(bizDoc.timezone || timezone || 'UTC');
+        const effectiveCurrency = String(bizDoc.currency || pref.currency || 'USD');
+        const effectiveLang = String(bizDoc.language || pref.language || 'en');
+        const effectiveBizName = String(bizDoc.name || pref.businessName || 'NEXORA Business');
 
         const ownerFilter = {
           compositeFilter: {
@@ -1993,29 +2027,32 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           },
         };
 
-        const [productsDocs, salesDocs, expensesDocs, incomesDocs, purchasesDocs] = await Promise.all([
+        const [productsDocs, salesDocs, expensesDocs, incomesDocs, purchasesDocs, shipmentsDocs, cropsDocs] = await Promise.all([
           runStructuredQuery({ from: [{ collectionId: 'products' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'sales' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'expenses' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'incomes' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'purchases' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'shipments' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'crops' }], where: ownerFilter }),
         ]);
 
         const metrics = computeDailyBusinessMetrics({
           businessId,
-          businessName: String(pref.businessName || 'NEXORA Business'),
+          businessName: effectiveBizName,
           ownerId,
-          currency: String(pref.currency || 'USD'),
-          timezone,
+          currency: effectiveCurrency,
+          timezone: effectiveTimezone,
           products: productsDocs.map((d) => d.data as unknown as Parameters<typeof computeDailyBusinessMetrics>[0]['products'][number]),
           sales: salesDocs.map((d) => d.data as unknown as Parameters<typeof computeDailyBusinessMetrics>[0]['sales'][number]),
           expenses: expensesDocs.map((d) => d.data as unknown as Parameters<typeof computeDailyBusinessMetrics>[0]['expenses'][number]),
           incomes: incomesDocs.map((d) => d.data as unknown as NonNullable<Parameters<typeof computeDailyBusinessMetrics>[0]['incomes']>[number]),
           purchases: purchasesDocs.map((d) => d.data as unknown as NonNullable<Parameters<typeof computeDailyBusinessMetrics>[0]['purchases']>[number]),
+          shipments: shipmentsDocs.map((d) => d.data as unknown as NonNullable<Parameters<typeof computeDailyBusinessMetrics>[0]['shipments']>[number]),
+          crops: cropsDocs.map((d) => d.data as unknown as NonNullable<Parameters<typeof computeDailyBusinessMetrics>[0]['crops']>[number]),
         });
 
-        const langCode = String(pref.language || 'en');
-        const { aiInsights, model } = await generateGroundedDailyInsights(metrics, langCode);
+        const { aiInsights, model } = await generateGroundedDailyInsights(metrics, effectiveLang);
         const dateCompact = metrics.reportDate.replace(/-/g, '');
         const reportId = `rep_${businessId}_${dateCompact}`;
 
@@ -2037,7 +2074,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           metrics,
           reportId,
           categories,
-          langCode,
+          effectiveLang,
           now,
         );
 
@@ -2045,34 +2082,48 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           {
             update: {
               name: `${baseDocPath}/daily_business_reports/${reportId}`,
-              fields: toFirestoreValue({
-                id: reportId,
-                businessId,
-                ownerId,
-                reportDate: metrics.reportDate,
-                timezone: metrics.timezone,
-                currency: metrics.currency,
-                totalDailySales: metrics.totalDailySales,
-                salesCount: metrics.salesCount,
-                otherDailyIncome: metrics.otherDailyIncome,
-                dailyCogs: metrics.dailyCogs,
-                totalDailyExpenses: metrics.totalDailyExpenses,
-                expensesCount: metrics.expensesCount,
-                dailyProfitOrLoss: metrics.dailyProfitOrLoss,
-                productsSold: metrics.productsSold,
-                lowStockProducts: metrics.lowStockProducts,
-                totalRemainingStockUnits: metrics.totalRemainingStockUnits,
-                activeProductCount: metrics.activeProductCount,
-                outOfStockCount: metrics.outOfStockCount,
-                baselineDailyExpenseAvg: metrics.baselineDailyExpenseAvg,
-                expenseChangePct: metrics.expenseChangePct,
-                outstandingDebts: metrics.outstandingDebts,
-                unpaidSalesCount: metrics.unpaidSalesCount,
-                importantChanges: metrics.importantChanges,
-                aiInsights,
-                model,
-                generationSource: 'scheduled_cron',
-              }).mapValue as { fields: Record<string, unknown> },
+              fields: (
+                toFirestoreValue({
+                  id: reportId,
+                  businessId,
+                  ownerId,
+                  reportDate: metrics.reportDate,
+                  reportPeriod: metrics.reportPeriod,
+                  timezone: metrics.timezone,
+                  currency: metrics.currency,
+                  totalDailySales: metrics.totalDailySales,
+                  salesCount: metrics.salesCount,
+                  otherDailyIncome: metrics.otherDailyIncome,
+                  dailyCogs: metrics.dailyCogs,
+                  totalDailyExpenses: metrics.totalDailyExpenses,
+                  expensesCount: metrics.expensesCount,
+                  dailyProfitOrLoss: metrics.dailyProfitOrLoss,
+                  previousDaySummary: metrics.previousDaySummary,
+                  productsSold: metrics.productsSold.slice(0, 50),
+                  lowStockProducts: metrics.lowStockProducts.slice(0, 50),
+                  totalRemainingStockUnits: metrics.totalRemainingStockUnits,
+                  availableStockValue: metrics.availableStockValue,
+                  productsWithCostCount: metrics.productsWithCostCount,
+                  hasReliableStockCostData: metrics.hasReliableStockCostData,
+                  activeProductCount: metrics.activeProductCount,
+                  outOfStockCount: metrics.outOfStockCount,
+                  baselineDailyExpenseAvg: metrics.baselineDailyExpenseAvg,
+                  expenseChangePct: metrics.expenseChangePct,
+                  outstandingDebts: metrics.outstandingDebts,
+                  unpaidSalesCount: metrics.unpaidSalesCount,
+                  debtSummary: {
+                    ...metrics.debtSummary,
+                    alerts: metrics.debtSummary.alerts.slice(0, 30),
+                  },
+                  stockForecasts: metrics.stockForecasts.slice(0, 50),
+                  slowMovingProducts: metrics.slowMovingProducts.slice(0, 30),
+                  stockForecastSummary: metrics.stockForecastSummary,
+                  importantChanges: metrics.importantChanges.slice(0, 15),
+                  aiInsights,
+                  model,
+                  generationSource: 'scheduled_cron',
+                }).mapValue as { fields: Record<string, unknown> }
+              ).fields,
             },
             updateTransforms: [
               { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
@@ -2102,8 +2153,10 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                   businessId,
                   reportId,
                   reportDate: metrics.reportDate,
+                  reportPeriod: notif.reportPeriod,
                   category: notif.category,
                   severity: notif.severity,
+                  priority: notif.priority,
                   title: notif.title.slice(0, 180),
                   message: notif.message.slice(0, 600),
                   route: notif.route,
@@ -2117,12 +2170,6 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
             ],
           });
-        }
-
-        // Fix report fields spread cleanly
-        const reportMapFields = (writes[0].update as { fields: { fields?: Record<string, unknown> } }).fields;
-        if (reportMapFields && reportMapFields.fields) {
-          (writes[0].update as { fields: Record<string, unknown> }).fields = reportMapFields.fields;
         }
 
         const commitRes = await fetch(

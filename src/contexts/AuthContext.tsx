@@ -33,7 +33,7 @@ import {
   upsertNotificationPreferences,
   type EnablePushResult,
 } from '../services/dailyNotificationService';
-import { isScheduleDue } from '../../shared/dailyReportCalculator';
+import { DEFAULT_DAILY_NOTIFICATION_TIME, isScheduleDue } from '../../shared/dailyReportCalculator';
 import {
   clearAllNexoraDrafts,
 } from '../lib/draftStorage';
@@ -143,6 +143,7 @@ interface AuthContextValue {
     preferredTime: string;
     pushEnabled: boolean;
     categories: NotificationCategoriesConfig;
+    timezone?: string;
   }) => Promise<void>;
   generateDailyReportNow: (
     source?: DailyReportGenerationSource,
@@ -944,11 +945,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     preferredTime: string;
     pushEnabled: boolean;
     categories: NotificationCategoriesConfig;
+    timezone?: string;
   }) => {
     if (!user || !activeBusiness) return;
+    const effectiveBusiness =
+      patch.timezone && patch.timezone !== activeBusiness.timezone
+        ? { ...activeBusiness, timezone: patch.timezone }
+        : activeBusiness;
     await upsertNotificationPreferences({
       ownerId: user.uid,
-      business: activeBusiness,
+      business: effectiveBusiness,
       language,
       enabled: patch.enabled,
       preferredTime: patch.preferredTime,
@@ -1024,7 +1030,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       business: activeBusiness,
       language,
       enabled: bizNotifs?.dailyDigest ?? true,
-      preferredTime: '08:00',
+      preferredTime: DEFAULT_DAILY_NOTIFICATION_TIME,
       pushEnabled: false,
       categories: {
         dailySummary: bizNotifs?.dailyDigest ?? true,
@@ -1066,7 +1072,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const tz = notificationPreferences.timezone || activeBusiness.timezone || 'UTC';
     const due = isScheduleDue(
-      notificationPreferences.preferredTime || '08:00',
+      notificationPreferences.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME,
       tz,
       notificationPreferences.lastSentDate,
     );
@@ -1120,7 +1126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         business: activeBusiness,
         language,
         enabled: notificationPreferences?.enabled ?? true,
-        preferredTime: notificationPreferences?.preferredTime || '08:00',
+        preferredTime: notificationPreferences?.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME,
         pushEnabled: true,
         categories: notificationPreferences?.categories || DEFAULT_NOTIFICATION_CATEGORIES,
         lastSentDate: notificationPreferences?.lastSentDate,
@@ -1137,7 +1143,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       business: activeBusiness,
       language,
       enabled: notificationPreferences?.enabled ?? true,
-      preferredTime: notificationPreferences?.preferredTime || '08:00',
+      preferredTime: notificationPreferences?.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME,
       pushEnabled: false,
       categories: notificationPreferences?.categories || DEFAULT_NOTIFICATION_CATEGORIES,
       lastSentDate: notificationPreferences?.lastSentDate,
@@ -1183,6 +1189,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   ) => {
     if (!user || !activeBusiness) return;
     await updateBusinessSettingsPartial(activeBusiness, patch, user.uid);
+    if (patch.timezone && patch.timezone !== activeBusiness.timezone && notificationPreferences) {
+      await upsertNotificationPreferences({
+        ownerId: user.uid,
+        business: { ...activeBusiness, timezone: patch.timezone },
+        language,
+        enabled: notificationPreferences.enabled,
+        preferredTime: notificationPreferences.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME,
+        pushEnabled: notificationPreferences.pushEnabled,
+        categories: notificationPreferences.categories || DEFAULT_NOTIFICATION_CATEGORIES,
+        lastSentDate: notificationPreferences.lastSentDate,
+      });
+    }
     if (patch.language && isSupportedLanguage(patch.language) && patch.language !== language) {
       await changeLanguage(patch.language);
     }

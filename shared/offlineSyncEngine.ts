@@ -484,6 +484,7 @@ export interface OfflineSalePayload {
   paymentStatus: Sale['paymentStatus'];
   currency?: SupportedCurrency;
   saleDate: string;
+  dueDate?: string;
   notes?: string;
   actorUid: string;
 }

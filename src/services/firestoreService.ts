@@ -569,6 +569,7 @@ export async function recordSaleAtomic(params: {
   paymentMethod: PaymentMethod;
   currency?: SupportedCurrency;
   saleDate: string;
+  dueDate?: string;
   notes?: string;
 }): Promise<string> {
   if (params.items.length === 0) {
@@ -621,6 +622,9 @@ export async function recordSaleAtomic(params: {
           updatedAt: serverTimestamp(),
         };
         if (saleData.currency) salePayload.currency = saleData.currency;
+        if (saleData.dueDate && saleData.dueDate.trim()) {
+          salePayload.dueDate = clampStr(saleData.dueDate, 32);
+        }
         if (saleData.customerPhone && saleData.customerPhone.trim()) {
           salePayload.customerPhone = clampStr(saleData.customerPhone, FIELD_LIMITS.PHONE_MAX);
         }

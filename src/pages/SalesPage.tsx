@@ -55,6 +55,10 @@ export function SalesPage() {
     } else {
       setViewMode('all');
     }
+    const sp = searchParams.get('search');
+    if (sp !== null) {
+      setSearch(sp);
+    }
   }, [searchParams]);
 
   const selectViewMode = (mode: 'all' | 'invoices' | 'receipts') => {
@@ -66,7 +70,7 @@ export function SalesPage() {
     }
   };
 
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(() => searchParams.get('search') || '');
   const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'partial' | 'unpaid'>('all');
   const [salesPage, setSalesPage] = useState(1);
 
@@ -74,6 +78,7 @@ export function SalesPage() {
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [saleDate, setSaleDate] = useState(todayBizDate);
+  const [dueDate, setDueDate] = useState('');
   const [discountAmount, setDiscountAmount] = useState('0');
   const [applyTax, setApplyTax] = useState(true);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
@@ -132,6 +137,7 @@ export function SalesPage() {
       customerName,
       customerPhone,
       saleDate,
+      dueDate,
       discountAmount,
       applyTax,
       paymentMethod,
@@ -145,6 +151,7 @@ export function SalesPage() {
     customerName,
     customerPhone,
     saleDate,
+    dueDate,
     discountAmount,
     applyTax,
     paymentMethod,
@@ -173,6 +180,7 @@ export function SalesPage() {
     setCustomerName('');
     setCustomerPhone('');
     setSaleDate(todayBizDate);
+    setDueDate('');
     setDiscountAmount('0');
     setApplyTax(activeBusiness.taxRate > 0);
     setPaymentMethod('cash');
@@ -197,6 +205,7 @@ export function SalesPage() {
           customerName?: string;
           customerPhone?: string;
           saleDate?: string;
+          dueDate?: string;
           discountAmount?: string;
           applyTax?: boolean;
           paymentMethod?: PaymentMethod;
@@ -209,6 +218,7 @@ export function SalesPage() {
     setCustomerName(saved?.data?.customerName || '');
     setCustomerPhone(saved?.data?.customerPhone || '');
     setSaleDate(saved?.data?.saleDate || todayBizDate);
+    setDueDate(saved?.data?.dueDate || '');
     setDiscountAmount(saved?.data?.discountAmount || '0');
     setApplyTax(
       typeof saved?.data?.applyTax === 'boolean'
@@ -281,6 +291,7 @@ export function SalesPage() {
         paymentMethod,
         currency: activeBusiness.currency,
         saleDate,
+        dueDate: dueDate.trim() || undefined,
         notes: notes.trim() || undefined,
       });
       if (saleDraftKey) {
@@ -502,9 +513,16 @@ export function SalesPage() {
                     </td>
                     <td className="py-3 px-4 text-end font-mono-tabular">
                       {s.balanceDue > 0 ? (
-                        <span className="text-amber-700 dark:text-amber-400 font-medium">
-                          {fmtMoney(s.balanceDue, s.currency)}
-                        </span>
+                        <div>
+                          <span className="text-amber-700 dark:text-amber-400 font-medium">
+                            {fmtMoney(s.balanceDue, s.currency)}
+                          </span>
+                          {s.dueDate && (
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {t('sales.dueDate')}: {fmtDate(s.dueDate)}
+                            </div>
+                          )}
+                        </div>
                       ) : (
                         <span className="text-slate-400">—</span>
                       )}
@@ -744,7 +762,7 @@ export function SalesPage() {
                 </div>
 
                 {/* Settlement & Tax */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
                   <div>
                     <label className="block text-xs font-medium mb-1">{t('sales.paymentMethod')}</label>
                     <select
@@ -783,6 +801,19 @@ export function SalesPage() {
                       onChange={(e) => setAmountPaidInput(e.target.value)}
                       placeholder={String(draftTotals.total)}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular disabled:opacity-50"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('sales.dueDate')} ({t('common.optional')})
+                    </label>
+                    <input
+                      type="date"
+                      value={dueDate}
+                      min={saleDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
                     />
                   </div>
                 </div>

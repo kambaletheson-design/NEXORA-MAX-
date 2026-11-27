@@ -237,6 +237,7 @@ export async function recordSaleOfflineFirst(params: {
   paymentMethod: PaymentMethod;
   currency?: SupportedCurrency;
   saleDate: string;
+  dueDate?: string;
   notes?: string;
   liveCommitFn: (saleData: OfflineSalePayload) => Promise<void>;
 }): Promise<OfflineMutationResult> {
@@ -302,6 +303,7 @@ export async function recordSaleOfflineFirst(params: {
     paymentStatus,
     currency: params.currency,
     saleDate: params.saleDate,
+    dueDate: params.dueDate?.trim() ? clampStr(params.dueDate, 32) : undefined,
     notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
     actorUid: params.actorUid,
   };
@@ -1808,6 +1810,7 @@ async function replaySingleOperationToFirestore(
         paymentStatus: sp.paymentStatus,
         ...(sp.currency ? { currency: sp.currency } : {}),
         saleDate: sp.saleDate,
+        ...(sp.dueDate ? { dueDate: clampStr(sp.dueDate, 32) } : {}),
         ...(sp.notes ? { notes: clampStr(sp.notes, 500) } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
