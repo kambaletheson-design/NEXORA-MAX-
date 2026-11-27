@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
   Plus,
-  ScanLine,
   Search,
   Trash2,
   UserCheck,
@@ -11,7 +10,6 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { consumeSmartScanHandoff } from '../services/smartScanService';
 import {
   createCustomer,
   deleteCustomer,
@@ -119,27 +117,10 @@ export function CrmPage() {
     [enrichedCustomers, selectedCustomerId],
   );
 
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   useEffect(() => {
     if (!user || !activeBusiness) return;
-    if (searchParams.get('smartScan') === '1') {
-      const draft = consumeSmartScanHandoff(activeBusiness.id);
-      const next = new URLSearchParams(searchParams);
-      next.delete('smartScan');
-      setSearchParams(next, { replace: true });
-      if (draft) {
-        setEditing(null);
-        setName(draft.customerName || '');
-        setPhone(draft.customerPhone || '');
-        setEmail(draft.customerEmail || '');
-        setAddress(draft.customerLocation || '');
-        setNotes(draft.notes || '');
-        setModalOpen(true);
-      }
-      return;
-    }
     if (searchParams.get('new') !== '1') return;
 
     setEditing(null);
@@ -284,14 +265,6 @@ export function CrmPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => navigate('/smart-scan?mode=document')}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[42px] rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300 text-xs font-semibold hover:bg-teal-100/70 dark:hover:bg-teal-950/60 whitespace-nowrap"
-          >
-            <ScanLine className="w-3.5 h-3.5" />
-            Smart Scan
-          </button>
           <button
             type="button"
             onClick={openAddModal}

@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -7,8 +6,6 @@ import { z } from 'zod';
 import { Download, Edit3, Plus, Search, Trash2, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { createIncome, deleteIncome, updateIncome } from '../services/firestoreService';
-import { consumeSmartScanHandoff } from '../services/smartScanService';
-import { toExpensePaymentMethod } from '../../shared/smartScanEngine';
 import { downloadCsv, roundCurrency } from '../lib/format';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
@@ -29,7 +26,6 @@ type IncomeFormValues = z.infer<typeof incomeSchema>;
 export function IncomePage() {
   const { t } = useTranslation();
   const { user, activeBusiness, incomes, workspaceDataLoading, fmtMoney, fmtDate, todayBizDate } = useAuth();
-  const [searchParams, setSearchParams] = useSearchParams();
 
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState<string>('all');
@@ -52,33 +48,6 @@ export function IncomePage() {
       notes: '',
     },
   });
-
-  useEffect(() => {
-    if (!activeBusiness || !user) return;
-    if (searchParams.get('smartScan') !== '1') return;
-    const draft = consumeSmartScanHandoff(activeBusiness.id);
-    const next = new URLSearchParams(searchParams);
-    next.delete('smartScan');
-    setSearchParams(next, { replace: true });
-    if (draft) {
-      setEditing(null);
-      form.reset({
-        title:
-          draft.incomeTitle ||
-          (draft.incomePayer ? `Income from ${draft.incomePayer}` : 'Scanned Income'),
-        source: draft.incomeSource || 'other',
-        amount: roundCurrency(draft.grandTotal ?? draft.computedGrandTotal ?? 0),
-        payer: draft.incomePayer || draft.customerName || '',
-        paymentMethod: toExpensePaymentMethod(draft.paymentMethod),
-        incomeDate: draft.documentDate || todayBizDate,
-        notes: [draft.documentNumber ? `Ref #${draft.documentNumber}` : '', draft.notes]
-          .filter(Boolean)
-          .join(' · '),
-      });
-      setErrorMsg(null);
-      setModalOpen(true);
-    }
-  }, [activeBusiness, user, searchParams, setSearchParams, todayBizDate, form]);
 
   const filteredIncomes = useMemo(() => {
     const q = search.trim().toLowerCase();

@@ -84,7 +84,6 @@ import {
   Purchase,
   Sale,
   Shipment,
-  SmartScanHistoryRecord,
   Supplier,
   SupportedCurrency,
   SupportedLanguage,
@@ -130,7 +129,6 @@ interface AuthContextValue {
   marketplaceOrders: MarketplaceOrder[];
   aiReports: AiReport[];
   auditLogs: AuditLog[];
-  smartScanHistory: SmartScanHistoryRecord[];
   workspaceDataLoading: boolean;
   notificationPreferences: NotificationPreferences | null;
   dailyReports: DailyBusinessReport[];
@@ -227,7 +225,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [marketplaceOrders, setMarketplaceOrders] = useState<MarketplaceOrder[]>([]);
   const [aiReports, setAiReports] = useState<AiReport[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-  const [smartScanHistory, setSmartScanHistory] = useState<SmartScanHistoryRecord[]>([]);
   const [notificationPreferences, setNotificationPreferences] =
     useState<NotificationPreferences | null>(null);
   const [notificationPrefLoaded, setNotificationPrefLoaded] = useState(false);
@@ -342,7 +339,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setMarketplaceOrders([]);
         setAiReports([]);
         setAuditLogs([]);
-        setSmartScanHistory([]);
         setNotificationPreferences(null);
         setNotificationPrefLoaded(false);
         setDailyReports([]);
@@ -585,7 +581,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setMarketplaceOrders([]);
       setAiReports([]);
       setAuditLogs([]);
-      setSmartScanHistory([]);
       setNotificationPreferences(null);
       setNotificationPrefLoaded(false);
       setDailyReports([]);
@@ -599,7 +594,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     setWorkspaceDataLoading(true);
     setNotificationPrefLoaded(false);
-    let pending = 24;
+    let pending = 23;
     const markLoaded = () => {
       pending -= 1;
       if (pending <= 0) setWorkspaceDataLoading(false);
@@ -721,12 +716,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     );
     listenBizCollection<AiReport>('ai_reports', setAiReports, (a, b) => b.id.localeCompare(a.id));
     listenBizCollection<AuditLog>('audit_logs', setAuditLogs, (a, b) => b.id.localeCompare(a.id), 150);
-    listenBizCollection<SmartScanHistoryRecord>(
-      'smart_scans',
-      setSmartScanHistory,
-      (a, b) => b.confirmedAtIso.localeCompare(a.confirmedAtIso) || b.id.localeCompare(a.id),
-      100,
-    );
 
     // Marketplace listings: merge global active listings + owner's business listings
     unsubs.push(
@@ -1337,7 +1326,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         marketplaceOrders: overlaidWorkspace.marketplaceOrders,
         aiReports,
         auditLogs,
-        smartScanHistory,
         workspaceDataLoading,
         notificationPreferences,
         dailyReports,

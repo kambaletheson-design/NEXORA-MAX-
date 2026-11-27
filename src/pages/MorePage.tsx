@@ -119,7 +119,6 @@ export function MorePage() {
         title: t('more.categories.intelligence'),
         items: [
           { id: 'nexoraAi', label: t('more.items.nexoraAi'), to: '/ai', icon: Bot },
-          { id: 'smartScan', label: t('nav.smartScan'), to: '/smart-scan', icon: ScanLine },
           { id: 'dailyNotifications', label: t('nav.notifications'), to: '/notifications', icon: Bell },
           { id: 'securityHub', label: t('guard.brand'), to: '/security', icon: ShieldCheck },
           { id: 'businessAnalytics', label: t('more.items.businessAnalytics'), to: '/dashboard', icon: BarChart3 },

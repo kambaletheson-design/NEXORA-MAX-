@@ -25,7 +25,6 @@ import {
   PanelLeftOpen,
   Plus,
   Receipt,
-  ScanLine,
   Search,
   Settings,
   ShieldCheck,
@@ -214,15 +213,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       isActive: location.pathname.startsWith('/logistics'),
     },
     {
-      id: 'smartScan',
-      to: '/smart-scan',
-      label: t('homeFeed.nav.smartScan'),
-      icon: ScanLine,
-      isActive:
-        location.pathname.startsWith('/smart-scan') ||
-        location.pathname.startsWith('/scanner'),
-    },
-    {
       id: 'ai',
       to: '/ai',
       label: t('homeFeed.nav.aiAssistant'),
@@ -253,7 +243,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { to: '/partners', label: t('nav.partners'), icon: Users },
     { to: '/agriculture', label: t('nav.agriculture'), icon: Sprout },
     { to: '/community', label: t('nav.community'), icon: Globe },
-    { to: '/smart-scan', label: t('nav.smartScan'), icon: ScanLine },
     { to: '/notifications', label: t('nav.notifications'), icon: Bell },
     { to: '/security', label: t('guard.brand'), icon: ShieldCheck },
     { to: '/plans', label: t('nav.plans'), icon: CreditCard },

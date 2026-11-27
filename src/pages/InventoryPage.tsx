@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -9,7 +9,6 @@ import {
   Download,
   Edit3,
   PackagePlus,
-  ScanLine,
   Search,
   SlidersHorizontal,
   Trash2,
@@ -21,7 +20,6 @@ import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { downloadCsv, roundCurrency } from '../lib/format';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
-import { consumeSmartScanHandoff } from '../services/smartScanService';
 import {
   adjustProductStock,
   createProduct,
@@ -141,35 +139,10 @@ export function InventoryPage() {
     };
   }, [products]);
 
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   useEffect(() => {
     if (!activeBusiness || !user) return;
-    if (searchParams.get('smartScan') === '1') {
-      const draft = consumeSmartScanHandoff(activeBusiness.id);
-      const next = new URLSearchParams(searchParams);
-      next.delete('smartScan');
-      setSearchParams(next, { replace: true });
-      if (draft && draft.items.length > 0) {
-        const first = draft.items.find((i) => i.selected) || draft.items[0];
-        setEditingProduct(null);
-        setFormError(null);
-        form.reset({
-          sku: first.sku || `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
-          name: first.name || '',
-          category: first.category || 'General',
-          unit: first.unit || 'pcs',
-          costPrice: first.costPrice ?? first.unitPrice ?? 0,
-          sellingPrice: first.sellingPrice ?? first.unitPrice ?? first.costPrice ?? 0,
-          quantity: first.quantity ?? 0,
-          minStockLevel: activeBusiness.lowStockThreshold,
-          supplierName: draft.supplierName || '',
-        });
-        setModalOpen(true);
-      }
-      return;
-    }
     if (searchParams.get('new') !== '1') return;
 
     setEditingProduct(null);
@@ -337,14 +310,6 @@ export function InventoryPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => navigate('/smart-scan?mode=product_list')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-teal-800 dark:text-teal-300 text-xs font-semibold hover:bg-teal-100/70 dark:hover:bg-teal-950/60 whitespace-nowrap"
-          >
-            <ScanLine className="w-3.5 h-3.5" />
-            Smart Scan
-          </button>
           <button
             type="button"
             onClick={handleExport}

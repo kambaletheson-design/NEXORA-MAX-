@@ -17,7 +17,6 @@ import {
   updateEmployee,
   updateSupplier,
 } from '../services/firestoreService';
-import { consumeSmartScanHandoff } from '../services/smartScanService';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { GLOBAL_COUNTRIES, type Customer, type Employee, type Supplier } from '../types/domain';
@@ -112,42 +111,6 @@ export function PartnersPage() {
     resolver: zodResolver(employeeSchema),
     defaultValues: { fullName: '', jobTitle: '', department: '', phone: '', monthlySalary: 0 },
   });
-
-  useEffect(() => {
-    if (!activeBusiness || !user) return;
-    if (searchParams.get('smartScan') !== '1') return;
-    const draft = consumeSmartScanHandoff(activeBusiness.id);
-    const next = new URLSearchParams(searchParams);
-    next.delete('smartScan');
-    setSearchParams(next, { replace: true });
-    if (draft) {
-      setEditingCustomer(null);
-      setEditingSupplier(null);
-      setEditingEmployee(null);
-      setFormError(null);
-      if (draft.recommendedTargetForm === 'supplier' || searchParams.get('tab') === 'suppliers') {
-        setTab('suppliers');
-        supForm.reset({
-          name: draft.supplierName || draft.vendorName || '',
-          category: draft.supplierCategory || 'Wholesale',
-          phone: draft.supplierPhone || '',
-          email: draft.supplierEmail || '',
-          country: draft.supplierCountry || activeBusiness.country || 'Kenya',
-          verified: false,
-        });
-      } else {
-        setTab('customers');
-        custForm.reset({
-          name: draft.customerName || '',
-          phone: draft.customerPhone || '',
-          email: draft.customerEmail || '',
-          location: draft.customerLocation || '',
-          creditLimit: 0,
-        });
-      }
-      setModalOpen(true);
-    }
-  }, [activeBusiness, user, searchParams, setSearchParams, custForm, supForm]);
 
   const q = search.trim().toLowerCase();
 

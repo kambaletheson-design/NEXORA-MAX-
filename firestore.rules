@@ -602,23 +602,6 @@ service cloud.firestore {
       return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isValidSmartScanRecord(data, scanRecordId) {
-      return data.keys().hasAll(['id', 'scanId', 'businessId', 'ownerId', 'createdBy', 'detectedCategory', 'targetForm', 'title', 'documentDate', 'summaryText', 'totalAmount', 'paymentStatus', 'paymentEvidenceFound', 'itemCount', 'confirmedBy', 'confirmedAtIso', 'createdAt'])
-        && data.keys().hasOnly(['id', 'scanId', 'businessId', 'ownerId', 'createdBy', 'detectedCategory', 'targetForm', 'title', 'documentNumber', 'documentDate', 'counterpartyName', 'summaryText', 'totalAmount', 'currency', 'paymentStatus', 'paymentEvidenceFound', 'itemCount', 'itemsSummary', 'imageUrl', 'confirmedBy', 'confirmedAtIso', 'notes', 'createdAt'])
-        && data.id == scanRecordId
-        && data.scanId is string
-        && data.detectedCategory is string
-        && data.targetForm in ['inventory', 'purchase', 'sale', 'order', 'expense', 'income', 'debt', 'customer', 'supplier']
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
-        && data.summaryText is string && data.summaryText.size() <= 240
-        && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount >= 0
-        && data.paymentStatus in ['paid', 'partial', 'unpaid', 'unknown']
-        && data.paymentEvidenceFound is bool
-        && data.itemCount is int && data.itemCount >= 0
-        && data.confirmedBy is string && data.confirmedBy.size() >= 1 && data.confirmedBy.size() <= 120
-        && data.createdAt is timestamp;
-    }
-
     function isDriverOfShipmentDoc(shipmentId, data) {
       let s = get(/databases/$(database)/documents/shipments/$(shipmentId)).data;
       return exists(/databases/$(database)/documents/shipments/$(shipmentId))
@@ -1262,16 +1245,6 @@ service cloud.firestore {
         && incoming().ownerId == request.auth.uid && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time && isBusinessOwner(incoming().businessId);
       allow update, delete: if false;
-    }
-
-    match /smart_scans/{scanRecordId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser() && isValidId(scanRecordId) && isValidSmartScanRecord(incoming(), scanRecordId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
-        && incoming().createdAt == request.time && isBusinessOwner(incoming().businessId);
-      allow update: if false;
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     // -------------------------------------------------------------------------
