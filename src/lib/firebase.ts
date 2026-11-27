@@ -221,5 +221,12 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: 
 }
 
 if (typeof window !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-  void testFirestoreConnection();
+  const scheduleCheck = () => {
+    void testFirestoreConnection();
+  };
+  if ('requestIdleCallback' in window && typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(scheduleCheck, { timeout: 4000 });
+  } else {
+    window.setTimeout(scheduleCheck, 2500);
+  }
 }

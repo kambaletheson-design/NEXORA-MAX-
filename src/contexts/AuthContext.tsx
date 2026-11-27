@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useMemo, useRef, useState 
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { useQueryClient } from '@tanstack/react-query';
-import i18n, { isSupportedLanguage, syncDocumentDirection } from '../lib/i18n';
+import i18n, { isSupportedLanguage, setAppLanguage, syncDocumentDirection } from '../lib/i18n';
 import { auth, db } from '../lib/firebase';
 import {
   formatCurrency,
@@ -265,6 +265,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [pendingQueueOps, setPendingQueueOps] = useState<OfflineQueuedOperation[]>([]);
   const [cachedAtIso, setCachedAtIso] = useState<string | null>(null);
   const [lastLiveSyncAtIso, setLastLiveSyncAtIso] = useState<string | null>(null);
+  const lastLiveSyncUpdateMsRef = useRef<number>(0);
   const [dataFreshnessMode, setDataFreshnessMode] = useState<'live' | 'cached'>(() =>
     typeof navigator !== 'undefined' && !navigator.onLine ? 'cached' : 'live',
   );
@@ -459,8 +460,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
           if (data.language && isSupportedLanguage(data.language)) {
             setLanguage(data.language);
-            syncDocumentDirection(data.language);
-            void i18n.changeLanguage(data.language);
+            void setAppLanguage(data.language);
             localStorage.setItem('nexora_lang', data.language);
           }
         } else {
@@ -654,16 +654,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (sorter) list.sort(sorter);
           setter(limitCount ? list.slice(0, limitCount) : list);
           if (!snap.metadata.fromCache && navigator.onLine) {
-            setDataFreshnessMode('live');
-            setLastLiveSyncAtIso(new Date().toISOString());
+            setDataFreshnessMode((prev) => (prev === 'live' ? prev : 'live'));
+            const nowMs = Date.now();
+            if (nowMs - lastLiveSyncUpdateMsRef.current >= 5000) {
+              lastLiveSyncUpdateMsRef.current = nowMs;
+              setLastLiveSyncAtIso(new Date(nowMs).toISOString());
+            }
           } else if (!navigator.onLine) {
-            setDataFreshnessMode('cached');
+            setDataFreshnessMode((prev) => (prev === 'cached' ? prev : 'cached'));
           }
           markLoaded();
         },
         (error) => {
           console.warn(`Firestore read fallback for ${colName}:`, error);
-          setDataFreshnessMode('cached');
+          setDataFreshnessMode((prev) => (prev === 'cached' ? prev : 'cached'));
           markLoaded();
         },
       );
@@ -1157,9 +1161,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const changeLanguage = async (lang: SupportedLanguage) => {
     setLanguage(lang);
-    syncDocumentDirection(lang);
     localStorage.setItem('nexora_lang', lang);
-    await i18n.changeLanguage(lang);
+    await setAppLanguage(lang);
     if (user && emailVerified && profile) {
       await updateUserLanguage(user.uid, lang);
     }

@@ -252,32 +252,130 @@ export function getResolvedGeminiApiKey(): string | null {
   return getResolvedGeminiApiKeys()[0] || null;
 }
 
+function resolveVertexOverrideFlag(): boolean | null {
+  const raw = process.env.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase();
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return null;
+}
+
 function buildGeminiClientForKey(
   apiKey: string,
-  mode: 'auto' | 'developer' | 'vertex' = 'auto',
+  mode: 'developer' | 'vertex' = 'developer',
 ): GoogleGenAI {
-  const explicitFlag = process.env.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase();
-  let useVertex = false;
-  if (mode === 'vertex') {
-    useVertex = true;
-  } else if (mode === 'developer') {
-    useVertex = false;
-  } else if (apiKey.startsWith('AQ.')) {
-    useVertex = true;
-  } else if (apiKey.startsWith('AIza')) {
-    useVertex = false;
-  } else {
-    useVertex = explicitFlag === 'true';
-  }
+  const useVertex = mode === 'vertex';
   return new GoogleGenAI({
     apiKey,
-    ...(useVertex ? { vertexai: true } : {}),
+    vertexai: useVertex,
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
+}
+
+interface ParsedGeminiErrorDetails {
+  httpStatus: number;
+  errorCode: number | null;
+  errorStatus: string;
+  reason: string;
+  service: string;
+  method: string;
+  cleanMessage: string;
+}
+
+interface ParsedGeminiErrorPayload {
+  error?: {
+    code?: number;
+    message?: string;
+    status?: string;
+    details?: Array<Record<string, unknown>>;
+  };
+}
+
+function parseGeminiUpstreamError(error: unknown, fallbackMessage: string): ParsedGeminiErrorDetails {
+  const errObj = error as {
+    status?: number;
+    code?: number | string;
+    message?: string;
+    errorDetails?: Array<Record<string, unknown>>;
+  };
+  const rawMessage = typeof errObj?.message === 'string' ? errObj.message : fallbackMessage;
+  let parsedBody: ParsedGeminiErrorPayload | null = null;
+
+  const jsonStart = rawMessage.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      parsedBody = JSON.parse(rawMessage.slice(jsonStart)) as ParsedGeminiErrorPayload;
+    } catch {
+      parsedBody = null;
+    }
+  }
+
+  const inner = parsedBody?.error;
+  const details: Array<Record<string, unknown>> = Array.isArray(inner?.details)
+    ? inner.details
+    : Array.isArray(errObj?.errorDetails)
+      ? errObj.errorDetails
+      : [];
+  const errorInfo = details.find(
+    (d: Record<string, unknown>) =>
+      d && typeof d === 'object' && ('reason' in d || String(d['@type'] || '').includes('ErrorInfo')),
+  ) as { reason?: string; metadata?: Record<string, unknown> } | undefined;
+
+  const errorCode =
+    typeof inner?.code === 'number'
+      ? inner.code
+      : typeof errObj?.status === 'number'
+        ? errObj.status
+        : null;
+  const errorStatus = typeof inner?.status === 'string' ? inner.status : '';
+  const reason = typeof errorInfo?.reason === 'string' ? errorInfo.reason : '';
+  const service =
+    typeof errorInfo?.metadata?.service === 'string' ? errorInfo.metadata.service : '';
+  const method =
+    typeof errorInfo?.metadata?.method === 'string' ? errorInfo.metadata.method : '';
+  const cleanMessage = (typeof inner?.message === 'string' ? inner.message : rawMessage)
+    .replace(/(AIza|AQ\.)[A-Za-z0-9._-]+/g, '[REDACTED_KEY]')
+    .slice(0, 320);
+
+  let httpStatus =
+    typeof errObj?.status === 'number' && errObj.status >= 400 && errObj.status < 600
+      ? errObj.status
+      : typeof errorCode === 'number' && errorCode >= 400 && errorCode < 600
+        ? errorCode
+        : 500;
+
+  if (httpStatus === 500) {
+    if (errorStatus === 'UNAUTHENTICATED' || reason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED') {
+      httpStatus = 401;
+    } else if (errorStatus === 'PERMISSION_DENIED' || reason === 'SERVICE_DISABLED') {
+      httpStatus = 403;
+    } else if (errorStatus === 'RESOURCE_EXHAUSTED' || rawMessage.includes('RESOURCE_EXHAUSTED')) {
+      httpStatus = 429;
+    } else if (errorStatus === 'NOT_FOUND' || rawMessage.includes('NOT_FOUND')) {
+      httpStatus = 404;
+    } else if (
+      errorStatus === 'INVALID_ARGUMENT' ||
+      reason === 'API_KEY_INVALID' ||
+      rawMessage.includes('API_KEY_INVALID')
+    ) {
+      httpStatus = 400;
+    } else if (/timeout|timed out|abort/i.test(rawMessage)) {
+      httpStatus = 504;
+    }
+  }
+
+  return {
+    httpStatus,
+    errorCode,
+    errorStatus,
+    reason,
+    service,
+    method,
+    cleanMessage,
+  };
 }
 
 async function runGeminiGenerateContent(
@@ -288,12 +386,16 @@ async function runGeminiGenerateContent(
     throw new Error('No Gemini API key configured.');
   }
 
+  const vertexOverride = resolveVertexOverrideFlag();
+  // Always prefer Gemini Developer API (generativelanguage.googleapis.com) for both AIza* and AQ.*
+  // AI Studio keys unless GOOGLE_GENAI_USE_VERTEXAI=true is explicitly set.
+  const primaryMode: 'developer' | 'vertex' = vertexOverride === true ? 'vertex' : 'developer';
+  const fallbackMode: 'developer' | 'vertex' = primaryMode === 'vertex' ? 'developer' : 'vertex';
+
+  let firstAuthOrConfigError: unknown = null;
   let lastError: unknown = null;
 
   for (const apiKey of keys) {
-    const primaryMode: 'developer' | 'vertex' = apiKey.startsWith('AQ.') ? 'vertex' : 'developer';
-    const fallbackMode: 'developer' | 'vertex' = primaryMode === 'vertex' ? 'developer' : 'vertex';
-
     try {
       const primaryClient = buildGeminiClientForKey(apiKey, primaryMode);
       const response = await primaryClient.models.generateContent(params);
@@ -303,18 +405,15 @@ async function runGeminiGenerateContent(
       lastError = new Error('Gemini returned an empty response.');
     } catch (err: unknown) {
       lastError = err;
-      const errObj = err as { status?: number; message?: string };
-      const msg = errObj?.message || '';
-      const isAuthOrKeyMismatch =
-        errObj?.status === 400 ||
-        errObj?.status === 401 ||
-        errObj?.status === 403 ||
-        msg.includes('API_KEY_INVALID') ||
-        msg.includes('API key not valid') ||
-        msg.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
-        msg.includes('PERMISSION_DENIED');
+      const parsed = parseGeminiUpstreamError(err, 'Gemini generation failed');
+      const shouldTryFallbackEndpoint =
+        vertexOverride === null &&
+        (parsed.reason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
+          parsed.reason === 'SERVICE_DISABLED' ||
+          parsed.httpStatus === 401 ||
+          parsed.httpStatus === 403);
 
-      if (isAuthOrKeyMismatch) {
+      if (shouldTryFallbackEndpoint) {
         try {
           const alternateClient = buildGeminiClientForKey(apiKey, fallbackMode);
           const altResponse = await alternateClient.models.generateContent(params);
@@ -322,14 +421,23 @@ async function runGeminiGenerateContent(
             return altResponse;
           }
         } catch (altErr: unknown) {
-          lastError = altErr;
+          // Keep the primary endpoint error if the fallback endpoint failed with SERVICE_DISABLED
+          const altParsed = parseGeminiUpstreamError(altErr, '');
+          if (altParsed.reason !== 'SERVICE_DISABLED') {
+            lastError = altErr;
+          }
         }
       }
-      // Continue cleanly to the next configured key (e.g. GEMINI_API_KEY -> VITE_GEMINI_API_KEY)
+
+      if (!firstAuthOrConfigError) {
+        firstAuthOrConfigError = lastError;
+      }
+      // Continue to next configured key (e.g. GEMINI_API_KEY -> GOOGLE_API_KEY)
     }
   }
 
-  throw lastError instanceof Error ? lastError : new Error('Unable to complete AI generation.');
+  const finalError = firstAuthOrConfigError || lastError;
+  throw finalError instanceof Error ? finalError : new Error('Unable to complete AI generation.');
 }
 
 function parseGeminiJsonPayload<T = Record<string, unknown>>(rawText: string): T {
@@ -353,44 +461,52 @@ function parseGeminiJsonPayload<T = Record<string, unknown>>(rawText: string): T
 function formatGeminiErrorResponse(
   error: unknown,
   fallbackMessage: string,
-): { statusCode: number; message: string } {
-  const errObj = error as { status?: number; message?: string };
-  const rawMessage = errObj?.message || fallbackMessage;
-  const statusCode =
-    typeof errObj?.status === 'number' && errObj.status >= 400 && errObj.status < 600
-      ? errObj.status
-      : rawMessage.includes('PERMISSION_DENIED') ||
-          rawMessage.includes('API_KEY_INVALID') ||
-          rawMessage.includes('API key not valid')
-        ? 403
-        : rawMessage.includes('RESOURCE_EXHAUSTED')
-          ? 429
-          : rawMessage.includes('NOT_FOUND')
-            ? 404
-            : /timeout|timed out|abort/i.test(rawMessage)
-              ? 504
-              : 500;
-
+): {
+  statusCode: number;
+  message: string;
+  errorStatus?: string;
+  errorReason?: string;
+  errorService?: string;
+} {
+  const parsed = parseGeminiUpstreamError(error, fallbackMessage);
+  let statusCode = parsed.httpStatus;
   let message = fallbackMessage;
-  if (statusCode === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
-    message = 'AI rate limit reached. Please retry in a moment.';
-  } else if (statusCode === 408 || statusCode === 504 || /timeout|timed out|abort/i.test(rawMessage)) {
-    message = 'Request timed out while contacting the AI service. Please retry.';
-  } else if (
-    statusCode === 401 ||
-    statusCode === 403 ||
-    rawMessage.includes('PERMISSION_DENIED') ||
-    rawMessage.includes('API_KEY_INVALID') ||
-    rawMessage.includes('API key not valid')
-  ) {
+
+  if (statusCode === 429 || parsed.errorStatus === 'RESOURCE_EXHAUSTED') {
+    statusCode = 429;
+    message = 'AI quota or rate limit reached (429 RESOURCE_EXHAUSTED). Please retry shortly or check billing quota.';
+  } else if (statusCode === 408 || statusCode === 504 || /timeout|timed out|abort/i.test(parsed.cleanMessage)) {
+    statusCode = 504;
+    message = 'Request timed out while contacting the Gemini AI service. Please retry.';
+  } else if (statusCode === 400 && (parsed.reason === 'API_KEY_INVALID' || parsed.cleanMessage.includes('API key'))) {
+    message = 'Invalid Gemini API key rejected by Google (400 API_KEY_INVALID). Check GEMINI_API_KEY in server environment settings.';
+  } else if (statusCode === 401 || parsed.errorStatus === 'UNAUTHENTICATED') {
+    statusCode = 401;
     message =
-      'AI service authentication failed on the server. Verify GEMINI_API_KEY permissions in server environment settings.';
-  } else if (statusCode === 404 || rawMessage.includes('NOT_FOUND')) {
-    message = 'Configured Gemini AI model was not found or is unavailable on the server.';
+      'Gemini API authentication failed (401 UNAUTHENTICATED). Ensure GEMINI_API_KEY is a valid Google AI Studio key for this endpoint.';
+  } else if (statusCode === 403 || parsed.errorStatus === 'PERMISSION_DENIED') {
+    statusCode = 403;
+    message =
+      parsed.reason === 'SERVICE_DISABLED'
+        ? `Gemini API permission denied (403 SERVICE_DISABLED on ${parsed.service || 'Google AI service'}). Enable the API on the key project or use a Google AI Studio key.`
+        : 'Gemini API permission denied (403 PERMISSION_DENIED). Verify GEMINI_API_KEY permissions and API enablement in server environment settings.';
+  } else if (statusCode === 404 || parsed.errorStatus === 'NOT_FOUND') {
+    statusCode = 404;
+    message = 'Configured Gemini AI model or endpoint was not found (404 NOT_FOUND).';
   }
 
-  console.error(`Gemini API failure (${statusCode}):`, rawMessage.slice(0, 240));
-  return { statusCode, message };
+  console.error(
+    `Gemini API failure (${statusCode}${parsed.errorStatus ? ` ${parsed.errorStatus}` : ''}${parsed.reason ? `/${parsed.reason}` : ''}${parsed.service ? ` @ ${parsed.service}` : ''}):`,
+    parsed.cleanMessage,
+  );
+
+  return {
+    statusCode,
+    message,
+    ...(parsed.errorStatus ? { errorStatus: parsed.errorStatus } : {}),
+    ...(parsed.reason ? { errorReason: parsed.reason } : {}),
+    ...(parsed.service ? { errorService: parsed.service } : {}),
+  };
 }
 
 function decodeJwtClaims(token: string): { sub?: string; email_verified?: boolean; aud?: string } | null {
@@ -615,11 +731,21 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   app.get('/api/health', (_req: Request, res: Response) => {
     const resolvedKey = getResolvedGeminiApiKey();
     const routingCfg = resolveServerRoutingConfig();
+    const hasGeminiKeyEnv = Boolean(process.env.GEMINI_API_KEY?.trim());
+    const hasGoogleApiKeyEnv = Boolean(process.env.GOOGLE_API_KEY?.trim());
+    const hostingEnvironment = process.env.VERCEL_ENV
+      ? `vercel-${process.env.VERCEL_ENV}`
+      : process.env.CLOUD_RUN_TIMEOUT_SECONDS
+        ? 'cloud-run-aistudio'
+        : process.env.NODE_ENV || 'development';
     res.json({
       status: 'ok',
       service: 'nexora-max-api',
       firebaseProjectId: firebaseConfig.projectId,
       aiConfigured: Boolean(resolvedKey),
+      aiPrimaryEnvSet: hasGeminiKeyEnv,
+      aiKeyConflict: hasGeminiKeyEnv && hasGoogleApiKeyEnv,
+      hostingEnvironment,
       routingConfigured: routingCfg.enabled,
       supportedLanguages: Object.keys(LANGUAGE_NAMES),
       timestamp: new Date().toISOString(),
@@ -2822,11 +2948,17 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         requiresVerification: true,
       });
     } catch (err) {
-      const { statusCode, message } = formatGeminiErrorResponse(
+      const { statusCode, message, errorStatus, errorReason, errorService } = formatGeminiErrorResponse(
         err,
         'Unable to extract products from this image. Please try a clearer photo or enter items manually.',
       );
-      res.status(statusCode).json({ error: message, items: [] });
+      res.status(statusCode).json({
+        error: message,
+        ...(errorStatus ? { errorStatus } : {}),
+        ...(errorReason ? { errorReason } : {}),
+        ...(errorService ? { errorService } : {}),
+        items: [],
+      });
     }
   });
 
@@ -3129,11 +3261,16 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         ...(debugMockEnabled ? { debugMock: true } : {}),
       });
     } catch (err) {
-      const { statusCode, message } = formatGeminiErrorResponse(
+      const { statusCode, message, errorStatus, errorReason, errorService } = formatGeminiErrorResponse(
         err,
         'Unable to read this document right now. Please retry or use a clearer image.',
       );
-      res.status(statusCode).json({ error: message });
+      res.status(statusCode).json({
+        error: message,
+        ...(errorStatus ? { errorStatus } : {}),
+        ...(errorReason ? { errorReason } : {}),
+        ...(errorService ? { errorService } : {}),
+      });
     }
   });
 

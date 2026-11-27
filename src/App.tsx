@@ -10,11 +10,21 @@ import { OfflineProvider } from './contexts/OfflineContext';
 import { SocialUploadProvider } from './contexts/SocialUploadContext';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { AppShell } from './components/layout/AppShell';
-import { AuthPage } from './pages/AuthPage';
-import { WelcomePage } from './pages/WelcomePage';
-import { VerifyEmailPage } from './pages/VerifyEmailPage';
-import { OnboardingPage } from './pages/OnboardingPage';
-import { DashboardPage } from './pages/DashboardPage';
+const AuthPage = lazy(() =>
+  import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })),
+);
+const WelcomePage = lazy(() =>
+  import('./pages/WelcomePage').then((m) => ({ default: m.WelcomePage })),
+);
+const VerifyEmailPage = lazy(() =>
+  import('./pages/VerifyEmailPage').then((m) => ({ default: m.VerifyEmailPage })),
+);
+const OnboardingPage = lazy(() =>
+  import('./pages/OnboardingPage').then((m) => ({ default: m.OnboardingPage })),
+);
+const DashboardPage = lazy(() =>
+  import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
+);
 
 const InventoryPage = lazy(() =>
   import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage })),
@@ -190,7 +200,13 @@ function AppRoutes() {
     );
   }
 
-  if (!profileLoaded || !businessesLoaded || !adminReady) {
+  if (!profileLoaded || !businessesLoaded) {
+    return <LoadingScreen />;
+  }
+
+  const requiresAdminCheckBeforeRoute =
+    profile?.accountStatus === 'suspended' || !profile || businesses.length === 0;
+  if (requiresAdminCheckBeforeRoute && !adminReady) {
     return <LoadingScreen />;
   }
 

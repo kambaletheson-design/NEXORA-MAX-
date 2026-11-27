@@ -136,6 +136,16 @@ export default defineConfig(() => {
             ) {
               return 'react-vendor';
             }
+            if (id.includes('node_modules/lucide-react') || id.includes('node_modules/motion')) {
+              return 'ui-vendor';
+            }
+            if (
+              id.includes('node_modules/i18next') ||
+              id.includes('node_modules/react-i18next') ||
+              id.includes('node_modules/@tanstack/react-query')
+            ) {
+              return 'app-vendor';
+            }
             return undefined;
           },
         },
