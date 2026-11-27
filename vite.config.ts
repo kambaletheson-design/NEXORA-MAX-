@@ -19,8 +19,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
         manifest: {
           id: '/',
@@ -56,6 +55,9 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/firebase-messaging-sw\.js$/],
