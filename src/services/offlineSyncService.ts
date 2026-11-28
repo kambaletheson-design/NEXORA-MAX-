@@ -7,12 +7,25 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { generateEntityId, generateInvoiceNumber, roundCurrency } from '../lib/format';
+import {
+  generateEntityId,
+  generateInvoiceNumber,
+  roundCurrency,
+  safeAddMoney,
+  safeMultiplyMoney,
+  safeSubtractMoney,
+  safeSumMoney,
+  todayIsoDate,
+} from '../lib/format';
 import { optimizeImageForUpload } from '../lib/imageOptimizer';
 import {
   inspectVideoAndExtractPoster,
   uploadBlobWithProgress,
 } from '../lib/mediaOptimizer';
+import {
+  prepareProductImageBlob,
+  uploadProductImageBlob,
+} from './productMediaService';
 import { compressVideoIfNeeded } from '../lib/videoCompressor';
 import {
   compute24HourExpiryIso,
@@ -124,6 +137,7 @@ import {
   enqueueOfflineOperation,
   getAppliedTxSetForUser,
   getOfflineMediaBlob,
+  isTxAlreadyApplied,
   listConflictsForScope,
   listQueuedOperationsForScope,
   markTxApplied,
@@ -131,6 +145,7 @@ import {
   storeOfflineMediaBlob,
   updateQueuedOperation,
 } from '../lib/offlineDb';
+import { performanceMonitor } from '../lib/performanceMonitor';
 import type {
   Customer,
   Expense,
@@ -204,6 +219,32 @@ export interface OfflineMutationResult {
   clientTxId: string;
 }
 
+const inFlightClientTxIds = new Set<string>();
+
+async function checkDuplicateSubmission(
+  uid: string,
+  businessId: string,
+  clientTxId: string,
+  fallbackEntityId: string,
+): Promise<OfflineMutationResult | null> {
+  if (inFlightClientTxIds.has(clientTxId)) {
+    performanceMonitor.recordDedupedDuplicate(1);
+    return { entityId: fallbackEntityId, mode: 'queued_offline', clientTxId };
+  }
+  const alreadyApplied = await isTxAlreadyApplied(clientTxId);
+  if (alreadyApplied) {
+    performanceMonitor.recordDedupedDuplicate(1);
+    return { entityId: fallbackEntityId, mode: 'synced', clientTxId };
+  }
+  const queued = await listQueuedOperationsForScope(uid, businessId);
+  const existingQueued = queued.find((op) => op.clientTxId === clientTxId);
+  if (existingQueued) {
+    performanceMonitor.recordDedupedDuplicate(1);
+    return { entityId: existingQueued.entityId, mode: 'queued_offline', clientTxId };
+  }
+  return null;
+}
+
 async function queueAndNotify<TPayload>(
   op: OfflineQueuedOperation<TPayload>,
 ): Promise<OfflineMutationResult> {
@@ -239,22 +280,33 @@ export async function recordSaleOfflineFirst(params: {
   saleDate: string;
   dueDate?: string;
   notes?: string;
+  clientTxId?: string;
   liveCommitFn: (saleData: OfflineSalePayload) => Promise<void>;
 }): Promise<OfflineMutationResult> {
   if (params.items.length === 0) {
     throw new Error('At least one product line item is required.');
   }
-  const saleId = generateEntityId('sale');
+  const saleId = params.clientTxId
+    ? `sale_${params.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 44)}`
+    : generateEntityId('sale');
   const invoiceNumber = generateInvoiceNumber();
-  const clientTxId = `tx_${saleId}`;
-  const baseProductQuantities: Record<string, number> = {};
-  const qtyByProductId = new Map<string, number>();
+  const clientTxId = params.clientTxId || `tx_${saleId}`;
+  const duplicate = await checkDuplicateSubmission(params.ownerId, params.businessId, clientTxId, saleId);
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
+  try {
+    const baseProductQuantities: Record<string, number> = {};
+    const qtyByProductId = new Map<string, number>();
 
   const lineItems: SaleLineItem[] = params.items.map((entry) => {
     const qty = Math.max(0.01, roundCurrency(entry.quantity));
     const unitPrice = Math.max(0, roundCurrency(entry.unitPrice));
-    const lineTotal = roundCurrency(qty * unitPrice);
-    qtyByProductId.set(entry.product.id, roundCurrency((qtyByProductId.get(entry.product.id) ?? 0) + qty));
+    const lineTotal = safeMultiplyMoney(qty, unitPrice);
+    qtyByProductId.set(
+      entry.product.id,
+      safeAddMoney(qtyByProductId.get(entry.product.id) ?? 0, qty),
+    );
     baseProductQuantities[entry.product.id] = entry.product.quantity;
     return {
       productId: entry.product.id,
@@ -275,14 +327,14 @@ export async function recordSaleOfflineFirst(params: {
     }
   }
 
-  const subtotal = roundCurrency(lineItems.reduce((acc, i) => acc + i.lineTotal, 0));
-  const totalCost = roundCurrency(lineItems.reduce((acc, i) => acc + i.quantity * i.costPrice, 0));
+  const subtotal = safeSumMoney(lineItems, (i) => i.lineTotal);
+  const totalCost = safeSumMoney(lineItems, (i) => safeMultiplyMoney(i.quantity, i.costPrice));
   const discountAmount = Math.max(0, Math.min(subtotal, roundCurrency(params.discountAmount)));
-  const taxableBase = Math.max(0, roundCurrency(subtotal - discountAmount));
-  const taxAmount = roundCurrency((taxableBase * Math.max(0, params.taxRate)) / 100);
-  const totalAmount = roundCurrency(taxableBase + taxAmount);
+  const taxableBase = Math.max(0, safeSubtractMoney(subtotal, discountAmount));
+  const taxAmount = roundCurrency(safeMultiplyMoney(taxableBase, Math.max(0, params.taxRate)) / 100);
+  const totalAmount = safeAddMoney(taxableBase, taxAmount);
   const amountPaid = Math.max(0, Math.min(totalAmount, roundCurrency(params.amountPaid)));
-  const balanceDue = Math.max(0, roundCurrency(totalAmount - amountPaid));
+  const balanceDue = Math.max(0, safeSubtractMoney(totalAmount, amountPaid));
   const paymentStatus: Sale['paymentStatus'] =
     balanceDue === 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
 
@@ -308,47 +360,56 @@ export async function recordSaleOfflineFirst(params: {
     actorUid: params.actorUid,
   };
 
-  if (!isNavigatorOffline()) {
-    try {
-      await withNetworkTimeout(params.liveCommitFn(saleData));
-      await markTxApplied({
-        clientTxId,
-        uid: params.ownerId,
-        businessId: params.businessId,
-        opType: 'sale_create',
-        entityId: saleId,
-        appliedAtMs: Date.now(),
-      });
-      return { entityId: saleId, mode: 'synced', clientTxId };
-    } catch (err) {
-      if (!isLikelyNetworkFailure(err)) throw err;
+    if (!isNavigatorOffline()) {
+      try {
+        await withNetworkTimeout(params.liveCommitFn(saleData));
+        await markTxApplied({
+          clientTxId,
+          uid: params.ownerId,
+          businessId: params.businessId,
+          opType: 'sale_create',
+          entityId: saleId,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: saleId, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
     }
-  }
 
-  const nowMs = Date.now();
-  return queueAndNotify({
-    id: `op_${clientTxId}`,
-    clientTxId,
-    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
-    uid: params.ownerId,
-    businessId: params.businessId,
-    module: 'sales',
-    opType: 'sale_create',
-    entityId: saleId,
-    summary: `${invoiceNumber} · ${saleData.customerName} (${totalAmount})`,
-    payload: {
-      ...saleData,
-      items: lineItems,
-    },
-    baseSnapshot: {
-      productQuantities: baseProductQuantities,
-    },
-    status: 'pending',
-    attemptCount: 0,
-    createdAtMs: nowMs,
-    recordedOfflineAtIso: new Date(nowMs).toISOString(),
-    nextRetryAtMs: nowMs,
-  });
+    const nowMs = Date.now();
+    const queued = await queueAndNotify({
+      id: `op_${clientTxId}`,
+      clientTxId,
+      scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
+      uid: params.ownerId,
+      businessId: params.businessId,
+      module: 'sales',
+      opType: 'sale_create',
+      entityId: saleId,
+      summary: `${invoiceNumber} · ${saleData.customerName} (${totalAmount})`,
+      payload: {
+        ...saleData,
+        items: lineItems,
+      },
+      baseSnapshot: {
+        productQuantities: baseProductQuantities,
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
 }
 
 export async function recordDebtPaymentOfflineFirst(params: {
@@ -356,55 +417,77 @@ export async function recordDebtPaymentOfflineFirst(params: {
   paymentAmount: number;
   paymentMethod: PaymentMethod;
   actorUid: string;
+  clientTxId?: string;
   liveCommitFn: () => Promise<void>;
 }): Promise<OfflineMutationResult> {
-  const clientTxId = `tx_pay_${params.sale.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  if (!isNavigatorOffline()) {
-    try {
-      await withNetworkTimeout(params.liveCommitFn());
-      await markTxApplied({
-        clientTxId,
-        uid: params.sale.ownerId,
-        businessId: params.sale.businessId,
-        opType: 'debt_payment',
-        entityId: params.sale.id,
-        appliedAtMs: Date.now(),
-      });
-      return { entityId: params.sale.id, mode: 'synced', clientTxId };
-    } catch (err) {
-      if (!isLikelyNetworkFailure(err)) throw err;
-    }
-  }
-
-  const nowMs = Date.now();
-  return queueAndNotify({
-    id: `op_${clientTxId}`,
+  const clientTxId =
+    params.clientTxId ||
+    `tx_pay_${params.sale.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const duplicate = await checkDuplicateSubmission(
+    params.sale.ownerId,
+    params.sale.businessId,
     clientTxId,
-    scopeKey: buildUserBusinessScope(params.sale.ownerId, params.sale.businessId),
-    uid: params.sale.ownerId,
-    businessId: params.sale.businessId,
-    module: 'sales',
-    opType: 'debt_payment',
-    entityId: params.sale.id,
-    summary: `Payment ${roundCurrency(params.paymentAmount)} on ${params.sale.invoiceNumber}`,
-    payload: {
-      saleId: params.sale.id,
-      invoiceNumber: params.sale.invoiceNumber,
-      paymentAmount: roundCurrency(params.paymentAmount),
-      paymentMethod: params.paymentMethod,
-      actorUid: params.actorUid,
-    },
-    baseSnapshot: {
-      updatedAtMs: extractTimestampMs(params.sale.updatedAt),
-      amountPaid: params.sale.amountPaid,
-      balanceDue: params.sale.balanceDue,
-    },
-    status: 'pending',
-    attemptCount: 0,
-    createdAtMs: nowMs,
-    recordedOfflineAtIso: new Date(nowMs).toISOString(),
-    nextRetryAtMs: nowMs,
-  });
+    params.sale.id,
+  );
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
+  try {
+    if (!isNavigatorOffline()) {
+      try {
+        await withNetworkTimeout(params.liveCommitFn());
+        await markTxApplied({
+          clientTxId,
+          uid: params.sale.ownerId,
+          businessId: params.sale.businessId,
+          opType: 'debt_payment',
+          entityId: params.sale.id,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: params.sale.id, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const queued = await queueAndNotify({
+      id: `op_${clientTxId}`,
+      clientTxId,
+      scopeKey: buildUserBusinessScope(params.sale.ownerId, params.sale.businessId),
+      uid: params.sale.ownerId,
+      businessId: params.sale.businessId,
+      module: 'sales',
+      opType: 'debt_payment',
+      entityId: params.sale.id,
+      summary: `Payment ${roundCurrency(params.paymentAmount)} on ${params.sale.invoiceNumber}`,
+      payload: {
+        saleId: params.sale.id,
+        invoiceNumber: params.sale.invoiceNumber,
+        paymentAmount: roundCurrency(params.paymentAmount),
+        paymentMethod: params.paymentMethod,
+        actorUid: params.actorUid,
+      },
+      baseSnapshot: {
+        updatedAtMs: extractTimestampMs(params.sale.updatedAt),
+        amountPaid: params.sale.amountPaid,
+        balanceDue: params.sale.balanceDue,
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
 }
 
 export async function createProductOfflineFirst(params: {
@@ -420,61 +503,130 @@ export async function createProductOfflineFirst(params: {
   quantity: number;
   minStockLevel: number;
   supplierName?: string;
-  liveCommitFn: (productId: string) => Promise<void>;
+  imageUrl?: string;
+  imageFile?: File | null;
+  dateAdded?: string;
+  onUploadProgress?: (pct: number) => void;
+  clientTxId?: string;
+  liveCommitFn: (productId: string, resolvedImageUrl?: string) => Promise<void>;
 }): Promise<OfflineMutationResult> {
-  const productId = generateEntityId('prod');
-  const clientTxId = `tx_${productId}`;
+  const productId = params.clientTxId
+    ? `prod_${params.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 44)}`
+    : generateEntityId('prod');
+  const clientTxId = params.clientTxId || `tx_${productId}`;
+  const duplicate = await checkDuplicateSubmission(params.ownerId, params.businessId, clientTxId, productId);
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
+  const resolvedDateAdded = (params.dateAdded || todayIsoDate()).slice(0, 32);
 
-  if (!isNavigatorOffline()) {
-    try {
-      await withNetworkTimeout(params.liveCommitFn(productId));
-      await markTxApplied({
-        clientTxId,
+  try {
+    let preparedMedia: Awaited<ReturnType<typeof prepareProductImageBlob>> | null = null;
+    if (params.imageFile) {
+      preparedMedia = await prepareProductImageBlob(params.imageFile);
+    }
+
+    let uploadedUrl = params.imageUrl?.trim() ? clampStr(params.imageUrl, 1500) : undefined;
+
+    if (!isNavigatorOffline()) {
+      try {
+        if (preparedMedia && !uploadedUrl) {
+          uploadedUrl = await withNetworkTimeout(
+            uploadProductImageBlob({
+              uid: params.ownerId,
+              productId,
+              blob: preparedMedia.blob,
+              mimeType: preparedMedia.mimeType,
+              fileName: preparedMedia.fileName,
+              onProgress: params.onUploadProgress,
+            }),
+            20000,
+          );
+        }
+        await withNetworkTimeout(params.liveCommitFn(productId, uploadedUrl));
+        await markTxApplied({
+          clientTxId,
+          uid: params.ownerId,
+          businessId: params.businessId,
+          opType: 'product_create',
+          entityId: productId,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: productId, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const queueItemId = `op_${clientTxId}`;
+    const scopeKey = buildUserBusinessScope(params.ownerId, params.businessId);
+    let imageBlobId: string | undefined;
+    const mediaBlobIds: string[] = [];
+
+    if (preparedMedia && !uploadedUrl) {
+      imageBlobId = `blob_${productId}_${nowMs}`;
+      await storeOfflineMediaBlob({
+        id: imageBlobId,
+        scopeKey,
         uid: params.ownerId,
         businessId: params.businessId,
-        opType: 'product_create',
-        entityId: productId,
-        appliedAtMs: Date.now(),
+        queueItemId,
+        role: 'product_image',
+        mimeType: preparedMedia.mimeType,
+        fileName: preparedMedia.fileName,
+        sizeBytes: preparedMedia.sizeBytes,
+        blob: preparedMedia.blob,
+        createdAtMs: nowMs,
       });
-      return { entityId: productId, mode: 'synced', clientTxId };
-    } catch (err) {
-      if (!isLikelyNetworkFailure(err)) throw err;
+      mediaBlobIds.push(imageBlobId);
     }
-  }
 
-  const nowMs = Date.now();
-  return queueAndNotify({
-    id: `op_${clientTxId}`,
-    clientTxId,
-    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
-    uid: params.ownerId,
-    businessId: params.businessId,
-    module: 'inventory',
-    opType: 'product_create',
-    entityId: productId,
-    summary: `New SKU ${params.sku}: ${params.name}`,
-    payload: {
-      id: productId,
+    const queued = await queueAndNotify({
+      id: queueItemId,
+      clientTxId,
+      scopeKey,
+      uid: params.ownerId,
       businessId: params.businessId,
-      ownerId: params.ownerId,
-      createdBy: params.actorUid,
-      sku: clampStr(params.sku, 64),
-      name: clampStr(params.name, 140),
-      category: clampStr(params.category, 80),
-      unit: clampStr(params.unit, 32),
-      costPrice: Math.max(0, roundCurrency(params.costPrice)),
-      sellingPrice: Math.max(0, roundCurrency(params.sellingPrice)),
-      quantity: Math.max(0, roundCurrency(params.quantity)),
-      minStockLevel: Math.max(0, roundCurrency(params.minStockLevel)),
-      supplierName: params.supplierName?.trim() ? clampStr(params.supplierName, 120) : undefined,
-      status: 'active',
-    },
-    status: 'pending',
-    attemptCount: 0,
-    createdAtMs: nowMs,
-    recordedOfflineAtIso: new Date(nowMs).toISOString(),
-    nextRetryAtMs: nowMs,
-  });
+      module: 'inventory',
+      opType: 'product_create',
+      entityId: productId,
+      summary: `New Product ${params.sku}: ${params.name}`,
+      payload: {
+        id: productId,
+        businessId: params.businessId,
+        ownerId: params.ownerId,
+        createdBy: params.actorUid,
+        sku: clampStr(params.sku, 64),
+        name: clampStr(params.name, 140),
+        category: clampStr(params.category, 80),
+        unit: clampStr(params.unit, 32),
+        costPrice: Math.max(0, roundCurrency(params.costPrice)),
+        sellingPrice: Math.max(0, roundCurrency(params.sellingPrice)),
+        quantity: Math.max(0, roundCurrency(params.quantity)),
+        minStockLevel: Math.max(0, roundCurrency(params.minStockLevel)),
+        supplierName: params.supplierName?.trim() ? clampStr(params.supplierName, 120) : undefined,
+        ...(uploadedUrl ? { imageUrl: uploadedUrl, uploadedImageUrl: uploadedUrl } : {}),
+        ...(imageBlobId ? { imageBlobId } : {}),
+        dateAdded: resolvedDateAdded,
+        status: 'active',
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+      ...(mediaBlobIds.length > 0 ? { mediaBlobIds } : {}),
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
 }
 
 export async function updateProductOfflineFirst(params: {
@@ -489,53 +641,138 @@ export async function updateProductOfflineFirst(params: {
     quantity: number;
     minStockLevel: number;
     supplierName?: string;
+    imageUrl?: string;
     status: 'active' | 'archived';
   };
+  imageFile?: File | null;
+  onUploadProgress?: (pct: number) => void;
   actorUid: string;
-  liveCommitFn: () => Promise<void>;
+  clientTxId?: string;
+  liveCommitFn: (resolvedImageUrl?: string) => Promise<void>;
 }): Promise<OfflineMutationResult> {
-  const clientTxId = `tx_up_${params.product.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  if (!isNavigatorOffline()) {
-    try {
-      await withNetworkTimeout(params.liveCommitFn());
-      return { entityId: params.product.id, mode: 'synced', clientTxId };
-    } catch (err) {
-      if (!isLikelyNetworkFailure(err)) throw err;
-    }
-  }
-
-  const nowMs = Date.now();
-  return queueAndNotify({
-    id: `op_${clientTxId}`,
+  const clientTxId =
+    params.clientTxId ||
+    `tx_up_${params.product.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const duplicate = await checkDuplicateSubmission(
+    params.product.ownerId,
+    params.product.businessId,
     clientTxId,
-    scopeKey: buildUserBusinessScope(params.product.ownerId, params.product.businessId),
-    uid: params.product.ownerId,
-    businessId: params.product.businessId,
-    module: 'inventory',
-    opType: 'product_update',
-    entityId: params.product.id,
-    summary: `Update ${params.updates.name} (Qty: ${params.updates.quantity})`,
-    payload: {
-      productId: params.product.id,
-      updates: {
-        ...params.updates,
-        quantity: Math.max(0, roundCurrency(params.updates.quantity)),
-        sellingPrice: Math.max(0, roundCurrency(params.updates.sellingPrice)),
-        costPrice: Math.max(0, roundCurrency(params.updates.costPrice)),
-        minStockLevel: Math.max(0, roundCurrency(params.updates.minStockLevel)),
+    params.product.id,
+  );
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
+
+  try {
+    let preparedMedia: Awaited<ReturnType<typeof prepareProductImageBlob>> | null = null;
+    if (params.imageFile) {
+      preparedMedia = await prepareProductImageBlob(params.imageFile);
+    }
+
+    let resolvedImageUrl =
+      params.updates.imageUrl !== undefined
+        ? params.updates.imageUrl.trim()
+          ? clampStr(params.updates.imageUrl, 1500)
+          : ''
+        : params.product.imageUrl;
+
+    if (!isNavigatorOffline()) {
+      try {
+        if (preparedMedia) {
+          resolvedImageUrl = await withNetworkTimeout(
+            uploadProductImageBlob({
+              uid: params.product.ownerId,
+              productId: params.product.id,
+              blob: preparedMedia.blob,
+              mimeType: preparedMedia.mimeType,
+              fileName: preparedMedia.fileName,
+              onProgress: params.onUploadProgress,
+            }),
+            20000,
+          );
+        }
+        await withNetworkTimeout(params.liveCommitFn(resolvedImageUrl));
+        await markTxApplied({
+          clientTxId,
+          uid: params.product.ownerId,
+          businessId: params.product.businessId,
+          opType: 'product_update',
+          entityId: params.product.id,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: params.product.id, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const queueItemId = `op_${clientTxId}`;
+    const scopeKey = buildUserBusinessScope(params.product.ownerId, params.product.businessId);
+    let imageBlobId: string | undefined;
+    const mediaBlobIds: string[] = [];
+
+    if (preparedMedia) {
+      imageBlobId = `blob_${params.product.id}_${nowMs}`;
+      await storeOfflineMediaBlob({
+        id: imageBlobId,
+        scopeKey,
+        uid: params.product.ownerId,
+        businessId: params.product.businessId,
+        queueItemId,
+        role: 'product_image',
+        mimeType: preparedMedia.mimeType,
+        fileName: preparedMedia.fileName,
+        sizeBytes: preparedMedia.sizeBytes,
+        blob: preparedMedia.blob,
+        createdAtMs: nowMs,
+      });
+      mediaBlobIds.push(imageBlobId);
+    }
+
+    const queued = await queueAndNotify({
+      id: queueItemId,
+      clientTxId,
+      scopeKey,
+      uid: params.product.ownerId,
+      businessId: params.product.businessId,
+      module: 'inventory',
+      opType: 'product_update',
+      entityId: params.product.id,
+      summary: `Update ${params.updates.name} (Qty: ${params.updates.quantity})`,
+      payload: {
+        productId: params.product.id,
+        updates: {
+          ...params.updates,
+          quantity: Math.max(0, roundCurrency(params.updates.quantity)),
+          sellingPrice: Math.max(0, roundCurrency(params.updates.sellingPrice)),
+          costPrice: Math.max(0, roundCurrency(params.updates.costPrice)),
+          minStockLevel: Math.max(0, roundCurrency(params.updates.minStockLevel)),
+          ...(resolvedImageUrl !== undefined ? { imageUrl: resolvedImageUrl } : {}),
+        },
+        ...(imageBlobId ? { imageBlobId } : {}),
+        actorUid: params.actorUid,
       },
-      actorUid: params.actorUid,
-    },
-    baseSnapshot: {
-      updatedAtMs: extractTimestampMs(params.product.updatedAt),
-      quantity: params.product.quantity,
-    },
-    status: 'pending',
-    attemptCount: 0,
-    createdAtMs: nowMs,
-    recordedOfflineAtIso: new Date(nowMs).toISOString(),
-    nextRetryAtMs: nowMs,
-  });
+      baseSnapshot: {
+        updatedAtMs: extractTimestampMs(params.product.updatedAt),
+        quantity: params.product.quantity,
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+      ...(mediaBlobIds.length > 0 ? { mediaBlobIds } : {}),
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
 }
 
 export async function adjustProductStockOfflineFirst(params: {
@@ -543,52 +780,83 @@ export async function adjustProductStockOfflineFirst(params: {
   newQuantity: number;
   reason: string;
   actorUid: string;
+  clientTxId?: string;
   liveCommitFn: () => Promise<void>;
 }): Promise<OfflineMutationResult> {
-  const clientTxId = `tx_stk_${params.product.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  if (!isNavigatorOffline()) {
-    try {
-      await withNetworkTimeout(params.liveCommitFn());
-      return { entityId: params.product.id, mode: 'synced', clientTxId };
-    } catch (err) {
-      if (!isLikelyNetworkFailure(err)) throw err;
-    }
-  }
-
-  const clampedQty = Math.max(0, roundCurrency(params.newQuantity));
-  const delta = roundCurrency(clampedQty - params.product.quantity);
-  const nowMs = Date.now();
-  return queueAndNotify({
-    id: `op_${clientTxId}`,
+  const clientTxId =
+    params.clientTxId ||
+    `tx_stk_${params.product.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const duplicate = await checkDuplicateSubmission(
+    params.product.ownerId,
+    params.product.businessId,
     clientTxId,
-    scopeKey: buildUserBusinessScope(params.product.ownerId, params.product.businessId),
-    uid: params.product.ownerId,
-    businessId: params.product.businessId,
-    module: 'inventory',
-    opType: 'stock_adjust',
-    entityId: params.product.id,
-    summary: `Stock ${params.product.name}: ${params.product.quantity} → ${clampedQty}`,
-    payload: {
-      productId: params.product.id,
-      productName: params.product.name,
-      sku: params.product.sku,
-      unit: params.product.unit,
-      previousQuantity: params.product.quantity,
-      newQuantity: clampedQty,
-      quantityDelta: delta,
-      reason: params.reason || 'Adjustment',
-      actorUid: params.actorUid,
-    },
-    baseSnapshot: {
-      updatedAtMs: extractTimestampMs(params.product.updatedAt),
-      quantity: params.product.quantity,
-    },
-    status: 'pending',
-    attemptCount: 0,
-    createdAtMs: nowMs,
-    recordedOfflineAtIso: new Date(nowMs).toISOString(),
-    nextRetryAtMs: nowMs,
-  });
+    params.product.id,
+  );
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
+
+  try {
+    if (!isNavigatorOffline()) {
+      try {
+        await withNetworkTimeout(params.liveCommitFn());
+        await markTxApplied({
+          clientTxId,
+          uid: params.product.ownerId,
+          businessId: params.product.businessId,
+          opType: 'stock_adjust',
+          entityId: params.product.id,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: params.product.id, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
+    }
+
+    const clampedQty = Math.max(0, roundCurrency(params.newQuantity));
+    const delta = roundCurrency(clampedQty - params.product.quantity);
+    const nowMs = Date.now();
+    const queued = await queueAndNotify({
+      id: `op_${clientTxId}`,
+      clientTxId,
+      scopeKey: buildUserBusinessScope(params.product.ownerId, params.product.businessId),
+      uid: params.product.ownerId,
+      businessId: params.product.businessId,
+      module: 'inventory',
+      opType: 'stock_adjust',
+      entityId: params.product.id,
+      summary: `Stock ${params.product.name}: ${params.product.quantity} → ${clampedQty}`,
+      payload: {
+        productId: params.product.id,
+        productName: params.product.name,
+        sku: params.product.sku,
+        unit: params.product.unit,
+        previousQuantity: params.product.quantity,
+        newQuantity: clampedQty,
+        quantityDelta: delta,
+        reason: params.reason || 'Adjustment',
+        actorUid: params.actorUid,
+      },
+      baseSnapshot: {
+        updatedAtMs: extractTimestampMs(params.product.updatedAt),
+        quantity: params.product.quantity,
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
 }
 
 export async function createExpenseOfflineFirst(params: {
@@ -604,59 +872,76 @@ export async function createExpenseOfflineFirst(params: {
   currency?: SupportedCurrency;
   expenseDate: string;
   notes?: string;
+  clientTxId?: string;
   liveCommitFn: (expenseId: string) => Promise<void>;
 }): Promise<OfflineMutationResult> {
-  const expenseId = generateEntityId('exp');
-  const clientTxId = `tx_${expenseId}`;
+  const expenseId = params.clientTxId
+    ? `exp_${params.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 44)}`
+    : generateEntityId('exp');
+  const clientTxId = params.clientTxId || `tx_${expenseId}`;
+  const duplicate = await checkDuplicateSubmission(params.ownerId, params.businessId, clientTxId, expenseId);
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
 
-  if (!isNavigatorOffline()) {
-    try {
-      await withNetworkTimeout(params.liveCommitFn(expenseId));
-      await markTxApplied({
-        clientTxId,
-        uid: params.ownerId,
-        businessId: params.businessId,
-        opType: 'expense_create',
-        entityId: expenseId,
-        appliedAtMs: Date.now(),
-      });
-      return { entityId: expenseId, mode: 'synced', clientTxId };
-    } catch (err) {
-      if (!isLikelyNetworkFailure(err)) throw err;
+  try {
+    if (!isNavigatorOffline()) {
+      try {
+        await withNetworkTimeout(params.liveCommitFn(expenseId));
+        await markTxApplied({
+          clientTxId,
+          uid: params.ownerId,
+          businessId: params.businessId,
+          opType: 'expense_create',
+          entityId: expenseId,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: expenseId, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
     }
-  }
 
-  const safeAmount = Math.max(0.01, roundCurrency(params.amount));
-  const nowMs = Date.now();
-  return queueAndNotify<OfflineExpensePayload>({
-    id: `op_${clientTxId}`,
-    clientTxId,
-    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
-    uid: params.ownerId,
-    businessId: params.businessId,
-    module: 'expenses',
-    opType: 'expense_create',
-    entityId: expenseId,
-    summary: `Expense: ${params.title} (${safeAmount})`,
-    payload: {
-      expenseId,
-      title: clampStr(params.title, 140),
-      category: params.category,
-      amount: safeAmount,
-      vendor: params.vendor?.trim() ? clampStr(params.vendor, 120) : undefined,
-      paymentMethod: params.paymentMethod,
-      reference: params.reference?.trim() ? clampStr(params.reference, 80) : undefined,
-      currency: params.currency,
-      expenseDate: params.expenseDate,
-      notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
-      actorUid: params.actorUid,
-    },
-    status: 'pending',
-    attemptCount: 0,
-    createdAtMs: nowMs,
-    recordedOfflineAtIso: new Date(nowMs).toISOString(),
-    nextRetryAtMs: nowMs,
-  });
+    const safeAmount = Math.max(0.01, roundCurrency(params.amount));
+    const nowMs = Date.now();
+    const queued = await queueAndNotify<OfflineExpensePayload>({
+      id: `op_${clientTxId}`,
+      clientTxId,
+      scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
+      uid: params.ownerId,
+      businessId: params.businessId,
+      module: 'expenses',
+      opType: 'expense_create',
+      entityId: expenseId,
+      summary: `Expense: ${params.title} (${safeAmount})`,
+      payload: {
+        expenseId,
+        title: clampStr(params.title, 140),
+        category: params.category,
+        amount: safeAmount,
+        vendor: params.vendor?.trim() ? clampStr(params.vendor, 120) : undefined,
+        paymentMethod: params.paymentMethod,
+        reference: params.reference?.trim() ? clampStr(params.reference, 80) : undefined,
+        currency: params.currency,
+        expenseDate: params.expenseDate,
+        notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
+        actorUid: params.actorUid,
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
 }
 
 export async function updateExpenseOfflineFirst(params: {
@@ -672,46 +957,77 @@ export async function updateExpenseOfflineFirst(params: {
     notes?: string;
   };
   actorUid: string;
+  clientTxId?: string;
   liveCommitFn: () => Promise<void>;
 }): Promise<OfflineMutationResult> {
-  const clientTxId = `tx_uexp_${params.expense.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  if (!isNavigatorOffline()) {
-    try {
-      await withNetworkTimeout(params.liveCommitFn());
-      return { entityId: params.expense.id, mode: 'synced', clientTxId };
-    } catch (err) {
-      if (!isLikelyNetworkFailure(err)) throw err;
-    }
-  }
-
-  const nowMs = Date.now();
-  return queueAndNotify({
-    id: `op_${clientTxId}`,
+  const clientTxId =
+    params.clientTxId ||
+    `tx_uexp_${params.expense.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const duplicate = await checkDuplicateSubmission(
+    params.expense.ownerId,
+    params.expense.businessId,
     clientTxId,
-    scopeKey: buildUserBusinessScope(params.expense.ownerId, params.expense.businessId),
-    uid: params.expense.ownerId,
-    businessId: params.expense.businessId,
-    module: 'expenses',
-    opType: 'expense_update',
-    entityId: params.expense.id,
-    summary: `Update expense: ${params.updates.title}`,
-    payload: {
-      expenseId: params.expense.id,
-      updates: {
-        ...params.updates,
-        amount: Math.max(0.01, roundCurrency(params.updates.amount)),
+    params.expense.id,
+  );
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
+
+  try {
+    if (!isNavigatorOffline()) {
+      try {
+        await withNetworkTimeout(params.liveCommitFn());
+        await markTxApplied({
+          clientTxId,
+          uid: params.expense.ownerId,
+          businessId: params.expense.businessId,
+          opType: 'expense_update',
+          entityId: params.expense.id,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: params.expense.id, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const queued = await queueAndNotify({
+      id: `op_${clientTxId}`,
+      clientTxId,
+      scopeKey: buildUserBusinessScope(params.expense.ownerId, params.expense.businessId),
+      uid: params.expense.ownerId,
+      businessId: params.expense.businessId,
+      module: 'expenses',
+      opType: 'expense_update',
+      entityId: params.expense.id,
+      summary: `Update expense: ${params.updates.title}`,
+      payload: {
+        expenseId: params.expense.id,
+        updates: {
+          ...params.updates,
+          amount: Math.max(0.01, roundCurrency(params.updates.amount)),
+        },
+        actorUid: params.actorUid,
       },
-      actorUid: params.actorUid,
-    },
-    baseSnapshot: {
-      updatedAtMs: extractTimestampMs(params.expense.updatedAt),
-    },
-    status: 'pending',
-    attemptCount: 0,
-    createdAtMs: nowMs,
-    recordedOfflineAtIso: new Date(nowMs).toISOString(),
-    nextRetryAtMs: nowMs,
-  });
+      baseSnapshot: {
+        updatedAtMs: extractTimestampMs(params.expense.updatedAt),
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
 }
 
 export async function createCustomerOfflineFirst(params: {
@@ -723,97 +1039,145 @@ export async function createCustomerOfflineFirst(params: {
   email?: string;
   location?: string;
   creditLimit: number;
+  clientTxId?: string;
   liveCommitFn: (customerId: string) => Promise<void>;
 }): Promise<OfflineMutationResult> {
-  const customerId = generateEntityId('cust');
-  const clientTxId = `tx_${customerId}`;
+  const customerId = params.clientTxId
+    ? `cust_${params.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 44)}`
+    : generateEntityId('cust');
+  const clientTxId = params.clientTxId || `tx_${customerId}`;
+  const duplicate = await checkDuplicateSubmission(params.ownerId, params.businessId, clientTxId, customerId);
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
 
-  if (!isNavigatorOffline()) {
-    try {
-      await withNetworkTimeout(params.liveCommitFn(customerId));
-      await markTxApplied({
-        clientTxId,
-        uid: params.ownerId,
-        businessId: params.businessId,
-        opType: 'customer_create',
-        entityId: customerId,
-        appliedAtMs: Date.now(),
-      });
-      return { entityId: customerId, mode: 'synced', clientTxId };
-    } catch (err) {
-      if (!isLikelyNetworkFailure(err)) throw err;
+  try {
+    if (!isNavigatorOffline()) {
+      try {
+        await withNetworkTimeout(params.liveCommitFn(customerId));
+        await markTxApplied({
+          clientTxId,
+          uid: params.ownerId,
+          businessId: params.businessId,
+          opType: 'customer_create',
+          entityId: customerId,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: customerId, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
     }
-  }
 
-  const nowMs = Date.now();
-  return queueAndNotify({
-    id: `op_${clientTxId}`,
-    clientTxId,
-    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
-    uid: params.ownerId,
-    businessId: params.businessId,
-    module: 'customers',
-    opType: 'customer_create',
-    entityId: customerId,
-    summary: `Customer: ${params.name}`,
-    payload: {
-      id: customerId,
+    const nowMs = Date.now();
+    const queued = await queueAndNotify({
+      id: `op_${clientTxId}`,
+      clientTxId,
+      scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
+      uid: params.ownerId,
       businessId: params.businessId,
-      ownerId: params.ownerId,
-      createdBy: params.actorUid,
-      name: clampStr(params.name, 120),
-      phone: params.phone?.trim() ? clampStr(params.phone, 40) : undefined,
-      email: params.email?.trim() ? clampStr(params.email, 120) : undefined,
-      location: params.location?.trim() ? clampStr(params.location, 120) : undefined,
-      creditLimit: Math.max(0, roundCurrency(params.creditLimit)),
-    },
-    status: 'pending',
-    attemptCount: 0,
-    createdAtMs: nowMs,
-    recordedOfflineAtIso: new Date(nowMs).toISOString(),
-    nextRetryAtMs: nowMs,
-  });
+      module: 'customers',
+      opType: 'customer_create',
+      entityId: customerId,
+      summary: `Customer: ${params.name}`,
+      payload: {
+        id: customerId,
+        businessId: params.businessId,
+        ownerId: params.ownerId,
+        createdBy: params.actorUid,
+        name: clampStr(params.name, 120),
+        phone: params.phone?.trim() ? clampStr(params.phone, 40) : undefined,
+        email: params.email?.trim() ? clampStr(params.email, 120) : undefined,
+        location: params.location?.trim() ? clampStr(params.location, 120) : undefined,
+        creditLimit: Math.max(0, roundCurrency(params.creditLimit)),
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
 }
 
 export async function updateCustomerOfflineFirst(params: {
   customer: Customer;
   updates: { name: string; phone?: string; email?: string; location?: string; creditLimit: number };
+  clientTxId?: string;
   liveCommitFn: () => Promise<void>;
 }): Promise<OfflineMutationResult> {
-  const clientTxId = `tx_ucust_${params.customer.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  if (!isNavigatorOffline()) {
-    try {
-      await withNetworkTimeout(params.liveCommitFn());
-      return { entityId: params.customer.id, mode: 'synced', clientTxId };
-    } catch (err) {
-      if (!isLikelyNetworkFailure(err)) throw err;
-    }
-  }
-
-  const nowMs = Date.now();
-  return queueAndNotify({
-    id: `op_${clientTxId}`,
+  const clientTxId =
+    params.clientTxId ||
+    `tx_ucust_${params.customer.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const duplicate = await checkDuplicateSubmission(
+    params.customer.ownerId,
+    params.customer.businessId,
     clientTxId,
-    scopeKey: buildUserBusinessScope(params.customer.ownerId, params.customer.businessId),
-    uid: params.customer.ownerId,
-    businessId: params.customer.businessId,
-    module: 'customers',
-    opType: 'customer_update',
-    entityId: params.customer.id,
-    summary: `Update customer: ${params.updates.name}`,
-    payload: {
-      customerId: params.customer.id,
-      updates: params.updates,
-    },
-    baseSnapshot: {
-      updatedAtMs: extractTimestampMs(params.customer.updatedAt),
-    },
-    status: 'pending',
-    attemptCount: 0,
-    createdAtMs: nowMs,
-    recordedOfflineAtIso: new Date(nowMs).toISOString(),
-    nextRetryAtMs: nowMs,
-  });
+    params.customer.id,
+  );
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
+
+  try {
+    if (!isNavigatorOffline()) {
+      try {
+        await withNetworkTimeout(params.liveCommitFn());
+        await markTxApplied({
+          clientTxId,
+          uid: params.customer.ownerId,
+          businessId: params.customer.businessId,
+          opType: 'customer_update',
+          entityId: params.customer.id,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: params.customer.id, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const queued = await queueAndNotify({
+      id: `op_${clientTxId}`,
+      clientTxId,
+      scopeKey: buildUserBusinessScope(params.customer.ownerId, params.customer.businessId),
+      uid: params.customer.ownerId,
+      businessId: params.customer.businessId,
+      module: 'customers',
+      opType: 'customer_update',
+      entityId: params.customer.id,
+      summary: `Update customer: ${params.updates.name}`,
+      payload: {
+        customerId: params.customer.id,
+        updates: params.updates,
+      },
+      baseSnapshot: {
+        updatedAtMs: extractTimestampMs(params.customer.updatedAt),
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
 }
 
 export async function createMarketplaceOrderOfflineFirst(params: {
@@ -825,66 +1189,83 @@ export async function createMarketplaceOrderOfflineFirst(params: {
   quantity: number;
   currency?: SupportedCurrency;
   orderDate: string;
+  clientTxId?: string;
   liveCommitFn: (orderId: string, orderNumber: string) => Promise<void>;
 }): Promise<OfflineMutationResult> {
-  const orderId = generateEntityId('ord');
+  const orderId = params.clientTxId
+    ? `ord_${params.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 44)}`
+    : generateEntityId('ord');
   const orderNumber = generateInvoiceNumber('MKT');
-  const clientTxId = `tx_${orderId}`;
+  const clientTxId = params.clientTxId || `tx_${orderId}`;
+  const duplicate = await checkDuplicateSubmission(params.ownerId, params.businessId, clientTxId, orderId);
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
 
-  if (!isNavigatorOffline()) {
-    try {
-      await withNetworkTimeout(params.liveCommitFn(orderId, orderNumber));
-      await markTxApplied({
-        clientTxId,
-        uid: params.ownerId,
-        businessId: params.businessId,
-        opType: 'order_create',
-        entityId: orderId,
-        appliedAtMs: Date.now(),
-      });
-      return { entityId: orderId, mode: 'synced', clientTxId };
-    } catch (err) {
-      if (!isLikelyNetworkFailure(err)) throw err;
+  try {
+    if (!isNavigatorOffline()) {
+      try {
+        await withNetworkTimeout(params.liveCommitFn(orderId, orderNumber));
+        await markTxApplied({
+          clientTxId,
+          uid: params.ownerId,
+          businessId: params.businessId,
+          opType: 'order_create',
+          entityId: orderId,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: orderId, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
     }
-  }
 
-  const qty = Math.max(1, roundCurrency(params.quantity));
-  const totalAmount = roundCurrency(qty * params.listing.unitPrice);
-  const nowMs = Date.now();
-  return queueAndNotify({
-    id: `op_${clientTxId}`,
-    clientTxId,
-    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
-    uid: params.ownerId,
-    businessId: params.businessId,
-    module: 'orders',
-    opType: 'order_create',
-    entityId: orderId,
-    summary: `Order ${orderNumber}: ${qty} x ${params.listing.title}`,
-    payload: {
-      id: orderId,
+    const qty = Math.max(1, roundCurrency(params.quantity));
+    const totalAmount = roundCurrency(qty * params.listing.unitPrice);
+    const nowMs = Date.now();
+    const queued = await queueAndNotify({
+      id: `op_${clientTxId}`,
+      clientTxId,
+      scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
+      uid: params.ownerId,
       businessId: params.businessId,
-      ownerId: params.ownerId,
-      createdBy: params.actorUid,
-      orderNumber,
-      listingId: params.listing.id,
-      productTitle: clampStr(params.listing.title, 140),
-      buyerName: clampStr(params.buyerName, 120),
-      supplierName: clampStr(params.listing.sellerName, 120),
-      quantity: qty,
-      unitPrice: params.listing.unitPrice,
-      totalAmount,
-      paymentStatus: 'pending',
-      orderStatus: 'pending',
-      orderDate: params.orderDate,
-      currency: params.currency || params.listing.currency,
-    },
-    status: 'pending',
-    attemptCount: 0,
-    createdAtMs: nowMs,
-    recordedOfflineAtIso: new Date(nowMs).toISOString(),
-    nextRetryAtMs: nowMs,
-  });
+      module: 'orders',
+      opType: 'order_create',
+      entityId: orderId,
+      summary: `Order ${orderNumber}: ${qty} x ${params.listing.title}`,
+      payload: {
+        id: orderId,
+        businessId: params.businessId,
+        ownerId: params.ownerId,
+        createdBy: params.actorUid,
+        orderNumber,
+        listingId: params.listing.id,
+        productTitle: clampStr(params.listing.title, 140),
+        buyerName: clampStr(params.buyerName, 120),
+        supplierName: clampStr(params.listing.sellerName, 120),
+        quantity: qty,
+        unitPrice: params.listing.unitPrice,
+        totalAmount,
+        paymentStatus: 'pending',
+        orderStatus: 'pending',
+        orderDate: params.orderDate,
+        currency: params.currency || params.listing.currency,
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
 }
 
 export async function updateMarketplaceOrderOfflineFirst(params: {
@@ -894,46 +1275,77 @@ export async function updateMarketplaceOrderOfflineFirst(params: {
     orderStatus: MarketplaceOrder['orderStatus'];
   };
   actorUid: string;
+  clientTxId?: string;
   liveCommitFn: () => Promise<void>;
 }): Promise<OfflineMutationResult> {
-  const clientTxId = `tx_uord_${params.order.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  if (!isNavigatorOffline()) {
-    try {
-      await withNetworkTimeout(params.liveCommitFn());
-      return { entityId: params.order.id, mode: 'synced', clientTxId };
-    } catch (err) {
-      if (!isLikelyNetworkFailure(err)) throw err;
-    }
-  }
-
-  const nowMs = Date.now();
-  return queueAndNotify({
-    id: `op_${clientTxId}`,
+  const clientTxId =
+    params.clientTxId ||
+    `tx_uord_${params.order.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const duplicate = await checkDuplicateSubmission(
+    params.order.ownerId,
+    params.order.businessId,
     clientTxId,
-    scopeKey: buildUserBusinessScope(params.order.ownerId, params.order.businessId),
-    uid: params.order.ownerId,
-    businessId: params.order.businessId,
-    module: 'orders',
-    opType: 'order_update',
-    entityId: params.order.id,
-    summary: `Order ${params.order.orderNumber} → ${params.updates.orderStatus}`,
-    payload: {
-      orderId: params.order.id,
-      orderNumber: params.order.orderNumber,
-      paymentStatus: params.updates.paymentStatus,
-      orderStatus: params.updates.orderStatus,
-      actorUid: params.actorUid,
-    },
-    baseSnapshot: {
-      updatedAtMs: extractTimestampMs(params.order.updatedAt),
-      status: params.order.orderStatus,
-    },
-    status: 'pending',
-    attemptCount: 0,
-    createdAtMs: nowMs,
-    recordedOfflineAtIso: new Date(nowMs).toISOString(),
-    nextRetryAtMs: nowMs,
-  });
+    params.order.id,
+  );
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
+
+  try {
+    if (!isNavigatorOffline()) {
+      try {
+        await withNetworkTimeout(params.liveCommitFn());
+        await markTxApplied({
+          clientTxId,
+          uid: params.order.ownerId,
+          businessId: params.order.businessId,
+          opType: 'order_update',
+          entityId: params.order.id,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: params.order.id, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const queued = await queueAndNotify({
+      id: `op_${clientTxId}`,
+      clientTxId,
+      scopeKey: buildUserBusinessScope(params.order.ownerId, params.order.businessId),
+      uid: params.order.ownerId,
+      businessId: params.order.businessId,
+      module: 'orders',
+      opType: 'order_update',
+      entityId: params.order.id,
+      summary: `Order ${params.order.orderNumber} → ${params.updates.orderStatus}`,
+      payload: {
+        orderId: params.order.id,
+        orderNumber: params.order.orderNumber,
+        paymentStatus: params.updates.paymentStatus,
+        orderStatus: params.updates.orderStatus,
+        actorUid: params.actorUid,
+      },
+      baseSnapshot: {
+        updatedAtMs: extractTimestampMs(params.order.updatedAt),
+        status: params.order.orderStatus,
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1592,6 +2004,33 @@ async function replaySingleOperationToFirestore(
     case 'product_create': {
       const existingSnap = await getDocFromServer(doc(db, 'products', op.entityId));
       if (existingSnap.exists()) return 'synced';
+
+      let resolvedImageUrl =
+        typeof p.uploadedImageUrl === 'string' && p.uploadedImageUrl
+          ? p.uploadedImageUrl
+          : typeof p.imageUrl === 'string' && p.imageUrl
+            ? p.imageUrl
+            : undefined;
+      const imageBlobId = typeof p.imageBlobId === 'string' ? p.imageBlobId : undefined;
+
+      if (!resolvedImageUrl && imageBlobId) {
+        const blobRec = await getOfflineMediaBlob(imageBlobId, op.uid, op.businessId);
+        if (blobRec) {
+          resolvedImageUrl = await uploadProductImageBlob({
+            uid: op.uid,
+            productId: op.entityId,
+            blob: blobRec.blob,
+            mimeType: blobRec.mimeType,
+            fileName: blobRec.fileName,
+            onProgress: onMediaPct,
+          });
+          await updateQueuedOperation({
+            ...op,
+            payload: { ...p, imageUrl: resolvedImageUrl, uploadedImageUrl: resolvedImageUrl },
+          });
+        }
+      }
+
       const batch = writeBatch(db);
       const logId = generateEntityId('log');
       const prodDoc = cleanObj({
@@ -1608,6 +2047,8 @@ async function replaySingleOperationToFirestore(
         quantity: Math.max(0, roundCurrency(Number(p.quantity || 0))),
         minStockLevel: Math.max(0, roundCurrency(Number(p.minStockLevel || 0))),
         ...(p.supplierName ? { supplierName: clampStr(String(p.supplierName), 120) } : {}),
+        ...(resolvedImageUrl ? { imageUrl: clampStr(resolvedImageUrl, 1500) } : {}),
+        dateAdded: clampStr(String(p.dateAdded || op.recordedOfflineAtIso.slice(0, 10)), 32),
         status: 'active',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -1621,10 +2062,13 @@ async function replaySingleOperationToFirestore(
         action: 'PRODUCT_CREATED',
         entityType: 'product',
         entityId: op.entityId,
-        details: clampStr(`Synced offline SKU ${prodDoc.sku}: ${prodDoc.name}`, 500),
+        details: clampStr(`Synced offline product ${prodDoc.sku}: ${prodDoc.name}`, 500),
         createdAt: serverTimestamp(),
       });
       await batch.commit();
+      if (imageBlobId) {
+        await deleteOfflineMediaBlob(imageBlobId).catch(() => {});
+      }
       return 'synced';
     }
 
@@ -1649,7 +2093,36 @@ async function replaySingleOperationToFirestore(
         });
         return 'conflict';
       }
+
       const updates = (p.updates || {}) as Product;
+      let resolvedImageUrl =
+        typeof p.uploadedImageUrl === 'string' && p.uploadedImageUrl
+          ? p.uploadedImageUrl
+          : updates.imageUrl;
+      const imageBlobId = typeof p.imageBlobId === 'string' ? p.imageBlobId : undefined;
+
+      if (imageBlobId && typeof p.uploadedImageUrl !== 'string') {
+        const blobRec = await getOfflineMediaBlob(imageBlobId, op.uid, op.businessId);
+        if (blobRec) {
+          resolvedImageUrl = await uploadProductImageBlob({
+            uid: op.uid,
+            productId: op.entityId,
+            blob: blobRec.blob,
+            mimeType: blobRec.mimeType,
+            fileName: blobRec.fileName,
+            onProgress: onMediaPct,
+          });
+          await updateQueuedOperation({
+            ...op,
+            payload: {
+              ...p,
+              uploadedImageUrl: resolvedImageUrl,
+              updates: { ...updates, imageUrl: resolvedImageUrl },
+            },
+          });
+        }
+      }
+
       const batch = writeBatch(db);
       const logId = generateEntityId('log');
       batch.update(
@@ -1664,6 +2137,7 @@ async function replaySingleOperationToFirestore(
           quantity: Math.max(0, roundCurrency(updates.quantity)),
           minStockLevel: Math.max(0, roundCurrency(updates.minStockLevel)),
           ...(updates.supplierName !== undefined ? { supplierName: clampStr(updates.supplierName, 120) } : {}),
+          ...(resolvedImageUrl !== undefined ? { imageUrl: clampStr(resolvedImageUrl, 1500) } : {}),
           status: updates.status || 'active',
           updatedAt: serverTimestamp(),
         }),
@@ -1680,6 +2154,9 @@ async function replaySingleOperationToFirestore(
         createdAt: serverTimestamp(),
       });
       await batch.commit();
+      if (imageBlobId) {
+        await deleteOfflineMediaBlob(imageBlobId).catch(() => {});
+      }
       return 'synced';
     }
 
@@ -1855,8 +2332,8 @@ async function replaySingleOperationToFirestore(
         return 'synced'; // Already paid cleanly; avoid over-collecting
       }
       const amt = Math.max(0.01, roundCurrency(Number(p.paymentAmount)));
-      const newPaid = Math.min(serverSale.totalAmount, roundCurrency(serverSale.amountPaid + amt));
-      const newBalance = Math.max(0, roundCurrency(serverSale.totalAmount - newPaid));
+      const newPaid = Math.min(serverSale.totalAmount, safeAddMoney(serverSale.amountPaid, amt));
+      const newBalance = Math.max(0, safeSubtractMoney(serverSale.totalAmount, newPaid));
       const newStatus: Sale['paymentStatus'] = newBalance === 0 ? 'paid' : 'partial';
 
       const batch = writeBatch(db);
@@ -2577,15 +3054,18 @@ export async function syncPendingOperationsForScope(params: {
         await removeQueuedOperation(op.id);
         syncedCount += 1;
         lastVerifiedSyncAtIso = new Date().toISOString();
+        performanceMonitor.recordBackgroundSync(Date.now() - op.createdAtMs, true);
         emitOfflineQueueEvent();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (isLikelyNetworkFailure(err)) {
+          const nextAttempt = op.attemptCount + 1;
           await updateQueuedOperation({
             ...op,
             status: 'pending',
+            attemptCount: nextAttempt,
             lastError: 'Connection interrupted during sync — waiting for network.',
-            nextRetryAtMs: Date.now() + computeNextRetryDelayMs(op.attemptCount),
+            nextRetryAtMs: Date.now() + computeNextRetryDelayMs(nextAttempt),
           });
           emitOfflineQueueEvent();
           break;
@@ -2605,6 +3085,7 @@ export async function syncPendingOperationsForScope(params: {
             : Date.now() + computeNextRetryDelayMs(nextAttempt),
         });
         failedCount += 1;
+        performanceMonitor.recordBackgroundSync(Date.now() - op.createdAtMs, false);
         emitOfflineQueueEvent();
       }
     }

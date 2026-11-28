@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
+import { MAX_FINANCIAL_AMOUNT } from '../../shared/inventoryHelpers';
 import { Plus, Sprout, Trash2, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -40,10 +41,10 @@ const cropSchema = z.object({
 const harvestSchema = z.object({
   farmName: z.string().trim().min(1).max(120),
   cropName: z.string().trim().min(1).max(100),
-  quantity: z.number().positive().max(1000000000),
+  quantity: z.number().positive().max(MAX_FINANCIAL_AMOUNT),
   unit: z.string().trim().min(1).max(32),
   qualityGrade: z.enum(['Grade A', 'Grade B', 'Grade C']),
-  estimatedValue: z.number().min(0).max(1000000000),
+  estimatedValue: z.number().min(0).max(MAX_FINANCIAL_AMOUNT),
   harvestDate: z.string().min(8).max(32),
 });
 

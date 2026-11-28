@@ -13,6 +13,7 @@ import {
   getOfflineStorageUsage,
   listConflictsForScope,
   listQueuedOperationsForScope,
+  OFFLINE_STORAGE_BUDGET_BYTES,
   removeQueuedOperation,
   updateQueuedOperation,
   type OfflineStorageUsage,
@@ -67,7 +68,7 @@ const DEFAULT_USAGE: OfflineStorageUsage = {
   mediaBlobBytes: 0,
   queueCount: 0,
   conflictCount: 0,
-  budgetBytes: 35 * 1024 * 1024,
+  budgetBytes: OFFLINE_STORAGE_BUDGET_BYTES,
 };
 
 const OfflineContext = createContext<OfflineContextValue | undefined>(undefined);
@@ -280,30 +281,56 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
     return 'online';
   }, [conflicts.length, syncing, isOnline, queue, totalPendingCount]);
 
+  const clearLastSyncMessage = useCallback(() => {
+    setLastSyncMessage(null);
+  }, []);
+
+  const providerValue = useMemo<OfflineContextValue>(
+    () => ({
+      connectionState,
+      isOnline,
+      syncing,
+      syncProgress,
+      queue,
+      conflicts,
+      gpsQueuedCount,
+      totalPendingCount,
+      lastVerifiedSyncAtIso: effectiveLastSyncIso,
+      storageUsage,
+      drawerOpen,
+      setDrawerOpen,
+      lastSyncMessage,
+      clearLastSyncMessage,
+      syncNow,
+      resolveConflict: handleResolveConflict,
+      discardQueuedItem: handleDiscardQueuedItem,
+      retryQueuedItem: handleRetryQueuedItem,
+      clearReadSnapshotCache,
+    }),
+    [
+      connectionState,
+      isOnline,
+      syncing,
+      syncProgress,
+      queue,
+      conflicts,
+      gpsQueuedCount,
+      totalPendingCount,
+      effectiveLastSyncIso,
+      storageUsage,
+      drawerOpen,
+      lastSyncMessage,
+      clearLastSyncMessage,
+      syncNow,
+      handleResolveConflict,
+      handleDiscardQueuedItem,
+      handleRetryQueuedItem,
+      clearReadSnapshotCache,
+    ],
+  );
+
   return (
-    <OfflineContext.Provider
-      value={{
-        connectionState,
-        isOnline,
-        syncing,
-        syncProgress,
-        queue,
-        conflicts,
-        gpsQueuedCount,
-        totalPendingCount,
-        lastVerifiedSyncAtIso: effectiveLastSyncIso,
-        storageUsage,
-        drawerOpen,
-        setDrawerOpen,
-        lastSyncMessage,
-        clearLastSyncMessage: () => setLastSyncMessage(null),
-        syncNow,
-        resolveConflict: handleResolveConflict,
-        discardQueuedItem: handleDiscardQueuedItem,
-        retryQueuedItem: handleRetryQueuedItem,
-        clearReadSnapshotCache,
-      }}
-    >
+    <OfflineContext.Provider value={providerValue}>
       {children}
     </OfflineContext.Provider>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -8,9 +8,14 @@ import { Download, Edit3, Plus, Search, Trash2, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
+import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
-import { downloadCsv, roundCurrency } from '../lib/format';
+import { CurrencyInput } from '../components/ui/CurrencyInput';
+import { downloadCsv, generateEntityId } from '../lib/format';
+import { MAX_FINANCIAL_AMOUNT, safeSumMoney } from '../../shared/inventoryHelpers';
 import { createExpense, deleteExpense, updateExpense } from '../services/firestoreService';
+
+const EXPENSES_PAGE_SIZE = 20;
 import {
   EXPENSE_CATEGORIES,
   type Expense,
@@ -31,7 +36,7 @@ const expenseSchema = z.object({
     'taxes_fees',
     'other',
   ]),
-  amount: z.number().positive(),
+  amount: z.number().positive().max(MAX_FINANCIAL_AMOUNT),
   vendor: z.string().max(120).optional(),
   paymentMethod: z.enum(['cash', 'mobile_money', 'bank_transfer', 'card']),
   reference: z.string().max(80).optional(),
@@ -47,6 +52,7 @@ export function ExpensesPage() {
     user,
     activeBusiness,
     fmtMoney,
+    fmtNum,
     fmtDate,
     todayBizDate,
     expenses,
@@ -56,12 +62,15 @@ export function ExpensesPage() {
   } = useAuth();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExpenseCategory>('all');
+  const [expensesPage, setExpensesPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
+  const expenseClientTxIdRef = useRef<string>('');
+  const mutation = useMutationStatus();
 
   const form = useForm<ExpenseFormValues>({
     resolver: zodResolver(expenseSchema),
@@ -91,9 +100,20 @@ export function ExpensesPage() {
   }, [expenses, search, categoryFilter]);
 
   const totalFiltered = useMemo(
-    () => roundCurrency(filteredExpenses.reduce((acc, e) => acc + e.amount, 0)),
+    () => safeSumMoney(filteredExpenses, (e) => e.amount),
     [filteredExpenses],
   );
+
+  useEffect(() => {
+    setExpensesPage(1);
+  }, [search, categoryFilter]);
+
+  const totalExpensePages = Math.max(1, Math.ceil(filteredExpenses.length / EXPENSES_PAGE_SIZE));
+  const safeExpensePage = Math.min(expensesPage, totalExpensePages);
+  const pagedExpenses = useMemo(() => {
+    const start = (safeExpensePage - 1) * EXPENSES_PAGE_SIZE;
+    return filteredExpenses.slice(start, start + EXPENSES_PAGE_SIZE);
+  }, [filteredExpenses, safeExpensePage]);
 
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -113,6 +133,7 @@ export function ExpensesPage() {
       expenseDate: todayBizDate,
       notes: '',
     });
+    expenseClientTxIdRef.current = generateEntityId('txexp');
     setModalOpen(true);
 
     const next = new URLSearchParams(searchParams);
@@ -125,6 +146,7 @@ export function ExpensesPage() {
   const openCreate = () => {
     setEditingExpense(null);
     setFormError(null);
+    expenseClientTxIdRef.current = generateEntityId('txexp');
     form.reset({
       title: '',
       category: 'other',
@@ -141,6 +163,7 @@ export function ExpensesPage() {
   const openEdit = (exp: Expense) => {
     setEditingExpense(exp);
     setFormError(null);
+    expenseClientTxIdRef.current = generateEntityId('txuexp');
     form.reset({
       title: exp.title,
       category: exp.category,
@@ -155,33 +178,48 @@ export function ExpensesPage() {
   };
 
   const handleSave = async (values: ExpenseFormValues) => {
+    if (busy) return;
     setFormError(null);
+    const txId = expenseClientTxIdRef.current || generateEntityId('txexp');
+    expenseClientTxIdRef.current = txId;
     setBusy(true);
+    mutation.setSaving();
     try {
-      if (editingExpense) {
-        await updateExpense(
-          editingExpense,
-          {
+      const res = editingExpense
+        ? await updateExpense(
+            editingExpense,
+            {
+              ...values,
+              category: values.category as ExpenseCategory,
+              paymentMethod: values.paymentMethod as ExpensePaymentMethod,
+            },
+            user.uid,
+            txId,
+          )
+        : await createExpense({
+            businessId: activeBusiness.id,
+            ownerId: activeBusiness.ownerId,
+            actorUid: user.uid,
             ...values,
+            currency: activeBusiness.currency,
             category: values.category as ExpenseCategory,
             paymentMethod: values.paymentMethod as ExpensePaymentMethod,
-          },
-          user.uid,
-        );
-      } else {
-        await createExpense({
-          businessId: activeBusiness.id,
-          ownerId: activeBusiness.ownerId,
-          actorUid: user.uid,
-          ...values,
-          currency: activeBusiness.currency,
-          category: values.category as ExpenseCategory,
-          paymentMethod: values.paymentMethod as ExpensePaymentMethod,
-        });
-      }
+            clientTxId: txId,
+          });
+      mutation.applyOutcome(
+        res.mode,
+        {
+          saved: `${values.title} confirmed saved on server.`,
+          pending: `${values.title} saved offline — queued for server sync.`,
+        },
+        res.entityId,
+      );
+      expenseClientTxIdRef.current = '';
       setModalOpen(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      setFormError(msg);
+      mutation.setFailed(msg);
     } finally {
       setBusy(false);
     }
@@ -257,6 +295,8 @@ export function ExpensesPage() {
         </div>
       </div>
 
+      <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
+
       {pageError && (
         <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
           <span>{pageError}</span>
@@ -295,7 +335,7 @@ export function ExpensesPage() {
           </select>
         </div>
 
-        <div className="text-sm font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
+        <div className="text-sm font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 break-words">
           {t('common.amount')}: {fmtMoney(totalFiltered)}
         </div>
       </div>
@@ -329,7 +369,7 @@ export function ExpensesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {filteredExpenses.map((e) => (
+                {pagedExpenses.map((e) => (
                   <tr key={e.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                     <td className="py-3 px-4 text-slate-500 dark:text-slate-400">
                       {fmtDate(e.expenseDate)}
@@ -383,6 +423,31 @@ export function ExpensesPage() {
               </tbody>
             </table>
           </div>
+          {totalExpensePages > 1 && (
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+              <span className="font-mono-tabular">
+                {t('common.pageOf', { page: safeExpensePage, total: totalExpensePages })} · {fmtNum(filteredExpenses.length)}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeExpensePage <= 1}
+                  onClick={() => setExpensesPage((p) => Math.max(1, p - 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.previousPage')}
+                </button>
+                <button
+                  type="button"
+                  disabled={safeExpensePage >= totalExpensePages}
+                  onClick={() => setExpensesPage((p) => Math.min(totalExpensePages, p + 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.nextPage')}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -422,12 +487,12 @@ export function ExpensesPage() {
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium mb-1">{t('expenses.category')}</label>
                   <select
                     {...form.register('category')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                    className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                   >
                     {EXPENSE_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -438,11 +503,15 @@ export function ExpensesPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-medium mb-1">{t('common.amount')}</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    {...form.register('amount', { valueAsNumber: true })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
+                  <CurrencyInput
+                    allowDecimals
+                    allowZero={false}
+                    currencyPrefix={activeBusiness.currency}
+                    value={form.watch('amount') || ''}
+                    hasError={Boolean(form.formState.errors.amount)}
+                    onValueChange={(val) =>
+                      form.setValue('amount', val === '' ? 0 : val, { shouldValidate: true })
+                    }
                   />
                   {form.formState.errors.amount && (
                     <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>

@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { performanceMonitor } from '../../lib/performanceMonitor';
 
 interface State {
   hasError: boolean;
@@ -23,6 +24,10 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
       // Plain error message
     }
     return { hasError: true, message };
+  }
+
+  componentDidCatch(error: Error) {
+    performanceMonitor.recordCrash('react_error_boundary', error?.message || 'Component crash');
   }
 
   render() {

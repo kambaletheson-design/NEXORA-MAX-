@@ -22,6 +22,12 @@ import type {
   SocialVisibility,
   SupportedCurrency,
 } from '../src/types/domain';
+import {
+  MAX_FINANCIAL_AMOUNT,
+  safeAddMoney,
+  safeRoundCurrency,
+  safeSubtractMoney,
+} from './inventoryHelpers';
 
 export type OfflineOpType =
   | 'sale_create'
@@ -161,8 +167,7 @@ export interface PendingMediaPreviewMeta {
 }
 
 export function roundOfflineMoney(val: number): number {
-  if (!Number.isFinite(val)) return 0;
-  return Math.round((val + Number.EPSILON) * 100) / 100;
+  return safeRoundCurrency(val);
 }
 
 export function buildUserBusinessScope(uid: string, businessId: string): string {
@@ -203,10 +208,14 @@ export function extractTimestampMs(val: unknown): number | null {
   return null;
 }
 
-export function computeNextRetryDelayMs(attemptCount: number): number {
+export function computeNextRetryDelayMs(attemptCount: number, jitterMs?: number): number {
   const safeAttempt = Math.max(0, Math.min(10, Math.floor(attemptCount)));
-  const base = 2000 * Math.pow(2, safeAttempt);
-  return Math.min(60_000, base);
+  const base = Math.min(60_000, 2000 * Math.pow(2, safeAttempt));
+  const jitter =
+    typeof jitterMs === 'number' && Number.isFinite(jitterMs)
+      ? Math.max(0, Math.min(1000, Math.round(jitterMs)))
+      : Math.floor(Math.random() * 350);
+  return Math.min(60_000, base + jitter);
 }
 
 export function isLikelyNetworkFailure(err: unknown): boolean {
@@ -258,8 +267,25 @@ export function validateQueuedOperation(
       const source = op.opType === 'product_update' ? (p.updates as Record<string, unknown>) || {} : p;
       const qty = Number(source.quantity);
       const price = Number(source.sellingPrice);
-      if (!Number.isFinite(qty) || qty < 0 || !Number.isFinite(price) || price < 0) {
-        return { valid: false, reason: 'Product quantity and selling price must be non-negative.' };
+      const cost = Number(source.costPrice ?? 0);
+      if (typeof source.name !== 'string' || !source.name.trim()) {
+        return { valid: false, reason: 'Product name is required.' };
+      }
+      if (
+        !Number.isFinite(qty) ||
+        qty < 0 ||
+        qty > MAX_FINANCIAL_AMOUNT ||
+        !Number.isFinite(price) ||
+        price < 0 ||
+        price > MAX_FINANCIAL_AMOUNT ||
+        !Number.isFinite(cost) ||
+        cost < 0 ||
+        cost > MAX_FINANCIAL_AMOUNT
+      ) {
+        return {
+          valid: false,
+          reason: 'Product cost, price, and quantity must be non-negative and within valid bounds.',
+        };
       }
       return { valid: true };
     }
@@ -611,6 +637,7 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
           id: op.entityId,
           businessId: op.businessId,
           ownerId: op.uid,
+          dateAdded: prod.dateAdded || op.recordedOfflineAtIso.slice(0, 10),
           status: prod.status || 'active',
         });
         summary.pendingInventoryOps += 1;
@@ -620,7 +647,12 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
         const existing = productsMap.get(op.entityId);
         const updates = (p.updates || {}) as Partial<Product>;
         if (existing) {
-          productsMap.set(op.entityId, { ...existing, ...updates });
+          productsMap.set(op.entityId, {
+            ...existing,
+            ...updates,
+            imageUrl: updates.imageUrl ?? existing.imageUrl,
+            dateAdded: updates.dateAdded ?? existing.dateAdded,
+          });
         }
         summary.pendingInventoryOps += 1;
         break;
@@ -665,11 +697,11 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
           for (const item of sp.lineItems || []) {
             const target = productsMap.get(item.productId);
             if (target) {
-              target.quantity = Math.max(0, roundOfflineMoney(target.quantity - item.quantity));
+              target.quantity = Math.max(0, safeSubtractMoney(target.quantity, item.quantity));
             }
           }
           summary.pendingSalesCount += 1;
-          summary.pendingSalesRevenue = roundOfflineMoney(summary.pendingSalesRevenue + sp.totalAmount);
+          summary.pendingSalesRevenue = safeAddMoney(summary.pendingSalesRevenue, sp.totalAmount);
         }
         break;
       }
@@ -677,8 +709,8 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
         const existing = salesMap.get(op.entityId);
         const amt = Number(p.paymentAmount);
         if (existing && Number.isFinite(amt) && amt > 0) {
-          const newPaid = Math.min(existing.totalAmount, roundOfflineMoney(existing.amountPaid + amt));
-          const newBal = Math.max(0, roundOfflineMoney(existing.totalAmount - newPaid));
+          const newPaid = Math.min(existing.totalAmount, safeAddMoney(existing.amountPaid, amt));
+          const newBal = Math.max(0, safeSubtractMoney(existing.totalAmount, newPaid));
           salesMap.set(op.entityId, {
             ...existing,
             amountPaid: newPaid,
@@ -820,5 +852,24 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
     ),
     pendingRecordIds,
     summary,
+  };
+}
+
+export function dedupeRecordsById<T extends { id: string }>(items: T[]): {
+  items: T[];
+  duplicateCount: number;
+} {
+  const seen = new Map<string, T>();
+  let duplicateCount = 0;
+  for (const item of items) {
+    if (!item || !item.id) continue;
+    if (seen.has(item.id)) {
+      duplicateCount += 1;
+    }
+    seen.set(item.id, item);
+  }
+  return {
+    items: Array.from(seen.values()),
+    duplicateCount,
   };
 }

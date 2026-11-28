@@ -1,8 +1,37 @@
+import {
+  computeInventoryTotals,
+  findDuplicateProduct,
+  formatLiveNumericText,
+  generateNextProductCode,
+  MAX_FINANCIAL_AMOUNT,
+  numberToEditableFormatted,
+  parseFormattedMoneyInput,
+  safeAddMoney,
+  safeMultiplyMoney,
+  safeRoundCurrency,
+  safeSubtractMoney,
+  safeSumMoney,
+} from '../../shared/inventoryHelpers';
 import type {
   DateFormatOption,
   NumberFormatLocale,
   SupportedCurrency,
 } from '../types/domain';
+
+export {
+  computeInventoryTotals,
+  findDuplicateProduct,
+  formatLiveNumericText,
+  generateNextProductCode,
+  MAX_FINANCIAL_AMOUNT,
+  numberToEditableFormatted,
+  parseFormattedMoneyInput,
+  safeAddMoney,
+  safeMultiplyMoney,
+  safeRoundCurrency,
+  safeSubtractMoney,
+  safeSumMoney,
+};
 
 export interface RegionalFormatOptions {
   numberFormat?: NumberFormatLocale;
@@ -13,13 +42,12 @@ export interface RegionalFormatOptions {
 const ZERO_DECIMAL_CURRENCIES = new Set<SupportedCurrency>(['KES', 'TZS', 'UGX', 'JPY']);
 
 export function roundCurrency(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.round(value * 100) / 100;
+  return safeRoundCurrency(value);
 }
 
 export function formatCurrency(
   amount: number,
-  currency: SupportedCurrency = 'USD',
+  currency: SupportedCurrency = 'TZS',
   options?: RegionalFormatOptions,
 ): string {
   const safe = Number.isFinite(amount) ? amount : 0;

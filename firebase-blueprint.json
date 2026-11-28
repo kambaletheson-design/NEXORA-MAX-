@@ -74,6 +74,8 @@
         "quantity": { "type": "number" },
         "minStockLevel": { "type": "number" },
         "supplierName": { "type": "string", "maxLength": 120 },
+        "imageUrl": { "type": "string", "maxLength": 1500 },
+        "dateAdded": { "type": "string", "minLength": 8, "maxLength": 32 },
         "status": { "type": "string", "enum": ["active", "archived"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

@@ -97,12 +97,12 @@ export function OnboardingPage() {
         (USER_ROLES.includes(pendingRole) ? pendingRole : 'business_owner'),
       businessName: savedDraft?.data?.businessName || '',
       industry: savedDraft?.data?.industry || 'Retail & Wholesale Trade',
-      country: savedDraft?.data?.country || 'Kenya',
-      currency: savedDraft?.data?.currency || 'KES',
+      country: savedDraft?.data?.country || 'Tanzania',
+      currency: savedDraft?.data?.currency || 'TZS',
       timezone: savedDraft?.data?.timezone || 'UTC',
       dateFormat: savedDraft?.data?.dateFormat || 'YYYY-MM-DD',
       numberFormat: savedDraft?.data?.numberFormat || 'en-US',
-      taxRate: typeof savedDraft?.data?.taxRate === 'number' ? savedDraft.data.taxRate : 16,
+      taxRate: typeof savedDraft?.data?.taxRate === 'number' ? savedDraft.data.taxRate : 18,
       lowStockThreshold:
         typeof savedDraft?.data?.lowStockThreshold === 'number'
           ? savedDraft.data.lowStockThreshold

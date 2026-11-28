@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
@@ -17,16 +17,21 @@ import {
   updateEmployee,
   updateSupplier,
 } from '../services/firestoreService';
+import { generateEntityId } from '../lib/format';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
+import { MAX_FINANCIAL_AMOUNT } from '../../shared/inventoryHelpers';
 import { GLOBAL_COUNTRIES, type Customer, type Employee, type Supplier } from '../types/domain';
+
+const PARTNERS_PAGE_SIZE = 20;
 
 const customerSchema = z.object({
   name: z.string().trim().min(1).max(120),
   phone: z.string().max(40).optional(),
   email: z.string().max(120).optional(),
   location: z.string().max(120).optional(),
-  creditLimit: z.number().min(0).max(1000000000),
+  creditLimit: z.number().min(0).max(MAX_FINANCIAL_AMOUNT),
 });
 
 const supplierSchema = z.object({
@@ -43,7 +48,7 @@ const employeeSchema = z.object({
   jobTitle: z.string().trim().min(1).max(80),
   department: z.string().trim().min(1).max(80),
   phone: z.string().max(40).optional(),
-  monthlySalary: z.number().min(0).max(1000000000),
+  monthlySalary: z.number().min(0).max(MAX_FINANCIAL_AMOUNT),
 });
 
 export function PartnersPage() {
@@ -56,6 +61,8 @@ export function PartnersPage() {
     employees,
     workspaceDataLoading,
     fmtMoney,
+    fmtNum,
+    pendingRecordIds,
   } = useAuth();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -76,6 +83,7 @@ export function PartnersPage() {
     setSearchParams({ tab: next }, { replace: true });
   };
   const [search, setSearch] = useState('');
+  const [partnersPage, setPartnersPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
@@ -89,6 +97,8 @@ export function PartnersPage() {
     | { kind: 'employee'; item: Employee }
     | null
   >(null);
+  const customerClientTxIdRef = useRef<string>('');
+  const mutation = useMutationStatus();
 
   const custForm = useForm<z.infer<typeof customerSchema>>({
     resolver: zodResolver(customerSchema),
@@ -150,12 +160,41 @@ export function PartnersPage() {
     [employees, q],
   );
 
+  useEffect(() => {
+    setPartnersPage(1);
+  }, [search, tab]);
+
+  const activeTotalCount =
+    tab === 'customers'
+      ? filteredCustomers.length
+      : tab === 'suppliers'
+        ? filteredSuppliers.length
+        : filteredEmployees.length;
+  const totalPartnersPages = Math.max(1, Math.ceil(activeTotalCount / PARTNERS_PAGE_SIZE));
+  const safePartnersPage = Math.min(partnersPage, totalPartnersPages);
+
+  const pagedCustomers = useMemo(() => {
+    const start = (safePartnersPage - 1) * PARTNERS_PAGE_SIZE;
+    return filteredCustomers.slice(start, start + PARTNERS_PAGE_SIZE);
+  }, [filteredCustomers, safePartnersPage]);
+
+  const pagedSuppliers = useMemo(() => {
+    const start = (safePartnersPage - 1) * PARTNERS_PAGE_SIZE;
+    return filteredSuppliers.slice(start, start + PARTNERS_PAGE_SIZE);
+  }, [filteredSuppliers, safePartnersPage]);
+
+  const pagedEmployees = useMemo(() => {
+    const start = (safePartnersPage - 1) * PARTNERS_PAGE_SIZE;
+    return filteredEmployees.slice(start, start + PARTNERS_PAGE_SIZE);
+  }, [filteredEmployees, safePartnersPage]);
+
   const openModal = () => {
     setEditingCustomer(null);
     setEditingSupplier(null);
     setEditingEmployee(null);
     setFormError(null);
     if (tab === 'customers') {
+      customerClientTxIdRef.current = generateEntityId('txcust');
       custForm.reset({ name: '', phone: '', email: '', location: '', creditLimit: 0 });
     } else if (tab === 'suppliers') {
       supForm.reset({
@@ -177,6 +216,7 @@ export function PartnersPage() {
     setEditingSupplier(null);
     setEditingEmployee(null);
     setFormError(null);
+    customerClientTxIdRef.current = generateEntityId('txcust');
     custForm.reset({
       name: c.name,
       phone: c.phone || '',
@@ -219,20 +259,35 @@ export function PartnersPage() {
   };
 
   const handleCustomerSubmit = async (vals: z.infer<typeof customerSchema>) => {
-    if (!user || !activeBusiness) return;
+    if (!user || !activeBusiness || busy) return;
     setFormError(null);
+    const txId = customerClientTxIdRef.current || generateEntityId('txcust');
+    customerClientTxIdRef.current = txId;
     setBusy(true);
+    mutation.setSaving();
     try {
       if (editingCustomer) {
-        await updateCustomer(editingCustomer, {
-          name: vals.name,
-          phone: vals.phone,
-          email: vals.email,
-          location: vals.location,
-          creditLimit: vals.creditLimit,
-        });
+        const res = await updateCustomer(
+          editingCustomer,
+          {
+            name: vals.name,
+            phone: vals.phone,
+            email: vals.email,
+            location: vals.location,
+            creditLimit: vals.creditLimit,
+          },
+          txId,
+        );
+        mutation.applyOutcome(
+          res.mode,
+          {
+            saved: `${vals.name} updated and confirmed on server.`,
+            pending: `${vals.name} updated offline — queued for server sync.`,
+          },
+          res.entityId,
+        );
       } else {
-        await createCustomer({
+        const res = await createCustomer({
           businessId: activeBusiness.id,
           ownerId: activeBusiness.ownerId,
           actorUid: user.uid,
@@ -241,11 +296,23 @@ export function PartnersPage() {
           email: vals.email,
           location: vals.location,
           creditLimit: vals.creditLimit,
+          clientTxId: txId,
         });
+        mutation.applyOutcome(
+          res.mode,
+          {
+            saved: `${vals.name} saved and confirmed on server.`,
+            pending: `${vals.name} saved offline — queued for server sync.`,
+          },
+          res.entityId,
+        );
       }
+      customerClientTxIdRef.current = '';
       setModalOpen(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      setFormError(msg);
+      mutation.setFailed(msg);
     } finally {
       setBusy(false);
     }
@@ -398,6 +465,8 @@ export function PartnersPage() {
         </button>
       </div>
 
+      <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
+
       {pageError && (
         <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
           <span>{pageError}</span>
@@ -456,9 +525,18 @@ export function PartnersPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                {filteredCustomers.map((c) => (
+                {pagedCustomers.map((c) => (
                   <tr key={c.id}>
-                    <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">{c.name}</td>
+                    <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
+                      <div className="flex items-center gap-1.5">
+                        <span>{c.name}</span>
+                        {pendingRecordIds.has(c.id) && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                            {t('offline.pendingSyncBadge')}
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{c.phone || '-'}</td>
                     <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{c.email || '-'}</td>
                     <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{c.location || '-'}</td>
@@ -506,7 +584,7 @@ export function PartnersPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                {filteredSuppliers.map((s) => (
+                {pagedSuppliers.map((s) => (
                   <tr key={s.id}>
                     <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">{s.name}</td>
                     <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{s.category}</td>
@@ -567,7 +645,7 @@ export function PartnersPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-              {filteredEmployees.map((emp) => (
+              {pagedEmployees.map((emp) => (
                 <tr key={emp.id}>
                   <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
                     {emp.fullName}
@@ -613,6 +691,32 @@ export function PartnersPage() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {!workspaceDataLoading && totalPartnersPages > 1 && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+          <span className="font-mono-tabular">
+            {t('common.pageOf', { page: safePartnersPage, total: totalPartnersPages })} · {fmtNum(activeTotalCount)}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={safePartnersPage <= 1}
+              onClick={() => setPartnersPage((p) => Math.max(1, p - 1))}
+              className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              {t('common.previousPage')}
+            </button>
+            <button
+              type="button"
+              disabled={safePartnersPage >= totalPartnersPages}
+              onClick={() => setPartnersPage((p) => Math.min(totalPartnersPages, p + 1))}
+              className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              {t('common.nextPage')}
+            </button>
+          </div>
         </div>
       )}
 

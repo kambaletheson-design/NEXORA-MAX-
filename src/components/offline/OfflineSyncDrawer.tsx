@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   Clock,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useOffline } from '../../contexts/OfflineContext';
+import { performanceMonitor } from '../../lib/performanceMonitor';
 import { PWAInstallButton } from './PWAInstallButton';
 
 function formatBytes(bytes: number): string {
@@ -72,6 +74,8 @@ export function OfflineSyncDrawer() {
 
   const [busyConflictId, setBusyConflictId] = useState<string | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
+  const perf = useSyncExternalStore(performanceMonitor.subscribe, performanceMonitor.getSnapshot);
+  const failedOpsCount = queue.filter((q) => q.status === 'failed').length;
 
   if (!drawerOpen) return null;
 
@@ -205,7 +209,11 @@ export function OfflineSyncDrawer() {
                 className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-teal-700 disabled:opacity-45 transition-colors whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                <span>{t('offline.syncNowBtn')}</span>
+                <span>
+                  {failedOpsCount > 0
+                    ? `${t('offline.retryAllFailedBtn', { defaultValue: 'Retry All Failed' })} (${failedOpsCount})`
+                    : t('offline.syncNowBtn')}
+                </span>
               </button>
 
               <button
@@ -470,6 +478,62 @@ export function OfflineSyncDrawer() {
                 {t('offline.storageHighWarning')}
               </p>
             )}
+          </section>
+
+          {/* Engine Telemetry & Performance Health */}
+          <section className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/40 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                <span>{t('offline.telemetryTitle', { defaultValue: 'Sync & Engine Performance' })}</span>
+              </span>
+              <span className="text-[10px] font-mono-tabular uppercase px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                {perf.device.tier === 'low_end_android' ? 'Low-End / Weak Net' : 'Standard'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                <div className="text-slate-500 dark:text-slate-400">Initial Boot</div>
+                <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                  {perf.firstTier1LoadedMs !== null
+                    ? `${perf.firstTier1LoadedMs} ms`
+                    : perf.fcpMs !== null
+                      ? `${perf.fcpMs} ms (FCP)`
+                      : '—'}
+                </div>
+              </div>
+              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                <div className="text-slate-500 dark:text-slate-400">Avg Write Latency</div>
+                <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                  {perf.avgMutationLatencyMs !== null ? `${perf.avgMutationLatencyMs} ms` : '—'}
+                </div>
+              </div>
+              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                <div className="text-slate-500 dark:text-slate-400">Avg Sync Delay</div>
+                <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                  {perf.avgSyncDelayMs !== null ? `${perf.avgSyncDelayMs} ms` : '—'}
+                </div>
+              </div>
+              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                <div className="text-slate-500 dark:text-slate-400">Firestore Read</div>
+                <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                  {perf.avgReadLatencyMs !== null ? `${perf.avgReadLatencyMs} ms` : '—'}
+                </div>
+              </div>
+              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                <div className="text-slate-500 dark:text-slate-400">Synced / Failed</div>
+                <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                  {perf.syncedOpsCount} / {perf.failedOpsCount}
+                </div>
+              </div>
+              <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
+                <div className="text-slate-500 dark:text-slate-400">Dupes / Crashes</div>
+                <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                  {perf.dedupedDuplicatesCount} / {perf.crashesCount}
+                </div>
+              </div>
+            </div>
           </section>
         </div>
       </div>

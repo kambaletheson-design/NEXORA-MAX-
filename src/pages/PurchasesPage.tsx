@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -11,16 +11,25 @@ import {
   receivePurchaseAtomic,
   updatePurchasePaymentStatus,
 } from '../services/firestoreService';
-import { downloadCsv, roundCurrency } from '../lib/format';
+import { downloadCsv } from '../lib/format';
+import {
+  MAX_FINANCIAL_AMOUNT,
+  safeMultiplyMoney,
+  safeSumMoney,
+} from '../../shared/inventoryHelpers';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
+import { CurrencyInput } from '../components/ui/CurrencyInput';
+import { MoneyText } from '../components/ui/MoneyText';
 import type { Purchase } from '../types/domain';
+
+const PURCHASES_PAGE_SIZE = 20;
 
 const purchaseSchema = z.object({
   supplierName: z.string().trim().min(1).max(120),
   productId: z.string().min(1),
-  quantity: z.number().positive().max(1000000000),
-  unitCost: z.number().min(0).max(1000000000),
+  quantity: z.number().positive().max(MAX_FINANCIAL_AMOUNT),
+  unitCost: z.number().min(0).max(MAX_FINANCIAL_AMOUNT),
   paymentStatus: z.enum(['paid', 'unpaid']),
   purchaseDate: z.string().min(8).max(32),
   notes: z.string().max(500).optional(),
@@ -45,6 +54,7 @@ export function PurchasesPage() {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'ordered' | 'received'>('all');
+  const [purchasesPage, setPurchasesPage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -83,11 +93,23 @@ export function PurchasesPage() {
     });
   }, [purchases, search, statusFilter]);
 
+  useEffect(() => {
+    setPurchasesPage(1);
+  }, [search, statusFilter]);
+
+  const totalPurchasesPages = Math.max(1, Math.ceil(filteredPurchases.length / PURCHASES_PAGE_SIZE));
+  const safePurchasesPage = Math.min(purchasesPage, totalPurchasesPages);
+  const pagedPurchases = useMemo(() => {
+    const start = (safePurchasesPage - 1) * PURCHASES_PAGE_SIZE;
+    return filteredPurchases.slice(start, start + PURCHASES_PAGE_SIZE);
+  }, [filteredPurchases, safePurchasesPage]);
+
   const totals = useMemo(() => {
     const orderedCount = purchases.filter((p) => p.status === 'ordered').length;
-    const totalSpend = roundCurrency(purchases.reduce((a, p) => a + p.totalCost, 0));
-    const unpaidSpend = roundCurrency(
-      purchases.filter((p) => p.paymentStatus === 'unpaid').reduce((a, p) => a + p.totalCost, 0),
+    const totalSpend = safeSumMoney(purchases, (p) => p.totalCost);
+    const unpaidSpend = safeSumMoney(
+      purchases.filter((p) => p.paymentStatus === 'unpaid'),
+      (p) => p.totalCost,
     );
     return { orderedCount, totalSpend, unpaidSpend };
   }, [purchases]);
@@ -116,7 +138,7 @@ export function PurchasesPage() {
   };
 
   const onSubmit = async (values: PurchaseFormValues) => {
-    if (!user || !activeBusiness) return;
+    if (!user || !activeBusiness || busy) return;
     const product = activeProducts.find((p) => p.id === values.productId);
     if (!product) {
       setErrorMsg(t('common.errorOccurred'));
@@ -258,23 +280,29 @@ export function PurchasesPage() {
 
       {/* KPI Summary Bar */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+        <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">{t('purchases.totalCost')}</p>
-          <p className="text-xl font-display font-bold tabular-nums text-slate-900 dark:text-slate-100 mt-1">
-            {fmtMoney(totals.totalSpend)}
-          </p>
+          <MoneyText
+            value={fmtMoney(totals.totalSpend)}
+            size="kpi"
+            className="text-slate-900 dark:text-slate-100 mt-1"
+          />
         </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+        <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">{t('purchases.ordered')}</p>
-          <p className="text-xl font-display font-bold tabular-nums text-slate-900 dark:text-slate-100 mt-1">
-            {fmtNum(totals.orderedCount)}
-          </p>
+          <MoneyText
+            value={fmtNum(totals.orderedCount)}
+            size="kpi"
+            className="text-slate-900 dark:text-slate-100 mt-1"
+          />
         </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+        <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">{t('sales.unpaid')}</p>
-          <p className="text-xl font-display font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
-            {fmtMoney(totals.unpaidSpend)}
-          </p>
+          <MoneyText
+            value={fmtMoney(totals.unpaidSpend)}
+            size="kpi"
+            className="text-amber-600 dark:text-amber-400 mt-1"
+          />
         </div>
       </div>
 
@@ -331,7 +359,7 @@ export function PurchasesPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-              {filteredPurchases.map((po) => (
+              {pagedPurchases.map((po) => (
                 <tr key={po.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
                   <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
                     {po.orderNumber}
@@ -405,6 +433,31 @@ export function PurchasesPage() {
               ))}
             </tbody>
           </table>
+          {totalPurchasesPages > 1 && (
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+              <span className="font-mono-tabular">
+                {t('common.pageOf', { page: safePurchasesPage, total: totalPurchasesPages })} · {fmtNum(filteredPurchases.length)}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safePurchasesPage <= 1}
+                  onClick={() => setPurchasesPage((p) => Math.max(1, p - 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.previousPage')}
+                </button>
+                <button
+                  type="button"
+                  disabled={safePurchasesPage >= totalPurchasesPages}
+                  onClick={() => setPurchasesPage((p) => Math.min(totalPurchasesPages, p + 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.nextPage')}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -489,11 +542,14 @@ export function PurchasesPage() {
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     {t('purchases.quantity')}
                   </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    {...form.register('quantity', { valueAsNumber: true })}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  <CurrencyInput
+                    allowDecimals
+                    allowZero={false}
+                    value={watchQty || ''}
+                    hasError={Boolean(form.formState.errors.quantity)}
+                    onValueChange={(val) =>
+                      form.setValue('quantity', val === '' ? 0 : val, { shouldValidate: true })
+                    }
                   />
                   {form.formState.errors.quantity && (
                     <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
@@ -503,11 +559,15 @@ export function PurchasesPage() {
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     {t('purchases.unitCost')}
                   </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    {...form.register('unitCost', { valueAsNumber: true })}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  <CurrencyInput
+                    allowDecimals
+                    allowZero
+                    currencyPrefix={activeBusiness?.currency}
+                    value={watchCost}
+                    hasError={Boolean(form.formState.errors.unitCost)}
+                    onValueChange={(val) =>
+                      form.setValue('unitCost', val === '' ? 0 : val, { shouldValidate: true })
+                    }
                   />
                   {form.formState.errors.unitCost && (
                     <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
@@ -519,7 +579,7 @@ export function PurchasesPage() {
                   </label>
                   <select
                     {...form.register('paymentStatus')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    className="w-full min-h-[48px] px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                   >
                     <option value="unpaid">{t('sales.unpaid')}</option>
                     <option value="paid">{t('sales.paid')}</option>
@@ -527,12 +587,12 @@ export function PurchasesPage() {
                 </div>
               </div>
 
-              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between">
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
                   {t('purchases.totalCost')}
                 </span>
-                <span className="text-base font-display font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                  {fmtMoney(roundCurrency(watchQty * watchCost))}
+                <span className="text-base font-display font-bold tabular-nums text-slate-900 dark:text-slate-100 break-words">
+                  {fmtMoney(safeMultiplyMoney(watchQty, watchCost))}
                 </span>
               </div>
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
@@ -14,23 +14,27 @@ import {
   toggleListingStatus,
   updateMarketplaceOrder,
 } from '../services/firestoreService';
-import { roundCurrency } from '../lib/format';
+import { generateEntityId, roundCurrency } from '../lib/format';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
+import { MAX_FINANCIAL_AMOUNT } from '../../shared/inventoryHelpers';
 import {
   GLOBAL_COUNTRIES,
   type MarketplaceListing,
   type MarketplaceOrder,
 } from '../types/domain';
 
+const MARKETPLACE_PAGE_SIZE = 20;
+
 const listingSchema = z.object({
   title: z.string().trim().min(1).max(140),
   category: z.string().trim().min(1).max(80),
   listingType: z.enum(['agricultural', 'wholesale', 'industrial']),
   unit: z.string().trim().min(1).max(32),
-  unitPrice: z.number().min(0).max(1000000000),
-  availableQty: z.number().min(0).max(1000000000),
-  minOrderQty: z.number().positive().max(1000000000),
+  unitPrice: z.number().min(0).max(MAX_FINANCIAL_AMOUNT),
+  availableQty: z.number().min(0).max(MAX_FINANCIAL_AMOUNT),
+  minOrderQty: z.number().positive().max(MAX_FINANCIAL_AMOUNT),
   sellerName: z.string().trim().min(1).max(120),
   originCountry: z.string().trim().min(2).max(80),
 });
@@ -38,7 +42,7 @@ const listingSchema = z.object({
 const orderSchema = z.object({
   listingId: z.string().min(1),
   buyerName: z.string().trim().min(1).max(120),
-  quantity: z.number().positive().max(1000000000),
+  quantity: z.number().positive().max(MAX_FINANCIAL_AMOUNT),
   orderDate: z.string().min(8).max(32),
 });
 
@@ -55,6 +59,7 @@ export function MarketplacePage() {
     fmtNum,
     fmtDate,
     todayBizDate,
+    pendingRecordIds,
   } = useAuth();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -77,6 +82,8 @@ export function MarketplacePage() {
 
   const [search, setSearch] = useState('');
   const [sectorFilter, setSectorFilter] = useState<'all' | 'agricultural' | 'wholesale' | 'industrial'>('all');
+  const [ordersPage, setOrdersPage] = useState(1);
+  const [buyersPage, setBuyersPage] = useState(1);
   const [listingModalOpen, setListingModalOpen] = useState(false);
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -88,6 +95,8 @@ export function MarketplacePage() {
     | { kind: 'order'; item: MarketplaceOrder }
     | null
   >(null);
+  const orderClientTxIdRef = useRef<string>('');
+  const mutation = useMutationStatus();
 
   const listingForm = useForm<z.infer<typeof listingSchema>>({
     resolver: zodResolver(listingSchema),
@@ -179,6 +188,24 @@ export function MarketplacePage() {
     );
   }, [marketplaceOrders, customers, search]);
 
+  useEffect(() => {
+    setBuyersPage(1);
+  }, [search]);
+
+  const totalOrdersPages = Math.max(1, Math.ceil(marketplaceOrders.length / MARKETPLACE_PAGE_SIZE));
+  const safeOrdersPage = Math.min(ordersPage, totalOrdersPages);
+  const pagedOrders = useMemo(() => {
+    const start = (safeOrdersPage - 1) * MARKETPLACE_PAGE_SIZE;
+    return marketplaceOrders.slice(start, start + MARKETPLACE_PAGE_SIZE);
+  }, [marketplaceOrders, safeOrdersPage]);
+
+  const totalBuyersPages = Math.max(1, Math.ceil(buyersDirectory.length / MARKETPLACE_PAGE_SIZE));
+  const safeBuyersPage = Math.min(buyersPage, totalBuyersPages);
+  const pagedBuyers = useMemo(() => {
+    const start = (safeBuyersPage - 1) * MARKETPLACE_PAGE_SIZE;
+    return buyersDirectory.slice(start, start + MARKETPLACE_PAGE_SIZE);
+  }, [buyersDirectory, safeBuyersPage]);
+
   const openNewListing = () => {
     setListingError(null);
     listingForm.reset({
@@ -199,6 +226,7 @@ export function MarketplacePage() {
     const target = listing || activeListings[0];
     if (!target || target.status !== 'active') return;
     setOrderError(null);
+    orderClientTxIdRef.current = generateEntityId('txord');
     orderForm.reset({
       listingId: target.id,
       buyerName: activeBusiness?.name || '',
@@ -237,7 +265,7 @@ export function MarketplacePage() {
   };
 
   const onCreateOrder = async (vals: z.infer<typeof orderSchema>) => {
-    if (!user || !activeBusiness) return;
+    if (!user || !activeBusiness || busy) return;
     setOrderError(null);
     const listing = marketplaceListings.find((l) => l.id === vals.listingId);
     if (!listing || listing.status !== 'active') {
@@ -248,9 +276,12 @@ export function MarketplacePage() {
       setOrderError(`${t('marketplace.minOrderQty')}: ${fmtNum(listing.minOrderQty)} ${listing.unit}`);
       return;
     }
+    const txId = orderClientTxIdRef.current || generateEntityId('txord');
+    orderClientTxIdRef.current = txId;
     setBusy(true);
+    mutation.setSaving();
     try {
-      await createMarketplaceOrder({
+      const res = await createMarketplaceOrder({
         businessId: activeBusiness.id,
         ownerId: activeBusiness.ownerId,
         actorUid: user.uid,
@@ -259,11 +290,23 @@ export function MarketplacePage() {
         quantity: vals.quantity,
         currency: listing.currency || activeBusiness.currency,
         orderDate: vals.orderDate,
+        clientTxId: txId,
       });
+      mutation.applyOutcome(
+        res.mode,
+        {
+          saved: `${listing.title} order confirmed saved on server.`,
+          pending: `${listing.title} order saved offline — queued for server sync.`,
+        },
+        res.entityId,
+      );
+      orderClientTxIdRef.current = '';
       setOrderModalOpen(false);
       selectTab('orders');
     } catch (err) {
-      setOrderError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      setOrderError(msg);
+      mutation.setFailed(msg);
     } finally {
       setBusy(false);
     }
@@ -282,20 +325,32 @@ export function MarketplacePage() {
   };
 
   const handleToggleOrderPayment = async (ord: MarketplaceOrder) => {
-    if (!user || ord.orderStatus === 'completed') return;
+    if (!user || ord.orderStatus === 'completed' || busy) return;
     setPageError(null);
     setBusy(true);
+    mutation.setSaving();
     try {
-      await updateMarketplaceOrder(
+      const res = await updateMarketplaceOrder(
         ord,
         {
           paymentStatus: ord.paymentStatus === 'paid' ? 'escrow' : 'paid',
           orderStatus: ord.orderStatus,
         },
         user.uid,
+        generateEntityId('txordpay'),
+      );
+      mutation.applyOutcome(
+        res.mode,
+        {
+          saved: `${ord.orderNumber} payment update confirmed on server.`,
+          pending: `${ord.orderNumber} payment update saved offline — queued for server sync.`,
+        },
+        res.entityId,
       );
     } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      setPageError(msg);
+      mutation.setFailed(msg);
     } finally {
       setBusy(false);
     }
@@ -305,20 +360,32 @@ export function MarketplacePage() {
     ord: MarketplaceOrder,
     orderStatus: MarketplaceOrder['orderStatus'],
   ) => {
-    if (!user || ord.orderStatus === 'completed') return;
+    if (!user || ord.orderStatus === 'completed' || busy) return;
     setPageError(null);
     setBusy(true);
+    mutation.setSaving();
     try {
-      await updateMarketplaceOrder(
+      const res = await updateMarketplaceOrder(
         ord,
         {
           paymentStatus: ord.paymentStatus,
           orderStatus,
         },
         user.uid,
+        generateEntityId('txordupd'),
+      );
+      mutation.applyOutcome(
+        res.mode,
+        {
+          saved: `${ord.orderNumber} status updated on server.`,
+          pending: `${ord.orderNumber} status saved offline — queued for server sync.`,
+        },
+        res.entityId,
       );
     } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      setPageError(msg);
+      mutation.setFailed(msg);
     } finally {
       setBusy(false);
     }
@@ -376,6 +443,8 @@ export function MarketplacePage() {
           </button>
         </div>
       </div>
+
+      <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
 
       {pageError && (
         <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
@@ -555,9 +624,18 @@ export function MarketplacePage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-              {marketplaceOrders.map((ord) => (
+              {pagedOrders.map((ord) => (
                 <tr key={ord.id}>
-                  <td className="py-3 px-4 font-mono text-xs font-semibold">{ord.orderNumber}</td>
+                  <td className="py-3 px-4 font-mono text-xs font-semibold">
+                    <div className="flex items-center gap-1.5">
+                      <span>{ord.orderNumber}</span>
+                      {pendingRecordIds.has(ord.id) && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                          {t('offline.pendingSyncBadge')}
+                        </span>
+                      )}
+                    </div>
+                  </td>
                   <td className="py-3 px-4 whitespace-nowrap">{fmtDate(ord.orderDate)}</td>
                   <td className="py-3 px-4 font-medium">{ord.productTitle}</td>
                   <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{ord.buyerName}</td>
@@ -617,6 +695,31 @@ export function MarketplacePage() {
               ))}
             </tbody>
           </table>
+          {totalOrdersPages > 1 && (
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+              <span className="font-mono-tabular">
+                {t('common.pageOf', { page: safeOrdersPage, total: totalOrdersPages })} · {fmtNum(marketplaceOrders.length)}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeOrdersPage <= 1}
+                  onClick={() => setOrdersPage((p) => Math.max(1, p - 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.previousPage')}
+                </button>
+                <button
+                  type="button"
+                  disabled={safeOrdersPage >= totalOrdersPages}
+                  onClick={() => setOrdersPage((p) => Math.min(totalOrdersPages, p + 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.nextPage')}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )) : null}
 
@@ -640,7 +743,7 @@ export function MarketplacePage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                {buyersDirectory.map((buyer) => (
+                {pagedBuyers.map((buyer) => (
                   <tr key={buyer.name}>
                     <td className="py-3 px-4 font-semibold text-slate-900 dark:text-slate-100">
                       {buyer.name}
@@ -665,6 +768,7 @@ export function MarketplacePage() {
                           const target = activeListings[0];
                           if (!target) return;
                           setOrderError(null);
+                          orderClientTxIdRef.current = generateEntityId('txord');
                           orderForm.reset({
                             listingId: target.id,
                             buyerName: buyer.name,
@@ -682,6 +786,31 @@ export function MarketplacePage() {
                 ))}
               </tbody>
             </table>
+            {totalBuyersPages > 1 && (
+              <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+                <span className="font-mono-tabular">
+                  {t('common.pageOf', { page: safeBuyersPage, total: totalBuyersPages })} · {fmtNum(buyersDirectory.length)}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={safeBuyersPage <= 1}
+                    onClick={() => setBuyersPage((p) => Math.max(1, p - 1))}
+                    className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    {t('common.previousPage')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeBuyersPage >= totalBuyersPages}
+                    onClick={() => setBuyersPage((p) => Math.min(totalBuyersPages, p + 1))}
+                    className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    {t('common.nextPage')}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )
       )}

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -6,15 +6,19 @@ import { z } from 'zod';
 import { Download, Edit3, Plus, Search, Trash2, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { createIncome, deleteIncome, updateIncome } from '../services/firestoreService';
-import { downloadCsv, roundCurrency } from '../lib/format';
+import { downloadCsv } from '../lib/format';
+import { MAX_FINANCIAL_AMOUNT, safeSumMoney } from '../../shared/inventoryHelpers';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
+import { CurrencyInput } from '../components/ui/CurrencyInput';
 import { INCOME_SOURCES, type Income } from '../types/domain';
+
+const INCOME_PAGE_SIZE = 20;
 
 const incomeSchema = z.object({
   title: z.string().trim().min(1).max(140),
   source: z.enum(['service_fee', 'commission', 'grant_subsidy', 'investment', 'rental', 'other']),
-  amount: z.number().positive().max(1000000000),
+  amount: z.number().positive().max(MAX_FINANCIAL_AMOUNT),
   payer: z.string().max(120).optional(),
   paymentMethod: z.enum(['cash', 'mobile_money', 'bank_transfer', 'card']),
   incomeDate: z.string().min(8).max(32),
@@ -25,10 +29,11 @@ type IncomeFormValues = z.infer<typeof incomeSchema>;
 
 export function IncomePage() {
   const { t } = useTranslation();
-  const { user, activeBusiness, incomes, workspaceDataLoading, fmtMoney, fmtDate, todayBizDate } = useAuth();
+  const { user, activeBusiness, incomes, workspaceDataLoading, fmtMoney, fmtNum, fmtDate, todayBizDate } = useAuth();
 
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState<string>('all');
+  const [incomePage, setIncomePage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Income | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Income | null>(null);
@@ -61,8 +66,19 @@ export function IncomePage() {
     });
   }, [incomes, search, sourceFilter]);
 
+  useEffect(() => {
+    setIncomePage(1);
+  }, [search, sourceFilter]);
+
+  const totalIncomePages = Math.max(1, Math.ceil(filteredIncomes.length / INCOME_PAGE_SIZE));
+  const safeIncomePage = Math.min(incomePage, totalIncomePages);
+  const pagedIncomes = useMemo(() => {
+    const start = (safeIncomePage - 1) * INCOME_PAGE_SIZE;
+    return filteredIncomes.slice(start, start + INCOME_PAGE_SIZE);
+  }, [filteredIncomes, safeIncomePage]);
+
   const totalIncome = useMemo(
-    () => roundCurrency(filteredIncomes.reduce((acc, i) => acc + i.amount, 0)),
+    () => safeSumMoney(filteredIncomes, (i) => i.amount),
     [filteredIncomes],
   );
 
@@ -97,7 +113,7 @@ export function IncomePage() {
   };
 
   const onSubmit = async (values: IncomeFormValues) => {
-    if (!user || !activeBusiness) return;
+    if (!user || !activeBusiness || busy) return;
     setBusy(true);
     setErrorMsg(null);
     try {
@@ -229,7 +245,7 @@ export function IncomePage() {
             ))}
           </select>
         </div>
-        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums break-words">
           {t('reports.otherIncome')}: <span className="text-emerald-700 dark:text-emerald-400">{fmtMoney(totalIncome)}</span>
         </div>
       </div>
@@ -255,7 +271,7 @@ export function IncomePage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-              {filteredIncomes.map((inc) => (
+              {pagedIncomes.map((inc) => (
                 <tr key={inc.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
                   <td className="py-3 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
                     {fmtDate(inc.incomeDate)}
@@ -295,6 +311,31 @@ export function IncomePage() {
               ))}
             </tbody>
           </table>
+          {totalIncomePages > 1 && (
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+              <span className="font-mono-tabular">
+                {t('common.pageOf', { page: safeIncomePage, total: totalIncomePages })} · {fmtNum(filteredIncomes.length)}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeIncomePage <= 1}
+                  onClick={() => setIncomePage((p) => Math.max(1, p - 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.previousPage')}
+                </button>
+                <button
+                  type="button"
+                  disabled={safeIncomePage >= totalIncomePages}
+                  onClick={() => setIncomePage((p) => Math.min(totalIncomePages, p + 1))}
+                  className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {t('common.nextPage')}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -342,7 +383,7 @@ export function IncomePage() {
                   </label>
                   <select
                     {...form.register('source')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    className="w-full min-h-[48px] px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                   >
                     {INCOME_SOURCES.map((src) => (
                       <option key={src} value={src}>
@@ -355,11 +396,15 @@ export function IncomePage() {
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                     {t('common.amount')} ({activeBusiness?.currency})
                   </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    {...form.register('amount', { valueAsNumber: true })}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  <CurrencyInput
+                    allowDecimals
+                    allowZero={false}
+                    currencyPrefix={activeBusiness?.currency}
+                    value={form.watch('amount') || ''}
+                    hasError={Boolean(form.formState.errors.amount)}
+                    onValueChange={(val) =>
+                      form.setValue('amount', val === '' ? 0 : val, { shouldValidate: true })
+                    }
                   />
                   {form.formState.errors.amount && (
                     <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>

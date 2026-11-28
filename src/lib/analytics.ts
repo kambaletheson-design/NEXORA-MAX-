@@ -14,7 +14,14 @@ import type {
   Shipment,
   Vehicle,
 } from '../types/domain';
-import { roundCurrency, todayIsoDate } from './format';
+import {
+  roundCurrency,
+  safeAddMoney,
+  safeMultiplyMoney,
+  safeSubtractMoney,
+  safeSumMoney,
+  todayIsoDate,
+} from './format';
 
 export interface DailyTrendPoint {
   date: string;
@@ -91,33 +98,28 @@ export function computeBusinessAnalytics(
   const filteredExpenses = cutoff ? expenses.filter((e) => e.expenseDate >= cutoff) : expenses;
   const filteredPurchases = cutoff ? purchases.filter((p) => p.purchaseDate >= cutoff) : purchases;
 
-  const salesRevenue = roundCurrency(
-    filteredSales.reduce((acc, s) => acc + (s.totalAmount || 0), 0),
+  const salesRevenue = safeSumMoney(filteredSales, (s) => s.totalAmount || 0);
+  const otherIncomeTotal = safeSumMoney(filteredIncomes, (i) => i.amount || 0);
+  const revenue = safeAddMoney(salesRevenue, otherIncomeTotal);
+  const cashCollected = safeAddMoney(
+    safeSumMoney(filteredSales, (s) => s.amountPaid || 0),
+    otherIncomeTotal,
   );
-  const otherIncomeTotal = roundCurrency(
-    filteredIncomes.reduce((acc, i) => acc + (i.amount || 0), 0),
-  );
-  const revenue = roundCurrency(salesRevenue + otherIncomeTotal);
-  const cashCollected = roundCurrency(
-    filteredSales.reduce((acc, s) => acc + (s.amountPaid || 0), 0) + otherIncomeTotal,
-  );
-  const cogs = roundCurrency(filteredSales.reduce((acc, s) => acc + (s.totalCost || 0), 0));
-  const grossProfit = roundCurrency(revenue - cogs);
-  const expensesTotal = roundCurrency(filteredExpenses.reduce((acc, e) => acc + (e.amount || 0), 0));
-  const purchasesTotal = roundCurrency(
-    filteredPurchases.reduce((acc, p) => acc + (p.totalCost || 0), 0),
-  );
-  const netProfit = roundCurrency(grossProfit - expensesTotal);
+  const cogs = safeSumMoney(filteredSales, (s) => s.totalCost || 0);
+  const grossProfit = safeSubtractMoney(revenue, cogs);
+  const expensesTotal = safeSumMoney(filteredExpenses, (e) => e.amount || 0);
+  const purchasesTotal = safeSumMoney(filteredPurchases, (p) => p.totalCost || 0);
+  const netProfit = safeSubtractMoney(grossProfit, expensesTotal);
   const profitMarginPct = revenue > 0 ? roundCurrency((netProfit / revenue) * 100) : 0;
 
-  const outstandingDebts = roundCurrency(sales.reduce((acc, s) => acc + (s.balanceDue || 0), 0));
+  const outstandingDebts = safeSumMoney(sales, (s) => s.balanceDue || 0);
 
   const activeProducts = products.filter((p) => p.status !== 'archived');
-  const stockCostValue = roundCurrency(
-    activeProducts.reduce((acc, p) => acc + p.quantity * p.costPrice, 0),
+  const stockCostValue = safeSumMoney(activeProducts, (p) =>
+    safeMultiplyMoney(p.quantity, p.costPrice),
   );
-  const stockRetailValue = roundCurrency(
-    activeProducts.reduce((acc, p) => acc + p.quantity * p.sellingPrice, 0),
+  const stockRetailValue = safeSumMoney(activeProducts, (p) =>
+    safeMultiplyMoney(p.quantity, p.sellingPrice),
   );
 
   const lowStockProducts = activeProducts
@@ -131,8 +133,8 @@ export function computeBusinessAnalytics(
     for (const item of sale.items) {
       const existing = productMap.get(item.productId);
       if (existing) {
-        existing.unitsSold = roundCurrency(existing.unitsSold + item.quantity);
-        existing.revenue = roundCurrency(existing.revenue + item.lineTotal);
+        existing.unitsSold = safeAddMoney(existing.unitsSold, item.quantity);
+        existing.revenue = safeAddMoney(existing.revenue, item.lineTotal);
       } else {
         productMap.set(item.productId, {
           productId: item.productId,
@@ -152,7 +154,7 @@ export function computeBusinessAnalytics(
 
   const catMap = new Map<ExpenseCategory, number>();
   for (const exp of filteredExpenses) {
-    catMap.set(exp.category, roundCurrency((catMap.get(exp.category) ?? 0) + exp.amount));
+    catMap.set(exp.category, safeAddMoney(catMap.get(exp.category) ?? 0, exp.amount));
   }
   const expenseByCategory: CategoryExpenseSummary[] = Array.from(catMap.entries())
     .map(([category, amount]) => ({
@@ -166,20 +168,20 @@ export function computeBusinessAnalytics(
   for (const s of filteredSales) {
     const key = s.saleDate.slice(0, 10);
     const cur = dayMap.get(key) ?? { revenue: 0, cogs: 0, expenses: 0 };
-    cur.revenue = roundCurrency(cur.revenue + s.totalAmount);
-    cur.cogs = roundCurrency(cur.cogs + s.totalCost);
+    cur.revenue = safeAddMoney(cur.revenue, s.totalAmount);
+    cur.cogs = safeAddMoney(cur.cogs, s.totalCost);
     dayMap.set(key, cur);
   }
   for (const inc of filteredIncomes) {
     const key = inc.incomeDate.slice(0, 10);
     const cur = dayMap.get(key) ?? { revenue: 0, cogs: 0, expenses: 0 };
-    cur.revenue = roundCurrency(cur.revenue + inc.amount);
+    cur.revenue = safeAddMoney(cur.revenue, inc.amount);
     dayMap.set(key, cur);
   }
   for (const e of filteredExpenses) {
     const key = e.expenseDate.slice(0, 10);
     const cur = dayMap.get(key) ?? { revenue: 0, cogs: 0, expenses: 0 };
-    cur.expenses = roundCurrency(cur.expenses + e.amount);
+    cur.expenses = safeAddMoney(cur.expenses, e.amount);
     dayMap.set(key, cur);
   }
 
@@ -189,7 +191,7 @@ export function computeBusinessAnalytics(
       date,
       revenue: val.revenue,
       expenses: val.expenses,
-      netProfit: roundCurrency(val.revenue - val.cogs - val.expenses),
+      netProfit: safeSubtractMoney(safeSubtractMoney(val.revenue, val.cogs), val.expenses),
     }));
 
   return {
@@ -287,9 +289,7 @@ export function buildBusinessAiSnapshot(
       farmsCount: extra?.farms?.length ?? 0,
       activeCropsCount: extra?.crops?.filter((c) => c.status !== 'harvested').length ?? 0,
       harvestsCount: extra?.harvests?.length ?? 0,
-      harvestEstimatedValue: roundCurrency(
-        (extra?.harvests ?? []).reduce((a, h) => a + h.estimatedValue, 0),
-      ),
+      harvestEstimatedValue: safeSumMoney(extra?.harvests ?? [], (h) => h.estimatedValue),
     },
     logisticsSummary: {
       vehiclesCount: extra?.vehicles?.length ?? 0,
@@ -298,15 +298,11 @@ export function buildBusinessAiSnapshot(
         0,
       deliveredShipmentsCount:
         extra?.shipments?.filter((s) => s.status === 'delivered').length ?? 0,
-      totalDeliveryFees: roundCurrency(
-        (extra?.shipments ?? []).reduce((a, s) => a + s.deliveryFee, 0),
-      ),
+      totalDeliveryFees: safeSumMoney(extra?.shipments ?? [], (s) => s.deliveryFee),
     },
     marketplaceSummary: {
       ordersCount: extra?.orders?.length ?? 0,
-      ordersVolume: roundCurrency(
-        (extra?.orders ?? []).reduce((a, o) => a + o.totalAmount, 0),
-      ),
+      ordersVolume: safeSumMoney(extra?.orders ?? [], (o) => o.totalAmount),
     },
   };
 }

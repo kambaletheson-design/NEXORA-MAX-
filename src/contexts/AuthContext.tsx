@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { useQueryClient } from '@tanstack/react-query';
@@ -44,10 +44,12 @@ import {
   saveWorkspaceSnapshot,
 } from '../lib/offlineDb';
 import {
+  dedupeRecordsById,
   overlayPendingOperationsOnWorkspaceData,
   type OfflinePendingSummary,
   type OfflineQueuedOperation,
 } from '../../shared/offlineSyncEngine';
+import { performanceMonitor } from '../lib/performanceMonitor';
 import { clearDriverOfflineStorage } from '../services/nexoraTrackService';
 import {
   recordLoginActivity,
@@ -129,6 +131,17 @@ interface AuthContextValue {
   marketplaceOrders: MarketplaceOrder[];
   aiReports: AiReport[];
   auditLogs: AuditLog[];
+  verifiedWorkspace: {
+    products: Product[];
+    sales: Sale[];
+    expenses: Expense[];
+    customers: Customer[];
+    incomes: Income[];
+    purchases: Purchase[];
+    shipments: Shipment[];
+    marketplaceOrders: MarketplaceOrder[];
+    duplicateCount: number;
+  };
   workspaceDataLoading: boolean;
   notificationPreferences: NotificationPreferences | null;
   dailyReports: DailyBusinessReport[];
@@ -529,7 +542,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const fmtMoney = useMemo(
     () => (amount: number, txCurrency?: SupportedCurrency) =>
-      formatCurrency(amount, txCurrency || activeBusiness?.currency || 'USD', regionalFormat),
+      formatCurrency(amount, txCurrency || activeBusiness?.currency || 'TZS', regionalFormat),
     [activeBusiness?.currency, regionalFormat],
   );
 
@@ -593,12 +606,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     let cancelled = false;
+    const tier1StartedMs = Date.now();
+    let tier1Recorded = false;
     setWorkspaceDataLoading(true);
     setNotificationPrefLoaded(false);
-    let pending = 23;
-    const markLoaded = () => {
-      pending -= 1;
-      if (pending <= 0) setWorkspaceDataLoading(false);
+    // Tier 1 core business streams unlock the interactive workspace immediately
+    let pendingTier1 = 7;
+    const markTier1Loaded = () => {
+      pendingTier1 -= 1;
+      if (pendingTier1 <= 0) {
+        setWorkspaceDataLoading(false);
+        if (!tier1Recorded) {
+          tier1Recorded = true;
+          performanceMonitor.recordTier1BootTime(Date.now() - tier1StartedMs);
+        }
+      }
     };
 
     const bizId = activeBusiness.id;
@@ -633,22 +655,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, 1500);
 
     const unsubs: Array<() => void> = [];
+    const initializedStreams = new Set<string>();
+    const streamAttachTimeMs = new Map<string, number>();
 
     const listenBizCollection = <T extends { businessId: string; id: string }>(
       colName: string,
       setter: React.Dispatch<React.SetStateAction<T[]>>,
       sorter?: (a: T, b: T) => number,
       limitCount?: number,
+      isTier1 = false,
     ) => {
       const queryCap = limitCount ? Math.max(limitCount * 2, 100) : 500;
+      streamAttachTimeMs.set(colName, Date.now());
       const unsub = onSnapshot(
         query(collection(db, colName), where('ownerId', '==', ownerId), limit(queryCap)),
         (snap) => {
-          const list = snap.docs
+          const alreadyInit = initializedStreams.has(colName);
+          // Skip redundant metadata-only cache updates after initial hydration
+          if (alreadyInit && snap.docChanges().length === 0) {
+            return;
+          }
+          if (!alreadyInit) {
+            initializedStreams.add(colName);
+            const attachedAt = streamAttachTimeMs.get(colName);
+            if (attachedAt && !snap.metadata.fromCache) {
+              performanceMonitor.recordFirestoreRead(Date.now() - attachedAt);
+            }
+          }
+
+          const rawList = snap.docs
             .map((d) => d.data() as T)
             .filter((item) => item.businessId === bizId);
+          const { items: list } = dedupeRecordsById(rawList);
           if (sorter) list.sort(sorter);
           setter(limitCount ? list.slice(0, limitCount) : list);
+
           if (!snap.metadata.fromCache && navigator.onLine) {
             setDataFreshnessMode((prev) => (prev === 'live' ? prev : 'live'));
             const nowMs = Date.now();
@@ -659,114 +700,59 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           } else if (!navigator.onLine) {
             setDataFreshnessMode((prev) => (prev === 'cached' ? prev : 'cached'));
           }
-          markLoaded();
+          if (isTier1) markTier1Loaded();
         },
         (error) => {
           console.warn(`Firestore read fallback for ${colName}:`, error);
           setDataFreshnessMode((prev) => (prev === 'cached' ? prev : 'cached'));
-          markLoaded();
+          if (isTier1) markTier1Loaded();
         },
       );
       unsubs.push(unsub);
     };
 
-    listenBizCollection<Product>('products', setProducts, (a, b) => a.name.localeCompare(b.name));
+    // Tier 1: Core operational + Business Intelligence streams
+    listenBizCollection<Product>(
+      'products',
+      setProducts,
+      (a, b) => a.name.localeCompare(b.name),
+      undefined,
+      true,
+    );
     listenBizCollection<Sale>(
       'sales',
       setSales,
       (a, b) => b.saleDate.localeCompare(a.saleDate) || b.id.localeCompare(a.id),
-    );
-    listenBizCollection<Purchase>(
-      'purchases',
-      setPurchases,
-      (a, b) => b.purchaseDate.localeCompare(a.purchaseDate) || b.id.localeCompare(a.id),
-    );
-    listenBizCollection<Income>(
-      'incomes',
-      setIncomes,
-      (a, b) => b.incomeDate.localeCompare(a.incomeDate) || b.id.localeCompare(a.id),
+      undefined,
+      true,
     );
     listenBizCollection<Expense>(
       'expenses',
       setExpenses,
       (a, b) => b.expenseDate.localeCompare(a.expenseDate) || b.id.localeCompare(a.id),
+      undefined,
+      true,
     );
-    listenBizCollection<Customer>('customers', setCustomers, (a, b) => a.name.localeCompare(b.name));
-    listenBizCollection<Supplier>('suppliers', setSuppliers, (a, b) => a.name.localeCompare(b.name));
-    listenBizCollection<Employee>('employees', setEmployees, (a, b) =>
-      a.fullName.localeCompare(b.fullName),
+    listenBizCollection<Customer>(
+      'customers',
+      setCustomers,
+      (a, b) => a.name.localeCompare(b.name),
+      undefined,
+      true,
     );
-    listenBizCollection<Farm>('farms', setFarms, (a, b) => a.name.localeCompare(b.name));
-    listenBizCollection<Crop>('crops', setCrops, (a, b) =>
-      b.plantedDate.localeCompare(a.plantedDate),
-    );
-    listenBizCollection<Harvest>('harvests', setHarvests, (a, b) =>
-      b.harvestDate.localeCompare(a.harvestDate),
-    );
-    listenBizCollection<Vehicle>('vehicles', setVehicles, (a, b) =>
-      a.registration.localeCompare(b.registration),
-    );
-    listenBizCollection<Driver>('drivers', setDrivers, (a, b) =>
-      a.fullName.localeCompare(b.fullName),
-    );
-    listenBizCollection<Shipment>('shipments', setShipments, (a, b) =>
-      b.scheduledDate.localeCompare(a.scheduledDate),
-    );
-    listenBizCollection<MarketplaceOrder>('marketplace_orders', setMarketplaceOrders, (a, b) =>
-      b.orderDate.localeCompare(a.orderDate),
-    );
-    listenBizCollection<AiReport>('ai_reports', setAiReports, (a, b) => b.id.localeCompare(a.id));
-    listenBizCollection<AuditLog>('audit_logs', setAuditLogs, (a, b) => b.id.localeCompare(a.id), 150);
-
-    // Marketplace listings: merge global active listings + owner's business listings
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'marketplace_listings'), where('status', '==', 'active'), limit(120)),
-        (snap) => {
-          setActivePublicListings(snap.docs.map((d) => d.data() as MarketplaceListing));
-          markLoaded();
-        },
-        (error) => {
-          console.warn('Firestore read fallback for active marketplace_listings:', error);
-          markLoaded();
-        },
-      ),
-    );
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'marketplace_listings'), where('ownerId', '==', ownerId), limit(100)),
-        (snap) => {
-          setOwnListings(
-            snap.docs
-              .map((d) => d.data() as MarketplaceListing)
-              .filter((l) => l.businessId === bizId),
-          );
-          markLoaded();
-        },
-        (error) => {
-          console.warn('Firestore read fallback for own marketplace_listings:', error);
-          markLoaded();
-        },
-      ),
-    );
-
     listenBizCollection<DailyBusinessReport>(
       'daily_business_reports',
       setDailyReports,
       (a, b) => b.reportDate.localeCompare(a.reportDate),
       60,
+      true,
     );
     listenBizCollection<BusinessNotification>(
       'business_notifications',
       setBusinessNotifications,
       (a, b) => b.reportDate.localeCompare(a.reportDate) || b.id.localeCompare(a.id),
       150,
-    );
-    listenBizCollection<FcmDeviceToken>(
-      'fcm_tokens',
-      setFcmTokens,
-      (a, b) => b.id.localeCompare(a.id),
-      20,
+      true,
     );
 
     const prefDocId = getPreferenceDocId(ownerId, bizId);
@@ -776,19 +762,101 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         (snap) => {
           setNotificationPreferences(snap.exists() ? (snap.data() as NotificationPreferences) : null);
           setNotificationPrefLoaded(true);
-          markLoaded();
+          markTier1Loaded();
         },
         (error) => {
           console.warn('Firestore read fallback for notification_preferences:', error);
           setNotificationPrefLoaded(true);
-          markLoaded();
+          markTier1Loaded();
         },
       ),
     );
 
+    // Tier 2: Deferred secondary operational modules to avoid listener congestion on low-end Android startup
+    const attachTier2Listeners = () => {
+      if (cancelled) return;
+      listenBizCollection<Purchase>(
+        'purchases',
+        setPurchases,
+        (a, b) => b.purchaseDate.localeCompare(a.purchaseDate) || b.id.localeCompare(a.id),
+      );
+      listenBizCollection<Income>(
+        'incomes',
+        setIncomes,
+        (a, b) => b.incomeDate.localeCompare(a.incomeDate) || b.id.localeCompare(a.id),
+      );
+      listenBizCollection<Supplier>('suppliers', setSuppliers, (a, b) => a.name.localeCompare(b.name));
+      listenBizCollection<Employee>('employees', setEmployees, (a, b) =>
+        a.fullName.localeCompare(b.fullName),
+      );
+      listenBizCollection<Farm>('farms', setFarms, (a, b) => a.name.localeCompare(b.name));
+      listenBizCollection<Crop>('crops', setCrops, (a, b) =>
+        b.plantedDate.localeCompare(a.plantedDate),
+      );
+      listenBizCollection<Harvest>('harvests', setHarvests, (a, b) =>
+        b.harvestDate.localeCompare(a.harvestDate),
+      );
+      listenBizCollection<Vehicle>('vehicles', setVehicles, (a, b) =>
+        a.registration.localeCompare(b.registration),
+      );
+      listenBizCollection<Driver>('drivers', setDrivers, (a, b) =>
+        a.fullName.localeCompare(b.fullName),
+      );
+      listenBizCollection<Shipment>('shipments', setShipments, (a, b) =>
+        b.scheduledDate.localeCompare(a.scheduledDate),
+      );
+      listenBizCollection<MarketplaceOrder>('marketplace_orders', setMarketplaceOrders, (a, b) =>
+        b.orderDate.localeCompare(a.orderDate),
+      );
+      listenBizCollection<AiReport>('ai_reports', setAiReports, (a, b) => b.id.localeCompare(a.id));
+      listenBizCollection<AuditLog>('audit_logs', setAuditLogs, (a, b) => b.id.localeCompare(a.id), 150);
+      listenBizCollection<FcmDeviceToken>(
+        'fcm_tokens',
+        setFcmTokens,
+        (a, b) => b.id.localeCompare(a.id),
+        20,
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'marketplace_listings'), where('status', '==', 'active'), limit(120)),
+          (snap) => {
+            if (initializedStreams.has('mkt_active') && snap.docChanges().length === 0) return;
+            initializedStreams.add('mkt_active');
+            setActivePublicListings(dedupeRecordsById(snap.docs.map((d) => d.data() as MarketplaceListing)).items);
+          },
+          (error) => {
+            console.warn('Firestore read fallback for active marketplace_listings:', error);
+          },
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'marketplace_listings'), where('ownerId', '==', ownerId), limit(100)),
+          (snap) => {
+            if (initializedStreams.has('mkt_own') && snap.docChanges().length === 0) return;
+            initializedStreams.add('mkt_own');
+            setOwnListings(
+              dedupeRecordsById(
+                snap.docs
+                  .map((d) => d.data() as MarketplaceListing)
+                  .filter((l) => l.businessId === bizId),
+              ).items,
+            );
+          },
+          (error) => {
+            console.warn('Firestore read fallback for own marketplace_listings:', error);
+          },
+        ),
+      );
+    };
+
+    const tier2Timer = window.setTimeout(attachTier2Listeners, 300);
+
     return () => {
       cancelled = true;
       window.clearTimeout(offlineGraceTimer);
+      window.clearTimeout(tier2Timer);
       unsubs.forEach((fn) => fn());
     };
   }, [authReady, user, emailVerified, activeBusiness?.id]);
@@ -861,26 +929,60 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     lastLiveSyncAtIso,
   ]);
 
+  const verifiedWorkspace = useMemo(() => {
+    const pRes = dedupeRecordsById(products);
+    const sRes = dedupeRecordsById(sales);
+    const eRes = dedupeRecordsById(expenses);
+    const cRes = dedupeRecordsById(customers);
+    const iRes = dedupeRecordsById(incomes);
+    const purRes = dedupeRecordsById(purchases);
+    const shpRes = dedupeRecordsById(shipments);
+    const ordRes = dedupeRecordsById(marketplaceOrders);
+    const duplicateCount =
+      pRes.duplicateCount +
+      sRes.duplicateCount +
+      eRes.duplicateCount +
+      cRes.duplicateCount +
+      iRes.duplicateCount +
+      purRes.duplicateCount +
+      shpRes.duplicateCount +
+      ordRes.duplicateCount;
+    if (duplicateCount > 0) {
+      performanceMonitor.recordDedupedDuplicate(duplicateCount);
+    }
+    return {
+      products: pRes.items,
+      sales: sRes.items,
+      expenses: eRes.items,
+      customers: cRes.items,
+      incomes: iRes.items,
+      purchases: purRes.items,
+      shipments: shpRes.items,
+      marketplaceOrders: ordRes.items,
+      duplicateCount,
+    };
+  }, [products, sales, expenses, customers, incomes, purchases, shipments, marketplaceOrders]);
+
   const overlaidWorkspace = useMemo(
     () =>
       overlayPendingOperationsOnWorkspaceData({
-        products,
-        sales,
-        expenses,
-        customers,
-        marketplaceOrders,
-        shipments,
+        products: verifiedWorkspace.products,
+        sales: verifiedWorkspace.sales,
+        expenses: verifiedWorkspace.expenses,
+        customers: verifiedWorkspace.customers,
+        marketplaceOrders: verifiedWorkspace.marketplaceOrders,
+        shipments: verifiedWorkspace.shipments,
         queue: pendingQueueOps,
         activeUid: user?.uid,
         activeBusinessId: activeBusiness?.id,
       }),
     [
-      products,
-      sales,
-      expenses,
-      customers,
-      marketplaceOrders,
-      shipments,
+      verifiedWorkspace.products,
+      verifiedWorkspace.sales,
+      verifiedWorkspace.expenses,
+      verifiedWorkspace.customers,
+      verifiedWorkspace.marketplaceOrders,
+      verifiedWorkspace.shipments,
       pendingQueueOps,
       user?.uid,
       activeBusiness?.id,
@@ -964,50 +1066,61 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
-  const generateDailyReportNow = async (source: DailyReportGenerationSource = 'manual') => {
-    if (!user || !emailVerified || !activeBusiness) return null;
-    setGeneratingDailyReport(true);
-    try {
-      const idToken = await user.getIdToken();
-      const result = await generateAndPersistDailyReport({
-        idToken,
-        ownerId: user.uid,
-        business: activeBusiness,
-        language,
-        preferences: notificationPreferences,
-        source,
-        products,
-        sales,
-        expenses,
-        incomes,
-        purchases,
-        shipments,
-        crops,
-      });
-
-      const leadNotif = result.notifications[0];
-      if (
-        leadNotif &&
-        (notificationPreferences?.pushEnabled ?? false) &&
-        typeof Notification !== 'undefined' &&
-        Notification.permission === 'granted'
-      ) {
-        showBrowserNotificationSafe(leadNotif.title, leadNotif.message, leadNotif.route);
-      }
-
-      if (leadNotif) {
-        setForegroundPushToast({
-          title: leadNotif.title,
-          body: leadNotif.message,
-          route: leadNotif.route,
+  const generateDailyReportNow = useCallback(
+    async (source: DailyReportGenerationSource = 'manual') => {
+      if (!user || !emailVerified || !activeBusiness) return null;
+      setGeneratingDailyReport(true);
+      try {
+        const idToken = await user.getIdToken();
+        const result = await generateAndPersistDailyReport({
+          idToken,
+          ownerId: user.uid,
+          business: activeBusiness,
+          language,
+          preferences: notificationPreferences,
+          source,
+          products: verifiedWorkspace.products,
+          sales: verifiedWorkspace.sales,
+          expenses: verifiedWorkspace.expenses,
+          incomes: verifiedWorkspace.incomes,
+          purchases: verifiedWorkspace.purchases,
+          shipments: verifiedWorkspace.shipments,
+          crops,
         });
-      }
 
-      return result;
-    } finally {
-      setGeneratingDailyReport(false);
-    }
-  };
+        const leadNotif = result.notifications[0];
+        if (
+          leadNotif &&
+          (notificationPreferences?.pushEnabled ?? false) &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          showBrowserNotificationSafe(leadNotif.title, leadNotif.message, leadNotif.route);
+        }
+
+        if (leadNotif) {
+          setForegroundPushToast({
+            title: leadNotif.title,
+            body: leadNotif.message,
+            route: leadNotif.route,
+          });
+        }
+
+        return result;
+      } finally {
+        setGeneratingDailyReport(false);
+      }
+    },
+    [
+      user,
+      emailVerified,
+      activeBusiness,
+      language,
+      notificationPreferences,
+      verifiedWorkspace,
+      crops,
+    ],
+  );
 
   // Seed default notification preferences for a newly opened workspace
   useEffect(() => {
@@ -1094,8 +1207,94 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     notificationPrefLoaded,
     notificationPreferences,
     generatingDailyReport,
+    isOnline,
     profile?.accountStatus,
     todayBizDate,
+    generateDailyReportNow,
+  ]);
+
+  // Debounced verified-change BI alert refresh: refreshes today's daily business alerts
+  // strictly when server-confirmed business records change (ignores unconfirmed offline queue items).
+  const verifiedBiSignature = useMemo(() => {
+    if (!activeBusiness) return '';
+    const todaySalesSum = verifiedWorkspace.sales
+      .filter((s) => s.saleDate === todayBizDate)
+      .reduce((acc, s) => acc + s.totalAmount, 0);
+    const todayExpensesSum = verifiedWorkspace.expenses
+      .filter((e) => e.expenseDate === todayBizDate)
+      .reduce((acc, e) => acc + e.amount, 0);
+    const unpaidSum = verifiedWorkspace.sales.reduce((acc, s) => acc + Math.max(0, s.balanceDue), 0);
+    const lowStockCount = verifiedWorkspace.products.filter(
+      (p) => p.status === 'active' && p.quantity <= p.minStockLevel,
+    ).length;
+    return [
+      activeBusiness.id,
+      todayBizDate,
+      verifiedWorkspace.sales.length,
+      Math.round(todaySalesSum * 100),
+      verifiedWorkspace.expenses.length,
+      Math.round(todayExpensesSum * 100),
+      Math.round(unpaidSum * 100),
+      lowStockCount,
+    ].join('|');
+  }, [activeBusiness, todayBizDate, verifiedWorkspace]);
+
+  const prevBiSignatureRef = useRef<string>('');
+  const lastBiAutoRefreshMsRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !emailVerified ||
+      !activeBusiness ||
+      workspaceDataLoading ||
+      !notificationPrefLoaded ||
+      !notificationPreferences?.enabled ||
+      !isOnline ||
+      generatingDailyReport ||
+      profile?.accountStatus === 'suspended'
+    ) {
+      return;
+    }
+
+    if (!prevBiSignatureRef.current || !prevBiSignatureRef.current.startsWith(`${activeBusiness.id}|`)) {
+      prevBiSignatureRef.current = verifiedBiSignature;
+      return;
+    }
+
+    if (prevBiSignatureRef.current === verifiedBiSignature) return;
+    prevBiSignatureRef.current = verifiedBiSignature;
+
+    const todayReportExists = dailyReports.some((r) => r.reportDate === todayBizDate);
+    if (!todayReportExists) return;
+
+    const nowMs = Date.now();
+    if (nowMs - lastBiAutoRefreshMsRef.current < 15_000) return;
+
+    const timer = window.setTimeout(() => {
+      lastBiAutoRefreshMsRef.current = Date.now();
+      void generateDailyReportNow('auto_catchup').catch((err) => {
+        console.warn('Verified BI auto-refresh skipped:', err);
+      });
+    }, 3500);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    authReady,
+    user,
+    emailVerified,
+    activeBusiness,
+    workspaceDataLoading,
+    notificationPrefLoaded,
+    notificationPreferences?.enabled,
+    isOnline,
+    generatingDailyReport,
+    profile?.accountStatus,
+    verifiedBiSignature,
+    dailyReports,
+    todayBizDate,
+    generateDailyReportNow,
   ]);
 
   const markBusinessNotificationRead = async (notif: BusinessNotification) => {
@@ -1306,81 +1505,134 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return verified;
   };
 
+  const contextValue = useMemo<AuthContextValue>(
+    () => ({
+      user,
+      emailVerified,
+      authReady,
+      isAdmin,
+      adminReady,
+      profile,
+      privateInfo,
+      profileLoaded,
+      businesses,
+      businessesLoaded,
+      activeBusiness,
+      regionalFormat,
+      fmtMoney,
+      fmtNum,
+      fmtDate,
+      fmtDateTime,
+      todayBizDate,
+      products: overlaidWorkspace.products,
+      sales: overlaidWorkspace.sales,
+      purchases: verifiedWorkspace.purchases,
+      incomes: verifiedWorkspace.incomes,
+      expenses: overlaidWorkspace.expenses,
+      customers: overlaidWorkspace.customers,
+      suppliers,
+      employees,
+      farms,
+      crops,
+      harvests,
+      vehicles,
+      drivers,
+      shipments: overlaidWorkspace.shipments,
+      marketplaceListings,
+      marketplaceOrders: overlaidWorkspace.marketplaceOrders,
+      aiReports,
+      auditLogs,
+      verifiedWorkspace,
+      workspaceDataLoading,
+      notificationPreferences,
+      dailyReports,
+      businessNotifications,
+      fcmTokens,
+      unreadBusinessNotifCount,
+      generatingDailyReport,
+      pushPermissionState,
+      foregroundPushToast,
+      saveNotificationPreferences,
+      generateDailyReportNow,
+      markBusinessNotificationRead,
+      markAllBusinessNotificationsRead,
+      enablePushNotifications,
+      disablePushNotifications,
+      dismissForegroundPushToast,
+      theme,
+      toggleTheme,
+      language,
+      changeLanguage,
+      switchBusiness,
+      updateActiveBusinessSettings,
+      isOnline,
+      pendingRecordIds: overlaidWorkspace.pendingRecordIds,
+      offlinePendingSummary: overlaidWorkspace.summary,
+      cachedAtIso,
+      lastLiveSyncAtIso,
+      dataFreshnessMode: !isOnline ? 'cached' : dataFreshnessMode,
+      idleTimeoutMinutes: idleTimeoutMinutesState,
+      idleWarningSecondsLeft,
+      setIdleTimeoutMinutes,
+      extendActiveSession,
+      loginActivity,
+      logout,
+      refreshAuthUser,
+    }),
+    [
+      user,
+      emailVerified,
+      authReady,
+      isAdmin,
+      adminReady,
+      profile,
+      privateInfo,
+      profileLoaded,
+      businesses,
+      businessesLoaded,
+      activeBusiness,
+      regionalFormat,
+      fmtMoney,
+      fmtNum,
+      fmtDate,
+      fmtDateTime,
+      todayBizDate,
+      overlaidWorkspace,
+      verifiedWorkspace,
+      suppliers,
+      employees,
+      farms,
+      crops,
+      harvests,
+      vehicles,
+      drivers,
+      marketplaceListings,
+      aiReports,
+      auditLogs,
+      workspaceDataLoading,
+      notificationPreferences,
+      dailyReports,
+      businessNotifications,
+      fcmTokens,
+      unreadBusinessNotifCount,
+      generatingDailyReport,
+      pushPermissionState,
+      foregroundPushToast,
+      generateDailyReportNow,
+      theme,
+      language,
+      isOnline,
+      cachedAtIso,
+      lastLiveSyncAtIso,
+      dataFreshnessMode,
+      idleTimeoutMinutesState,
+      idleWarningSecondsLeft,
+      loginActivity,
+    ],
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        emailVerified,
-        authReady,
-        isAdmin,
-        adminReady,
-        profile,
-        privateInfo,
-        profileLoaded,
-        businesses,
-        businessesLoaded,
-        activeBusiness,
-        regionalFormat,
-        fmtMoney,
-        fmtNum,
-        fmtDate,
-        fmtDateTime,
-        todayBizDate,
-        products: overlaidWorkspace.products,
-        sales: overlaidWorkspace.sales,
-        purchases,
-        incomes,
-        expenses: overlaidWorkspace.expenses,
-        customers: overlaidWorkspace.customers,
-        suppliers,
-        employees,
-        farms,
-        crops,
-        harvests,
-        vehicles,
-        drivers,
-        shipments: overlaidWorkspace.shipments,
-        marketplaceListings,
-        marketplaceOrders: overlaidWorkspace.marketplaceOrders,
-        aiReports,
-        auditLogs,
-        workspaceDataLoading,
-        notificationPreferences,
-        dailyReports,
-        businessNotifications,
-        fcmTokens,
-        unreadBusinessNotifCount,
-        generatingDailyReport,
-        pushPermissionState,
-        foregroundPushToast,
-        saveNotificationPreferences,
-        generateDailyReportNow,
-        markBusinessNotificationRead,
-        markAllBusinessNotificationsRead,
-        enablePushNotifications,
-        disablePushNotifications,
-        dismissForegroundPushToast,
-        theme,
-        toggleTheme,
-        language,
-        changeLanguage,
-        switchBusiness,
-        updateActiveBusinessSettings,
-        isOnline,
-        pendingRecordIds: overlaidWorkspace.pendingRecordIds,
-        offlinePendingSummary: overlaidWorkspace.summary,
-        cachedAtIso,
-        lastLiveSyncAtIso,
-        dataFreshnessMode: !isOnline ? 'cached' : dataFreshnessMode,
-        idleTimeoutMinutes: idleTimeoutMinutesState,
-        idleWarningSecondsLeft,
-        setIdleTimeoutMinutes,
-        extendActiveSession,
-        loginActivity,
-        logout,
-        refreshAuthUser,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

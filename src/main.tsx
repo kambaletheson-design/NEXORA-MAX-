@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+import { performanceMonitor } from './lib/performanceMonitor';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   let refreshing = false;
@@ -32,6 +33,18 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 }
 
 if (typeof window !== 'undefined') {
+  performanceMonitor.initBrowserObservers();
+
+  window.addEventListener('error', (event) => {
+    if (event.message) {
+      performanceMonitor.recordCrash('window_error', event.message);
+    }
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason instanceof Error ? event.reason.message : String(event.reason || 'Unhandled promise rejection');
+    performanceMonitor.recordCrash('unhandled_rejection', reason);
+  });
+
   (window as Window & { gm_authFailure?: () => void }).gm_authFailure = () => {
     window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
   };

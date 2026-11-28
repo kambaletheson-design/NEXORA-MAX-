@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import {
   Plus,
   Search,
@@ -10,6 +11,8 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
+import { generateEntityId } from '../lib/format';
 import {
   createCustomer,
   deleteCustomer,
@@ -19,7 +22,10 @@ import type { Customer } from '../types/domain';
 
 type CustomerSegment = 'all' | 'new' | 'regular' | 'high_value' | 'inactive';
 
+const CRM_PAGE_SIZE = 20;
+
 export function CrmPage() {
+  const { t } = useTranslation();
   const {
     user,
     activeBusiness,
@@ -27,17 +33,22 @@ export function CrmPage() {
     sales,
     language,
     fmtMoney,
+    fmtNum,
     fmtDate,
+    pendingRecordIds,
   } = useAuth();
 
   const isSw = language === 'sw';
   const [search, setSearch] = useState('');
   const [segmentFilter, setSegmentFilter] = useState<CustomerSegment>('all');
+  const [crmPage, setCrmPage] = useState(1);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const customerClientTxIdRef = useRef<string>('');
+  const mutation = useMutationStatus();
 
   // Form state
   const [name, setName] = useState('');
@@ -112,6 +123,17 @@ export function CrmPage() {
     });
   }, [enrichedCustomers, search, segmentFilter]);
 
+  useEffect(() => {
+    setCrmPage(1);
+  }, [search, segmentFilter]);
+
+  const totalCrmPages = Math.max(1, Math.ceil(filtered.length / CRM_PAGE_SIZE));
+  const safeCrmPage = Math.min(crmPage, totalCrmPages);
+  const pagedCustomers = useMemo(() => {
+    const start = (safeCrmPage - 1) * CRM_PAGE_SIZE;
+    return filtered.slice(start, start + CRM_PAGE_SIZE);
+  }, [filtered, safeCrmPage]);
+
   const selectedCustomer = useMemo(
     () => enrichedCustomers.find((c) => c.id === selectedCustomerId) || null,
     [enrichedCustomers, selectedCustomerId],
@@ -124,6 +146,7 @@ export function CrmPage() {
     if (searchParams.get('new') !== '1') return;
 
     setEditing(null);
+    customerClientTxIdRef.current = generateEntityId('txcust');
     setName('');
     setPhone('');
     setEmail('');
@@ -140,6 +163,7 @@ export function CrmPage() {
 
   const openAddModal = () => {
     setEditing(null);
+    customerClientTxIdRef.current = generateEntityId('txcust');
     setName('');
     setPhone('');
     setEmail('');
@@ -150,6 +174,7 @@ export function CrmPage() {
 
   const openEditModal = (c: Customer) => {
     setEditing(c);
+    customerClientTxIdRef.current = generateEntityId('txcust');
     setName(c.name);
     setPhone(c.phone || '');
     setEmail(c.email || '');
@@ -160,6 +185,7 @@ export function CrmPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     const cleanName = name.trim();
     const cleanPhone = phone.trim();
     if (!cleanName) return;
@@ -183,20 +209,38 @@ export function CrmPage() {
       return;
     }
 
+    const txId = customerClientTxIdRef.current || generateEntityId('txcust');
+    customerClientTxIdRef.current = txId;
     setBusy(true);
     setBanner(null);
+    mutation.setSaving();
     try {
       if (editing) {
-        await updateCustomer(editing, {
-          name: cleanName,
-          phone: cleanPhone || undefined,
-          email: email.trim() || undefined,
-          location: address.trim() || undefined,
-          creditLimit: editing.creditLimit ?? 0,
-        });
-        setBanner({ type: 'ok', text: isSw ? 'Taarifa za mteja zimesasishwa.' : 'Customer profile updated.' });
+        const res = await updateCustomer(
+          editing,
+          {
+            name: cleanName,
+            phone: cleanPhone || undefined,
+            email: email.trim() || undefined,
+            location: address.trim() || undefined,
+            creditLimit: editing.creditLimit ?? 0,
+          },
+          txId,
+        );
+        mutation.applyOutcome(
+          res.mode,
+          {
+            saved: isSw
+              ? 'Taarifa za mteja zimesasishwa na kuthibitishwa kwenye seva.'
+              : 'Customer profile updated and confirmed on server.',
+            pending: isSw
+              ? 'Mabadiliko ya mteja yamehifadhiwa nje ya mtandao — yanasubiri kusawazishwa.'
+              : 'Customer changes saved offline — queued for server sync.',
+          },
+          res.entityId,
+        );
       } else {
-        await createCustomer({
+        const res = await createCustomer({
           businessId: activeBusiness.id,
           ownerId: activeBusiness.ownerId,
           actorUid: user.uid,
@@ -205,15 +249,27 @@ export function CrmPage() {
           email: email.trim() || undefined,
           location: address.trim() || undefined,
           creditLimit: 0,
+          clientTxId: txId,
         });
-        setBanner({ type: 'ok', text: isSw ? 'Mteja mpya amehifadhiwa.' : 'New customer saved to Firebase.' });
+        mutation.applyOutcome(
+          res.mode,
+          {
+            saved: isSw
+              ? 'Mteja mpya amehifadhiwa na kuthibitishwa kwenye seva.'
+              : 'New customer saved and confirmed on server.',
+            pending: isSw
+              ? 'Mteja amehifadhiwa nje ya mtandao — anasubiri kusawazishwa na seva.'
+              : 'Customer saved offline — queued for server sync.',
+          },
+          res.entityId,
+        );
       }
+      customerClientTxIdRef.current = '';
       setModalOpen(false);
     } catch (err) {
-      setBanner({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to save customer.',
-      });
+      const msg = err instanceof Error ? err.message : 'Unable to save customer.';
+      setBanner({ type: 'err', text: msg });
+      mutation.setFailed(msg);
     } finally {
       setBusy(false);
     }
@@ -275,6 +331,8 @@ export function CrmPage() {
           </button>
         </div>
       </div>
+
+      <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
 
       {banner && (
         <div
@@ -374,7 +432,7 @@ export function CrmPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filtered.map((c) => (
+                  {pagedCustomers.map((c) => (
                     <tr
                       key={c.id}
                       onClick={() => setSelectedCustomerId(c.id)}
@@ -383,7 +441,14 @@ export function CrmPage() {
                       }`}
                     >
                       <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100">{c.name}</div>
+                        <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                          <span>{c.name}</span>
+                          {pendingRecordIds.has(c.id) && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                              {t('offline.pendingSyncBadge')}
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-slate-500">{c.phone || c.email || '—'}</div>
                       </td>
                       <td className="px-4 py-3">
@@ -419,6 +484,31 @@ export function CrmPage() {
                   ))}
                 </tbody>
               </table>
+              {totalCrmPages > 1 && (
+                <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
+                  <span className="font-mono-tabular">
+                    {t('common.pageOf', { page: safeCrmPage, total: totalCrmPages })} · {fmtNum(filtered.length)}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeCrmPage <= 1}
+                      onClick={() => setCrmPage((p) => Math.max(1, p - 1))}
+                      className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      {t('common.previousPage')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeCrmPage >= totalCrmPages}
+                      onClick={() => setCrmPage((p) => Math.min(totalCrmPages, p + 1))}
+                      className="px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      {t('common.nextPage')}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

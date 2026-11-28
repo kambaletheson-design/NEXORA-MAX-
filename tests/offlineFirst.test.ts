@@ -241,9 +241,11 @@ async function runOfflineFirstTests() {
       ordered.map((x) => x.clientTxId),
       ['tx_first', 'tx_late'],
     );
-    assert.equal(computeNextRetryDelayMs(0), 2000);
-    assert.equal(computeNextRetryDelayMs(2), 8000);
-    assert.equal(computeNextRetryDelayMs(10), 60000);
+    assert.equal(computeNextRetryDelayMs(0, 0), 2000);
+    assert.equal(computeNextRetryDelayMs(2, 0), 8000);
+    assert.equal(computeNextRetryDelayMs(10, 0), 60000);
+    const jittered = computeNextRetryDelayMs(0);
+    assert.equal(jittered >= 2000 && jittered < 2350, true);
   });
 
   await test('5. Duplicate prevention: clientTxId deduplication & applied_txs registry block double-writes', async () => {

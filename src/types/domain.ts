@@ -327,6 +327,8 @@ export interface Product {
   quantity: number;
   minStockLevel: number;
   supplierName?: string;
+  imageUrl?: string;
+  dateAdded?: string;
   status: 'active' | 'archived';
   createdAt?: unknown;
   updatedAt?: unknown;

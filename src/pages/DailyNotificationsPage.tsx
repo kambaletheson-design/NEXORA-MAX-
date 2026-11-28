@@ -30,6 +30,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { getResolvedVapidPublicKey } from '../lib/firebase';
 import { formatLiveTimezoneClock } from '../lib/format';
 import { removePushToken } from '../services/dailyNotificationService';
+import { MoneyText } from '../components/ui/MoneyText';
 import {
   DEFAULT_DAILY_NOTIFICATION_TIME,
   severityToPriority,
@@ -384,19 +385,21 @@ export function DailyNotificationsPage() {
 
               {/* 6 Business Performance Summary KPIs (Today vs Prev Day, Debts, Stock Value & Units) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
+                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
                   <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {t('dailyNotifications.kpis.dailySales')}
                   </div>
-                  <div className="text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                    {fmtMoney(activeReport.totalDailySales, activeReport.currency)}
-                  </div>
+                  <MoneyText
+                    value={fmtMoney(activeReport.totalDailySales, activeReport.currency)}
+                    size="kpi"
+                    className="text-slate-900 dark:text-slate-100"
+                  />
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span>
                       {t('dailyNotifications.kpis.invoicesCount', { count: activeReport.salesCount })}
                     </span>
                     {activeReport.previousDaySummary && (
-                      <span className="font-mono-tabular">
+                      <span className="font-mono-tabular break-words">
                         {t('dailyNotifications.kpis.vsPreviousDay', {
                           date: fmtDate(activeReport.previousDaySummary.reportDate),
                         })}
@@ -418,13 +421,15 @@ export function DailyNotificationsPage() {
                   </div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
+                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
                   <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {t('dailyNotifications.kpis.dailyExpenses')}
                   </div>
-                  <div className="text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                    {fmtMoney(activeReport.totalDailyExpenses, activeReport.currency)}
-                  </div>
+                  <MoneyText
+                    value={fmtMoney(activeReport.totalDailyExpenses, activeReport.currency)}
+                    size="kpi"
+                    className="text-slate-900 dark:text-slate-100"
+                  />
                   <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1">
                       <span>
@@ -451,7 +456,7 @@ export function DailyNotificationsPage() {
                       )}
                     </span>
                     {activeReport.previousDaySummary && (
-                      <span className="font-mono-tabular">
+                      <span className="font-mono-tabular break-words">
                         {t('dailyNotifications.kpis.vsPreviousDay', {
                           date: fmtDate(activeReport.previousDaySummary.reportDate),
                         })}
@@ -461,20 +466,20 @@ export function DailyNotificationsPage() {
                   </div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
+                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
                   <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {t('dailyNotifications.kpis.dailyProfitLoss')}
                   </div>
-                  <div
-                    className={`text-2xl font-display font-bold font-mono-tabular ${
+                  <MoneyText
+                    value={fmtMoney(activeReport.dailyProfitOrLoss, activeReport.currency)}
+                    size="kpi"
+                    className={
                       activeReport.dailyProfitOrLoss >= 0
                         ? 'text-emerald-700 dark:text-emerald-400'
                         : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  >
-                    {fmtMoney(activeReport.dailyProfitOrLoss, activeReport.currency)}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+                    }
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular break-words">
                     <span>COGS {fmtMoney(activeReport.dailyCogs, activeReport.currency)}</span>
                     {activeReport.previousDaySummary && (
                       <span>
@@ -487,7 +492,7 @@ export function DailyNotificationsPage() {
                   </div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
+                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                       {t('dailyNotifications.kpis.outstandingDebts')}
@@ -495,23 +500,23 @@ export function DailyNotificationsPage() {
                     <button
                       type="button"
                       onClick={() => navigate('/reports?section=debts')}
-                      className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1"
+                      className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1 shrink-0"
                     >
                       <span>{t('dailyNotifications.debtAlertsSection.openDebtBtn')}</span>
                       <ExternalLink className="w-3 h-3" />
                     </button>
                   </div>
-                  <div
-                    className={`text-2xl font-display font-bold font-mono-tabular ${
+                  <MoneyText
+                    value={fmtMoney(activeReport.outstandingDebts, activeReport.currency)}
+                    size="kpi"
+                    className={
                       (activeReport.debtSummary?.overdueCount ?? 0) +
                         (activeReport.debtSummary?.dueTodayCount ?? 0) >
                       0
                         ? 'text-rose-600 dark:text-rose-400'
                         : 'text-slate-900 dark:text-slate-100'
-                    }`}
-                  >
-                    {fmtMoney(activeReport.outstandingDebts, activeReport.currency)}
-                  </div>
+                    }
+                  />
                   <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
                     {t('dailyNotifications.kpis.debtOpenSummary', {
                       count: activeReport.unpaidSalesCount,
@@ -522,7 +527,7 @@ export function DailyNotificationsPage() {
                   </div>
                 </div>
 
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
+                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
                   <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {t('dailyNotifications.kpis.stockValue')}
                   </div>
@@ -530,9 +535,11 @@ export function DailyNotificationsPage() {
                   activeReport.availableStockValue !== null &&
                   activeReport.availableStockValue !== undefined ? (
                     <>
-                      <div className="text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                        {fmtMoney(activeReport.availableStockValue, activeReport.currency)}
-                      </div>
+                      <MoneyText
+                        value={fmtMoney(activeReport.availableStockValue, activeReport.currency)}
+                        size="kpi"
+                        className="text-slate-900 dark:text-slate-100"
+                      />
                       <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
                         {t('dailyNotifications.kpis.stockValueCoverage', {
                           costed: activeReport.productsWithCostCount ?? 0,
@@ -685,14 +692,16 @@ export function DailyNotificationsPage() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
-                  <div className="p-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
+                  <div className="p-3.5 min-w-0">
                     <div className="text-[11px] font-medium text-rose-700 dark:text-rose-400">
                       {t('dailyNotifications.debtAlertsSection.overdueLabel')}
                     </div>
-                    <div className="mt-1 text-base font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                      {fmtMoney(activeReport.debtSummary?.overdueAmount ?? 0, activeReport.currency)}
-                    </div>
+                    <MoneyText
+                      value={fmtMoney(activeReport.debtSummary?.overdueAmount ?? 0, activeReport.currency)}
+                      size="card"
+                      className="mt-1 text-slate-900 dark:text-slate-100"
+                    />
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
                       {t('dailyNotifications.kpis.invoicesCount', {
                         count: activeReport.debtSummary?.overdueCount ?? 0,
@@ -700,13 +709,15 @@ export function DailyNotificationsPage() {
                     </div>
                   </div>
 
-                  <div className="p-3.5">
+                  <div className="p-3.5 min-w-0">
                     <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
                       {t('dailyNotifications.debtAlertsSection.dueTodayLabel')}
                     </div>
-                    <div className="mt-1 text-base font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                      {fmtMoney(activeReport.debtSummary?.dueTodayAmount ?? 0, activeReport.currency)}
-                    </div>
+                    <MoneyText
+                      value={fmtMoney(activeReport.debtSummary?.dueTodayAmount ?? 0, activeReport.currency)}
+                      size="card"
+                      className="mt-1 text-slate-900 dark:text-slate-100"
+                    />
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
                       {t('dailyNotifications.kpis.invoicesCount', {
                         count: activeReport.debtSummary?.dueTodayCount ?? 0,
@@ -714,13 +725,15 @@ export function DailyNotificationsPage() {
                     </div>
                   </div>
 
-                  <div className="p-3.5">
+                  <div className="p-3.5 min-w-0">
                     <div className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
                       {t('dailyNotifications.debtAlertsSection.approachingLabel')}
                     </div>
-                    <div className="mt-1 text-base font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                      {fmtMoney(activeReport.debtSummary?.approachingAmount ?? 0, activeReport.currency)}
-                    </div>
+                    <MoneyText
+                      value={fmtMoney(activeReport.debtSummary?.approachingAmount ?? 0, activeReport.currency)}
+                      size="card"
+                      className="mt-1 text-slate-900 dark:text-slate-100"
+                    />
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
                       {t('dailyNotifications.kpis.invoicesCount', {
                         count: activeReport.debtSummary?.approachingCount ?? 0,
@@ -728,13 +741,15 @@ export function DailyNotificationsPage() {
                     </div>
                   </div>
 
-                  <div className="p-3.5">
+                  <div className="p-3.5 min-w-0">
                     <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                       {t('dailyNotifications.debtAlertsSection.noDueDateLabel')}
                     </div>
-                    <div className="mt-1 text-base font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                      {fmtMoney(activeReport.debtSummary?.noDueDateAmount ?? 0, activeReport.currency)}
-                    </div>
+                    <MoneyText
+                      value={fmtMoney(activeReport.debtSummary?.noDueDateAmount ?? 0, activeReport.currency)}
+                      size="card"
+                      className="mt-1 text-slate-900 dark:text-slate-100"
+                    />
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
                       {t('dailyNotifications.kpis.invoicesCount', {
                         count: activeReport.debtSummary?.noDueDateCount ?? 0,

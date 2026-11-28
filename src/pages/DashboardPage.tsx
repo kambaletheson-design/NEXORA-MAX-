@@ -40,6 +40,7 @@ import { QuickActionsFab } from '../components/dashboard/QuickActionsFab';
 import { InvoiceModal } from '../components/ui/InvoiceModal';
 import { DashboardSkeleton } from '../components/ui/LoadingSkeleton';
 import { DataFreshnessBar } from '../components/offline/DataFreshnessBar';
+import { MoneyText } from '../components/ui/MoneyText';
 import type { DateRangePreset, Sale } from '../types/domain';
 
 const RevenueTrendChart = lazy(() =>
@@ -105,6 +106,7 @@ export function DashboardPage() {
     shipments,
     marketplaceOrders,
     businessNotifications,
+    verifiedWorkspace,
     workspaceDataLoading,
     language,
   } = useAuth();
@@ -167,40 +169,61 @@ export function DashboardPage() {
   const analytics = useMemo(
     () =>
       computeBusinessAnalytics(
-        products,
-        sales,
-        expenses,
+        verifiedWorkspace.products,
+        verifiedWorkspace.sales,
+        verifiedWorkspace.expenses,
         range,
-        incomes,
-        purchases,
+        verifiedWorkspace.incomes,
+        verifiedWorkspace.purchases,
         activeBusiness?.timezone || 'UTC',
       ),
-    [products, sales, expenses, range, incomes, purchases, activeBusiness?.timezone],
+    [
+      verifiedWorkspace.products,
+      verifiedWorkspace.sales,
+      verifiedWorkspace.expenses,
+      range,
+      verifiedWorkspace.incomes,
+      verifiedWorkspace.purchases,
+      activeBusiness?.timezone,
+    ],
   );
 
   const todaySummary = useMemo(
     () =>
       computeTodayPerformance({
-        sales,
-        expenses,
-        incomes,
-        products,
+        sales: verifiedWorkspace.sales,
+        expenses: verifiedWorkspace.expenses,
+        incomes: verifiedWorkspace.incomes,
+        products: verifiedWorkspace.products,
         todayBizDate,
       }),
-    [sales, expenses, incomes, products, todayBizDate],
+    [
+      verifiedWorkspace.sales,
+      verifiedWorkspace.expenses,
+      verifiedWorkspace.incomes,
+      verifiedWorkspace.products,
+      todayBizDate,
+    ],
   );
 
   const growthInsights = useMemo(
     () =>
       buildGroundedGrowthInsights({
         analytics,
-        sales,
-        shipments,
-        customers,
+        sales: verifiedWorkspace.sales,
+        shipments: verifiedWorkspace.shipments,
+        customers: verifiedWorkspace.customers,
         formatMoney: fmtMoney,
         language,
       }),
-    [analytics, sales, shipments, customers, fmtMoney, language],
+    [
+      analytics,
+      verifiedWorkspace.sales,
+      verifiedWorkspace.shipments,
+      verifiedWorkspace.customers,
+      fmtMoney,
+      language,
+    ],
   );
 
   const allActivities = useMemo(
@@ -527,20 +550,22 @@ export function DashboardPage() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                 <button
                   type="button"
                   onClick={() => navigate('/sales')}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500/60 dark:hover:border-teal-500/60 rounded-xl p-4 text-start transition-colors"
+                  className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500/60 dark:hover:border-teal-500/60 rounded-xl p-4 text-start transition-colors"
                 >
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span className="truncate">{t('homeFeed.cards.totalSales')}</span>
+                    <span className="break-words">{t('homeFeed.cards.totalSales')}</span>
                     <TrendingUp className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
                   </div>
-                  <div className="mt-2 text-lg sm:text-xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100 truncate">
-                    {fmtMoney(analytics.revenue)}
-                  </div>
-                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
+                  <MoneyText
+                    value={fmtMoney(analytics.revenue)}
+                    size="card"
+                    className="mt-2 text-slate-900 dark:text-slate-100"
+                  />
+                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular break-words">
                     {fmtNum(analytics.salesCount)} {t('homeFeed.cards.invoicesCount')}
                   </div>
                 </button>
@@ -548,16 +573,18 @@ export function DashboardPage() {
                 <button
                   type="button"
                   onClick={() => navigate('/expenses')}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500/60 dark:hover:border-teal-500/60 rounded-xl p-4 text-start transition-colors"
+                  className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500/60 dark:hover:border-teal-500/60 rounded-xl p-4 text-start transition-colors"
                 >
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span className="truncate">{t('homeFeed.cards.expenses')}</span>
+                    <span className="break-words">{t('homeFeed.cards.expenses')}</span>
                     <ArrowDownRight className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                   </div>
-                  <div className="mt-2 text-lg sm:text-xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100 truncate">
-                    {fmtMoney(analytics.expensesTotal)}
-                  </div>
-                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
+                  <MoneyText
+                    value={fmtMoney(analytics.expensesTotal)}
+                    size="card"
+                    className="mt-2 text-slate-900 dark:text-slate-100"
+                  />
+                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular break-words">
                     {fmtNum(analytics.filteredExpenses.length)} {t('homeFeed.cards.recordsCount')}
                   </div>
                 </button>
@@ -565,10 +592,10 @@ export function DashboardPage() {
                 <button
                   type="button"
                   onClick={() => navigate('/reports')}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500/60 dark:hover:border-teal-500/60 rounded-xl p-4 text-start transition-colors"
+                  className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500/60 dark:hover:border-teal-500/60 rounded-xl p-4 text-start transition-colors"
                 >
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span className="truncate">{t('homeFeed.cards.estimatedProfit')}</span>
+                    <span className="break-words">{t('homeFeed.cards.estimatedProfit')}</span>
                     <ArrowUpRight
                       className={`w-4 h-4 shrink-0 ${
                         analytics.netProfit >= 0
@@ -577,16 +604,16 @@ export function DashboardPage() {
                       }`}
                     />
                   </div>
-                  <div
-                    className={`mt-2 text-lg sm:text-xl font-display font-bold font-mono-tabular truncate ${
+                  <MoneyText
+                    value={fmtMoney(analytics.netProfit)}
+                    size="card"
+                    className={`mt-2 ${
                       analytics.netProfit >= 0
                         ? 'text-emerald-700 dark:text-emerald-400'
                         : 'text-rose-600 dark:text-rose-400'
                     }`}
-                  >
-                    {fmtMoney(analytics.netProfit)}
-                  </div>
-                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
+                  />
+                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular break-words">
                     {fmtNum(analytics.profitMarginPct)}% {t('homeFeed.cards.margin')}
                   </div>
                 </button>
@@ -594,16 +621,18 @@ export function DashboardPage() {
                 <button
                   type="button"
                   onClick={() => navigate('/inventory')}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500/60 dark:hover:border-teal-500/60 rounded-xl p-4 text-start transition-colors"
+                  className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500/60 dark:hover:border-teal-500/60 rounded-xl p-4 text-start transition-colors"
                 >
                   <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                    <span className="truncate">{t('homeFeed.cards.availableStock')}</span>
+                    <span className="break-words">{t('homeFeed.cards.availableStock')}</span>
                     <Boxes className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
                   </div>
-                  <div className="mt-2 text-lg sm:text-xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100 truncate">
-                    {fmtNum(todaySummary.availableStockUnits)}
-                  </div>
-                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
+                  <MoneyText
+                    value={fmtNum(todaySummary.availableStockUnits)}
+                    size="card"
+                    className="mt-2 text-slate-900 dark:text-slate-100"
+                  />
+                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular break-words">
                     {fmtNum(todaySummary.activeProductCount)} {t('homeFeed.cards.productsActive')}
                   </div>
                 </button>
@@ -779,10 +808,10 @@ export function DashboardPage() {
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2 shrink-0 pt-0.5">
+                          <div className="flex items-center gap-2 shrink-0 pt-0.5 max-w-[46%] sm:max-w-none">
                             {item.amountDisplay && (
                               <span
-                                className={`text-xs sm:text-sm font-mono-tabular font-semibold ${
+                                className={`text-xs sm:text-sm font-mono-tabular font-semibold text-end break-words ${
                                   item.amountPositive
                                     ? 'text-emerald-700 dark:text-emerald-400'
                                     : 'text-rose-600 dark:text-rose-400'
@@ -791,7 +820,7 @@ export function DashboardPage() {
                                 {item.amountDisplay}
                               </span>
                             )}
-                            <ArrowRight className="w-3.5 h-3.5 text-slate-400 rtl:rotate-180" />
+                            <ArrowRight className="w-3.5 h-3.5 text-slate-400 rtl:rotate-180 shrink-0" />
                           </div>
                         </button>
                       );
@@ -878,94 +907,104 @@ export function DashboardPage() {
 
           {/* 6 Primary KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <span>{t('dashboard.kpis.revenue')}</span>
-                <TrendingUp className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                <TrendingUp className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
               </div>
-              <div className="mt-2 text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                {fmtMoney(analytics.revenue)}
-              </div>
-              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+              <MoneyText
+                value={fmtMoney(analytics.revenue)}
+                size="kpi"
+                className="mt-2 text-slate-900 dark:text-slate-100"
+              />
+              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular break-words">
                 {t('reports.cashInflows')}: {fmtMoney(analytics.cashCollected)}
               </div>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <span>{t('dashboard.kpis.expenses')}</span>
-                <ArrowDownRight className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <ArrowDownRight className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               </div>
-              <div className="mt-2 text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                {fmtMoney(analytics.expensesTotal)}
-              </div>
-              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+              <MoneyText
+                value={fmtMoney(analytics.expensesTotal)}
+                size="kpi"
+                className="mt-2 text-slate-900 dark:text-slate-100"
+              />
+              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular break-words">
                 {fmtNum(analytics.filteredExpenses.length)} · {t('reports.cogs')}:{' '}
                 {fmtMoney(analytics.cogs)}
               </div>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <span>{t('dashboard.kpis.netProfit')}</span>
                 <ArrowUpRight
-                  className={`w-4 h-4 ${
+                  className={`w-4 h-4 shrink-0 ${
                     analytics.netProfit >= 0
                       ? 'text-emerald-600 dark:text-emerald-400'
                       : 'text-red-600 dark:text-red-400'
                   }`}
                 />
               </div>
-              <div
-                className={`mt-2 text-2xl font-display font-bold font-mono-tabular ${
+              <MoneyText
+                value={fmtMoney(analytics.netProfit)}
+                size="kpi"
+                className={`mt-2 ${
                   analytics.netProfit >= 0
                     ? 'text-emerald-700 dark:text-emerald-400'
                     : 'text-red-600 dark:text-red-400'
                 }`}
-              >
-                {fmtMoney(analytics.netProfit)}
-              </div>
-              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+              />
+              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular break-words">
                 {t('reports.profitMargin')}: {fmtNum(analytics.profitMarginPct)}% ·{' '}
                 {t('reports.grossProfit')}: {fmtMoney(analytics.grossProfit)}
               </div>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <span>{t('dashboard.kpis.totalSales')}</span>
-                <Receipt className="w-4 h-4 text-slate-500" />
+                <Receipt className="w-4 h-4 text-slate-500 shrink-0" />
               </div>
-              <div className="mt-2 text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                {fmtNum(analytics.salesCount)}
-              </div>
-              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+              <MoneyText
+                value={fmtNum(analytics.salesCount)}
+                size="kpi"
+                className="mt-2 text-slate-900 dark:text-slate-100"
+              />
+              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular break-words">
                 {t('reports.grossSales')}: {fmtMoney(avgOrderValue)}
               </div>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <span>{t('dashboard.kpis.debts')}</span>
-                <Wallet className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <Wallet className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               </div>
-              <div className="mt-2 text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                {fmtMoney(analytics.outstandingDebts)}
-              </div>
-              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
-                {fmtNum(sales.filter((s) => s.balanceDue > 0).length)} · {t('reports.debtLedgerTitle')}
+              <MoneyText
+                value={fmtMoney(analytics.outstandingDebts)}
+                size="kpi"
+                className="mt-2 text-slate-900 dark:text-slate-100"
+              />
+              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular break-words">
+                {fmtNum(verifiedWorkspace.sales.filter((s) => s.balanceDue > 0).length)} · {t('reports.debtLedgerTitle')}
               </div>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <span>{t('dashboard.kpis.stockValue')}</span>
-                <Boxes className="w-4 h-4 text-slate-500" />
+                <Boxes className="w-4 h-4 text-slate-500 shrink-0" />
               </div>
-              <div className="mt-2 text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                {fmtMoney(analytics.stockCostValue)}
-              </div>
-              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+              <MoneyText
+                value={fmtMoney(analytics.stockCostValue)}
+                size="kpi"
+                className="mt-2 text-slate-900 dark:text-slate-100"
+              />
+              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular break-words">
                 {t('inventory.stockRetailTotal')}: {fmtMoney(analytics.stockRetailValue)} ·{' '}
                 {fmtNum(analytics.activeProductCount)}
               </div>

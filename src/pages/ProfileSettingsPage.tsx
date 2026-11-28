@@ -140,7 +140,7 @@ export function ProfileSettingsPage() {
       name: activeBusiness?.name || '',
       industry: activeBusiness?.industry || '',
       country: activeBusiness?.country || '',
-      currency: activeBusiness?.currency || 'USD',
+      currency: activeBusiness?.currency || 'TZS',
       language: activeBusiness?.language || language,
       timezone: activeBusiness?.timezone || 'UTC',
       dateFormat: activeBusiness?.dateFormat || 'YYYY-MM-DD',
@@ -203,7 +203,7 @@ export function ProfileSettingsPage() {
     }
   }, [sectionParam]);
 
-  const watchedCurrency = (bizForm.watch('currency') || activeBusiness?.currency || 'USD') as SupportedCurrency;
+  const watchedCurrency = (bizForm.watch('currency') || activeBusiness?.currency || 'TZS') as SupportedCurrency;
   const watchedTimezone = bizForm.watch('timezone') || activeBusiness?.timezone || 'UTC';
   const watchedNumberFormat = (bizForm.watch('numberFormat') || 'en-US') as NumberFormatLocale;
   const [liveTime, setLiveTime] = useState(() =>

@@ -7,7 +7,15 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { generateEntityId, generateInvoiceNumber, roundCurrency } from '../lib/format';
+import {
+  generateEntityId,
+  generateInvoiceNumber,
+  roundCurrency,
+  safeAddMoney,
+  safeMultiplyMoney,
+  safeSubtractMoney,
+  todayIsoDate,
+} from '../lib/format';
 import {
   generateNxTrackingNumber,
   SERVER_TRACKING_CODE_SUFFIX_LENGTH,
@@ -24,7 +32,9 @@ import {
   updateExpenseOfflineFirst,
   updateMarketplaceOrderOfflineFirst,
   updateProductOfflineFirst,
+  type OfflineMutationResult,
 } from './offlineSyncService';
+export type { OfflineMutationResult };
 import {
   FIELD_LIMITS,
   type AiReportType,
@@ -384,11 +394,18 @@ export async function createProduct(params: {
   quantity: number;
   minStockLevel: number;
   supplierName?: string;
-}): Promise<string> {
+  imageUrl?: string;
+  imageFile?: File | null;
+  dateAdded?: string;
+  onUploadProgress?: (pct: number) => void;
+  clientTxId?: string;
+}): Promise<OfflineMutationResult> {
+  const resolvedDateAdded = (params.dateAdded || todayIsoDate()).slice(0, 32);
   try {
-    const res = await createProductOfflineFirst({
+    return await createProductOfflineFirst({
       ...params,
-      liveCommitFn: async (productId) => {
+      dateAdded: resolvedDateAdded,
+      liveCommitFn: async (productId, resolvedImageUrl) => {
         const logId = generateEntityId('log');
         const batch = writeBatch(db);
         const payload: Record<string, unknown> = {
@@ -404,12 +421,16 @@ export async function createProduct(params: {
           sellingPrice: Math.max(0, roundCurrency(params.sellingPrice)),
           quantity: Math.max(0, roundCurrency(params.quantity)),
           minStockLevel: Math.max(0, roundCurrency(params.minStockLevel)),
+          dateAdded: resolvedDateAdded,
           status: 'active',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
         if (params.supplierName && params.supplierName.trim()) {
           payload.supplierName = clampStr(params.supplierName, FIELD_LIMITS.SUPPLIER_NAME_MAX);
+        }
+        if (resolvedImageUrl && resolvedImageUrl.trim()) {
+          payload.imageUrl = clampStr(resolvedImageUrl, 1500);
         }
         batch.set(doc(db, 'products', productId), payload);
         batch.set(doc(db, 'audit_logs', logId), {
@@ -420,13 +441,12 @@ export async function createProduct(params: {
           action: 'PRODUCT_CREATED',
           entityType: 'product',
           entityId: productId,
-          details: clampStr(`Added SKU ${params.sku}: ${params.name} (Qty: ${params.quantity})`, 500),
+          details: clampStr(`Added product ${params.sku}: ${params.name} (Qty: ${params.quantity})`, 500),
           createdAt: serverTimestamp(),
         });
         await batch.commit();
       },
     });
-    return res.entityId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'products');
   }
@@ -444,16 +464,23 @@ export async function updateProduct(
     quantity: number;
     minStockLevel: number;
     supplierName?: string;
+    imageUrl?: string;
     status: 'active' | 'archived';
   },
   actorUid: string,
-) {
+  clientTxId?: string,
+  imageFile?: File | null,
+  onUploadProgress?: (pct: number) => void,
+): Promise<OfflineMutationResult> {
   try {
-    await updateProductOfflineFirst({
+    return await updateProductOfflineFirst({
       product,
       updates,
+      imageFile,
+      onUploadProgress,
       actorUid,
-      liveCommitFn: async () => {
+      clientTxId,
+      liveCommitFn: async (resolvedImageUrl) => {
         const logId = generateEntityId('log');
         const batch = writeBatch(db);
         const updatePayload: Record<string, unknown> = {
@@ -470,6 +497,9 @@ export async function updateProduct(
         };
         if (updates.supplierName !== undefined) {
           updatePayload.supplierName = clampStr(updates.supplierName, FIELD_LIMITS.SUPPLIER_NAME_MAX);
+        }
+        if (resolvedImageUrl !== undefined) {
+          updatePayload.imageUrl = clampStr(resolvedImageUrl, 1500);
         }
         batch.update(doc(db, 'products', product.id), updatePayload);
         batch.set(doc(db, 'audit_logs', logId), {
@@ -496,13 +526,15 @@ export async function adjustProductStock(
   newQuantity: number,
   reason: string,
   actorUid: string,
-) {
+  clientTxId?: string,
+): Promise<OfflineMutationResult> {
   try {
-    await adjustProductStockOfflineFirst({
+    return await adjustProductStockOfflineFirst({
       product,
       newQuantity,
       reason,
       actorUid,
+      clientTxId,
       liveCommitFn: async () => {
         const logId = generateEntityId('log');
         const batch = writeBatch(db);
@@ -571,14 +603,15 @@ export async function recordSaleAtomic(params: {
   saleDate: string;
   dueDate?: string;
   notes?: string;
-}): Promise<string> {
+  clientTxId?: string;
+}): Promise<OfflineMutationResult> {
   if (params.items.length === 0) {
     throw new Error('At least one product line item is required.');
   }
   const productById = new Map<string, Product>(params.items.map((i) => [i.product.id, i.product]));
 
   try {
-    const res = await recordSaleOfflineFirst({
+    return await recordSaleOfflineFirst({
       ...params,
       liveCommitFn: async (saleData) => {
         const logId = generateEntityId('log');
@@ -587,13 +620,13 @@ export async function recordSaleAtomic(params: {
         for (const item of saleData.lineItems) {
           qtyByProductId.set(
             item.productId,
-            roundCurrency((qtyByProductId.get(item.productId) ?? 0) + item.quantity),
+            safeAddMoney(qtyByProductId.get(item.productId) ?? 0, item.quantity),
           );
         }
 
         for (const [prodId, soldQty] of qtyByProductId.entries()) {
           const product = productById.get(prodId)!;
-          const remainingQty = Math.max(0, roundCurrency(product.quantity - soldQty));
+          const remainingQty = Math.max(0, safeSubtractMoney(product.quantity, soldQty));
           batch.update(doc(db, 'products', prodId), {
             quantity: remainingQty,
             updatedAt: serverTimestamp(),
@@ -650,7 +683,6 @@ export async function recordSaleAtomic(params: {
         await batch.commit();
       },
     });
-    return res.entityId;
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('Insufficient stock')) {
       throw error;
@@ -664,21 +696,23 @@ export async function recordDebtPaymentAtomic(
   paymentAmount: number,
   paymentMethod: PaymentMethod,
   actorUid: string,
-) {
+  clientTxId?: string,
+): Promise<OfflineMutationResult> {
   if (sale.paymentStatus === 'paid') {
     throw new Error('This invoice is already fully paid.');
   }
   const safePayment = Math.max(0.01, roundCurrency(paymentAmount));
-  const newPaid = Math.min(sale.totalAmount, roundCurrency(sale.amountPaid + safePayment));
-  const newBalance = Math.max(0, roundCurrency(sale.totalAmount - newPaid));
+  const newPaid = Math.min(sale.totalAmount, safeAddMoney(sale.amountPaid, safePayment));
+  const newBalance = Math.max(0, safeSubtractMoney(sale.totalAmount, newPaid));
   const newStatus: Sale['paymentStatus'] = newBalance === 0 ? 'paid' : 'partial';
 
   try {
-    await recordDebtPaymentOfflineFirst({
+    return await recordDebtPaymentOfflineFirst({
       sale,
       paymentAmount: safePayment,
       paymentMethod,
       actorUid,
+      clientTxId,
       liveCommitFn: async () => {
         const logId = generateEntityId('log');
         const batch = writeBatch(db);
@@ -734,7 +768,7 @@ export async function createPurchase(params: {
 
   const qty = Math.max(0.01, roundCurrency(params.quantity));
   const unitCost = Math.max(0, roundCurrency(params.unitCost));
-  const totalCost = roundCurrency(qty * unitCost);
+  const totalCost = safeMultiplyMoney(qty, unitCost);
 
   const payload: Record<string, unknown> = {
     id: purchaseId,
@@ -800,7 +834,7 @@ export async function receivePurchaseAtomic(
 
   if (product) {
     batch.update(doc(db, 'products', product.id), {
-      quantity: roundCurrency(product.quantity + purchase.quantity),
+      quantity: safeAddMoney(product.quantity, purchase.quantity),
       updatedAt: serverTimestamp(),
     });
   }
@@ -1018,9 +1052,10 @@ export async function createExpense(params: {
   currency?: SupportedCurrency;
   expenseDate: string;
   notes?: string;
-}): Promise<string> {
+  clientTxId?: string;
+}): Promise<OfflineMutationResult> {
   try {
-    const res = await createExpenseOfflineFirst({
+    return await createExpenseOfflineFirst({
       ...params,
       liveCommitFn: async (expenseId) => {
         const logId = generateEntityId('log');
@@ -1061,7 +1096,6 @@ export async function createExpense(params: {
         await batch.commit();
       },
     });
-    return res.entityId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'expenses');
   }
@@ -1080,12 +1114,14 @@ export async function updateExpense(
     notes?: string;
   },
   actorUid: string,
-) {
+  clientTxId?: string,
+): Promise<OfflineMutationResult> {
   try {
-    await updateExpenseOfflineFirst({
+    return await updateExpenseOfflineFirst({
       expense,
       updates,
       actorUid,
+      clientTxId,
       liveCommitFn: async () => {
         const logId = generateEntityId('log');
         const batch = writeBatch(db);
@@ -1159,9 +1195,10 @@ export async function createCustomer(params: {
   email?: string;
   location?: string;
   creditLimit: number;
-}): Promise<string> {
+  clientTxId?: string;
+}): Promise<OfflineMutationResult> {
   try {
-    const res = await createCustomerOfflineFirst({
+    return await createCustomerOfflineFirst({
       ...params,
       liveCommitFn: async (id) => {
         const logId = generateEntityId('log');
@@ -1195,7 +1232,6 @@ export async function createCustomer(params: {
         await batch.commit();
       },
     });
-    return res.entityId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'customers');
   }
@@ -1204,11 +1240,13 @@ export async function createCustomer(params: {
 export async function updateCustomer(
   customer: Customer,
   updates: { name: string; phone?: string; email?: string; location?: string; creditLimit: number },
-) {
+  clientTxId?: string,
+): Promise<OfflineMutationResult> {
   try {
-    await updateCustomerOfflineFirst({
+    return await updateCustomerOfflineFirst({
       customer,
       updates,
+      clientTxId,
       liveCommitFn: async () => {
         const payload: Record<string, unknown> = {
           name: clampStr(updates.name, 120),
@@ -2175,9 +2213,10 @@ export async function createMarketplaceOrder(params: {
   quantity: number;
   currency?: SupportedCurrency;
   orderDate: string;
-}): Promise<string> {
+  clientTxId?: string;
+}): Promise<OfflineMutationResult> {
   try {
-    const res = await createMarketplaceOrderOfflineFirst({
+    return await createMarketplaceOrderOfflineFirst({
       ...params,
       liveCommitFn: async (id, orderNumber) => {
         const logId = generateEntityId('log');
@@ -2221,7 +2260,6 @@ export async function createMarketplaceOrder(params: {
         await batch.commit();
       },
     });
-    return res.entityId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'marketplace_orders');
   }
@@ -2234,13 +2272,21 @@ export async function updateMarketplaceOrder(
     orderStatus: MarketplaceOrder['orderStatus'];
   },
   actorUid: string,
-) {
-  if (order.orderStatus === 'completed') return;
+  clientTxId?: string,
+): Promise<OfflineMutationResult> {
+  if (order.orderStatus === 'completed') {
+    return {
+      entityId: order.id,
+      mode: 'synced',
+      clientTxId: clientTxId || `tx_uord_${order.id}_completed`,
+    };
+  }
   try {
-    await updateMarketplaceOrderOfflineFirst({
+    return await updateMarketplaceOrderOfflineFirst({
       order,
       updates,
       actorUid,
+      clientTxId,
       liveCommitFn: async () => {
         const logId = generateEntityId('log');
         const batch = writeBatch(db);

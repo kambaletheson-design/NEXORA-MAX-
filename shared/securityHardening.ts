@@ -129,7 +129,7 @@ export const COUNTRY_DEFAULT_CURRENCY: Record<string, CurrencyCode> = {
 
 export function suggestCurrencyForCountry(country: string): CurrencyCode {
   const normalized = (country || '').trim().toLowerCase();
-  if (!normalized) return 'USD';
+  if (!normalized) return 'TZS';
   if (COUNTRY_DEFAULT_CURRENCY[normalized]) {
     return COUNTRY_DEFAULT_CURRENCY[normalized];
   }
@@ -138,7 +138,7 @@ export function suggestCurrencyForCountry(country: string): CurrencyCode {
       return currency;
     }
   }
-  return 'USD';
+  return 'TZS';
 }
 
 export interface OnboardingChecklistStep {

@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { CreditCard, Download, X } from 'lucide-react';
+import { Clock, CreditCard, Download, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { DataFreshnessBar } from '../components/offline/DataFreshnessBar';
+import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { computeBusinessAnalytics } from '../lib/analytics';
-import { downloadCsv } from '../lib/format';
+import { downloadCsv, generateEntityId } from '../lib/format';
+import { safeSubtractMoney } from '../../shared/inventoryHelpers';
+import { CurrencyInput } from '../components/ui/CurrencyInput';
 import { recordDebtPaymentAtomic } from '../services/firestoreService';
 import type { DateRangePreset, PaymentMethod, Sale } from '../types/domain';
 
@@ -17,20 +20,19 @@ export function ReportsPage() {
     activeBusiness,
     fmtMoney,
     fmtDate,
-    products,
-    sales,
-    incomes,
-    purchases,
-    expenses,
+    verifiedWorkspace,
+    offlinePendingSummary,
   } = useAuth();
   const [searchParams] = useSearchParams();
   const focusSection = searchParams.get('section');
   const [range, setRange] = useState<DateRangePreset>('30d');
   const [settlingSale, setSettlingSale] = useState<Sale | null>(null);
-  const [payAmount, setPayAmount] = useState('');
+  const [payAmount, setPayAmount] = useState<number | ''>('');
   const [payMethod, setPayMethod] = useState<PaymentMethod>('cash');
   const [busy, setBusy] = useState(false);
   const [debtError, setDebtError] = useState<string | null>(null);
+  const debtClientTxIdRef = useRef<string>('');
+  const mutation = useMutationStatus();
 
   useEffect(() => {
     if (!focusSection) return;
@@ -45,26 +47,34 @@ export function ReportsPage() {
   const analytics = useMemo(
     () =>
       computeBusinessAnalytics(
-        products,
-        sales,
-        expenses,
+        verifiedWorkspace.products,
+        verifiedWorkspace.sales,
+        verifiedWorkspace.expenses,
         range,
-        incomes,
-        purchases,
+        verifiedWorkspace.incomes,
+        verifiedWorkspace.purchases,
         activeBusiness?.timezone || 'UTC',
       ),
-    [products, sales, expenses, range, incomes, purchases, activeBusiness?.timezone],
+    [
+      verifiedWorkspace.products,
+      verifiedWorkspace.sales,
+      verifiedWorkspace.expenses,
+      range,
+      verifiedWorkspace.incomes,
+      verifiedWorkspace.purchases,
+      activeBusiness?.timezone,
+    ],
   );
 
   const openDebts = useMemo(
-    () => sales.filter((s) => s.balanceDue > 0),
-    [sales],
+    () => verifiedWorkspace.sales.filter((s) => s.balanceDue > 0),
+    [verifiedWorkspace.sales],
   );
 
   if (!activeBusiness || !user) return null;
   const cur = activeBusiness.currency;
 
-  const netCashFlow = analytics.cashCollected - analytics.expensesTotal;
+  const netCashFlow = safeSubtractMoney(analytics.cashCollected, analytics.expensesTotal);
 
   const handleExportPnl = () => {
     const rows: Array<Array<string | number>> = [
@@ -92,19 +102,33 @@ export function ReportsPage() {
 
   const handleSettleDebt = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!settlingSale) return;
+    if (!settlingSale || busy) return;
     setDebtError(null);
-    const amt = Number(payAmount);
+    const amt = payAmount === '' ? NaN : Number(payAmount);
     if (!Number.isFinite(amt) || amt <= 0 || amt > settlingSale.balanceDue) {
       setDebtError(t('common.errorOccurred'));
       return;
     }
+    const txId = debtClientTxIdRef.current || generateEntityId('txpay');
+    debtClientTxIdRef.current = txId;
     setBusy(true);
+    mutation.setSaving();
     try {
-      await recordDebtPaymentAtomic(settlingSale, amt, payMethod, user.uid);
+      const res = await recordDebtPaymentAtomic(settlingSale, amt, payMethod, user.uid, txId);
+      mutation.applyOutcome(
+        res.mode,
+        {
+          saved: `${t('sales.recordPayment')}: ${settlingSale.invoiceNumber} confirmed on server.`,
+          pending: `${t('sales.recordPayment')}: ${settlingSale.invoiceNumber} queued offline — not yet reflected in verified reports.`,
+        },
+        res.entityId,
+      );
+      debtClientTxIdRef.current = '';
       setSettlingSale(null);
     } catch (err) {
-      setDebtError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      setDebtError(msg);
+      mutation.setFailed(msg);
     } finally {
       setBusy(false);
     }
@@ -150,6 +174,21 @@ export function ReportsPage() {
 
       <DataFreshnessBar />
 
+      {offlinePendingSummary.totalPending > 0 && (
+        <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+          <Clock className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>
+            {t('offline.reportsVerifiedOnlyNotice', {
+              count: offlinePendingSummary.totalPending,
+              defaultValue:
+                '{{count}} unconfirmed offline operation(s) are excluded from official financial reports until verified by the server.',
+            })}
+          </span>
+        </div>
+      )}
+
+      <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
+
       {/* P&L and Cash Flow */}
       <div id="section-pnl" className="grid grid-cols-1 lg:grid-cols-2 gap-6 scroll-mt-20">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
@@ -157,38 +196,38 @@ export function ReportsPage() {
             <h2 className="text-base font-display font-semibold">{t('reports.pnlTitle')}</h2>
           </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-            <div className="px-5 py-3.5 flex justify-between">
+            <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
               <span className="text-slate-600 dark:text-slate-300">{t('reports.grossSales')}</span>
-              <span className="font-mono-tabular font-medium">
+              <span className="font-mono-tabular font-medium break-words text-end">
                 {fmtMoney(analytics.salesRevenue)}
               </span>
             </div>
-            <div className="px-5 py-3.5 flex justify-between">
+            <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
               <span className="text-slate-600 dark:text-slate-300">{t('reports.otherIncome')}</span>
-              <span className="font-mono-tabular font-medium text-emerald-700 dark:text-emerald-400">
+              <span className="font-mono-tabular font-medium text-emerald-700 dark:text-emerald-400 break-words text-end">
                 {fmtMoney(analytics.otherIncomeTotal)}
               </span>
             </div>
-            <div className="px-5 py-3.5 flex justify-between">
+            <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
               <span className="text-slate-600 dark:text-slate-300">{t('reports.cogs')}</span>
-              <span className="font-mono-tabular text-slate-600 dark:text-slate-300">
+              <span className="font-mono-tabular text-slate-600 dark:text-slate-300 break-words text-end">
                 ({fmtMoney(analytics.cogs)})
               </span>
             </div>
-            <div className="px-5 py-3.5 flex justify-between bg-slate-50/70 dark:bg-slate-800/40 font-medium">
+            <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 bg-slate-50/70 dark:bg-slate-800/40 font-medium">
               <span>{t('reports.grossProfit')}</span>
-              <span className="font-mono-tabular">{fmtMoney(analytics.grossProfit)}</span>
+              <span className="font-mono-tabular break-words text-end">{fmtMoney(analytics.grossProfit)}</span>
             </div>
-            <div className="px-5 py-3.5 flex justify-between">
+            <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
               <span className="text-slate-600 dark:text-slate-300">{t('reports.operatingExpenses')}</span>
-              <span className="font-mono-tabular text-amber-700 dark:text-amber-400">
+              <span className="font-mono-tabular text-amber-700 dark:text-amber-400 break-words text-end">
                 ({fmtMoney(analytics.expensesTotal)})
               </span>
             </div>
-            <div className="px-5 py-4 flex justify-between font-bold text-base">
+            <div className="px-5 py-4 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 font-bold text-base">
               <span>{t('reports.netProfit')}</span>
               <span
-                className={`font-mono-tabular ${
+                className={`font-mono-tabular break-words text-end ${
                   analytics.netProfit >= 0
                     ? 'text-emerald-700 dark:text-emerald-400'
                     : 'text-red-600 dark:text-red-400'
@@ -197,7 +236,7 @@ export function ReportsPage() {
                 {fmtMoney(analytics.netProfit)}
               </span>
             </div>
-            <div className="px-5 py-3 flex justify-between text-xs text-slate-500">
+            <div className="px-5 py-3 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 text-xs text-slate-500">
               <span>{t('reports.profitMargin')}</span>
               <span className="font-mono-tabular">{analytics.profitMarginPct}%</span>
             </div>
@@ -210,22 +249,22 @@ export function ReportsPage() {
               <h2 className="text-base font-display font-semibold">{t('reports.cashFlowTitle')}</h2>
             </div>
             <div className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-              <div className="px-5 py-3.5 flex justify-between">
+              <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
                 <span className="text-slate-600 dark:text-slate-300">{t('reports.cashInflows')}</span>
-                <span className="font-mono-tabular font-medium text-emerald-700 dark:text-emerald-400">
+                <span className="font-mono-tabular font-medium text-emerald-700 dark:text-emerald-400 break-words text-end">
                   {fmtMoney(analytics.cashCollected)}
                 </span>
               </div>
-              <div className="px-5 py-3.5 flex justify-between">
+              <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
                 <span className="text-slate-600 dark:text-slate-300">{t('reports.cashOutflows')}</span>
-                <span className="font-mono-tabular font-medium text-amber-700 dark:text-amber-400">
+                <span className="font-mono-tabular font-medium text-amber-700 dark:text-amber-400 break-words text-end">
                   ({fmtMoney(analytics.expensesTotal)})
                 </span>
               </div>
-              <div className="px-5 py-4 flex justify-between font-bold text-base">
+              <div className="px-5 py-4 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 font-bold text-base">
                 <span>{t('reports.netCashFlow')}</span>
                 <span
-                  className={`font-mono-tabular ${
+                  className={`font-mono-tabular break-words text-end ${
                     netCashFlow >= 0
                       ? 'text-emerald-700 dark:text-emerald-400'
                       : 'text-red-600 dark:text-red-400'
@@ -245,11 +284,11 @@ export function ReportsPage() {
               <div className="space-y-3">
                 {analytics.expenseByCategory.map((item) => (
                   <div key={item.category} className="space-y-1">
-                    <div className="flex justify-between text-xs">
+                    <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-xs">
                       <span className="text-slate-700 dark:text-slate-300">
                         {t(`expenses.categories.${item.category}`)}
                       </span>
-                      <span className="font-mono-tabular">
+                      <span className="font-mono-tabular break-words text-end">
                         {fmtMoney(item.amount)} ({item.percentage}%)
                       </span>
                     </div>
@@ -276,9 +315,9 @@ export function ReportsPage() {
             : 'border-slate-200 dark:border-slate-800'
         }`}
       >
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-display font-semibold">{t('reports.debtLedgerTitle')}</h2>
-          <span className="text-xs font-mono-tabular font-semibold text-amber-700 dark:text-amber-400">
+          <span className="text-xs font-mono-tabular font-semibold text-amber-700 dark:text-amber-400 break-words">
             {t('sales.balanceDue')}: {fmtMoney(analytics.outstandingDebts)}
           </span>
         </div>
@@ -316,8 +355,9 @@ export function ReportsPage() {
                       <button
                         type="button"
                         onClick={() => {
+                          debtClientTxIdRef.current = generateEntityId('txpay');
                           setSettlingSale(s);
-                          setPayAmount(String(s.balanceDue));
+                          setPayAmount(s.balanceDue);
                           setPayMethod('cash');
                           setDebtError(null);
                         }}
@@ -364,13 +404,13 @@ export function ReportsPage() {
             <form onSubmit={handleSettleDebt} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium mb-1">{t('sales.paymentAmount')}</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  max={settlingSale.balanceDue}
+                <CurrencyInput
+                  allowDecimals
+                  allowZero={false}
+                  currencyPrefix={settlingSale.currency || cur}
+                  maxAmount={settlingSale.balanceDue}
                   value={payAmount}
-                  onChange={(e) => setPayAmount(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
+                  onValueChange={setPayAmount}
                 />
               </div>
               <div>

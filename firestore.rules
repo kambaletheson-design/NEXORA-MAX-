@@ -146,18 +146,20 @@ service cloud.firestore {
 
     function isValidProduct(data, productId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'status', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == productId && isValidId(data.id)
         && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.createdBy)
         && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32
-        && (data.costPrice is int || data.costPrice is float) && data.costPrice >= 0 && data.costPrice <= 1000000000
-        && (data.sellingPrice is int || data.sellingPrice is float) && data.sellingPrice >= 0 && data.sellingPrice <= 1000000000
-        && (data.quantity is int || data.quantity is float) && data.quantity >= 0 && data.quantity <= 1000000000
-        && (data.minStockLevel is int || data.minStockLevel is float) && data.minStockLevel >= 0 && data.minStockLevel <= 1000000
+        && (data.costPrice is int || data.costPrice is float) && data.costPrice >= 0 && data.costPrice <= 1000000000000
+        && (data.sellingPrice is int || data.sellingPrice is float) && data.sellingPrice >= 0 && data.sellingPrice <= 1000000000000
+        && (data.quantity is int || data.quantity is float) && data.quantity >= 0 && data.quantity <= 1000000000000
+        && (data.minStockLevel is int || data.minStockLevel is float) && data.minStockLevel >= 0 && data.minStockLevel <= 1000000000
         && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 120))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1500))
+        && (!('dateAdded' in data) || isValidTimestampString(data.dateAdded))
         && data.status is string && data.status in ['active', 'archived']
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
@@ -172,11 +174,11 @@ service cloud.firestore {
         && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
         && data.items[0] is map
-        && (data.subtotal is int || data.subtotal is float) && data.subtotal >= 0 && data.subtotal <= 1000000000
-        && (data.taxAmount is int || data.taxAmount is float) && data.taxAmount >= 0 && data.taxAmount <= 1000000000
-        && (data.discountAmount is int || data.discountAmount is float) && data.discountAmount >= 0 && data.discountAmount <= 1000000000
-        && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount >= 0 && data.totalAmount <= 1000000000
-        && (data.totalCost is int || data.totalCost is float) && data.totalCost >= 0 && data.totalCost <= 1000000000
+        && (data.subtotal is int || data.subtotal is float) && data.subtotal >= 0 && data.subtotal <= 1000000000000
+        && (data.taxAmount is int || data.taxAmount is float) && data.taxAmount >= 0 && data.taxAmount <= 1000000000000
+        && (data.discountAmount is int || data.discountAmount is float) && data.discountAmount >= 0 && data.discountAmount <= 1000000000000
+        && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount >= 0 && data.totalAmount <= 1000000000000
+        && (data.totalCost is int || data.totalCost is float) && data.totalCost >= 0 && data.totalCost <= 1000000000000
         && (data.amountPaid is int || data.amountPaid is float) && data.amountPaid >= 0 && data.amountPaid <= data.totalAmount
         && (data.balanceDue is int || data.balanceDue is float) && data.balanceDue >= 0 && data.balanceDue <= data.totalAmount
         && data.paymentMethod is string && data.paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
@@ -196,9 +198,9 @@ service cloud.firestore {
         && data.orderNumber is string && data.orderNumber.size() >= 2 && data.orderNumber.size() <= 64
         && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 120
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
-        && (data.quantity is int || data.quantity is float) && data.quantity > 0 && data.quantity <= 1000000000
-        && (data.unitCost is int || data.unitCost is float) && data.unitCost >= 0 && data.unitCost <= 1000000000
-        && (data.totalCost is int || data.totalCost is float) && data.totalCost >= 0 && data.totalCost <= 1000000000
+        && (data.quantity is int || data.quantity is float) && data.quantity > 0 && data.quantity <= 1000000000000
+        && (data.unitCost is int || data.unitCost is float) && data.unitCost >= 0 && data.unitCost <= 1000000000000
+        && (data.totalCost is int || data.totalCost is float) && data.totalCost >= 0 && data.totalCost <= 1000000000000
         && data.paymentStatus is string && data.paymentStatus in ['paid', 'unpaid']
         && data.status is string && data.status in ['ordered', 'received']
         && (!('currency' in data) || isSupportedCurrency(data.currency))
@@ -214,7 +216,7 @@ service cloud.firestore {
         && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.createdBy)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
         && data.source is string && data.source in ['service_fee', 'commission', 'grant_subsidy', 'investment', 'rental', 'other']
-        && (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 1000000000
+        && (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 1000000000000
         && (!('payer' in data) || (data.payer is string && data.payer.size() <= 120))
         && data.paymentMethod is string && data.paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card']
         && (!('currency' in data) || isSupportedCurrency(data.currency))
@@ -230,7 +232,7 @@ service cloud.firestore {
         && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.createdBy)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
         && data.category is string && data.category in ['inventory_purchase', 'rent', 'utilities', 'payroll', 'transport', 'marketing', 'equipment', 'taxes_fees', 'other']
-        && (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 1000000000
+        && (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 1000000000000
         && (!('vendor' in data) || (data.vendor is string && data.vendor.size() <= 120))
         && data.paymentMethod is string && data.paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card']
         && (!('reference' in data) || (data.reference is string && data.reference.size() <= 80))
@@ -249,7 +251,7 @@ service cloud.firestore {
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
         && (!('email' in data) || (data.email is string && data.email.size() <= 120))
         && (!('location' in data) || (data.location is string && data.location.size() <= 120))
-        && (data.creditLimit is int || data.creditLimit is float) && data.creditLimit >= 0 && data.creditLimit <= 1000000000
+        && (data.creditLimit is int || data.creditLimit is float) && data.creditLimit >= 0 && data.creditLimit <= 1000000000000
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
 
@@ -276,7 +278,7 @@ service cloud.firestore {
         && data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 80
         && data.department is string && data.department.size() >= 1 && data.department.size() <= 80
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
-        && (data.monthlySalary is int || data.monthlySalary is float) && data.monthlySalary >= 0 && data.monthlySalary <= 1000000000
+        && (data.monthlySalary is int || data.monthlySalary is float) && data.monthlySalary >= 0 && data.monthlySalary <= 1000000000000
         && data.status is string && data.status in ['active', 'inactive']
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
@@ -315,10 +317,10 @@ service cloud.firestore {
         && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.createdBy)
         && data.farmName is string && data.farmName.size() >= 1 && data.farmName.size() <= 120
         && data.cropName is string && data.cropName.size() >= 1 && data.cropName.size() <= 100
-        && (data.quantity is int || data.quantity is float) && data.quantity > 0 && data.quantity <= 1000000000
+        && (data.quantity is int || data.quantity is float) && data.quantity > 0 && data.quantity <= 1000000000000
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32
         && data.qualityGrade is string && data.qualityGrade in ['Grade A', 'Grade B', 'Grade C']
-        && (data.estimatedValue is int || data.estimatedValue is float) && data.estimatedValue >= 0 && data.estimatedValue <= 1000000000
+        && (data.estimatedValue is int || data.estimatedValue is float) && data.estimatedValue >= 0 && data.estimatedValue <= 1000000000000
         && (!('currency' in data) || isSupportedCurrency(data.currency))
         && isValidTimestampString(data.harvestDate)
         && data.createdAt is timestamp && data.updatedAt is timestamp;
@@ -428,7 +430,7 @@ service cloud.firestore {
         && (!('carrierId' in data) || (data.carrierId is string && data.carrierId.size() <= 128))
         && (!('carrierName' in data) || (data.carrierName is string && data.carrierName.size() <= 120))
         && (!('externalTrackingNumber' in data) || (data.externalTrackingNumber is string && data.externalTrackingNumber.size() <= 80))
-        && (data.deliveryFee is int || data.deliveryFee is float) && data.deliveryFee >= 0 && data.deliveryFee <= 1000000000
+        && (data.deliveryFee is int || data.deliveryFee is float) && data.deliveryFee >= 0 && data.deliveryFee <= 1000000000000
         && (!('currency' in data) || isSupportedCurrency(data.currency))
         && isValidShipmentStatus(data.status)
         && isValidTimestampString(data.scheduledDate)
@@ -453,9 +455,9 @@ service cloud.firestore {
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
         && data.listingType is string && data.listingType in ['agricultural', 'wholesale', 'industrial']
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32
-        && (data.unitPrice is int || data.unitPrice is float) && data.unitPrice >= 0 && data.unitPrice <= 1000000000
-        && (data.availableQty is int || data.availableQty is float) && data.availableQty >= 0 && data.availableQty <= 1000000000
-        && (data.minOrderQty is int || data.minOrderQty is float) && data.minOrderQty > 0 && data.minOrderQty <= 1000000000
+        && (data.unitPrice is int || data.unitPrice is float) && data.unitPrice >= 0 && data.unitPrice <= 1000000000000
+        && (data.availableQty is int || data.availableQty is float) && data.availableQty >= 0 && data.availableQty <= 1000000000000
+        && (data.minOrderQty is int || data.minOrderQty is float) && data.minOrderQty > 0 && data.minOrderQty <= 1000000000000
         && data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 120
         && data.originCountry is string && data.originCountry.size() >= 2 && data.originCountry.size() <= 80
         && (!('currency' in data) || isSupportedCurrency(data.currency))
@@ -472,9 +474,9 @@ service cloud.firestore {
         && data.productTitle is string && data.productTitle.size() >= 1 && data.productTitle.size() <= 140
         && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 120
         && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 120
-        && (data.quantity is int || data.quantity is float) && data.quantity > 0 && data.quantity <= 1000000000
-        && (data.unitPrice is int || data.unitPrice is float) && data.unitPrice >= 0 && data.unitPrice <= 1000000000
-        && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount >= 0 && data.totalAmount <= 1000000000
+        && (data.quantity is int || data.quantity is float) && data.quantity > 0 && data.quantity <= 1000000000000
+        && (data.unitPrice is int || data.unitPrice is float) && data.unitPrice >= 0 && data.unitPrice <= 1000000000000
+        && (data.totalAmount is int || data.totalAmount is float) && data.totalAmount >= 0 && data.totalAmount <= 1000000000000
         && (!('currency' in data) || isSupportedCurrency(data.currency))
         && data.paymentStatus is string && data.paymentStatus in ['pending', 'paid', 'escrow']
         && data.orderStatus is string && data.orderStatus in ['pending', 'confirmed', 'shipped', 'completed', 'cancelled']
@@ -539,13 +541,13 @@ service cloud.firestore {
         && (!('reportPeriod' in data) || (data.reportPeriod is string && data.reportPeriod.size() <= 64))
         && data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64
         && isSupportedCurrency(data.currency)
-        && (data.totalDailySales is int || data.totalDailySales is float) && data.totalDailySales >= 0 && data.totalDailySales <= 1000000000
+        && (data.totalDailySales is int || data.totalDailySales is float) && data.totalDailySales >= 0 && data.totalDailySales <= 1000000000000
         && data.salesCount is int && data.salesCount >= 0 && data.salesCount <= 1000000
-        && (data.otherDailyIncome is int || data.otherDailyIncome is float) && data.otherDailyIncome >= 0 && data.otherDailyIncome <= 1000000000
-        && (data.dailyCogs is int || data.dailyCogs is float) && data.dailyCogs >= 0 && data.dailyCogs <= 1000000000
-        && (data.totalDailyExpenses is int || data.totalDailyExpenses is float) && data.totalDailyExpenses >= 0 && data.totalDailyExpenses <= 1000000000
+        && (data.otherDailyIncome is int || data.otherDailyIncome is float) && data.otherDailyIncome >= 0 && data.otherDailyIncome <= 1000000000000
+        && (data.dailyCogs is int || data.dailyCogs is float) && data.dailyCogs >= 0 && data.dailyCogs <= 1000000000000
+        && (data.totalDailyExpenses is int || data.totalDailyExpenses is float) && data.totalDailyExpenses >= 0 && data.totalDailyExpenses <= 1000000000000
         && data.expensesCount is int && data.expensesCount >= 0 && data.expensesCount <= 1000000
-        && (data.dailyProfitOrLoss is int || data.dailyProfitOrLoss is float) && data.dailyProfitOrLoss >= -1000000000 && data.dailyProfitOrLoss <= 1000000000
+        && (data.dailyProfitOrLoss is int || data.dailyProfitOrLoss is float) && data.dailyProfitOrLoss >= -1000000000000 && data.dailyProfitOrLoss <= 1000000000000
         && (!('previousDaySummary' in data) || (
           data.previousDaySummary is map
           && data.previousDaySummary.keys().hasAll(['reportDate', 'totalSales', 'salesCount', 'totalExpenses', 'profitOrLoss'])
@@ -553,15 +555,15 @@ service cloud.firestore {
         ))
         && data.productsSold is list && data.productsSold.size() <= 50
         && data.lowStockProducts is list && data.lowStockProducts.size() <= 50
-        && (data.totalRemainingStockUnits is int || data.totalRemainingStockUnits is float) && data.totalRemainingStockUnits >= 0 && data.totalRemainingStockUnits <= 1000000000
-        && (!('availableStockValue' in data) || data.availableStockValue == null || ((data.availableStockValue is int || data.availableStockValue is float) && data.availableStockValue >= 0 && data.availableStockValue <= 10000000000))
+        && (data.totalRemainingStockUnits is int || data.totalRemainingStockUnits is float) && data.totalRemainingStockUnits >= 0 && data.totalRemainingStockUnits <= 1000000000000
+        && (!('availableStockValue' in data) || data.availableStockValue == null || ((data.availableStockValue is int || data.availableStockValue is float) && data.availableStockValue >= 0 && data.availableStockValue <= 10000000000000))
         && (!('productsWithCostCount' in data) || (data.productsWithCostCount is int && data.productsWithCostCount >= 0 && data.productsWithCostCount <= 1000000))
         && (!('hasReliableStockCostData' in data) || data.hasReliableStockCostData is bool)
         && data.activeProductCount is int && data.activeProductCount >= 0 && data.activeProductCount <= 1000000
         && data.outOfStockCount is int && data.outOfStockCount >= 0 && data.outOfStockCount <= 1000000
-        && (data.baselineDailyExpenseAvg is int || data.baselineDailyExpenseAvg is float) && data.baselineDailyExpenseAvg >= 0 && data.baselineDailyExpenseAvg <= 1000000000
+        && (data.baselineDailyExpenseAvg is int || data.baselineDailyExpenseAvg is float) && data.baselineDailyExpenseAvg >= 0 && data.baselineDailyExpenseAvg <= 1000000000000
         && (data.expenseChangePct is int || data.expenseChangePct is float) && data.expenseChangePct >= -100 && data.expenseChangePct <= 1000000
-        && (data.outstandingDebts is int || data.outstandingDebts is float) && data.outstandingDebts >= 0 && data.outstandingDebts <= 1000000000
+        && (data.outstandingDebts is int || data.outstandingDebts is float) && data.outstandingDebts >= 0 && data.outstandingDebts <= 1000000000000
         && data.unpaidSalesCount is int && data.unpaidSalesCount >= 0 && data.unpaidSalesCount <= 1000000
         && (!('debtSummary' in data) || (data.debtSummary is map && data.debtSummary.alerts is list && data.debtSummary.alerts.size() <= 30))
         && (!('stockForecasts' in data) || (data.stockForecasts is list && data.stockForecasts.size() <= 50))
@@ -935,7 +937,7 @@ service cloud.firestore {
             && incoming().updatedAt == request.time
             && (
               incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']) ||
-              incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'status', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'status', 'updatedAt'])
             )
           )
         );
@@ -1664,7 +1666,7 @@ service cloud.firestore {
         && data.transactionCode is string && data.transactionCode.size() >= 6 && data.transactionCode.size() <= 64
         && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.actorUid)
         && data.txType in ['sale', 'expense', 'payment', 'refund', 'cancellation', 'failed_attempt']
-        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 1000000000
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 1000000000000
         && isSupportedCurrency(data.currency)
         && data.counterparty is string && data.counterparty.size() >= 1 && data.counterparty.size() <= 140
         && (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 128))

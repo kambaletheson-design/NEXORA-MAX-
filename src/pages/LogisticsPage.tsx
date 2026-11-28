@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
+import { MAX_FINANCIAL_AMOUNT } from '../../shared/inventoryHelpers';
 import {
   Activity,
   CheckCircle2,
@@ -134,7 +135,7 @@ const shipmentSchema = z.object({
   assignedDriverEmail: z.string().trim().email().or(z.literal('')).optional(),
   carrierId: z.string().max(128).optional(),
   externalTrackingNumber: z.string().max(80).optional(),
-  deliveryFee: z.number().min(0).max(1000000000),
+  deliveryFee: z.number().min(0).max(MAX_FINANCIAL_AMOUNT),
   scheduledDate: z.string().min(8).max(32),
   estimatedDeliveryDate: z.string().max(32).optional(),
 });

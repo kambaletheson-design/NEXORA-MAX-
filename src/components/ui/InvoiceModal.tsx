@@ -139,42 +139,42 @@ export function InvoiceModal({ sale, business, onClose }: InvoiceModalProps) {
           </div>
 
           <div className="flex justify-end">
-            <div className="w-full max-w-xs space-y-2 text-sm">
-              <div className="flex justify-between text-slate-600 dark:text-slate-300">
+            <div className="w-full sm:max-w-sm space-y-2 text-sm">
+              <div className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
                 <span>{t('sales.subtotal')}</span>
-                <span className="font-mono-tabular">
+                <span className="font-mono-tabular break-words text-end">
                   {formatCurrency(sale.subtotal, txCurrency, regionalFormat)}
                 </span>
               </div>
               {sale.discountAmount > 0 && (
-                <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                <div className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
                   <span>{t('sales.discount')}</span>
-                  <span className="font-mono-tabular">
+                  <span className="font-mono-tabular break-words text-end">
                     -{formatCurrency(sale.discountAmount, txCurrency, regionalFormat)}
                   </span>
                 </div>
               )}
-              <div className="flex justify-between text-slate-600 dark:text-slate-300">
+              <div className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
                 <span>{t('sales.tax')}</span>
-                <span className="font-mono-tabular">
+                <span className="font-mono-tabular break-words text-end">
                   {formatCurrency(sale.taxAmount, txCurrency, regionalFormat)}
                 </span>
               </div>
-              <div className="flex justify-between font-semibold text-base pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 font-semibold text-base pt-2 border-t border-slate-200 dark:border-slate-800">
                 <span>{t('sales.total')}</span>
-                <span className="font-mono-tabular">
+                <span className="font-mono-tabular break-words text-end">
                   {formatCurrency(sale.totalAmount, txCurrency, regionalFormat)}
                 </span>
               </div>
-              <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+              <div className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 text-emerald-700 dark:text-emerald-400">
                 <span>{t('sales.amountPaid')}</span>
-                <span className="font-mono-tabular">
+                <span className="font-mono-tabular break-words text-end">
                   {formatCurrency(sale.amountPaid, txCurrency, regionalFormat)}
                 </span>
               </div>
-              <div className="flex justify-between font-medium text-amber-700 dark:text-amber-400">
+              <div className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 font-medium text-amber-700 dark:text-amber-400">
                 <span>{t('sales.balanceDue')}</span>
-                <span className="font-mono-tabular">
+                <span className="font-mono-tabular break-words text-end">
                   {formatCurrency(sale.balanceDue, txCurrency, regionalFormat)}
                 </span>
               </div>

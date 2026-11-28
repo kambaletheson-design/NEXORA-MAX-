@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -13,8 +13,19 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { InvoiceModal } from '../components/ui/InvoiceModal';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
+import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
-import { downloadCsv, roundCurrency } from '../lib/format';
+import { CurrencyInput } from '../components/ui/CurrencyInput';
+import { downloadCsv, generateEntityId, roundCurrency } from '../lib/format';
+import {
+  MAX_FINANCIAL_AMOUNT,
+  numberToEditableFormatted,
+  parseFormattedMoneyInput,
+  safeAddMoney,
+  safeMultiplyMoney,
+  safeSubtractMoney,
+  safeSumMoney,
+} from '../../shared/inventoryHelpers';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
 import { recordDebtPaymentAtomic, recordSaleAtomic } from '../services/firestoreService';
 import type { PaymentMethod, Product, Sale } from '../types/domain';
@@ -23,8 +34,8 @@ const SALES_PAGE_SIZE = 20;
 
 interface DraftLine {
   productId: string;
-  quantity: number;
-  unitPrice: number;
+  quantity: number | '';
+  unitPrice: number | '';
 }
 
 export function SalesPage() {
@@ -79,10 +90,10 @@ export function SalesPage() {
   const [customerPhone, setCustomerPhone] = useState('');
   const [saleDate, setSaleDate] = useState(todayBizDate);
   const [dueDate, setDueDate] = useState('');
-  const [discountAmount, setDiscountAmount] = useState('0');
+  const [discountAmount, setDiscountAmount] = useState<number | ''>(0);
   const [applyTax, setApplyTax] = useState(true);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
-  const [amountPaidInput, setAmountPaidInput] = useState('');
+  const [amountPaidInput, setAmountPaidInput] = useState<number | ''>('');
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [saleError, setSaleError] = useState<string | null>(null);
@@ -90,9 +101,12 @@ export function SalesPage() {
 
   const [invoiceSale, setInvoiceSale] = useState<Sale | null>(null);
   const [paymentSale, setPaymentSale] = useState<Sale | null>(null);
-  const [debtPaymentAmount, setDebtPaymentAmount] = useState('');
+  const [debtPaymentAmount, setDebtPaymentAmount] = useState<number | ''>('');
   const [debtPaymentMethod, setDebtPaymentMethod] = useState<PaymentMethod>('cash');
   const [debtError, setDebtError] = useState<string | null>(null);
+  const saleClientTxIdRef = useRef<string>('');
+  const debtClientTxIdRef = useRef<string>('');
+  const mutation = useMutationStatus();
 
   const activeProducts = useMemo(
     () => products.filter((p) => p.status !== 'archived' && p.quantity > 0),
@@ -161,14 +175,17 @@ export function SalesPage() {
   ]);
 
   const draftTotals = useMemo(() => {
-    const subtotal = roundCurrency(
-      lines.reduce((acc, l) => acc + Math.max(0, l.quantity) * Math.max(0, l.unitPrice), 0),
+    const subtotal = safeSumMoney(lines, (l) =>
+      safeMultiplyMoney(Math.max(0, Number(l.quantity) || 0), Math.max(0, Number(l.unitPrice) || 0)),
     );
-    const discount = Math.max(0, Math.min(subtotal, roundCurrency(Number(discountAmount) || 0)));
-    const taxable = Math.max(0, roundCurrency(subtotal - discount));
+    const rawDiscount = roundCurrency(
+      typeof discountAmount === 'number' ? discountAmount : parseFormattedMoneyInput(String(discountAmount || 0)),
+    );
+    const discount = Math.max(0, Math.min(subtotal, rawDiscount));
+    const taxable = Math.max(0, safeSubtractMoney(subtotal, discount));
     const taxRate = applyTax ? activeBusiness?.taxRate ?? 0 : 0;
     const tax = roundCurrency((taxable * taxRate) / 100);
-    const total = roundCurrency(taxable + tax);
+    const total = safeAddMoney(taxable, tax);
     return { subtotal, discount, tax, total };
   }, [lines, discountAmount, applyTax, activeBusiness?.taxRate]);
 
@@ -181,12 +198,13 @@ export function SalesPage() {
     setCustomerPhone('');
     setSaleDate(todayBizDate);
     setDueDate('');
-    setDiscountAmount('0');
+    setDiscountAmount(0);
     setApplyTax(activeBusiness.taxRate > 0);
     setPaymentMethod('cash');
     setAmountPaidInput('');
     setNotes('');
     const first = activeProducts[0];
+    saleClientTxIdRef.current = generateEntityId('txsale');
     setLines(first ? [{ productId: first.id, quantity: 1, unitPrice: first.sellingPrice }] : []);
     setSaleModalOpen(true);
 
@@ -199,6 +217,7 @@ export function SalesPage() {
 
   const openNewSale = () => {
     setSaleError(null);
+    saleClientTxIdRef.current = generateEntityId('txsale');
     const first = activeProducts[0];
     const saved = saleDraftKey
       ? loadFormDraft<{
@@ -206,10 +225,10 @@ export function SalesPage() {
           customerPhone?: string;
           saleDate?: string;
           dueDate?: string;
-          discountAmount?: string;
+          discountAmount?: string | number;
           applyTax?: boolean;
           paymentMethod?: PaymentMethod;
-          amountPaidInput?: string;
+          amountPaidInput?: string | number;
           notes?: string;
           lines?: DraftLine[];
         }>(saleDraftKey)
@@ -219,14 +238,28 @@ export function SalesPage() {
     setCustomerPhone(saved?.data?.customerPhone || '');
     setSaleDate(saved?.data?.saleDate || todayBizDate);
     setDueDate(saved?.data?.dueDate || '');
-    setDiscountAmount(saved?.data?.discountAmount || '0');
+    const savedDiscount = saved?.data?.discountAmount;
+    setDiscountAmount(
+      typeof savedDiscount === 'number'
+        ? savedDiscount
+        : savedDiscount
+          ? parseFormattedMoneyInput(String(savedDiscount))
+          : 0,
+    );
     setApplyTax(
       typeof saved?.data?.applyTax === 'boolean'
         ? saved.data.applyTax
         : activeBusiness.taxRate > 0,
     );
     setPaymentMethod(saved?.data?.paymentMethod || 'cash');
-    setAmountPaidInput(saved?.data?.amountPaidInput || '');
+    const savedPaid = saved?.data?.amountPaidInput;
+    setAmountPaidInput(
+      savedPaid === '' || savedPaid === undefined
+        ? ''
+        : typeof savedPaid === 'number'
+          ? savedPaid
+          : parseFormattedMoneyInput(String(savedPaid)),
+    );
     setNotes(saved?.data?.notes || '');
     const restoredLines = (saved?.data?.lines || []).filter((l) => productById.has(l.productId));
     setLines(
@@ -272,13 +305,16 @@ export function SalesPage() {
     const resolvedPaid =
       paymentMethod === 'credit'
         ? 0
-        : amountPaidInput.trim() === ''
+        : amountPaidInput === ''
           ? draftTotals.total
           : Math.max(0, Number(amountPaidInput) || 0);
 
+    const txId = saleClientTxIdRef.current || generateEntityId('txsale');
+    saleClientTxIdRef.current = txId;
     setBusy(true);
+    mutation.setSaving();
     try {
-      await recordSaleAtomic({
+      const res = await recordSaleAtomic({
         businessId: activeBusiness.id,
         ownerId: activeBusiness.ownerId,
         actorUid: user.uid,
@@ -286,20 +322,32 @@ export function SalesPage() {
         customerPhone: customerPhone.trim() || undefined,
         items: validItems,
         taxRate: applyTax ? activeBusiness.taxRate : 0,
-        discountAmount: Number(discountAmount) || 0,
+        discountAmount: discountAmount === '' ? 0 : Math.max(0, Number(discountAmount) || 0),
         amountPaid: resolvedPaid,
         paymentMethod,
         currency: activeBusiness.currency,
         saleDate,
         dueDate: dueDate.trim() || undefined,
         notes: notes.trim() || undefined,
+        clientTxId: txId,
       });
+      mutation.applyOutcome(
+        res.mode,
+        {
+          saved: `${t('sales.newSale')}: ${customerName.trim()} confirmed saved on server.`,
+          pending: `${t('sales.newSale')}: ${customerName.trim()} saved offline — queued for server sync.`,
+        },
+        res.entityId,
+      );
+      saleClientTxIdRef.current = '';
       if (saleDraftKey) {
         clearFormDraft(saleDraftKey);
       }
       setSaleModalOpen(false);
     } catch (err) {
-      setSaleError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      setSaleError(msg);
+      mutation.setFailed(msg);
     } finally {
       setBusy(false);
     }
@@ -307,19 +355,33 @@ export function SalesPage() {
 
   const handleDebtPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!paymentSale) return;
+    if (!paymentSale || busy) return;
     setDebtError(null);
-    const amt = Number(debtPaymentAmount);
+    const amt = debtPaymentAmount === '' ? NaN : Number(debtPaymentAmount);
     if (!Number.isFinite(amt) || amt <= 0 || amt > paymentSale.balanceDue) {
       setDebtError(t('common.errorOccurred'));
       return;
     }
+    const txId = debtClientTxIdRef.current || generateEntityId('txpay');
+    debtClientTxIdRef.current = txId;
     setBusy(true);
+    mutation.setSaving();
     try {
-      await recordDebtPaymentAtomic(paymentSale, amt, debtPaymentMethod, user.uid);
+      const res = await recordDebtPaymentAtomic(paymentSale, amt, debtPaymentMethod, user.uid, txId);
+      mutation.applyOutcome(
+        res.mode,
+        {
+          saved: `${t('sales.recordPayment')}: ${paymentSale.invoiceNumber} confirmed saved on server.`,
+          pending: `${t('sales.recordPayment')}: ${paymentSale.invoiceNumber} saved offline — queued for server sync.`,
+        },
+        res.entityId,
+      );
+      debtClientTxIdRef.current = '';
       setPaymentSale(null);
     } catch (err) {
-      setDebtError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      setDebtError(msg);
+      mutation.setFailed(msg);
     } finally {
       setBusy(false);
     }
@@ -386,6 +448,8 @@ export function SalesPage() {
           </button>
         </div>
       </div>
+
+      <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
 
       {/* Filters */}
       <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
@@ -533,8 +597,9 @@ export function SalesPage() {
                           <button
                             type="button"
                             onClick={() => {
+                              debtClientTxIdRef.current = generateEntityId('txpay');
                               setPaymentSale(s);
-                              setDebtPaymentAmount(String(s.balanceDue));
+                              setDebtPaymentAmount(s.balanceDue);
                               setDebtPaymentMethod('cash');
                               setDebtError(null);
                             }}
@@ -707,49 +772,45 @@ export function SalesPage() {
                             </select>
                           </div>
                           <div className="sm:col-span-2">
-                            <input
-                              type="number"
-                              min="0.01"
-                              step="0.01"
-                              max={prod?.quantity}
+                            <CurrencyInput
+                              allowDecimals
+                              allowZero={false}
+                              maxAmount={prod?.quantity ?? MAX_FINANCIAL_AMOUNT}
                               value={line.quantity}
-                              onChange={(e) =>
+                              onValueChange={(val) =>
                                 setLines((prev) =>
-                                  prev.map((l, i) =>
-                                    i === idx ? { ...l, quantity: Number(e.target.value) } : l,
-                                  ),
+                                  prev.map((l, i) => (i === idx ? { ...l, quantity: val } : l)),
                                 )
                               }
-                              className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono-tabular"
+                              className="!min-h-[40px] !text-xs"
                               placeholder={t('sales.qty')}
                             />
                           </div>
                           <div className="sm:col-span-3">
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
+                            <CurrencyInput
+                              allowDecimals
+                              allowZero
                               value={line.unitPrice}
-                              onChange={(e) =>
+                              onValueChange={(val) =>
                                 setLines((prev) =>
-                                  prev.map((l, i) =>
-                                    i === idx ? { ...l, unitPrice: Number(e.target.value) } : l,
-                                  ),
+                                  prev.map((l, i) => (i === idx ? { ...l, unitPrice: val } : l)),
                                 )
                               }
-                              className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono-tabular"
+                              className="!min-h-[40px] !text-xs"
                               placeholder={t('sales.unitPrice')}
                             />
                           </div>
-                          <div className="sm:col-span-2 flex items-center justify-end gap-1">
-                            <span className="text-xs font-mono-tabular truncate">
-                              {fmtMoney(line.quantity * line.unitPrice)}
+                          <div className="sm:col-span-2 flex items-center justify-end gap-1 min-w-0">
+                            <span className="text-xs font-mono-tabular break-words text-end">
+                              {fmtMoney(
+                                safeMultiplyMoney(Number(line.quantity) || 0, Number(line.unitPrice) || 0),
+                              )}
                             </span>
                             {lines.length > 1 && (
                               <button
                                 type="button"
                                 onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
-                                className="p-1 text-slate-400 hover:text-red-600"
+                                className="p-1 text-slate-400 hover:text-red-600 shrink-0"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -768,7 +829,7 @@ export function SalesPage() {
                     <select
                       value={paymentMethod}
                       onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                      className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                     >
                       <option value="cash">{t('sales.methods.cash')}</option>
                       <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
@@ -780,27 +841,25 @@ export function SalesPage() {
 
                   <div>
                     <label className="block text-xs font-medium mb-1">{t('sales.discount')}</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
+                    <CurrencyInput
+                      allowDecimals
+                      allowZero
+                      currencyPrefix={activeBusiness.currency}
                       value={discountAmount}
-                      onChange={(e) => setDiscountAmount(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
+                      onValueChange={setDiscountAmount}
                     />
                   </div>
 
                   <div>
                     <label className="block text-xs font-medium mb-1">{t('sales.amountPaid')}</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
+                    <CurrencyInput
+                      allowDecimals
+                      allowZero
                       disabled={paymentMethod === 'credit'}
-                      value={paymentMethod === 'credit' ? '0' : amountPaidInput}
-                      onChange={(e) => setAmountPaidInput(e.target.value)}
-                      placeholder={String(draftTotals.total)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular disabled:opacity-50"
+                      currencyPrefix={activeBusiness.currency}
+                      value={paymentMethod === 'credit' ? 0 : amountPaidInput}
+                      onValueChange={setAmountPaidInput}
+                      placeholder={numberToEditableFormatted(draftTotals.total, true)}
                     />
                   </div>
 
@@ -813,13 +872,13 @@ export function SalesPage() {
                       value={dueDate}
                       min={saleDate}
                       onChange={(e) => setDueDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
+                      className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
                     />
                   </div>
                 </div>
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50 dark:bg-slate-800/50 rounded-lg p-4 text-xs">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
                     <input
                       type="checkbox"
                       checked={applyTax}
@@ -830,7 +889,7 @@ export function SalesPage() {
                       {t('sales.tax')} ({activeBusiness.taxRate}%)
                     </span>
                   </label>
-                  <div className="flex flex-wrap items-center gap-4 font-mono-tabular">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono-tabular break-words">
                     <span>
                       {t('sales.subtotal')}: {fmtMoney(draftTotals.subtotal)}
                     </span>
@@ -895,13 +954,13 @@ export function SalesPage() {
             <form onSubmit={handleDebtPayment} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium mb-1">{t('sales.paymentAmount')}</label>
-                <input
-                  type="number"
-                  step="0.01"
-                  max={paymentSale.balanceDue}
+                <CurrencyInput
+                  allowDecimals
+                  allowZero={false}
+                  currencyPrefix={paymentSale.currency || activeBusiness.currency}
+                  maxAmount={paymentSale.balanceDue}
                   value={debtPaymentAmount}
-                  onChange={(e) => setDebtPaymentAmount(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
+                  onValueChange={setDebtPaymentAmount}
                 />
               </div>
               <div>
