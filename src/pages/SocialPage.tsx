@@ -80,6 +80,8 @@ import {
   SocialInquiriesPanel,
 } from '../components/social/SocialDiscoveryPanel';
 import { OfflineSocialQueueTray } from '../components/social/OfflineSocialQueueTray';
+import { getModuleTheme } from '../lib/moduleTheme';
+import { ModuleHeader } from '../components/ui/ModuleChrome';
 
 type SocialFeedTab = 'discover' | 'following' | 'videos' | 'trending' | 'saved' | 'inquiries';
 
@@ -105,6 +107,7 @@ export function SocialPage() {
     useAuth();
   const { queue } = useOffline();
   const { lastPublishedPost, clearLastPublishedPost } = useSocialUpload();
+  const socialTheme = getModuleTheme('social');
 
   const [activeTab, setActiveTab] = useState<SocialFeedTab>('discover');
   const [searchQuery, setSearchQuery] = useState('');
@@ -615,48 +618,42 @@ export function SocialPage() {
   return (
     <div className="space-y-4 max-w-7xl mx-auto">
       {/* Module Header & Primary Commerce CTAs */}
-      <header className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
-            <h1 className="text-xl sm:text-2xl font-display font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              {t('social.brand')}
-            </h1>
-          </div>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {t('social.tagline')}
-          </p>
-        </div>
+      <ModuleHeader
+        module="social"
+        icon={Sparkles}
+        title={t('social.brand')}
+        subtitle={t('social.tagline')}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => setComposerOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${socialTheme.primaryBtn}`}
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t('social.publishBtn')}</span>
+            </button>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setComposerOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{t('social.publishBtn')}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setStatusComposerOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${socialTheme.softBtn}`}
+            >
+              <Plus className="w-4 h-4" />
+              <span>{t('social.addStatusBtn')}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setStatusComposerOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4 text-teal-600" />
-            <span>{t('social.addStatusBtn')}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleOpenProfile(activeBusiness.id, true)}
-            className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-          >
-            <Building2 className="w-4 h-4 text-teal-600" />
-            <span>{t('social.editProfileBtn')}</span>
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              onClick={() => void handleOpenProfile(activeBusiness.id, true)}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Building2 className="w-4 h-4 text-[#079B87] dark:text-teal-400" />
+              <span>{t('social.editProfileBtn')}</span>
+            </button>
+          </>
+        }
+      />
 
       {/* Inline Notifications & Error Feedback */}
       {toast && (
@@ -796,16 +793,16 @@ export function SocialPage() {
                 key={tb.id}
                 type="button"
                 onClick={() => setActiveTab(tb.id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? socialTheme.activeTab
+                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
                 <span>{tb.label}</span>
                 {typeof tb.badge === 'number' && (
-                  <span className="ms-1 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-mono-tabular">
+                  <span className="ms-1 px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-semibold font-mono-tabular">
                     {tb.badge}
                   </span>
                 )}
@@ -840,8 +837,8 @@ export function SocialPage() {
             </div>
           ) : filteredPosts.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-3">
-              <Sparkles className="w-7 h-7 text-teal-600 dark:text-teal-400 mx-auto" />
-              <div className="text-base font-display font-bold text-slate-900 dark:text-slate-100">
+              <Sparkles className="w-7 h-7 text-[#0EA5E9] dark:text-sky-400 mx-auto" />
+              <div className="text-base font-display font-bold text-[#101B35] dark:text-slate-100">
                 {t('social.emptyFeedTitle')}
               </div>
               <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
@@ -850,7 +847,7 @@ export function SocialPage() {
               <button
                 type="button"
                 onClick={() => setComposerOpen(true)}
-                className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold"
+                className={`inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl text-xs font-semibold transition-colors ${socialTheme.primaryBtn}`}
               >
                 <Plus className="w-4 h-4" />
                 {t('social.publishBtn')}

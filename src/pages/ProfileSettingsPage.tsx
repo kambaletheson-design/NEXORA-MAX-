@@ -12,6 +12,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Settings,
   Shield,
   ShieldCheck,
   Smartphone,
@@ -19,8 +20,10 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { CurrencySelector } from '../components/ui/CurrencySelector';
+import { ModuleHeader, StatusBadge } from '../components/ui/ModuleChrome';
 import { NotificationPreferences } from '../components/ui/NotificationPreferences';
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
+import { getModuleTheme } from '../lib/moduleTheme';
 import { formatLiveTimezoneClock } from '../lib/format';
 import { updateBusinessWorkspace, upsertUserProfile } from '../services/firestoreService';
 import {
@@ -352,17 +355,20 @@ export function ProfileSettingsPage() {
     { id: 'account', label: t('more.items.accountSettings') },
   ];
 
+  const settingsTheme = getModuleTheme('settings');
+
   const highlightSection = (keys: SettingsSection[]) =>
-    keys.includes(sectionParam) ? 'ring-2 ring-teal-500/70' : '';
+    keys.includes(sectionParam) ? 'ring-2 ring-[#64748B]/70' : '';
 
   return (
     <div className="space-y-6 max-w-4xl">
-      <div>
-        <h1 className="text-2xl font-display font-bold tracking-tight">{t('settings.title')}</h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-          {t('settings.subtitle')}
-        </p>
-      </div>
+      <ModuleHeader
+        module="settings"
+        icon={Settings}
+        title={t('settings.title')}
+        subtitle={t('settings.subtitle')}
+        badge={<StatusBadge tone="neutral">{activeBusiness.currency}</StatusBadge>}
+      />
 
       {/* Section Quick Filter */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -371,10 +377,10 @@ export function ProfileSettingsPage() {
             key={tab.id}
             type="button"
             onClick={() => setSearchParams(tab.id === 'all' ? {} : { section: tab.id })}
-            className={`px-3 min-h-[40px] rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+            className={`px-3 min-h-[40px] rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
               sectionParam === tab.id
-                ? 'bg-slate-900 text-white dark:bg-teal-600'
-                : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                ? settingsTheme.activeTab
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
           >
             {tab.label}
@@ -394,11 +400,11 @@ export function ProfileSettingsPage() {
       >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
           <div>
-            <h2 className="text-base font-display font-semibold">{t('settings.regionalSection')}</h2>
+            <h2 className="text-base font-display font-semibold text-[#101B35] dark:text-white">{t('settings.regionalSection')}</h2>
             <p className="text-xs text-slate-500 font-mono mt-0.5">{activeBusiness.id}</p>
           </div>
-          <div className="inline-flex items-center gap-1.5 text-xs font-mono-tabular text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg max-w-full overflow-hidden">
-            <Clock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+          <div className="inline-flex items-center gap-1.5 text-xs font-mono-tabular text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 rounded-lg max-w-full overflow-hidden">
+            <Clock className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300 shrink-0" />
             <span className="truncate">{liveTime}</span>
             <span className="text-slate-400 hidden sm:inline">({watchedTimezone})</span>
           </div>
@@ -586,7 +592,7 @@ export function ProfileSettingsPage() {
             <button
               type="submit"
               disabled={bizBusy}
-              className="px-5 min-h-[44px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium disabled:opacity-50"
+              className={`px-5 min-h-[44px] rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${settingsTheme.primaryBtn}`}
             >
               {bizBusy ? '...' : t('common.save')}
             </button>
@@ -606,13 +612,13 @@ export function ProfileSettingsPage() {
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
           <div>
-            <h2 className="text-base font-display font-semibold">{t('settings.profileSection')}</h2>
+            <h2 className="text-base font-display font-semibold text-[#101B35] dark:text-white">{t('settings.profileSection')}</h2>
             <p className="text-xs text-slate-500 mt-0.5">{user.email}</p>
           </div>
-          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-400">
-            <Shield className="w-4 h-4" />
+          <StatusBadge tone="neutral">
+            <Shield className="w-3.5 h-3.5" />
             <span>{t(`roles.${profile.role}`)}</span>
-          </div>
+          </StatusBadge>
         </div>
 
         <form onSubmit={profileForm.handleSubmit(handleSaveProfile)} className="space-y-4">
@@ -682,7 +688,7 @@ export function ProfileSettingsPage() {
             <button
               type="submit"
               disabled={profileBusy}
-              className="px-5 min-h-[44px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium disabled:opacity-50"
+              className={`px-5 min-h-[44px] rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${settingsTheme.primaryBtn}`}
             >
               {profileBusy ? '...' : t('common.save')}
             </button>
@@ -699,9 +705,11 @@ export function ProfileSettingsPage() {
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
           <div className="flex items-start gap-2.5">
-            <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
+            <div className="w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
             <div>
-              <h2 className="text-base font-display font-semibold">
+              <h2 className="text-base font-display font-semibold text-[#101B35] dark:text-white">
                 {t('securityPrivacy.sectionTitle')}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -728,7 +736,7 @@ export function ProfileSettingsPage() {
           {/* Session Auto-Lock Timeout */}
           <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-              <Lock className="w-3.5 h-3.5 text-teal-600" />
+              <Lock className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
               <span>{t('securityPrivacy.idleTimeoutLabel')}</span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -763,20 +771,14 @@ export function ProfileSettingsPage() {
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    <KeyRound className="w-3.5 h-3.5 text-teal-600" />
+                    <KeyRound className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
                     <span>{t('securityPrivacy.mfaTitle')}</span>
                   </div>
-                  <span
-                    className={`text-[11px] font-mono font-semibold ${
-                      mfaInfo.enrolledCount > 0
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-slate-500 dark:text-slate-400'
-                    }`}
-                  >
+                  <StatusBadge tone={mfaInfo.enrolledCount > 0 ? 'success' : 'neutral'}>
                     {mfaInfo.enrolledCount > 0
                       ? t('securityPrivacy.mfaEnrolled', { count: mfaInfo.enrolledCount })
                       : t('securityPrivacy.mfaStandard')}
-                  </span>
+                  </StatusBadge>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {t('securityPrivacy.mfaDesc')}
@@ -798,7 +800,7 @@ export function ProfileSettingsPage() {
         {/* Recent Login Activity */}
         <div className="space-y-2.5">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-            <Smartphone className="w-3.5 h-3.5 text-teal-600" />
+            <Smartphone className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300" />
             <span>{t('securityPrivacy.loginActivityTitle')}</span>
           </div>
           {loginActivity.length === 0 ? (
@@ -925,13 +927,15 @@ export function ProfileSettingsPage() {
       {/* Verified Account Deletion Modal */}
       {deleteModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl space-y-4">
-            <h3 className="text-base font-display font-bold text-red-600 dark:text-red-400">
-              {t('securityPrivacy.deleteConfirmTitle')}
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              {t('securityPrivacy.deleteConfirmBody')}
-            </p>
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden">
+            <div aria-hidden="true" className="h-1 w-full bg-gradient-to-r from-[#101B35] to-[#64748B]" />
+            <div className="p-6 space-y-4">
+              <h3 className="text-base font-display font-bold text-red-600 dark:text-red-400">
+                {t('securityPrivacy.deleteConfirmTitle')}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {t('securityPrivacy.deleteConfirmBody')}
+              </p>
             {user.providerData.some((p) => p.providerId === 'password') && (
               <div>
                 <label className="block text-xs font-medium mb-1">
@@ -976,6 +980,7 @@ export function ProfileSettingsPage() {
               >
                 {deleteBusy ? '...' : t('securityPrivacy.deleteConfirmAction')}
               </button>
+            </div>
             </div>
           </div>
         </div>

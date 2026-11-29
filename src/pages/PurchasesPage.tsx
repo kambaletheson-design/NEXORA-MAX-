@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { CheckCircle2, Download, PackageCheck, Plus, Search, Trash2, X } from 'lucide-react';
+import { CheckCircle2, Clock, CreditCard, Download, PackageCheck, Plus, Search, ShoppingBag, Trash2, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createPurchase,
@@ -20,7 +20,13 @@ import {
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { CurrencyInput } from '../components/ui/CurrencyInput';
-import { MoneyText } from '../components/ui/MoneyText';
+import {
+  ModuleBarDistributionChart,
+  ModuleHeader,
+  ModuleStatCard,
+  StatusBadge,
+} from '../components/ui/ModuleChrome';
+import { getModuleTheme } from '../lib/moduleTheme';
 import type { Purchase } from '../types/domain';
 
 const PURCHASES_PAGE_SIZE = 20;
@@ -39,6 +45,7 @@ type PurchaseFormValues = z.infer<typeof purchaseSchema>;
 
 export function PurchasesPage() {
   const { t } = useTranslation();
+  const financeTheme = getModuleTheme('finance');
   const {
     user,
     activeBusiness,
@@ -113,6 +120,22 @@ export function PurchasesPage() {
     );
     return { orderedCount, totalSpend, unpaidSpend };
   }, [purchases]);
+
+  const supplierSpendBreakdown = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const po of filteredPurchases) {
+      const name = po.supplierName || '—';
+      map.set(name, (map.get(name) || 0) + (po.totalCost || 0));
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([name, val]) => ({
+        label: name,
+        value: val,
+        displayValue: fmtMoney(val),
+      }));
+  }, [filteredPurchases, fmtMoney]);
 
   const openModal = () => {
     const firstProd = activeProducts[0];
@@ -241,33 +264,38 @@ export function PurchasesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-            {t('purchases.title')}
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('purchases.subtitle')}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExport}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-          >
-            <Download className="w-4 h-4" />
-            {t('common.exportCsv')}
-          </button>
-          <button
-            type="button"
-            onClick={openModal}
-            disabled={activeProducts.length === 0}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            {t('purchases.newPurchase')}
-          </button>
-        </div>
-      </div>
+      <ModuleHeader
+        module="finance"
+        icon={ShoppingBag}
+        title={t('purchases.title')}
+        subtitle={t('purchases.subtitle')}
+        badge={
+          <StatusBadge tone="purple">
+            {fmtNum(purchases.length)}
+          </StatusBadge>
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={handleExport}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+            >
+              <Download className="w-4 h-4" />
+              {t('common.exportCsv')}
+            </button>
+            <button
+              type="button"
+              onClick={openModal}
+              disabled={activeProducts.length === 0}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg disabled:opacity-50 text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.primaryBtn}`}
+            >
+              <Plus className="w-4 h-4" />
+              {t('purchases.newPurchase')}
+            </button>
+          </>
+        }
+      />
 
       {pageError && (
         <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
@@ -280,31 +308,38 @@ export function PurchasesPage() {
 
       {/* KPI Summary Bar */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">{t('purchases.totalCost')}</p>
-          <MoneyText
-            value={fmtMoney(totals.totalSpend)}
-            size="kpi"
-            className="text-slate-900 dark:text-slate-100 mt-1"
-          />
-        </div>
-        <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">{t('purchases.ordered')}</p>
-          <MoneyText
-            value={fmtNum(totals.orderedCount)}
-            size="kpi"
-            className="text-slate-900 dark:text-slate-100 mt-1"
-          />
-        </div>
-        <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">{t('sales.unpaid')}</p>
-          <MoneyText
-            value={fmtMoney(totals.unpaidSpend)}
-            size="kpi"
-            className="text-amber-600 dark:text-amber-400 mt-1"
-          />
-        </div>
+        <ModuleStatCard
+          module="finance"
+          icon={ShoppingBag}
+          label={t('purchases.totalCost')}
+          value={fmtMoney(totals.totalSpend)}
+          isMoney
+        />
+        <ModuleStatCard
+          module="finance"
+          icon={Clock}
+          label={t('purchases.ordered')}
+          value={fmtNum(totals.orderedCount)}
+        />
+        <ModuleStatCard
+          module="tracking"
+          icon={CreditCard}
+          label={t('sales.unpaid')}
+          value={fmtMoney(totals.unpaidSpend)}
+          isMoney
+          valueClassName="text-amber-700 dark:text-amber-400"
+        />
       </div>
+
+      {!workspaceDataLoading && supplierSpendBreakdown.length > 0 && (
+        <ModuleBarDistributionChart
+          module="finance"
+          title={t('purchases.supplierName')}
+          subtitle={fmtMoney(totals.totalSpend)}
+          items={supplierSpendBreakdown}
+          emptyText={t('common.noData')}
+        />
+      )}
 
       {/* Filters */}
       <div className="flex flex-col sm:flex-row gap-3">
@@ -315,7 +350,7 @@ export function PurchasesPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('common.search')}
-            className="w-full ps-9 pe-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+            className="w-full ps-9 pe-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#101B35] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
           />
         </div>
         <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1">
@@ -326,8 +361,8 @@ export function PurchasesPage() {
               onClick={() => setStatusFilter(st)}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
                 statusFilter === st
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  ? financeTheme.activeTab
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-violet-50 dark:hover:bg-slate-800'
               }`}
             >
               {st === 'all' ? t('common.all') : t(`purchases.${st}`)}
@@ -343,10 +378,10 @@ export function PurchasesPage() {
           <p className="text-sm text-slate-500 dark:text-slate-400">{t('common.noData')}</p>
         </div>
       ) : (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto shadow-[0_1px_3px_rgba(16,27,53,0.03)]">
           <table className="w-full text-start border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <tr className="border-b border-slate-200 dark:border-slate-800 bg-violet-50/50 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 <th className="py-3 px-4 text-start">{t('purchases.orderNo')}</th>
                 <th className="py-3 px-4 text-start">{t('common.date')}</th>
                 <th className="py-3 px-4 text-start">{t('purchases.supplierName')}</th>
@@ -360,21 +395,21 @@ export function PurchasesPage() {
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
               {pagedPurchases.map((po) => (
-                <tr key={po.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
-                  <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                <tr key={po.id} className="hover:bg-violet-50/30 dark:hover:bg-slate-800/40 transition-colors">
+                  <td className="py-3 px-4 font-mono text-xs font-semibold text-[#101B35] dark:text-slate-100">
                     {po.orderNumber}
                   </td>
                   <td className="py-3 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
                     {fmtDate(po.purchaseDate)}
                   </td>
-                  <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
+                  <td className="py-3 px-4 font-medium text-[#101B35] dark:text-slate-100">
                     {po.supplierName}
                   </td>
                   <td className="py-3 px-4 text-slate-700 dark:text-slate-200">{po.productName}</td>
-                  <td className="py-3 px-4 text-end tabular-nums font-mono text-slate-900 dark:text-slate-100">
+                  <td className="py-3 px-4 text-end tabular-nums font-mono text-[#101B35] dark:text-slate-100">
                     {fmtNum(po.quantity)}
                   </td>
-                  <td className="py-3 px-4 text-end tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                  <td className="py-3 px-4 text-end tabular-nums font-semibold text-[#101B35] dark:text-slate-100">
                     {fmtMoney(po.totalCost, po.currency)}
                   </td>
                   <td className="py-3 px-4">
@@ -382,25 +417,17 @@ export function PurchasesPage() {
                       type="button"
                       disabled={busy}
                       onClick={() => void handleTogglePaymentStatus(po)}
-                      className={`text-xs font-semibold hover:underline disabled:opacity-50 ${
-                        po.paymentStatus === 'paid'
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-amber-600 dark:text-amber-400'
-                      }`}
+                      className="disabled:opacity-50 hover:opacity-85 transition-opacity"
                     >
-                      {t(`sales.${po.paymentStatus}`)}
+                      <StatusBadge tone={po.paymentStatus === 'paid' ? 'success' : 'warning'}>
+                        {t(`sales.${po.paymentStatus}`)}
+                      </StatusBadge>
                     </button>
                   </td>
                   <td className="py-3 px-4">
-                    <span
-                      className={`text-xs font-semibold ${
-                        po.status === 'received'
-                          ? 'text-teal-700 dark:text-teal-400'
-                          : 'text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
+                    <StatusBadge tone={po.status === 'received' ? 'purple' : 'info'}>
                       {t(`purchases.${po.status}`)}
-                    </span>
+                    </StatusBadge>
                   </td>
                   <td className="py-3 px-4 text-end whitespace-nowrap">
                     <div className="inline-flex items-center gap-1.5">
@@ -409,7 +436,7 @@ export function PurchasesPage() {
                           type="button"
                           disabled={busy}
                           onClick={() => void handleReceive(po)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium"
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium ${financeTheme.primaryBtn}`}
                         >
                           <PackageCheck className="w-3.5 h-3.5" />
                           {t('purchases.markReceived')}
@@ -422,7 +449,7 @@ export function PurchasesPage() {
                       <button
                         type="button"
                         onClick={() => setDeleteTarget(po)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-slate-800 transition-colors"
                         aria-label={t('common.delete')}
                       >
                         <Trash2 className="w-4 h-4" />
@@ -464,166 +491,169 @@ export function PurchasesPage() {
       {/* Create Purchase Order Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-display font-bold text-slate-900 dark:text-slate-100">
-                {t('purchases.newPurchase')}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {errorMsg && (
-              <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
-                {errorMsg}
-              </div>
-            )}
-
-            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t('purchases.product')}
-                </label>
-                <select
-                  value={selectedProductId}
-                  onChange={(e) => handleProductChange(e.target.value)}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                >
-                  {activeProducts.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.sku})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t('purchases.supplierName')}
-                  </label>
-                  <input
-                    type="text"
-                    list="nexora-supplier-list"
-                    {...form.register('supplierName')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  />
-                  {form.formState.errors.supplierName && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                  )}
-                  <datalist id="nexora-supplier-list">
-                    {suppliers.map((s) => (
-                      <option key={s.id} value={s.name} />
-                    ))}
-                  </datalist>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t('common.date')}
-                  </label>
-                  <input
-                    type="date"
-                    {...form.register('purchaseDate')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  />
-                  {form.formState.errors.purchaseDate && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t('purchases.quantity')}
-                  </label>
-                  <CurrencyInput
-                    allowDecimals
-                    allowZero={false}
-                    value={watchQty || ''}
-                    hasError={Boolean(form.formState.errors.quantity)}
-                    onValueChange={(val) =>
-                      form.setValue('quantity', val === '' ? 0 : val, { shouldValidate: true })
-                    }
-                  />
-                  {form.formState.errors.quantity && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t('purchases.unitCost')}
-                  </label>
-                  <CurrencyInput
-                    allowDecimals
-                    allowZero
-                    currencyPrefix={activeBusiness?.currency}
-                    value={watchCost}
-                    hasError={Boolean(form.formState.errors.unitCost)}
-                    onValueChange={(val) =>
-                      form.setValue('unitCost', val === '' ? 0 : val, { shouldValidate: true })
-                    }
-                  />
-                  {form.formState.errors.unitCost && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t('sales.paymentStatus')}
-                  </label>
-                  <select
-                    {...form.register('paymentStatus')}
-                    className="w-full min-h-[48px] px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  >
-                    <option value="unpaid">{t('sales.unpaid')}</option>
-                    <option value="paid">{t('sales.paid')}</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  {t('purchases.totalCost')}
-                </span>
-                <span className="text-base font-display font-bold tabular-nums text-slate-900 dark:text-slate-100 break-words">
-                  {fmtMoney(safeMultiplyMoney(watchQty, watchCost))}
-                </span>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t('common.notes')}
-                </label>
-                <input
-                  type="text"
-                  {...form.register('notes')}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
+            <div className={`h-1 w-full ${financeTheme.topBarClass}`} />
+            <div className="p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-lg font-display font-bold text-[#101B35] dark:text-slate-100">
+                  {t('purchases.newPurchase')}
+                </h2>
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                 >
-                  {t('common.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold disabled:opacity-50"
-                >
-                  {t('common.create')}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
+
+              {errorMsg && (
+                <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                  {errorMsg}
+                </div>
+              )}
+
+              <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {t('purchases.product')}
+                  </label>
+                  <select
+                    value={selectedProductId}
+                    onChange={(e) => handleProductChange(e.target.value)}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    {activeProducts.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.sku})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('purchases.supplierName')}
+                    </label>
+                    <input
+                      type="text"
+                      list="nexora-supplier-list"
+                      {...form.register('supplierName')}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                    {form.formState.errors.supplierName && (
+                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                    )}
+                    <datalist id="nexora-supplier-list">
+                      {suppliers.map((s) => (
+                        <option key={s.id} value={s.name} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('common.date')}
+                    </label>
+                    <input
+                      type="date"
+                      {...form.register('purchaseDate')}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                    {form.formState.errors.purchaseDate && (
+                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('purchases.quantity')}
+                    </label>
+                    <CurrencyInput
+                      allowDecimals
+                      allowZero={false}
+                      value={watchQty || ''}
+                      hasError={Boolean(form.formState.errors.quantity)}
+                      onValueChange={(val) =>
+                        form.setValue('quantity', val === '' ? 0 : val, { shouldValidate: true })
+                      }
+                    />
+                    {form.formState.errors.quantity && (
+                      <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('purchases.unitCost')}
+                    </label>
+                    <CurrencyInput
+                      allowDecimals
+                      allowZero
+                      currencyPrefix={activeBusiness?.currency}
+                      value={watchCost}
+                      hasError={Boolean(form.formState.errors.unitCost)}
+                      onValueChange={(val) =>
+                        form.setValue('unitCost', val === '' ? 0 : val, { shouldValidate: true })
+                      }
+                    />
+                    {form.formState.errors.unitCost && (
+                      <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('sales.paymentStatus')}
+                    </label>
+                    <select
+                      {...form.register('paymentStatus')}
+                      className="w-full min-h-[48px] px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="unpaid">{t('sales.unpaid')}</option>
+                      <option value="paid">{t('sales.paid')}</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-lg bg-violet-50/70 dark:bg-slate-800/60 border border-violet-200/70 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    {t('purchases.totalCost')}
+                  </span>
+                  <span className="text-base font-display font-bold tabular-nums text-[#101B35] dark:text-slate-100 break-words">
+                    {fmtMoney(safeMultiplyMoney(watchQty, watchCost))}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {t('common.notes')}
+                  </label>
+                  <input
+                    type="text"
+                    {...form.register('notes')}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className={`px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 ${financeTheme.primaryBtn}`}
+                  >
+                    {t('common.create')}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       )}

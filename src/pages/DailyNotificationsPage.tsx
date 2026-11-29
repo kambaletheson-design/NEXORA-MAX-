@@ -27,6 +27,11 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  ModuleBarDistributionChart,
+  ModuleHeader,
+  StatusBadge,
+} from '../components/ui/ModuleChrome';
 import { getResolvedVapidPublicKey } from '../lib/firebase';
 import { formatLiveTimezoneClock } from '../lib/format';
 import { removePushToken } from '../services/dailyNotificationService';
@@ -227,31 +232,34 @@ export function DailyNotificationsPage() {
 
   return (
     <div className="space-y-6 max-w-6xl overflow-x-hidden">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            {t('dailyNotifications.title')}
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            {t('dailyNotifications.subtitle')}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => void handleGenerateNow()}
-          disabled={generatingDailyReport}
-          className="inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-sm font-semibold hover:opacity-95 transition-opacity disabled:opacity-60 shrink-0"
-        >
-          <RefreshCw className={`w-4 h-4 ${generatingDailyReport ? 'animate-spin' : ''}`} />
-          <span>
-            {generatingDailyReport
-              ? t('dailyNotifications.generating')
-              : t('dailyNotifications.generateNow')}
-          </span>
-        </button>
-      </div>
+      <ModuleHeader
+        module="reports"
+        icon={BellRing}
+        title={t('dailyNotifications.title')}
+        subtitle={t('dailyNotifications.subtitle')}
+        badge={
+          unreadBusinessNotifCount > 0 ? (
+            <StatusBadge tone="indigo">
+              {unreadBusinessNotifCount} {t('notificationCenter.unreadLabel')}
+            </StatusBadge>
+          ) : undefined
+        }
+        actions={
+          <button
+            type="button"
+            onClick={() => void handleGenerateNow()}
+            disabled={generatingDailyReport}
+            className="inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold shadow-xs transition-colors disabled:opacity-60 shrink-0"
+          >
+            <RefreshCw className={`w-4 h-4 ${generatingDailyReport ? 'animate-spin' : ''}`} />
+            <span>
+              {generatingDailyReport
+                ? t('dailyNotifications.generating')
+                : t('dailyNotifications.generateNow')}
+            </span>
+          </button>
+        }
+      />
 
       {actionError && (
         <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
@@ -288,10 +296,10 @@ export function DailyNotificationsPage() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-2 px-4 min-h-[42px] rounded-lg text-xs font-semibold transition-colors ${
+              className={`inline-flex items-center gap-2 px-4 min-h-[42px] rounded-lg border text-xs font-semibold transition-colors ${
                 isActive
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  ? 'bg-[#4F46E5] text-white border-[#4F46E5] shadow-xs'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-indigo-50/40 dark:hover:bg-slate-800'
               }`}
             >
               <Icon className="w-4 h-4" />
@@ -301,7 +309,7 @@ export function DailyNotificationsPage() {
                   className={`font-mono-tabular text-[11px] px-1.5 py-0.5 rounded ${
                     isActive
                       ? 'bg-white/20 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                      : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
                   }`}
                 >
                   {tab.count}
@@ -316,12 +324,12 @@ export function DailyNotificationsPage() {
       {activeTab === 'reports' && (
         <div className="space-y-6">
           {dailyReports.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
-              <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-teal-700 dark:text-teal-400 flex items-center justify-center mx-auto">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
+              <div className="w-12 h-12 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-[#6366F1] dark:text-indigo-400 flex items-center justify-center mx-auto">
                 <Bot className="w-6 h-6" />
               </div>
               <div className="max-w-md mx-auto space-y-1.5">
-                <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
+                <h2 className="text-base font-display font-semibold text-[#101B35] dark:text-slate-100">
                   {t('dailyNotifications.noReportsTitle')}
                 </h2>
                 <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -332,7 +340,7 @@ export function DailyNotificationsPage() {
                 type="button"
                 onClick={() => void handleGenerateNow()}
                 disabled={generatingDailyReport}
-                className="inline-flex items-center gap-2 px-5 min-h-[44px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-sm font-semibold"
+                className="inline-flex items-center gap-2 px-5 min-h-[44px] rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-sm font-semibold shadow-xs"
               >
                 <Sparkles className="w-4 h-4" />
                 <span>{t('dailyNotifications.generateNow')}</span>
@@ -341,11 +349,11 @@ export function DailyNotificationsPage() {
           ) : activeReport ? (
             <>
               {/* Report Date, Period & Selector */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1 min-w-0">
                   <div className="flex items-center gap-2.5 text-sm">
-                    <Clock className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
-                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    <Clock className="w-4 h-4 text-[#6366F1] dark:text-indigo-400 shrink-0" />
+                    <span className="font-semibold text-[#101B35] dark:text-slate-100">
                       {activeReport.aiInsights.headline}
                     </span>
                   </div>
@@ -372,7 +380,7 @@ export function DailyNotificationsPage() {
                     id="report-select"
                     value={activeReport.id}
                     onChange={(e) => setSelectedReportId(e.target.value)}
-                    className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium"
+                    className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#6366F1]/30 focus:border-[#6366F1]"
                   >
                     {dailyReports.map((r) => (
                       <option key={r.id} value={r.id}>
@@ -385,14 +393,14 @@ export function DailyNotificationsPage() {
 
               {/* 6 Business Performance Summary KPIs (Today vs Prev Day, Debts, Stock Value & Units) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
-                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 space-y-1.5 nx-card-hover hover:border-emerald-300 dark:hover:border-emerald-700">
+                  <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                     {t('dailyNotifications.kpis.dailySales')}
                   </div>
                   <MoneyText
                     value={fmtMoney(activeReport.totalDailySales, activeReport.currency)}
                     size="kpi"
-                    className="text-slate-900 dark:text-slate-100"
+                    className="text-[#101B35] dark:text-slate-100"
                   />
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span>
@@ -421,14 +429,14 @@ export function DailyNotificationsPage() {
                   </div>
                 </div>
 
-                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
-                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 space-y-1.5 nx-card-hover hover:border-violet-300 dark:hover:border-violet-700">
+                  <div className="text-xs font-semibold text-violet-700 dark:text-violet-400">
                     {t('dailyNotifications.kpis.dailyExpenses')}
                   </div>
                   <MoneyText
                     value={fmtMoney(activeReport.totalDailyExpenses, activeReport.currency)}
                     size="kpi"
-                    className="text-slate-900 dark:text-slate-100"
+                    className="text-[#101B35] dark:text-slate-100"
                   />
                   <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1">
@@ -466,8 +474,8 @@ export function DailyNotificationsPage() {
                   </div>
                 </div>
 
-                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
-                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 space-y-1.5 nx-card-hover hover:border-indigo-300 dark:hover:border-indigo-700">
+                  <div className="text-xs font-semibold text-indigo-700 dark:text-indigo-400">
                     {t('dailyNotifications.kpis.dailyProfitLoss')}
                   </div>
                   <MoneyText
@@ -492,15 +500,15 @@ export function DailyNotificationsPage() {
                   </div>
                 </div>
 
-                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
+                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 space-y-1.5 nx-card-hover hover:border-amber-300 dark:hover:border-amber-700">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">
                       {t('dailyNotifications.kpis.outstandingDebts')}
                     </div>
                     <button
                       type="button"
                       onClick={() => navigate('/reports?section=debts')}
-                      className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1 shrink-0"
+                      className="text-[11px] font-semibold text-[#4F46E5] dark:text-indigo-400 hover:underline inline-flex items-center gap-1 shrink-0"
                     >
                       <span>{t('dailyNotifications.debtAlertsSection.openDebtBtn')}</span>
                       <ExternalLink className="w-3 h-3" />
@@ -514,7 +522,7 @@ export function DailyNotificationsPage() {
                         (activeReport.debtSummary?.dueTodayCount ?? 0) >
                       0
                         ? 'text-rose-600 dark:text-rose-400'
-                        : 'text-slate-900 dark:text-slate-100'
+                        : 'text-[#101B35] dark:text-slate-100'
                     }
                   />
                   <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
@@ -527,8 +535,8 @@ export function DailyNotificationsPage() {
                   </div>
                 </div>
 
-                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
-                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 space-y-1.5 nx-card-hover hover:border-blue-300 dark:hover:border-blue-700">
+                  <div className="text-xs font-semibold text-[#2563EB] dark:text-blue-400">
                     {t('dailyNotifications.kpis.stockValue')}
                   </div>
                   {activeReport.hasReliableStockCostData &&
@@ -538,7 +546,7 @@ export function DailyNotificationsPage() {
                       <MoneyText
                         value={fmtMoney(activeReport.availableStockValue, activeReport.currency)}
                         size="kpi"
-                        className="text-slate-900 dark:text-slate-100"
+                        className="text-[#101B35] dark:text-slate-100"
                       />
                       <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
                         {t('dailyNotifications.kpis.stockValueCoverage', {
@@ -561,11 +569,11 @@ export function DailyNotificationsPage() {
                   )}
                 </div>
 
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-1.5">
-                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 space-y-1.5 nx-card-hover hover:border-blue-300 dark:hover:border-blue-700">
+                  <div className="text-xs font-semibold text-[#2563EB] dark:text-blue-400">
                     {t('dailyNotifications.kpis.remainingStock')}
                   </div>
-                  <div className="text-2xl font-display font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
+                  <div className="text-2xl font-display font-bold font-mono-tabular text-[#101B35] dark:text-slate-100">
                     {fmtNum(activeReport.totalRemainingStockUnits)}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2">
@@ -584,14 +592,14 @@ export function DailyNotificationsPage() {
               </div>
 
               {/* AI Business Advice & Verified Ledger Analysis */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+                    <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-[#06B6D4] to-[#079B87] text-white flex items-center justify-center shrink-0">
                       <Bot className="w-5 h-5" />
                     </div>
                     <div>
-                      <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
+                      <h2 className="text-base font-display font-bold text-[#101B35] dark:text-slate-100">
                         {t('dailyNotifications.aiAssistantTitle')}
                       </h2>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -599,9 +607,9 @@ export function DailyNotificationsPage() {
                       </p>
                     </div>
                   </div>
-                  <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+                  <StatusBadge tone="indigo" className="font-mono-tabular">
                     {activeReport.reportPeriod || fmtDate(activeReport.reportDate)}
-                  </span>
+                  </StatusBadge>
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1230,55 +1238,55 @@ export function DailyNotificationsPage() {
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
 
                 return (
-                  <div
-                    key={notif.id}
-                    className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                      notif.isRead
-                        ? 'bg-white dark:bg-slate-900'
-                        : 'bg-teal-50/40 dark:bg-teal-950/15'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!notif.isRead) {
-                          void markBusinessNotificationRead(notif);
-                        }
-                        navigate(
-                          notif.reportId
-                            ? `/notifications?tab=reports&report=${notif.reportId}`
-                            : notif.route || '/notifications',
-                        );
-                      }}
-                      className="flex-1 text-start flex items-start gap-3 min-w-0"
+                    <div
+                      key={notif.id}
+                      className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                        notif.isRead
+                          ? 'bg-white dark:bg-slate-900'
+                          : 'bg-indigo-50/45 dark:bg-indigo-950/20'
+                      }`}
                     >
-                      <div
-                        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                          priority === 'high'
-                            ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400'
-                            : priority === 'medium'
-                              ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
-                              : 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400'
-                        }`}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!notif.isRead) {
+                            void markBusinessNotificationRead(notif);
+                          }
+                          navigate(
+                            notif.reportId
+                              ? `/notifications?tab=reports&report=${notif.reportId}`
+                              : notif.route || '/notifications',
+                          );
+                        }}
+                        className="flex-1 text-start flex items-start gap-3 min-w-0"
                       >
-                        <BellRing className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span
-                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide ${priorityBadgeClass}`}
-                          >
-                            {t(`dailyNotifications.priorityLabels.${priority}`)}
-                          </span>
-                          <span className="font-semibold text-slate-900 dark:text-slate-100 text-sm">
-                            {notif.title}
-                          </span>
-                          {!notif.isRead && (
-                            <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-400">
-                              · {t('notificationCenter.unreadLabel')}
-                            </span>
-                          )}
+                        <div
+                          className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                            priority === 'high'
+                              ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400'
+                              : priority === 'medium'
+                                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
+                                : 'bg-indigo-50 dark:bg-indigo-950/50 text-[#6366F1] dark:text-indigo-400'
+                          }`}
+                        >
+                          <BellRing className="w-4 h-4" />
                         </div>
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide ${priorityBadgeClass}`}
+                            >
+                              {t(`dailyNotifications.priorityLabels.${priority}`)}
+                            </span>
+                            <span className="font-semibold text-[#101B35] dark:text-slate-100 text-sm">
+                              {notif.title}
+                            </span>
+                            {!notif.isRead && (
+                              <span className="text-[11px] font-semibold text-[#4F46E5] dark:text-indigo-400">
+                                · {t('notificationCenter.unreadLabel')}
+                              </span>
+                            )}
+                          </div>
                         <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                           {notif.message}
                         </p>
@@ -1376,8 +1384,8 @@ export function DailyNotificationsPage() {
                     categories: draftCats,
                   });
                 }}
-                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:opacity-50 ${
-                  draftEnabled ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#6366F1] disabled:opacity-50 ${
+                  draftEnabled ? 'bg-[#4F46E5]' : 'bg-slate-300 dark:bg-slate-700'
                 }`}
               >
                 <span
@@ -1413,7 +1421,7 @@ export function DailyNotificationsPage() {
                   type="time"
                   value={draftTime}
                   onChange={(e) => setDraftTime(e.target.value)}
-                  className="px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
+                  className="px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular focus:outline-none focus:ring-2 focus:ring-[#6366F1]/30 focus:border-[#6366F1]"
                 />
                 <button
                   type="button"
@@ -1426,7 +1434,7 @@ export function DailyNotificationsPage() {
                       categories: draftCats,
                     })
                   }
-                  className="px-4 min-h-[44px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold disabled:opacity-50"
+                  className="px-4 min-h-[44px] rounded-lg bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-50"
                 >
                   {t('common.save')}
                 </button>
@@ -1501,8 +1509,8 @@ export function DailyNotificationsPage() {
                             categories: nextCats,
                           });
                         }}
-                        className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 disabled:opacity-50 ${
-                          checked ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                        className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#6366F1] disabled:opacity-50 ${
+                          checked ? 'bg-[#4F46E5]' : 'bg-slate-300 dark:bg-slate-700'
                         }`}
                       >
                         <span
@@ -1524,7 +1532,7 @@ export function DailyNotificationsPage() {
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-[#6366F1] dark:text-indigo-400 flex items-center justify-center shrink-0">
                   <Smartphone className="w-5 h-5" />
                 </div>
                 <div>
@@ -1563,7 +1571,7 @@ export function DailyNotificationsPage() {
                   type="button"
                   onClick={() => void handleEnablePush()}
                   disabled={pushBusy || pushPermissionState === 'unsupported'}
-                  className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl bg-teal-600 text-white text-xs font-semibold hover:bg-teal-700 transition-colors disabled:opacity-50"
+                  className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold transition-colors disabled:opacity-50"
                 >
                   <BellRing className="w-4 h-4" />
                   <span>{t('dailyNotifications.enablePushBtn')}</span>

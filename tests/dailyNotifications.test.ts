@@ -733,6 +733,74 @@ async function runTests() {
     assert.ok(enBrief.operationalSuggestions.length >= 2);
   });
 
+  await test('computeDailyBusinessMetrics & fallback insights stay within Firestore bounds for multi-billion TZS records', () => {
+    const metrics = computeDailyBusinessMetrics({
+      businessId: 'biz_tzs_large',
+      businessName: 'Kilimanjaro Wholesale',
+      ownerId: 'owner_tzs',
+      currency: 'TZS',
+      timezone: 'Africa/Dar_es_Salaam',
+      reportDate: '2026-11-28',
+      products: [
+        {
+          id: 'p_big',
+          sku: 'NXR-0001',
+          name: 'Heavy Machinery Unit',
+          unit: 'units',
+          quantity: 100000,
+          minStockLevel: 10,
+          costPrice: 300_000_000,
+          status: 'active',
+        },
+      ],
+      sales: [
+        {
+          id: 's_big_1',
+          invoiceNumber: 'INV-9001',
+          customerName: 'Mega Distributor',
+          saleDate: '2026-11-28',
+          totalAmount: 800_000_000_000,
+          totalCost: 600_000_000_000,
+          balanceDue: 0,
+          items: [
+            {
+              productId: 'p_big',
+              productName: 'Heavy Machinery Unit',
+              sku: 'NXR-0001',
+              quantity: 2,
+              lineTotal: 800_000_000_000,
+            },
+          ],
+        },
+        {
+          id: 's_big_2',
+          invoiceNumber: 'INV-9002',
+          customerName: 'National Depot',
+          saleDate: '2026-11-28',
+          totalAmount: 500_000_000_000,
+          totalCost: 350_000_000_000,
+          balanceDue: 500_000_000_000,
+          items: [],
+        },
+      ],
+      expenses: [
+        { id: 'e_old', title: 'Stationery', category: 'other', amount: 100, expenseDate: '2026-11-27' },
+        { id: 'e_new', title: 'Fleet Purchase', category: 'equipment', amount: 1_000_000_000, expenseDate: '2026-11-28' },
+      ],
+    });
+
+    assert.equal(metrics.totalDailySales, 1_300_000_000_000);
+    assert.equal(metrics.availableStockValue, 30_000_000_000_000);
+    assert.ok(metrics.expenseChangePct > 1_000_000);
+    assert.ok(metrics.expenseChangePct <= 1e14);
+
+    const insights = buildFallbackDailyAiInsights(metrics, 'sw');
+    assert.ok(insights.headline.length >= 1 && insights.headline.length <= 200);
+    assert.ok(insights.dailyInsight.length >= 1 && insights.dailyInsight.length <= 1500);
+    assert.ok(insights.salesAnalysis.length >= 1 && insights.salesAnalysis.length <= 1500);
+    assert.ok(insights.expenseAnalysis.length >= 1 && insights.expenseAnalysis.length <= 1500);
+  });
+
   console.log(`\nALL DAILY NOTIFICATION TESTS PASSED (${passed} suites).`);
 }
 

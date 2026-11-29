@@ -15,20 +15,20 @@ export function NexoraLogoMark({ className = 'w-8 h-8' }: NexoraLogoMarkProps) {
       aria-hidden="true"
       className={`shrink-0 block ${className}`}
     >
-      <rect width="64" height="64" rx="16" fill="#0F172A" />
+      <rect width="64" height="64" rx="16" fill="#101B35" />
       <rect
         x="3.5"
         y="3.5"
         width="57"
         height="57"
         rx="13"
-        stroke="#14B8A6"
-        strokeOpacity="0.4"
+        stroke="#079B87"
+        strokeOpacity="0.55"
         strokeWidth="2"
       />
       <path
         d="M18.5 46V18H25.25L38.75 35.75V18H45.5V46H38.75L25.25 28.25V46H18.5Z"
-        fill="#14B8A6"
+        fill="#079B87"
       />
       <circle cx="45.5" cy="18" r="3" fill="#F8FAFC" />
     </svg>
@@ -56,8 +56,8 @@ export function NexoraBrandLockup({ compact = false }: NexoraBrandLockupProps) {
             : 'text-[13px] min-[360px]:text-sm sm:text-[15px] lg:text-base'
         }`}
       >
-        <span className="text-slate-900 dark:text-white">NEXORA</span>{' '}
-        <span className="text-teal-700 dark:text-teal-400">MAX</span>
+        <span className="text-[#101B35] dark:text-white">NEXORA</span>{' '}
+        <span className="text-[#079B87] dark:text-teal-400">MAX</span>
       </span>
     </span>
   );

@@ -44,6 +44,7 @@ import {
   type UserRole,
 } from '../types/domain';
 import authHeroImg from '../assets/images/nexora_auth_architecture_1794678215321.jpg';
+import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
 
@@ -406,9 +407,7 @@ export function AuthPage() {
 
         <div className="relative z-10 flex flex-col justify-between p-10 xl:p-14 w-full text-white">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-md bg-teal-500 text-slate-950 flex items-center justify-center font-display font-bold text-base">
-              N
-            </div>
+            <NexoraLogoMark className="w-9 h-9" />
             <span className="font-display font-bold text-lg tracking-tight">{t('brand')}</span>
           </div>
 
@@ -441,10 +440,8 @@ export function AuthPage() {
       <div className="lg:col-span-7 xl:col-span-6 flex flex-col justify-between p-6 sm:p-10 lg:p-14">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 lg:hidden">
-            <div className="w-7 h-7 rounded-md bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center font-display font-bold text-sm">
-              N
-            </div>
-            <span className="font-display font-bold text-base">{t('brand')}</span>
+            <NexoraLogoMark className="w-7 h-7" />
+            <span className="font-display font-bold text-base text-[#101B35] dark:text-white">{t('brand')}</span>
           </div>
           <div className="ms-auto flex items-center gap-2">
             <Link
@@ -662,7 +659,7 @@ export function AuthPage() {
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full py-2.5 px-4 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50"
+                className="w-full py-2.5 px-4 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
               >
                 {busy ? '...' : t('auth.signInBtn')}
               </button>
@@ -838,7 +835,7 @@ export function AuthPage() {
               <button
                 type="submit"
                 disabled={busy}
-                className="w-full py-2.5 px-4 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50"
+                className="w-full py-2.5 px-4 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
               >
                 {busy ? '...' : t('auth.signUpBtn')}
               </button>
@@ -878,7 +875,7 @@ export function AuthPage() {
               <button
                 type="submit"
                 disabled={busy || resetCooldownSec > 0}
-                className="w-full py-2.5 px-4 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50"
+                className="w-full py-2.5 px-4 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
               >
                 {busy
                   ? '...'

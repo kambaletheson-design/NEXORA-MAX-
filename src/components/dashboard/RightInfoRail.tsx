@@ -113,69 +113,74 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
 
   return (
     <aside className="space-y-4">
-      {/* 1. AI Business Assistant Compact Card */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0">
-              <Bot className="w-4 h-4" />
+      {/* 1. AI Business Assistant Compact Card (Cyan & Teal #06B6D4 / #079B87) */}
+      <section className="relative overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
+        <div aria-hidden="true" className="h-1 w-full bg-gradient-to-r from-[#06B6D4] to-[#079B87]" />
+        <div className="p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-cyan-50 dark:bg-cyan-950/60 border border-cyan-200 dark:border-cyan-800 text-cyan-800 dark:text-cyan-300 flex items-center justify-center shrink-0">
+                <Bot className="w-4 h-4" />
+              </div>
+              <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100 truncate">
+                {t('homeFeed.rightRail.aiAssistantTitle')}
+              </h2>
             </div>
-            <h2 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
-              {t('homeFeed.rightRail.aiAssistantTitle')}
-            </h2>
+            <button
+              type="button"
+              onClick={() => navigate('/ai')}
+              className="text-xs font-semibold text-cyan-700 dark:text-cyan-400 hover:underline whitespace-nowrap shrink-0"
+            >
+              {t('homeFeed.rightRail.openFull')}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => navigate('/ai')}
-            className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap shrink-0"
-          >
-            {t('homeFeed.rightRail.openFull')}
-          </button>
+
+          <form onSubmit={(e) => void handleQuickAiAsk(e)} className="flex items-center gap-2">
+            <input
+              type="text"
+              value={aiPrompt}
+              onChange={(e) => setAiPrompt(e.target.value)}
+              placeholder={t('homeFeed.rightRail.aiPlaceholder')}
+              className="flex-1 min-w-0 px-3 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500/40"
+            />
+            <button
+              type="submit"
+              disabled={aiBusy || !aiPrompt.trim()}
+              aria-label={t('nexoraBi.chatSend')}
+              className="w-9 h-9 rounded-lg bg-gradient-to-r from-[#0891B2] to-[#079B87] text-white flex items-center justify-center hover:opacity-90 disabled:opacity-50 shrink-0 transition-opacity"
+            >
+              {aiBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+            </button>
+          </form>
+
+          {aiReply ? (
+            <div className="p-3 rounded-lg bg-cyan-50/40 dark:bg-cyan-950/25 border border-cyan-200/80 dark:border-cyan-900/60 text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+              {aiReply.slice(0, 320)}
+              {aiReply.length > 320 ? '...' : ''}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              {t('homeFeed.rightRail.aiHelperText')}
+            </p>
+          )}
         </div>
-
-        <form onSubmit={(e) => void handleQuickAiAsk(e)} className="flex items-center gap-2">
-          <input
-            type="text"
-            value={aiPrompt}
-            onChange={(e) => setAiPrompt(e.target.value)}
-            placeholder={t('homeFeed.rightRail.aiPlaceholder')}
-            className="flex-1 min-w-0 px-3 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600/40"
-          />
-          <button
-            type="submit"
-            disabled={aiBusy || !aiPrompt.trim()}
-            aria-label={t('nexoraBi.chatSend')}
-            className="w-9 h-9 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center hover:bg-slate-800 dark:hover:bg-teal-700 disabled:opacity-50 shrink-0 transition-colors"
-          >
-            {aiBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-          </button>
-        </form>
-
-        {aiReply ? (
-          <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
-            {aiReply.slice(0, 320)}
-            {aiReply.length > 320 ? '...' : ''}
-          </div>
-        ) : (
-          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            {t('homeFeed.rightRail.aiHelperText')}
-          </p>
-        )}
       </section>
 
-      {/* 2. Low Stock Alerts */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+      {/* 2. Low Stock Alerts (Inventory Royal Blue #2563EB + Warning Accent) */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-blue-50/40 dark:bg-blue-950/15 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-            <h2 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <div className="w-7 h-7 rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[#2563EB] dark:text-blue-400 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-3.5 h-3.5" />
+            </div>
+            <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100 truncate">
               {t('homeFeed.rightRail.lowStockTitle')}
             </h2>
           </div>
           <button
             type="button"
             onClick={() => navigate('/inventory')}
-            className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap shrink-0"
+            className="text-xs font-semibold text-[#2563EB] dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
           >
             {t('common.viewAll')}
           </button>
@@ -192,10 +197,10 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
                 key={item.id}
                 type="button"
                 onClick={() => navigate('/inventory')}
-                className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-start hover:bg-blue-50/30 dark:hover:bg-slate-800/50 transition-colors"
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                  <div className="text-xs font-medium text-[#101B35] dark:text-slate-100 truncate">
                     {item.name}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
@@ -205,7 +210,7 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
                 <span
                   className={`text-xs font-mono-tabular font-semibold shrink-0 ${
                     item.quantity <= 0
-                      ? 'text-red-600 dark:text-red-400'
+                      ? 'text-rose-600 dark:text-rose-400'
                       : 'text-amber-700 dark:text-amber-400'
                   }`}
                 >
@@ -217,19 +222,21 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
         )}
       </section>
 
-      {/* 3. Unpaid Customer Payments */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+      {/* 3. Unpaid Customer Payments (Sales Emerald #10B981) */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-emerald-50/40 dark:bg-emerald-950/15 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <CreditCard className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-            <h2 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <div className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <CreditCard className="w-3.5 h-3.5" />
+            </div>
+            <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100 truncate">
               {t('homeFeed.rightRail.unpaidPaymentsTitle')}
             </h2>
           </div>
           <button
             type="button"
             onClick={() => navigate('/sales')}
-            className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap shrink-0"
+            className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0"
           >
             {t('common.viewAll')}
           </button>
@@ -246,10 +253,10 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
                 key={s.id}
                 type="button"
                 onClick={() => navigate('/sales')}
-                className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-start hover:bg-emerald-50/30 dark:hover:bg-slate-800/50 transition-colors"
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                  <div className="text-xs font-medium text-[#101B35] dark:text-slate-100 truncate">
                     {s.customerName}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
@@ -265,19 +272,21 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
         )}
       </section>
 
-      {/* 4. Upcoming Deliveries (NEXORA TRACK) */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+      {/* 4. Upcoming Deliveries (Tracking Orange #F59E0B) */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-amber-50/45 dark:bg-amber-950/15 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <Truck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-            <h2 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <div className="w-7 h-7 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <Truck className="w-3.5 h-3.5" />
+            </div>
+            <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100 truncate">
               {t('homeFeed.rightRail.upcomingDeliveriesTitle')}
             </h2>
           </div>
           <button
             type="button"
             onClick={() => navigate('/logistics')}
-            className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap shrink-0"
+            className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap shrink-0"
           >
             {t('common.viewAll')}
           </button>
@@ -296,17 +305,17 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
                   key={shp.id}
                   type="button"
                   onClick={() => navigate(`/logistics?track=${encodeURIComponent(shp.trackingCode)}`)}
-                  className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                  className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-start hover:bg-amber-50/30 dark:hover:bg-slate-800/50 transition-colors"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 font-mono truncate">
+                    <div className="text-xs font-semibold text-[#101B35] dark:text-slate-100 font-mono truncate">
                       {shp.trackingCode}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       {shp.origin} → {shp.destination}
                     </div>
                   </div>
-                  <span className="text-[11px] font-medium text-teal-700 dark:text-teal-400 shrink-0">
+                  <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300 shrink-0">
                     {language === 'sw' ? meta.swLabel : meta.enLabel}
                   </span>
                 </button>
@@ -316,19 +325,21 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
         )}
       </section>
 
-      {/* 5. Recent Notifications */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+      {/* 5. Recent Notifications (Reports Indigo #6366F1) */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-indigo-50/40 dark:bg-indigo-950/15 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <Bell className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
-            <h2 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <div className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-400 flex items-center justify-center shrink-0">
+              <Bell className="w-3.5 h-3.5" />
+            </div>
+            <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100 truncate">
               {t('homeFeed.rightRail.recentNotificationsTitle')}
             </h2>
           </div>
           <button
             type="button"
             onClick={() => navigate('/notifications')}
-            className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap shrink-0"
+            className="text-xs font-semibold text-indigo-700 dark:text-indigo-400 hover:underline whitespace-nowrap shrink-0"
           >
             {t('common.viewAll')}
           </button>
@@ -345,9 +356,9 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
                 key={n.id}
                 type="button"
                 onClick={() => navigate(n.route || '/notifications')}
-                className="w-full px-4 py-2.5 text-start hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                className="w-full px-4 py-2.5 text-start hover:bg-indigo-50/30 dark:hover:bg-slate-800/50 transition-colors"
               >
-                <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                <div className="text-xs font-medium text-[#101B35] dark:text-slate-100 truncate">
                   {n.title}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
@@ -359,11 +370,13 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
         )}
       </section>
 
-      {/* 6. Business Growth Tips */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2">
-          <Lightbulb className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-          <h2 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
+      {/* 6. Business Growth Tips (Primary Teal #079B87) */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-teal-50/40 dark:bg-teal-950/15 flex items-center gap-2">
+          <div className="w-7 h-7 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-[#079B87] dark:text-teal-400 flex items-center justify-center shrink-0">
+            <Lightbulb className="w-3.5 h-3.5" />
+          </div>
+          <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100 truncate">
             {t('homeFeed.rightRail.growthTipsTitle')}
           </h2>
         </div>
@@ -374,17 +387,17 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
               key={tip.id}
               type="button"
               onClick={() => navigate(tip.route)}
-              className="w-full px-4 py-3 text-start hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors flex items-start justify-between gap-2"
+              className="w-full px-4 py-3 text-start hover:bg-teal-50/30 dark:hover:bg-slate-800/50 transition-colors flex items-start justify-between gap-2"
             >
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                <div className="text-xs font-semibold text-[#101B35] dark:text-slate-100">
                   {tip.title}
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
                   {tip.detail}
                 </p>
               </div>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5 rtl:rotate-180" />
+              <ArrowRight className="w-3.5 h-3.5 text-[#079B87] shrink-0 mt-0.5 rtl:rotate-180" />
             </button>
           ))}
         </div>

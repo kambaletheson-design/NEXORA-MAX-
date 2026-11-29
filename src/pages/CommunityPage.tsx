@@ -86,6 +86,8 @@ import { CommunityAiTab } from '../components/community/CommunityAiTab';
 import { CommunityModerationTab } from '../components/community/CommunityModerationTab';
 import { CommunityProfileModal } from '../components/community/CommunityProfileModal';
 import { PostComposerModal, ReportContentModal } from '../components/community/CommunityModals';
+import { getModuleTheme } from '../lib/moduleTheme';
+import { ModuleHeader } from '../components/ui/ModuleChrome';
 
 type CommunityTab =
   | 'feed'
@@ -107,6 +109,7 @@ export function CommunityPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, emailVerified, profile, activeBusiness, language, fmtDateTime } = useAuth();
   const aiStatus = useAiAvailability();
+  const socialTheme = getModuleTheme('social');
 
   const initialTabParam = searchParams.get('tab') as CommunityTab | null;
   const [activeTab, setActiveTab] = useState<CommunityTab>(initialTabParam || 'feed');
@@ -735,36 +738,33 @@ export function CommunityPage() {
   return (
     <div className="space-y-5">
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-display font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            {t('community.title')}
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            {t('community.subtitle')}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          disabled={Boolean(mySuspension)}
-          onClick={() => {
-            setEditingPost(null);
-            setComposerDraft(
-              activeTab === 'qa'
-                ? { postType: 'qa' }
-                : activeTab === 'partnerships'
-                  ? { postType: 'partnership' }
-                  : null,
-            );
-            setComposerOpen(true);
-          }}
-          className="inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-40 transition-opacity whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          {t('community.composer.newPost')}
-        </button>
-      </div>
+      <ModuleHeader
+        module="social"
+        icon={Users}
+        title={t('community.title')}
+        subtitle={t('community.subtitle')}
+        actions={
+          <button
+            type="button"
+            disabled={Boolean(mySuspension)}
+            onClick={() => {
+              setEditingPost(null);
+              setComposerDraft(
+                activeTab === 'qa'
+                  ? { postType: 'qa' }
+                  : activeTab === 'partnerships'
+                    ? { postType: 'partnership' }
+                    : null,
+              );
+              setComposerOpen(true);
+            }}
+            className={`inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-xl text-xs font-semibold disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 ${socialTheme.primaryBtn}`}
+          >
+            <Plus className="w-4 h-4" />
+            {t('community.composer.newPost')}
+          </button>
+        }
+      />
 
       {mySuspension && (
         <div className="px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-800 dark:text-red-200 flex items-start gap-2.5">
@@ -833,9 +833,9 @@ export function CommunityPage() {
               key={tab.id}
               type="button"
               onClick={() => switchTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 active
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white border-transparent'
+                  ? socialTheme.activeTab
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
             >
@@ -846,7 +846,7 @@ export function CommunityPage() {
                   className={`font-mono-tabular px-1.5 py-0.5 rounded-md text-[11px] ${
                     active
                       ? 'bg-white/20 text-white'
-                      : 'bg-teal-600 text-white'
+                      : 'bg-[#079B87] text-white'
                   }`}
                 >
                   {tab.badge}
@@ -869,7 +869,7 @@ export function CommunityPage() {
                 onClick={() => setSelectedCategory(cat)}
                 className={`px-3 min-h-[38px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-teal-700 text-white border-transparent'
+                    ? 'bg-[#079B87] text-white border-[#079B87]'
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                 }`}
               >
@@ -901,7 +901,7 @@ export function CommunityPage() {
       {normalizedSearch && isFeedLikeTab && (filteredGroups.length > 0 || filteredMembers.length > 0) && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {filteredGroups.length > 0 && (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 space-y-2">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                 {t('community.tabs.groups')} ({filteredGroups.length})
               </div>
@@ -929,7 +929,7 @@ export function CommunityPage() {
           )}
 
           {filteredMembers.length > 0 && (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 space-y-2">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                 {t('community.tabs.network')} ({filteredMembers.length})
               </div>
@@ -951,7 +951,7 @@ export function CommunityPage() {
                       <button
                         type="button"
                         onClick={() => void handleOpenMessage(m.uid)}
-                        className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-teal-600 text-white font-semibold shrink-0"
+                        className={`px-2.5 py-1 rounded-lg font-semibold shrink-0 transition-colors ${socialTheme.primaryBtn}`}
                       >
                         {t('community.feed.messageAuthor')}
                       </button>
@@ -977,10 +977,10 @@ export function CommunityPage() {
                 <button
                   type="button"
                   onClick={() => setFeedSort('newest')}
-                  className={`inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg text-xs font-semibold transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors ${
                     feedSort === 'newest'
-                      ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      ? socialTheme.activeTab
+                      : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
                   <Clock className="w-3.5 h-3.5" />
@@ -989,10 +989,10 @@ export function CommunityPage() {
                 <button
                   type="button"
                   onClick={() => setFeedSort('trending')}
-                  className={`inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg text-xs font-semibold transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg border text-xs font-semibold transition-colors ${
                     feedSort === 'trending'
-                      ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      ? socialTheme.activeTab
+                      : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
                   <Flame className="w-3.5 h-3.5" />
@@ -1006,7 +1006,7 @@ export function CommunityPage() {
                 {[0, 1, 2].map((idx) => (
                   <div
                     key={idx}
-                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 animate-pulse"
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 animate-pulse"
                   >
                     <div className="flex items-center gap-3">
                       <div className="w-10 h-10 rounded-xl bg-slate-200 dark:bg-slate-800" />
@@ -1021,7 +1021,7 @@ export function CommunityPage() {
                 ))}
               </div>
             ) : filteredPosts.length === 0 ? (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-3">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3">
                 <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   {t('community.feed.emptyTitle')}
                 </p>
@@ -1035,7 +1035,7 @@ export function CommunityPage() {
                     setEditingPost(null);
                     setComposerOpen(true);
                   }}
-                  className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold disabled:opacity-40"
+                  className={`inline-flex items-center gap-2 px-4 min-h-[42px] rounded-xl text-xs font-semibold disabled:opacity-40 transition-colors ${socialTheme.primaryBtn}`}
                 >
                   <Plus className="w-4 h-4" />
                   {t('community.composer.newPost')}
@@ -1103,15 +1103,15 @@ export function CommunityPage() {
 
           {/* Desktop Sidebar Highlights */}
           <aside className="lg:col-span-4 space-y-4">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="font-display font-bold text-sm text-slate-900 dark:text-slate-100">
+                <h3 className="font-display font-bold text-sm text-[#101B35] dark:text-slate-100">
                   {t('community.tabs.groups')}
                 </h3>
                 <button
                   type="button"
                   onClick={() => switchTab('groups')}
-                  className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline"
+                  className="text-xs font-semibold text-[#0284C7] dark:text-sky-400 hover:underline"
                 >
                   {t('common.all')}
                 </button>
@@ -1125,7 +1125,7 @@ export function CommunityPage() {
                       key={g.id}
                       type="button"
                       onClick={() => setSelectedGroupId(g.id)}
-                      className="w-full text-start p-2.5 rounded-xl border border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors"
+                      className="w-full text-start p-2.5 rounded-xl border border-slate-100 dark:border-slate-800 hover:bg-sky-50/50 dark:hover:bg-slate-800/70 transition-colors"
                     >
                       <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                         {g.name}
@@ -1145,10 +1145,10 @@ export function CommunityPage() {
             </div>
 
             {aiStatus === 'available' && (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
                 <div className="flex items-center gap-2">
-                  <Bot className="w-4 h-4 text-teal-600" />
-                  <h3 className="font-display font-bold text-sm text-slate-900 dark:text-slate-100">
+                  <Bot className="w-4 h-4 text-[#0891B2] dark:text-cyan-400" />
+                  <h3 className="font-display font-bold text-sm text-[#101B35] dark:text-slate-100">
                     {t('community.ai.title')}
                   </h3>
                 </div>
@@ -1158,7 +1158,7 @@ export function CommunityPage() {
                 <button
                   type="button"
                   onClick={() => switchTab('ai')}
-                  className="w-full min-h-[42px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90"
+                  className="w-full min-h-[42px] rounded-xl bg-gradient-to-r from-[#0891B2] to-[#079B87] hover:from-cyan-700 hover:to-[#067F6F] text-white text-xs font-semibold transition-colors"
                 >
                   {t('community.tabs.ai')}
                 </button>
@@ -1404,8 +1404,10 @@ export function CommunityPage() {
       {/* In-App Delete Confirmation Modal (replaces window.confirm) */}
       {confirmDelete && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
+            <div className={`h-1 w-full ${socialTheme.topBarClass}`} />
+            <div className="p-5 space-y-4">
+            <p className="text-sm font-semibold text-[#101B35] dark:text-slate-100">
               {confirmDelete.kind === 'post'
                 ? t('community.feed.deletePostConfirm')
                 : t('community.feed.deleteCommentConfirm')}
@@ -1432,10 +1434,11 @@ export function CommunityPage() {
                     showToast(t('common.savedSuccess'));
                   });
                 }}
-                className="px-4 min-h-[42px] rounded-xl bg-red-600 text-white text-xs font-semibold"
+                className="px-4 min-h-[42px] rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
               >
                 {t('common.delete')}
               </button>
+            </div>
             </div>
           </div>
         </div>

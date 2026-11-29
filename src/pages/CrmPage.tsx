@@ -12,6 +12,12 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
+import {
+  ModuleBarDistributionChart,
+  ModuleHeader,
+  ModuleStatCard,
+  StatusBadge,
+} from '../components/ui/ModuleChrome';
 import { generateEntityId } from '../lib/format';
 import {
   createCustomer,
@@ -306,31 +312,46 @@ export function CrmPage() {
     return 'All';
   };
 
+  const segmentCounts = useMemo(() => {
+    const counts = { new: 0, regular: 0, high_value: 0, inactive: 0 };
+    for (const c of enrichedCustomers) counts[c.segment] += 1;
+    return counts;
+  }, [enrichedCustomers]);
+
+  const segmentBadgeTone = (seg: Exclude<CustomerSegment, 'all'>) => {
+    if (seg === 'high_value') return 'success' as const;
+    if (seg === 'regular') return 'info' as const;
+    if (seg === 'inactive') return 'warning' as const;
+    return 'neutral' as const;
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold tracking-tight">
-            {isSw ? 'Wateja & CRM' : 'Customers & CRM'}
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            {isSw
-              ? 'Dhibiti wateja, makundi, historia ya manunuzi na madeni.'
-              : 'Manage customer profiles, segmentation, purchase history, and balances.'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+      <ModuleHeader
+        module="customers"
+        icon={Users}
+        title={isSw ? 'Wateja & CRM' : 'Customers & CRM'}
+        subtitle={
+          isSw
+            ? 'Dhibiti wateja, makundi, historia ya manunuzi na madeni.'
+            : 'Manage customer profiles, segmentation, purchase history, and balances.'
+        }
+        badge={
+          <StatusBadge tone="info">
+            {fmtNum(metrics.total)} {isSw ? 'Wateja' : 'Customers'}
+          </StatusBadge>
+        }
+        actions={
           <button
             type="button"
             onClick={openAddModal}
-            className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#0284C7] hover:bg-sky-700 text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             <span>{isSw ? 'Ongeza Mteja' : 'Add Customer'}</span>
           </button>
-        </div>
-      </div>
+        }
+      />
 
       <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
 
@@ -350,37 +371,65 @@ export function CrmPage() {
       )}
 
       {/* CRM Analytics Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>{isSw ? 'Jumla ya Wateja' : 'Total Customers'}</span>
-            <Users className="w-4 h-4 text-teal-600" />
-          </div>
-          <div className="mt-1.5 text-2xl font-mono-tabular font-bold">{metrics.total}</div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>{isSw ? 'Wateja Wanaorudi' : 'Returning Customers'}</span>
-            <UserCheck className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="mt-1.5 text-2xl font-mono-tabular font-bold">
-            {metrics.returning} <span className="text-xs font-normal text-slate-500">({metrics.retentionPct}%)</span>
-          </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-500">{isSw ? 'Wateja wa Thamani Kubwa' : 'High-Value Customers'}</div>
-          <div className="mt-1.5 text-2xl font-mono-tabular font-bold">{metrics.highValue}</div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>{isSw ? 'Madeni ya Wateja' : 'Outstanding Balances'}</span>
-            <Wallet className="w-4 h-4 text-amber-600" />
-          </div>
-          <div className="mt-1.5 text-2xl font-mono-tabular font-bold">
-            {fmtMoney(metrics.totalOutstanding)}
-          </div>
-        </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <ModuleStatCard
+          module="customers"
+          label={isSw ? 'Jumla ya Wateja' : 'Total Customers'}
+          value={fmtNum(metrics.total)}
+          icon={Users}
+        />
+        <ModuleStatCard
+          module="sales"
+          label={isSw ? 'Wateja Wanaorudi' : 'Returning Customers'}
+          value={`${fmtNum(metrics.returning)} (${metrics.retentionPct}%)`}
+          icon={UserCheck}
+        />
+        <ModuleStatCard
+          module="customers"
+          label={isSw ? 'Wateja wa Thamani Kubwa' : 'High-Value Customers'}
+          value={fmtNum(metrics.highValue)}
+          icon={Users}
+        />
+        <ModuleStatCard
+          module={metrics.totalOutstanding > 0 ? 'tracking' : 'customers'}
+          label={isSw ? 'Madeni ya Wateja' : 'Outstanding Balances'}
+          value={fmtMoney(metrics.totalOutstanding)}
+          isMoney
+          icon={Wallet}
+        />
       </div>
+
+      <ModuleBarDistributionChart
+        module="customers"
+        title={isSw ? 'Mgawanyo wa Makundi ya Wateja' : 'Customer Segment Distribution'}
+        subtitle={`${fmtNum(metrics.total)}`}
+        items={[
+          {
+            label: segmentLabel('high_value'),
+            value: segmentCounts.high_value,
+            displayValue: fmtNum(segmentCounts.high_value),
+            hex: '#0284C7',
+          },
+          {
+            label: segmentLabel('regular'),
+            value: segmentCounts.regular,
+            displayValue: fmtNum(segmentCounts.regular),
+            hex: '#0EA5E9',
+          },
+          {
+            label: segmentLabel('new'),
+            value: segmentCounts.new,
+            displayValue: fmtNum(segmentCounts.new),
+            hex: '#38BDF8',
+          },
+          {
+            label: segmentLabel('inactive'),
+            value: segmentCounts.inactive,
+            displayValue: fmtNum(segmentCounts.inactive),
+            hex: '#F59E0B',
+          },
+        ]}
+      />
 
       {/* Filters */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -391,7 +440,7 @@ export function CrmPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={isSw ? 'Tafuta jina, simu, au barua pepe...' : 'Search name, phone, or email...'}
-            className="w-full pl-9 pr-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+            className="w-full pl-9 pr-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
           />
         </div>
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -400,10 +449,10 @@ export function CrmPage() {
               key={seg}
               type="button"
               onClick={() => setSegmentFilter(seg)}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap ${
+              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors ${
                 segmentFilter === seg
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white border-transparent'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                  ? 'bg-[#0284C7] text-white border-[#0284C7] shadow-xs'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-sky-50/50 dark:hover:bg-slate-800'
               }`}
             >
               {segmentLabel(seg)}
@@ -414,7 +463,7 @@ export function CrmPage() {
 
       {/* Main CRM Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden">
           {filtered.length === 0 ? (
             <div className="p-10 text-center text-xs text-slate-500">
               {isSw ? 'Hakuna wateja waliopatikana.' : 'No customers match your filter yet.'}
@@ -436,27 +485,27 @@ export function CrmPage() {
                     <tr
                       key={c.id}
                       onClick={() => setSelectedCustomerId(c.id)}
-                      className={`cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
-                        selectedCustomerId === c.id ? 'bg-teal-50/50 dark:bg-teal-950/20' : ''
+                      className={`cursor-pointer hover:bg-sky-50/40 dark:hover:bg-slate-800/40 transition-colors ${
+                        selectedCustomerId === c.id ? 'bg-sky-50/70 dark:bg-sky-950/25' : ''
                       }`}
                     >
                       <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                        <div className="font-semibold text-[#101B35] dark:text-slate-100 flex items-center gap-2">
                           <span>{c.name}</span>
                           {pendingRecordIds.has(c.id) && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                            <StatusBadge tone="warning">
                               {t('offline.pendingSyncBadge')}
-                            </span>
+                            </StatusBadge>
                           )}
                         </div>
                         <div className="text-[11px] text-slate-500">{c.phone || c.email || '—'}</div>
                       </td>
                       <td className="px-4 py-3">
-                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-medium">
+                        <StatusBadge tone={segmentBadgeTone(c.segment)}>
                           {segmentLabel(c.segment)}
-                        </span>
+                        </StatusBadge>
                       </td>
-                      <td className="px-4 py-3 font-mono-tabular font-semibold">
+                      <td className="px-4 py-3 font-mono-tabular font-semibold text-[#101B35] dark:text-slate-100">
                         {fmtMoney(c.totalSpent)}
                       </td>
                       <td className="px-4 py-3 font-mono-tabular text-amber-700 dark:text-amber-400">
@@ -466,7 +515,7 @@ export function CrmPage() {
                         <button
                           type="button"
                           onClick={() => openEditModal(c)}
-                          className="text-teal-700 dark:text-teal-400 hover:underline font-medium"
+                          className="text-[#0284C7] dark:text-sky-400 hover:underline font-semibold"
                         >
                           {isSw ? 'Hariri' : 'Edit'}
                         </button>
@@ -569,69 +618,72 @@ export function CrmPage() {
 
       {/* Add / Edit Customer Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={(e) => void handleSave(e)}
-            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-display font-bold">
-                {editing ? (isSw ? 'Hariri Mteja' : 'Edit Customer') : isSw ? 'Ongeza Mteja Mpya' : 'Add Customer'}
-              </h3>
-              <button type="button" onClick={() => setModalOpen(false)}>
-                <X className="w-4 h-4 text-slate-400" />
-              </button>
-            </div>
-            <div className="space-y-3">
-              <input
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={isSw ? 'Jina la Mteja *' : 'Customer Name *'}
-                className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
-              <input
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder={isSw ? 'Namba ya Simu (mf. +255712345678)' : 'Phone (e.g. +255712345678)'}
-                className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder={isSw ? 'Barua Pepe (hiari)' : 'Email (optional)'}
-                className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
-              <input
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder={isSw ? 'Anwani / Eneo' : 'Address / Location'}
-                className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
-              <textarea
-                rows={2}
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder={isSw ? 'Maelezo au ukumbusho wa ufuatiliaji...' : 'Notes or follow-up reminder...'}
-                className="w-full p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
-              >
-                {isSw ? 'Ghairi' : 'Cancel'}
-              </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50"
-              >
-                {busy ? (isSw ? 'Inahifadhi...' : 'Saving...') : isSw ? 'Hifadhi' : 'Save'}
-              </button>
+            <div className="h-1 w-full bg-gradient-to-r from-[#0EA5E9] to-sky-400" />
+            <div className="p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-display font-bold text-[#101B35] dark:text-white">
+                  {editing ? (isSw ? 'Hariri Mteja' : 'Edit Customer') : isSw ? 'Ongeza Mteja Mpya' : 'Add Customer'}
+                </h3>
+                <button type="button" onClick={() => setModalOpen(false)}>
+                  <X className="w-4 h-4 text-slate-400" />
+                </button>
+              </div>
+              <div className="space-y-3">
+                <input
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder={isSw ? 'Jina la Mteja *' : 'Customer Name *'}
+                  className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
+                />
+                <input
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder={isSw ? 'Namba ya Simu (mf. +255712345678)' : 'Phone (e.g. +255712345678)'}
+                  className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
+                />
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={isSw ? 'Barua Pepe (hiari)' : 'Email (optional)'}
+                  className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
+                />
+                <input
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder={isSw ? 'Anwani / Eneo' : 'Address / Location'}
+                  className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
+                />
+                <textarea
+                  rows={2}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder={isSw ? 'Maelezo au ukumbusho wa ufuatiliaji...' : 'Notes or follow-up reminder...'}
+                  className="w-full p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
+                >
+                  {isSw ? 'Ghairi' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 rounded-lg bg-[#0284C7] hover:bg-sky-700 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {busy ? (isSw ? 'Inahifadhi...' : 'Saving...') : isSw ? 'Hifadhi' : 'Save'}
+                </button>
+              </div>
             </div>
           </form>
         </div>

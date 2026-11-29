@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
+import { ModuleHeader, ModuleStatCard, StatusBadge } from '../components/ui/ModuleChrome';
+import { getModuleTheme } from '../lib/moduleTheme';
 import {
   DEFAULT_ROLE_PERMISSIONS,
   type SecurityPermission,
@@ -600,6 +602,8 @@ export function SecurityDashboardPage() {
     { id: 'audit', label: t('guard.tabs.audit'), icon: FileSearch },
   ];
 
+  const guardTheme = getModuleTheme('settings');
+
   return (
     <div className="space-y-6">
       <NexoraAiInsightStrip
@@ -607,54 +611,55 @@ export function SecurityDashboardPage() {
         securityAlerts={alerts}
         stockMovements={stockMovements}
       />
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            {t('guard.fullTitle')}
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            {activeBusiness.name} · {t('guard.subtitle')}
-          </p>
-        </div>
+      <ModuleHeader
+        module="settings"
+        icon={ShieldCheck}
+        title={t('guard.fullTitle')}
+        subtitle={`${activeBusiness.name} · ${t('guard.subtitle')}`}
+        badge={
+          <StatusBadge tone={guardMode === 'production' ? 'success' : 'warning'}>
+            {guardMode === 'production' ? 'LIVE' : 'SANDBOX'}
+          </StatusBadge>
+        }
+        actions={
+          <>
+            <div className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setGuardMode('production')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  guardMode === 'production'
+                    ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {t('guard.mode.production')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuardMode('training')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  guardMode === 'training'
+                    ? 'bg-white dark:bg-slate-800 text-amber-700 dark:text-amber-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {t('guard.mode.training')}
+              </button>
+            </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900">
             <button
               type="button"
-              onClick={() => setGuardMode('production')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
-                guardMode === 'production'
-                  ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
+              disabled={scanning || guardMode === 'training'}
+              onClick={() => void handleRunSecurityScan()}
+              className={`inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-lg text-xs font-semibold disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 ${guardTheme.primaryBtn}`}
             >
-              {t('guard.mode.production')}
+              <RefreshCw className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
+              <span>{scanning ? t('guard.scanning') : t('guard.runScan')}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setGuardMode('training')}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
-                guardMode === 'training'
-                  ? 'bg-white dark:bg-slate-800 text-amber-700 dark:text-amber-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              {t('guard.mode.training')}
-            </button>
-          </div>
-
-          <button
-            type="button"
-            disabled={scanning || guardMode === 'training'}
-            onClick={() => void handleRunSecurityScan()}
-            className="inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60 transition-opacity whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
-            <span>{scanning ? t('guard.scanning') : t('guard.runScan')}</span>
-          </button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {/* Mode Clarity Banner */}
       <div
@@ -693,51 +698,47 @@ export function SecurityDashboardPage() {
 
       {/* 5-Card Security Overview KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">{t('guard.kpis.totalAlerts')}</div>
-          <div className="text-2xl font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-1">
-            {openAlertsCount}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {alerts.length} {t('guard.kpiSub.totalRecorded')}
-          </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">{t('guard.kpis.stockDiscrepancies')}</div>
-          <div className="text-2xl font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-1">
-            {stockAlertsCount}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {stockMovements.length} {t('guard.kpiSub.permanentMovements')}
-          </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">{t('guard.kpis.suspiciousTx')}</div>
-          <div className="text-2xl font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-1">
-            {financeAlertsCount}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {transactions.length} {t('guard.kpiSub.trackedTransactions')}
-          </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">{t('guard.kpis.unauthorizedAttempts')}</div>
-          <div className="text-2xl font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-1">
-            {unauthorizedAlertsCount}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {accessControls.length} {t('guard.kpiSub.staffProfiles')}
-          </div>
-        </div>
-        <div className="col-span-2 lg:col-span-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">{t('guard.kpis.deliveryStatus')}</div>
-          <div className="text-2xl font-mono-tabular font-bold text-slate-900 dark:text-slate-100 mt-1">
-            {activeDeliveriesCount} / {trackingLogs.length}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            {t('guard.kpiSub.activeCheckpoints')}
-          </div>
-        </div>
+        <ModuleStatCard
+          module="tracking"
+          icon={ShieldAlert}
+          label={t('guard.kpis.totalAlerts')}
+          value={String(openAlertsCount)}
+          subtext={`${alerts.length} ${t('guard.kpiSub.totalRecorded')}`}
+          onClick={() => setActiveTab('alerts')}
+        />
+        <ModuleStatCard
+          module="inventory"
+          icon={Package}
+          label={t('guard.kpis.stockDiscrepancies')}
+          value={String(stockAlertsCount)}
+          subtext={`${stockMovements.length} ${t('guard.kpiSub.permanentMovements')}`}
+          onClick={() => setActiveTab('inventory')}
+        />
+        <ModuleStatCard
+          module="finance"
+          icon={Wallet}
+          label={t('guard.kpis.suspiciousTx')}
+          value={String(financeAlertsCount)}
+          subtext={`${transactions.length} ${t('guard.kpiSub.trackedTransactions')}`}
+          onClick={() => setActiveTab('finance')}
+        />
+        <ModuleStatCard
+          module="settings"
+          icon={Lock}
+          label={t('guard.kpis.unauthorizedAttempts')}
+          value={String(unauthorizedAlertsCount)}
+          subtext={`${accessControls.length} ${t('guard.kpiSub.staffProfiles')}`}
+          onClick={() => setActiveTab('access')}
+        />
+        <ModuleStatCard
+          module="tracking"
+          icon={Truck}
+          label={t('guard.kpis.deliveryStatus')}
+          value={`${activeDeliveriesCount} / ${trackingLogs.length}`}
+          subtext={t('guard.kpiSub.activeCheckpoints')}
+          className="col-span-2 lg:col-span-1"
+          onClick={() => setActiveTab('delivery')}
+        />
       </div>
 
       {/* Tab Navigation */}
@@ -752,7 +753,7 @@ export function SecurityDashboardPage() {
               onClick={() => setActiveTab(tab.id)}
               className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 active
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white border-transparent'
+                  ? guardTheme.activeTab
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
             >
@@ -793,22 +794,30 @@ export function SecurityDashboardPage() {
                 <div key={alert.id} className="p-5 flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <span
-                        className={`font-semibold uppercase ${
+                      <StatusBadge
+                        tone={
                           alert.severity === 'critical' || alert.severity === 'high'
-                            ? 'text-rose-600 dark:text-rose-400'
+                            ? 'danger'
                             : alert.severity === 'warning'
-                              ? 'text-amber-700 dark:text-amber-400'
-                              : 'text-slate-600 dark:text-slate-300'
-                        }`}
+                              ? 'warning'
+                              : 'neutral'
+                        }
+                        className="uppercase"
                       >
                         {alert.severity}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{alert.category.replace(/_/g, ' ')}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Status: {alert.status}</span>
-                      <span aria-hidden="true">·</span>
+                      </StatusBadge>
+                      <StatusBadge tone="neutral">{alert.category.replace(/_/g, ' ')}</StatusBadge>
+                      <StatusBadge
+                        tone={
+                          alert.status === 'resolved'
+                            ? 'success'
+                            : alert.status === 'investigating'
+                              ? 'indigo'
+                              : 'warning'
+                        }
+                      >
+                        {alert.status}
+                      </StatusBadge>
                       <span className="font-mono-tabular">{fmtDateTime(alert.createdAt)}</span>
                     </div>
                     <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -916,7 +925,7 @@ export function SecurityDashboardPage() {
               <button
                 type="submit"
                 disabled={savingMovement}
-                className="px-4 min-h-[40px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60"
+                className={`px-4 min-h-[40px] rounded-lg text-xs font-semibold transition-colors disabled:opacity-60 ${guardTheme.primaryBtn}`}
               >
                 {savingMovement ? 'Saving...' : 'Log Permanent Movement'}
               </button>
@@ -1050,7 +1059,7 @@ export function SecurityDashboardPage() {
               <button
                 type="submit"
                 disabled={savingTx}
-                className="px-4 min-h-[40px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60"
+                className={`px-4 min-h-[40px] rounded-lg text-xs font-semibold transition-colors disabled:opacity-60 ${guardTheme.primaryBtn}`}
               >
                 {savingTx ? 'Recording...' : 'Record Transaction'}
               </button>
@@ -1191,7 +1200,7 @@ export function SecurityDashboardPage() {
               <button
                 type="submit"
                 disabled={savingEmp}
-                className="px-4 min-h-[40px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60 whitespace-nowrap"
+                className={`px-4 min-h-[40px] rounded-lg text-xs font-semibold transition-colors disabled:opacity-60 whitespace-nowrap ${guardTheme.primaryBtn}`}
               >
                 {savingEmp ? 'Saving...' : 'Save Access Profile'}
               </button>
@@ -1215,12 +1224,16 @@ export function SecurityDashboardPage() {
                         {acc.employeeName} ·{' '}
                         <span className="text-xs font-normal text-slate-500">{acc.employeeEmail}</span>
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">
-                        Role: <span className="capitalize font-medium text-slate-700 dark:text-slate-200">{acc.role.replace('_', ' ')}</span> · Status:{' '}
-                        <span className={acc.status === 'active' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <span className="capitalize font-medium text-slate-700 dark:text-slate-200">
+                          {acc.role.replace('_', ' ')}
+                        </span>
+                        <StatusBadge tone={acc.status === 'active' ? 'success' : 'danger'}>
                           {acc.status}
-                        </span>{' '}
-                        · High-risk approval: {acc.requireApprovalForHighRisk ? 'Required' : 'Off'}
+                        </StatusBadge>
+                        <span>
+                          High-risk approval: {acc.requireApprovalForHighRisk ? 'Required' : 'Off'}
+                        </span>
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -1361,7 +1374,7 @@ export function SecurityDashboardPage() {
               <button
                 type="submit"
                 disabled={savingTrack}
-                className="px-4 min-h-[40px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60"
+                className={`px-4 min-h-[40px] rounded-lg text-xs font-semibold transition-colors disabled:opacity-60 ${guardTheme.primaryBtn}`}
               >
                 {savingTrack ? 'Saving...' : 'Log Delivery Event'}
               </button>
@@ -1518,7 +1531,7 @@ export function SecurityDashboardPage() {
                 type="button"
                 onClick={handleExportSecurityCsv}
                 disabled={historicalReportRows.length === 0}
-                className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+                className={`inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap ${guardTheme.primaryBtn}`}
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>{t('guard.exportCsv')}</span>
@@ -1574,66 +1587,69 @@ export function SecurityDashboardPage() {
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
           <form
             onSubmit={(e) => void handleResolveSubmit(e)}
-            className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
+            className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl"
           >
-            <div className="flex items-start gap-2.5">
-              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <h3 className="text-base font-display font-bold text-slate-900 dark:text-slate-100">
-                  {t('guard.modal.title')}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  {resolvingAlert.title}
-                </p>
+            <div aria-hidden="true" className="h-1 w-full bg-gradient-to-r from-[#101B35] to-[#64748B]" />
+            <div className="p-6 space-y-4">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="text-base font-display font-bold text-[#101B35] dark:text-slate-100">
+                    {t('guard.modal.title')}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {resolvingAlert.title}
+                  </p>
+                </div>
               </div>
-            </div>
 
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t('guard.modal.statusLabel')}
-                </label>
-                <select
-                  value={resolutionStatus}
-                  onChange={(e) => setResolutionStatus(e.target.value as SecurityAlertStatus)}
-                  className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {t('guard.modal.statusLabel')}
+                  </label>
+                  <select
+                    value={resolutionStatus}
+                    onChange={(e) => setResolutionStatus(e.target.value as SecurityAlertStatus)}
+                    className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  >
+                    <option value="investigating">{t('guard.modal.statusInvestigating')}</option>
+                    <option value="resolved">{t('guard.modal.statusResolved')}</option>
+                    <option value="dismissed">{t('guard.modal.statusDismissed')}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {t('guard.modal.notesLabel')}
+                  </label>
+                  <textarea
+                    value={resolutionNotes}
+                    onChange={(e) => setResolutionNotes(e.target.value)}
+                    rows={3}
+                    required
+                    placeholder={t('guard.modal.notesPlaceholder')}
+                    className="w-full p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setResolvingAlert(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
                 >
-                  <option value="investigating">{t('guard.modal.statusInvestigating')}</option>
-                  <option value="resolved">{t('guard.modal.statusResolved')}</option>
-                  <option value="dismissed">{t('guard.modal.statusDismissed')}</option>
-                </select>
+                  {t('guard.modal.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingResolution}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60 ${guardTheme.primaryBtn}`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{savingResolution ? t('guard.modal.saving') : t('guard.modal.save')}</span>
+                </button>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t('guard.modal.notesLabel')}
-                </label>
-                <textarea
-                  value={resolutionNotes}
-                  onChange={(e) => setResolutionNotes(e.target.value)}
-                  rows={3}
-                  required
-                  placeholder={t('guard.modal.notesPlaceholder')}
-                  className="w-full p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setResolvingAlert(null)}
-                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
-              >
-                {t('guard.modal.cancel')}
-              </button>
-              <button
-                type="submit"
-                disabled={savingResolution}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-60"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{savingResolution ? t('guard.modal.saving') : t('guard.modal.save')}</span>
-              </button>
             </div>
           </form>
         </div>

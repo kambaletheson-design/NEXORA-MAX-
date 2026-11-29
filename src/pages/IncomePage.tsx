@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Download, Edit3, Plus, Search, Trash2, X } from 'lucide-react';
+import { Download, Edit3, Layers, Plus, Search, Trash2, TrendingUp, Wallet, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { createIncome, deleteIncome, updateIncome } from '../services/firestoreService';
 import { downloadCsv } from '../lib/format';
@@ -11,6 +11,13 @@ import { MAX_FINANCIAL_AMOUNT, safeSumMoney } from '../../shared/inventoryHelper
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { CurrencyInput } from '../components/ui/CurrencyInput';
+import {
+  ModuleBarDistributionChart,
+  ModuleHeader,
+  ModuleStatCard,
+  StatusBadge,
+} from '../components/ui/ModuleChrome';
+import { getModuleTheme } from '../lib/moduleTheme';
 import { INCOME_SOURCES, type Income } from '../types/domain';
 
 const INCOME_PAGE_SIZE = 20;
@@ -29,6 +36,7 @@ type IncomeFormValues = z.infer<typeof incomeSchema>;
 
 export function IncomePage() {
   const { t } = useTranslation();
+  const financeTheme = getModuleTheme('finance');
   const { user, activeBusiness, incomes, workspaceDataLoading, fmtMoney, fmtNum, fmtDate, todayBizDate } = useAuth();
 
   const [search, setSearch] = useState('');
@@ -81,6 +89,20 @@ export function IncomePage() {
     () => safeSumMoney(filteredIncomes, (i) => i.amount),
     [filteredIncomes],
   );
+
+  const sourceBreakdown = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const inc of filteredIncomes) {
+      map.set(inc.source, (map.get(inc.source) || 0) + (inc.amount || 0));
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([src, val]) => ({
+        label: t(`income.sources.${src}`),
+        value: val,
+        displayValue: fmtMoney(val),
+      }));
+  }, [filteredIncomes, fmtMoney, t]);
 
   const openCreate = () => {
     setEditing(null);
@@ -183,32 +205,37 @@ export function IncomePage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-            {t('income.title')}
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{t('income.subtitle')}</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExport}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-          >
-            <Download className="w-4 h-4" />
-            {t('common.exportCsv')}
-          </button>
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold"
-          >
-            <Plus className="w-4 h-4" />
-            {t('income.addIncome')}
-          </button>
-        </div>
-      </div>
+      <ModuleHeader
+        module="finance"
+        icon={Wallet}
+        title={t('income.title')}
+        subtitle={t('income.subtitle')}
+        badge={
+          <StatusBadge tone="purple">
+            {fmtNum(filteredIncomes.length)}
+          </StatusBadge>
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={handleExport}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+            >
+              <Download className="w-4 h-4" />
+              {t('common.exportCsv')}
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.primaryBtn}`}
+            >
+              <Plus className="w-4 h-4" />
+              {t('income.addIncome')}
+            </button>
+          </>
+        }
+      />
 
       {pageError && (
         <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
@@ -217,6 +244,41 @@ export function IncomePage() {
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
+      )}
+
+      {/* Finance KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <ModuleStatCard
+          module="finance"
+          icon={TrendingUp}
+          label={t('reports.otherIncome')}
+          value={fmtMoney(totalIncome)}
+          isMoney
+          subtext={`${fmtNum(filteredIncomes.length)} ${t('income.title')}`}
+        />
+        <ModuleStatCard
+          module="finance"
+          icon={Wallet}
+          label={t('common.all')}
+          value={fmtNum(incomes.length)}
+        />
+        <ModuleStatCard
+          module="finance"
+          icon={Layers}
+          label={t('income.source')}
+          value={sourceBreakdown[0]?.label || '—'}
+          subtext={sourceBreakdown[0]?.displayValue}
+        />
+      </div>
+
+      {!workspaceDataLoading && sourceBreakdown.length > 0 && (
+        <ModuleBarDistributionChart
+          module="finance"
+          title={t('income.source')}
+          subtitle={fmtMoney(totalIncome)}
+          items={sourceBreakdown}
+          emptyText={t('common.noData')}
+        />
       )}
 
       {/* Filters & Total */}
@@ -229,13 +291,13 @@ export function IncomePage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t('common.search')}
-              className="w-full ps-9 pe-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+              className="w-full ps-9 pe-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#101B35] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
             />
           </div>
           <select
             value={sourceFilter}
             onChange={(e) => setSourceFilter(e.target.value)}
-            className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
+            className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
           >
             <option value="all">{t('common.all')}</option>
             {INCOME_SOURCES.map((src) => (
@@ -245,8 +307,8 @@ export function IncomePage() {
             ))}
           </select>
         </div>
-        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums break-words">
-          {t('reports.otherIncome')}: <span className="text-emerald-700 dark:text-emerald-400">{fmtMoney(totalIncome)}</span>
+        <div className="text-sm font-semibold text-[#101B35] dark:text-slate-100 tabular-nums break-words">
+          {t('reports.otherIncome')}: <span className="text-violet-700 dark:text-violet-400">{fmtMoney(totalIncome)}</span>
         </div>
       </div>
 
@@ -257,10 +319,10 @@ export function IncomePage() {
           <p className="text-sm text-slate-500 dark:text-slate-400">{t('common.noData')}</p>
         </div>
       ) : (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto shadow-[0_1px_3px_rgba(16,27,53,0.03)]">
           <table className="w-full text-start border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <tr className="border-b border-slate-200 dark:border-slate-800 bg-violet-50/50 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 <th className="py-3 px-4 text-start">{t('common.date')}</th>
                 <th className="py-3 px-4 text-start">{t('income.incomeTitle')}</th>
                 <th className="py-3 px-4 text-start">{t('income.source')}</th>
@@ -272,28 +334,30 @@ export function IncomePage() {
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
               {pagedIncomes.map((inc) => (
-                <tr key={inc.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
+                <tr key={inc.id} className="hover:bg-violet-50/30 dark:hover:bg-slate-800/40 transition-colors">
                   <td className="py-3 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
                     {fmtDate(inc.incomeDate)}
                   </td>
-                  <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
+                  <td className="py-3 px-4 font-medium text-[#101B35] dark:text-slate-100">
                     {inc.title}
                   </td>
-                  <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
-                    {t(`income.sources.${inc.source}`)}
+                  <td className="py-3 px-4">
+                    <StatusBadge tone="purple">
+                      {t(`income.sources.${inc.source}`)}
+                    </StatusBadge>
                   </td>
                   <td className="py-3 px-4 text-slate-600 dark:text-slate-300">{inc.payer || '-'}</td>
                   <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
                     {t(`sales.methods.${inc.paymentMethod}`)}
                   </td>
-                  <td className="py-3 px-4 text-end tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
+                  <td className="py-3 px-4 text-end tabular-nums font-semibold text-violet-700 dark:text-violet-400">
                     {fmtMoney(inc.amount, inc.currency)}
                   </td>
                   <td className="py-3 px-4 text-end whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => openEdit(inc)}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-violet-700 dark:hover:text-violet-300 hover:bg-violet-50 dark:hover:bg-slate-800 transition-colors"
                       aria-label={t('common.edit')}
                     >
                       <Edit3 className="w-4 h-4" />
@@ -301,7 +365,7 @@ export function IncomePage() {
                     <button
                       type="button"
                       onClick={() => setDeleteTarget(inc)}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-slate-800 transition-colors"
                       aria-label={t('common.delete')}
                     >
                       <Trash2 className="w-4 h-4" />
@@ -341,145 +405,148 @@ export function IncomePage() {
 
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-display font-bold text-slate-900 dark:text-slate-100">
-                {editing ? t('common.edit') : t('income.addIncome')}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {errorMsg && (
-              <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
-                {errorMsg}
-              </div>
-            )}
-
-            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t('income.incomeTitle')}
-                </label>
-                <input
-                  type="text"
-                  {...form.register('title')}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                />
-                {form.formState.errors.title && (
-                  <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t('income.source')}
-                  </label>
-                  <select
-                    {...form.register('source')}
-                    className="w-full min-h-[48px] px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  >
-                    {INCOME_SOURCES.map((src) => (
-                      <option key={src} value={src}>
-                        {t(`income.sources.${src}`)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t('common.amount')} ({activeBusiness?.currency})
-                  </label>
-                  <CurrencyInput
-                    allowDecimals
-                    allowZero={false}
-                    currencyPrefix={activeBusiness?.currency}
-                    value={form.watch('amount') || ''}
-                    hasError={Boolean(form.formState.errors.amount)}
-                    onValueChange={(val) =>
-                      form.setValue('amount', val === '' ? 0 : val, { shouldValidate: true })
-                    }
-                  />
-                  {form.formState.errors.amount && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t('income.payer')}
-                  </label>
-                  <input
-                    type="text"
-                    {...form.register('payer')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t('sales.paymentMethod')}
-                  </label>
-                  <select
-                    {...form.register('paymentMethod')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  >
-                    <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
-                    <option value="cash">{t('sales.methods.cash')}</option>
-                    <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
-                    <option value="card">{t('sales.methods.card')}</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t('common.date')}
-                  </label>
-                  <input
-                    type="date"
-                    {...form.register('incomeDate')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  />
-                  {form.formState.errors.incomeDate && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t('common.notes')}
-                </label>
-                <input
-                  type="text"
-                  {...form.register('notes')}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
+            <div className={`h-1 w-full ${financeTheme.topBarClass}`} />
+            <div className="p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-lg font-display font-bold text-[#101B35] dark:text-slate-100">
+                  {editing ? t('common.edit') : t('income.addIncome')}
+                </h2>
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                 >
-                  {t('common.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold disabled:opacity-50"
-                >
-                  {t('common.save')}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
+
+              {errorMsg && (
+                <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                  {errorMsg}
+                </div>
+              )}
+
+              <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {t('income.incomeTitle')}
+                  </label>
+                  <input
+                    type="text"
+                    {...form.register('title')}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
+                  />
+                  {form.formState.errors.title && (
+                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('income.source')}
+                    </label>
+                    <select
+                      {...form.register('source')}
+                      className="w-full min-h-[48px] px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      {INCOME_SOURCES.map((src) => (
+                        <option key={src} value={src}>
+                          {t(`income.sources.${src}`)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('common.amount')} ({activeBusiness?.currency})
+                    </label>
+                    <CurrencyInput
+                      allowDecimals
+                      allowZero={false}
+                      currencyPrefix={activeBusiness?.currency}
+                      value={form.watch('amount') || ''}
+                      hasError={Boolean(form.formState.errors.amount)}
+                      onValueChange={(val) =>
+                        form.setValue('amount', val === '' ? 0 : val, { shouldValidate: true })
+                      }
+                    />
+                    {form.formState.errors.amount && (
+                      <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('income.payer')}
+                    </label>
+                    <input
+                      type="text"
+                      {...form.register('payer')}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('sales.paymentMethod')}
+                    </label>
+                    <select
+                      {...form.register('paymentMethod')}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
+                      <option value="cash">{t('sales.methods.cash')}</option>
+                      <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
+                      <option value="card">{t('sales.methods.card')}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('common.date')}
+                    </label>
+                    <input
+                      type="date"
+                      {...form.register('incomeDate')}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                    {form.formState.errors.incomeDate && (
+                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {t('common.notes')}
+                  </label>
+                  <input
+                    type="text"
+                    {...form.register('notes')}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className={`px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 ${financeTheme.primaryBtn}`}
+                  >
+                    {t('common.save')}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       )}

@@ -105,10 +105,13 @@ function LoadingScreen() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400">
       <div className="flex items-center gap-3 text-sm font-medium">
-        <div className="w-7 h-7 rounded-md bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center font-display font-bold text-sm">
+        <div className="w-8 h-8 rounded-lg bg-[#101B35] text-[#079B87] border border-[#079B87]/40 flex items-center justify-center font-display font-bold text-sm shadow-xs">
           N
         </div>
-        <span>NEXORA MAX</span>
+        <span className="font-display font-bold tracking-tight">
+          <span className="text-[#101B35] dark:text-white">NEXORA</span>{' '}
+          <span className="text-[#079B87] dark:text-teal-400">MAX</span>
+        </span>
       </div>
     </div>
   );

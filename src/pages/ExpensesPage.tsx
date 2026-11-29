@@ -4,13 +4,21 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
-import { Download, Edit3, Plus, Search, Trash2, X } from 'lucide-react';
+import { Download, Edit3, Plus, Receipt, Search, Trash2, TrendingDown, Layers, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { CurrencyInput } from '../components/ui/CurrencyInput';
+import {
+  ModuleBarDistributionChart,
+  ModuleHeader,
+  ModuleSparkBars,
+  ModuleStatCard,
+  StatusBadge,
+} from '../components/ui/ModuleChrome';
+import { getModuleTheme } from '../lib/moduleTheme';
 import { downloadCsv, generateEntityId } from '../lib/format';
 import { MAX_FINANCIAL_AMOUNT, safeSumMoney } from '../../shared/inventoryHelpers';
 import { createExpense, deleteExpense, updateExpense } from '../services/firestoreService';
@@ -48,6 +56,7 @@ type ExpenseFormValues = z.infer<typeof expenseSchema>;
 
 export function ExpensesPage() {
   const { t } = useTranslation();
+  const financeTheme = getModuleTheme('finance');
   const {
     user,
     activeBusiness,
@@ -103,6 +112,42 @@ export function ExpensesPage() {
     () => safeSumMoney(filteredExpenses, (e) => e.amount),
     [filteredExpenses],
   );
+
+  const totalAllExpenses = useMemo(
+    () => safeSumMoney(expenses, (e) => e.amount),
+    [expenses],
+  );
+
+  const categoryBreakdown = useMemo(() => {
+    const map = new Map<ExpenseCategory, number>();
+    for (const e of filteredExpenses) {
+      map.set(e.category, (map.get(e.category) || 0) + (e.amount || 0));
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([cat, val]) => ({
+        label: t(`expenses.categories.${cat}`),
+        value: val,
+        displayValue: fmtMoney(val),
+      }));
+  }, [filteredExpenses, fmtMoney, t]);
+
+  const recentExpenseBars = useMemo(() => {
+    const byDate = new Map<string, number>();
+    for (const e of filteredExpenses) {
+      byDate.set(e.expenseDate, (byDate.get(e.expenseDate) || 0) + (e.amount || 0));
+    }
+    return Array.from(byDate.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-7)
+      .map(([d, val]) => ({
+        label: d.slice(5),
+        value: val,
+      }));
+  }, [filteredExpenses]);
+
+  const topCategoryLabel = categoryBreakdown[0]?.label || '—';
 
   useEffect(() => {
     setExpensesPage(1);
@@ -269,31 +314,38 @@ export function ExpensesPage() {
   return (
     <div className="space-y-6">
       <NexoraAiInsightStrip context="expenses" />
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold tracking-tight">{t('expenses.title')}</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">{t('expenses.subtitle')}</p>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExport}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            {t('common.exportCsv')}
-          </button>
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-teal-700 whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            {t('expenses.addExpense')}
-          </button>
-        </div>
-      </div>
+      <ModuleHeader
+        module="finance"
+        icon={Receipt}
+        title={t('expenses.title')}
+        subtitle={t('expenses.subtitle')}
+        badge={
+          <StatusBadge tone="purple">
+            {fmtNum(filteredExpenses.length)}
+          </StatusBadge>
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={handleExport}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              {t('common.exportCsv')}
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.primaryBtn}`}
+            >
+              <Plus className="w-4 h-4" />
+              {t('expenses.addExpense')}
+            </button>
+          </>
+        }
+      />
 
       <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
 
@@ -303,6 +355,53 @@ export function ExpensesPage() {
           <button type="button" onClick={() => setPageError(null)} className="p-1 hover:opacity-75">
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Finance KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <ModuleStatCard
+          module="finance"
+          icon={TrendingDown}
+          label={t('common.amount')}
+          value={fmtMoney(totalFiltered)}
+          isMoney
+          subtext={`${fmtNum(filteredExpenses.length)} ${t('expenses.title')}`}
+        />
+        <ModuleStatCard
+          module="finance"
+          icon={Receipt}
+          label={t('expenses.title')}
+          value={fmtMoney(totalAllExpenses)}
+          isMoney
+          subtext={`${fmtNum(expenses.length)} ${t('common.all')}`}
+        />
+        <ModuleStatCard
+          module="finance"
+          icon={Layers}
+          label={t('expenses.category')}
+          value={topCategoryLabel}
+          subtext={categoryBreakdown[0]?.displayValue}
+        />
+      </div>
+
+      {/* Category & Outflow Trend Charts */}
+      {!workspaceDataLoading && filteredExpenses.length > 0 && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <ModuleBarDistributionChart
+            module="finance"
+            title={t('expenses.category')}
+            subtitle={fmtMoney(totalFiltered)}
+            items={categoryBreakdown}
+            emptyText={t('common.noData')}
+          />
+          <ModuleSparkBars
+            module="finance"
+            title={t('expenses.title')}
+            totalLabel={fmtMoney(totalFiltered)}
+            points={recentExpenseBars}
+            emptyText={t('common.noData')}
+          />
         </div>
       )}
 
@@ -316,13 +415,13 @@ export function ExpensesPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t('common.search')}
-              className="w-full ps-9 pe-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+              className="w-full ps-9 pe-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
             />
           </div>
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value as 'all' | ExpenseCategory)}
-            className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium"
+            className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
           >
             <option value="all">
               {t('expenses.category')}: {t('common.all')}
@@ -335,8 +434,8 @@ export function ExpensesPage() {
           </select>
         </div>
 
-        <div className="text-sm font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 break-words">
-          {t('common.amount')}: {fmtMoney(totalFiltered)}
+        <div className="text-sm font-mono-tabular font-semibold text-[#101B35] dark:text-slate-100 break-words">
+          {t('common.amount')}: <span className="text-violet-700 dark:text-violet-400">{fmtMoney(totalFiltered)}</span>
         </div>
       </div>
 
@@ -348,39 +447,39 @@ export function ExpensesPage() {
           <button
             type="button"
             onClick={openCreate}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium"
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold ${financeTheme.primaryBtn}`}
           >
             <Plus className="w-4 h-4" />
             {t('expenses.addExpense')}
           </button>
         </div>
       ) : (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_3px_rgba(16,27,53,0.03)]">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+              <thead className="bg-violet-50/50 dark:bg-slate-800/60 text-xs text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="text-start py-3 px-4 font-medium">{t('common.date')}</th>
-                  <th className="text-start py-3 px-4 font-medium">{t('expenses.expenseTitle')}</th>
-                  <th className="text-start py-3 px-4 font-medium">{t('expenses.category')}</th>
-                  <th className="text-start py-3 px-4 font-medium">{t('sales.paymentMethod')}</th>
-                  <th className="text-end py-3 px-4 font-medium">{t('common.amount')}</th>
-                  <th className="text-end py-3 px-4 font-medium">{t('common.actions')}</th>
+                  <th className="text-start py-3 px-4 font-semibold">{t('common.date')}</th>
+                  <th className="text-start py-3 px-4 font-semibold">{t('expenses.expenseTitle')}</th>
+                  <th className="text-start py-3 px-4 font-semibold">{t('expenses.category')}</th>
+                  <th className="text-start py-3 px-4 font-semibold">{t('sales.paymentMethod')}</th>
+                  <th className="text-end py-3 px-4 font-semibold">{t('common.amount')}</th>
+                  <th className="text-end py-3 px-4 font-semibold">{t('common.actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {pagedExpenses.map((e) => (
-                  <tr key={e.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                    <td className="py-3 px-4 text-slate-500 dark:text-slate-400">
+                  <tr key={e.id} className="hover:bg-violet-50/30 dark:hover:bg-slate-800/40 transition-colors">
+                    <td className="py-3 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
                       {fmtDate(e.expenseDate)}
                     </td>
                     <td className="py-3 px-4">
-                      <div className="font-medium flex items-center gap-2">
+                      <div className="font-medium text-[#101B35] dark:text-slate-100 flex items-center gap-2">
                         <span>{e.title}</span>
                         {pendingRecordIds.has(e.id) && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                          <StatusBadge tone="warning">
                             {t('offline.pendingSyncBadge')}
-                          </span>
+                          </StatusBadge>
                         )}
                       </div>
                       {(e.vendor || e.reference) && (
@@ -389,13 +488,15 @@ export function ExpensesPage() {
                         </div>
                       )}
                     </td>
-                    <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
-                      {t(`expenses.categories.${e.category}`)}
+                    <td className="py-3 px-4">
+                      <StatusBadge tone="purple">
+                        {t(`expenses.categories.${e.category}`)}
+                      </StatusBadge>
                     </td>
                     <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
                       {t(`sales.methods.${e.paymentMethod}`)}
                     </td>
-                    <td className="py-3 px-4 text-end font-mono-tabular font-semibold">
+                    <td className="py-3 px-4 text-end font-mono-tabular font-semibold text-[#101B35] dark:text-slate-100">
                       {fmtMoney(e.amount, e.currency)}
                     </td>
                     <td className="py-3 px-4 text-end">
@@ -403,7 +504,7 @@ export function ExpensesPage() {
                         <button
                           type="button"
                           onClick={() => openEdit(e)}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-violet-700 dark:hover:text-violet-300 hover:bg-violet-50 dark:hover:bg-slate-800 transition-colors"
                           title={t('common.edit')}
                         >
                           <Edit3 className="w-4 h-4" />
@@ -411,7 +512,7 @@ export function ExpensesPage() {
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(e)}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 transition-colors"
                           title={t('common.delete')}
                         >
                           <Trash2 className="w-4 h-4" />
@@ -454,154 +555,157 @@ export function ExpensesPage() {
       {/* Add / Edit Expense Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-display font-semibold">
-                {editingExpense ? t('expenses.editExpense') : t('expenses.addExpense')}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {formError && (
-              <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
-                {formError}
-              </div>
-            )}
-
-            <form onSubmit={form.handleSubmit(handleSave)} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium mb-1">{t('expenses.expenseTitle')}</label>
-                <input
-                  type="text"
-                  {...form.register('title')}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-                />
-                {form.formState.errors.title && (
-                  <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('expenses.category')}</label>
-                  <select
-                    {...form.register('category')}
-                    className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-                  >
-                    {EXPENSE_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {t(`expenses.categories.${cat}`)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('common.amount')}</label>
-                  <CurrencyInput
-                    allowDecimals
-                    allowZero={false}
-                    currencyPrefix={activeBusiness.currency}
-                    value={form.watch('amount') || ''}
-                    hasError={Boolean(form.formState.errors.amount)}
-                    onValueChange={(val) =>
-                      form.setValue('amount', val === '' ? 0 : val, { shouldValidate: true })
-                    }
-                  />
-                  {form.formState.errors.amount && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('sales.paymentMethod')}</label>
-                  <select
-                    {...form.register('paymentMethod')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-                  >
-                    <option value="cash">{t('sales.methods.cash')}</option>
-                    <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
-                    <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
-                    <option value="card">{t('sales.methods.card')}</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('common.date')}</label>
-                  <input
-                    type="date"
-                    {...form.register('expenseDate')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
-                  />
-                  {form.formState.errors.expenseDate && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">
-                    {t('expenses.vendor')} ({t('common.optional')})
-                  </label>
-                  <input
-                    type="text"
-                    list="expenses-vendors-list"
-                    {...form.register('vendor')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-                  />
-                  <datalist id="expenses-vendors-list">
-                    {suppliers.map((s) => (
-                      <option key={s.id} value={s.name} />
-                    ))}
-                  </datalist>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">
-                    {t('expenses.reference')} ({t('common.optional')})
-                  </label>
-                  <input
-                    type="text"
-                    {...form.register('reference')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium mb-1">
-                  {t('common.notes')} ({t('common.optional')})
-                </label>
-                <textarea
-                  rows={2}
-                  {...form.register('notes')}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
+            <div className={`h-1 w-full ${financeTheme.topBarClass}`} />
+            <div className="p-6">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="text-lg font-display font-semibold text-[#101B35] dark:text-white">
+                  {editingExpense ? t('expenses.editExpense') : t('expenses.addExpense')}
+                </h2>
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                 >
-                  {t('common.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium disabled:opacity-50"
-                >
-                  {busy ? '...' : t('common.save')}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
+
+              {formError && (
+                <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+                  {formError}
+                </div>
+              )}
+
+              <form onSubmit={form.handleSubmit(handleSave)} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('expenses.expenseTitle')}</label>
+                  <input
+                    type="text"
+                    {...form.register('title')}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
+                  />
+                  {form.formState.errors.title && (
+                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{t('expenses.category')}</label>
+                    <select
+                      {...form.register('category')}
+                      className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
+                    >
+                      {EXPENSE_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {t(`expenses.categories.${cat}`)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{t('common.amount')}</label>
+                    <CurrencyInput
+                      allowDecimals
+                      allowZero={false}
+                      currencyPrefix={activeBusiness.currency}
+                      value={form.watch('amount') || ''}
+                      hasError={Boolean(form.formState.errors.amount)}
+                      onValueChange={(val) =>
+                        form.setValue('amount', val === '' ? 0 : val, { shouldValidate: true })
+                      }
+                    />
+                    {form.formState.errors.amount && (
+                      <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{t('sales.paymentMethod')}</label>
+                    <select
+                      {...form.register('paymentMethod')}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                    >
+                      <option value="cash">{t('sales.methods.cash')}</option>
+                      <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
+                      <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
+                      <option value="card">{t('sales.methods.card')}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{t('common.date')}</label>
+                    <input
+                      type="date"
+                      {...form.register('expenseDate')}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
+                    />
+                    {form.formState.errors.expenseDate && (
+                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('expenses.vendor')} ({t('common.optional')})
+                    </label>
+                    <input
+                      type="text"
+                      list="expenses-vendors-list"
+                      {...form.register('vendor')}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                    />
+                    <datalist id="expenses-vendors-list">
+                      {suppliers.map((s) => (
+                        <option key={s.id} value={s.name} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('expenses.reference')} ({t('common.optional')})
+                    </label>
+                    <input
+                      type="text"
+                      {...form.register('reference')}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    {t('common.notes')} ({t('common.optional')})
+                  </label>
+                  <textarea
+                    rows={2}
+                    {...form.register('notes')}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className={`px-4 py-2 rounded-lg text-sm font-semibold disabled:opacity-50 ${financeTheme.primaryBtn}`}
+                  >
+                    {busy ? '...' : t('common.save')}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       )}

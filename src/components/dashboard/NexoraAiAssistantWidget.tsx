@@ -243,120 +243,125 @@ export function NexoraAiAssistantWidget() {
       ];
 
   return (
-    <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <Bot className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0" />
-          <div>
-            <h2 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
-              {isSw ? 'Msaidizi wa Biashara — NEXORA AI' : 'NEXORA AI Business Assistant'}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isSw
-                ? 'Uliza maswali kuhusu data yako halisi ya Firebase au tengeneza ripoti za siku, wiki na mwezi.'
-                : 'Ask questions about your live Firebase records or generate daily, weekly, and monthly reports.'}
-            </p>
+    <section className="relative overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
+      <div aria-hidden="true" className="h-1 w-full bg-gradient-to-r from-[#06B6D4] to-[#079B87]" />
+      <div className="p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-cyan-50 dark:bg-cyan-950/60 border border-cyan-200 dark:border-cyan-800 text-cyan-800 dark:text-cyan-300 flex items-center justify-center shrink-0">
+              <Bot className="w-4 h-4 shrink-0" />
+            </div>
+            <div>
+              <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100">
+                {isSw ? 'Msaidizi wa Biashara — NEXORA AI' : 'NEXORA AI Business Assistant'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {isSw
+                  ? 'Uliza maswali kuhusu data yako halisi ya Firebase au tengeneza ripoti za siku, wiki na mwezi.'
+                  : 'Ask questions about your live Firebase records or generate daily, weekly, and monthly reports.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setMessages([])}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                title={isSw ? 'Anza mazungumzo mapya' : 'Clear session chat'}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate('/ai')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-200 dark:border-cyan-800 bg-cyan-50/70 dark:bg-cyan-950/40 text-xs font-semibold text-cyan-900 dark:text-cyan-300 hover:bg-cyan-100/70 dark:hover:bg-cyan-950/70 whitespace-nowrap transition-colors"
+            >
+              <span>{isSw ? 'Fungua NEXORA AI' : 'Open Full NEXORA AI'}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {messages.length > 0 && (
+        {/* Quick Daily / Weekly / Monthly Report Triggers */}
+        <div className="flex flex-wrap items-center gap-2">
+          {quickReportPrompts.map((item) => (
             <button
+              key={item.label}
               type="button"
-              onClick={() => setMessages([])}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-              title={isSw ? 'Anza mazungumzo mapya' : 'Clear session chat'}
+              disabled={loading}
+              onClick={() => void sendMessage(item.prompt, item.range)}
+              className="px-3 py-1.5 rounded-lg border border-cyan-200/80 dark:border-cyan-800/70 bg-cyan-50/50 dark:bg-cyan-950/30 hover:bg-cyan-100/70 dark:hover:bg-cyan-950/60 text-xs font-semibold text-cyan-900 dark:text-cyan-200 disabled:opacity-50 transition-colors"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              {item.label}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => navigate('/ai')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-          >
-            <span>{isSw ? 'Fungua NEXORA AI' : 'Open Full NEXORA AI'}</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Quick Daily / Weekly / Monthly Report Triggers */}
-      <div className="flex flex-wrap items-center gap-2">
-        {quickReportPrompts.map((item) => (
-          <button
-            key={item.label}
-            type="button"
-            disabled={loading}
-            onClick={() => void sendMessage(item.prompt, item.range)}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Scrollable Multi-Turn Conversation Thread */}
-      {messages.length > 0 && (
-        <div
-          ref={scrollRef}
-          className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1 pt-1 border-t border-slate-100 dark:border-slate-800"
-        >
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`p-3 rounded-xl text-xs leading-relaxed whitespace-pre-wrap ${
-                msg.role === 'user'
-                  ? 'bg-slate-900 dark:bg-teal-700 text-white ml-8'
-                  : 'bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 mr-8'
-              }`}
-            >
-              <div>{msg.text}</div>
-              {msg.note && (
-                <div className="mt-1.5 pt-1.5 border-t border-slate-200/70 dark:border-slate-700 text-[11px] text-slate-500 dark:text-slate-400">
-                  {msg.note}
-                </div>
-              )}
-            </div>
           ))}
-          {loading && (
-            <div className="flex items-center gap-2 text-xs text-slate-500 px-1">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>{isSw ? 'NEXORA AI inachambua rekodi zako...' : 'NEXORA AI is analyzing your records...'}</span>
-            </div>
-          )}
         </div>
-      )}
 
-      {/* Chat Input */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void sendMessage(input);
-        }}
-        className="flex flex-col sm:flex-row gap-2"
-      >
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          maxLength={800}
-          placeholder={
-            isSw
-              ? 'Uliza kuhusu mauzo, matumizi, stoo, utabiri, au tahadhari za NEXORA GUARD...'
-              : 'Ask about sales, expenses, stock shortages, forecasts, or NEXORA GUARD alerts...'
-          }
-          className="flex-1 px-3.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-        />
-        <button
-          type="submit"
-          disabled={loading || !input.trim()}
-          className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[40px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+        {/* Scrollable Multi-Turn Conversation Thread */}
+        {messages.length > 0 && (
+          <div
+            ref={scrollRef}
+            className="space-y-2.5 max-h-[300px] overflow-y-auto pr-1 pt-1 border-t border-slate-100 dark:border-slate-800"
+          >
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`p-3 rounded-xl text-xs leading-relaxed whitespace-pre-wrap ${
+                  msg.role === 'user'
+                    ? 'bg-[#101B35] dark:bg-[#0891B2] text-white ml-8'
+                    : 'bg-cyan-50/40 dark:bg-slate-800/60 border border-cyan-200/70 dark:border-slate-700 text-slate-800 dark:text-slate-100 mr-8'
+                }`}
+              >
+                <div>{msg.text}</div>
+                {msg.note && (
+                  <div className="mt-1.5 pt-1.5 border-t border-slate-200/70 dark:border-slate-700 text-[11px] text-slate-500 dark:text-slate-400">
+                    {msg.note}
+                  </div>
+                )}
+              </div>
+            ))}
+            {loading && (
+              <div className="flex items-center gap-2 text-xs text-cyan-700 dark:text-cyan-400 px-1">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>{isSw ? 'NEXORA AI inachambua rekodi zako...' : 'NEXORA AI is analyzing your records...'}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Chat Input */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendMessage(input);
+          }}
+          className="flex flex-col sm:flex-row gap-2"
         >
-          <Send className="w-3.5 h-3.5" />
-          <span>{isSw ? 'Tuma' : 'Ask AI'}</span>
-        </button>
-      </form>
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            maxLength={800}
+            placeholder={
+              isSw
+                ? 'Uliza kuhusu mauzo, matumizi, stoo, utabiri, au tahadhari za NEXORA GUARD...'
+                : 'Ask about sales, expenses, stock shortages, forecasts, or NEXORA GUARD alerts...'
+            }
+            className="flex-1 px-3.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-cyan-500/40"
+          />
+          <button
+            type="submit"
+            disabled={loading || !input.trim()}
+            className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[40px] rounded-lg bg-gradient-to-r from-[#0891B2] to-[#079B87] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50 whitespace-nowrap transition-opacity"
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>{isSw ? 'Tuma' : 'Ask AI'}</span>
+          </button>
+        </form>
+      </div>
     </section>
   );
 }

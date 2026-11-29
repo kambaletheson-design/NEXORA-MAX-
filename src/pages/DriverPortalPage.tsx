@@ -47,6 +47,8 @@ import {
 } from '../../shared/nexoraTrackEngine';
 import { ProofOfDeliveryModal } from '../components/logistics/ProofOfDeliveryModal';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
+import { ModuleHeader, StatusBadge } from '../components/ui/ModuleChrome';
+import { getModuleTheme } from '../lib/moduleTheme';
 import type { CorridorMapRouteItem } from '../components/logistics/LeafletRouteCanvas';
 import type {
   DeliveryAssignment,
@@ -67,6 +69,7 @@ interface DriverPortalPageProps {
 
 export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) {
   const { t, i18n } = useTranslation();
+  const trackingTheme = getModuleTheme('tracking');
   const { user, profile, logout, changeLanguage, language, isOnline } = useAuth();
   const { setDrawerOpen } = useOffline();
 
@@ -504,13 +507,14 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {standalone && (
         <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 z-30">
+          <div aria-hidden="true" className={`h-1 w-full ${trackingTheme.topBarClass}`} />
           <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center font-display font-bold text-sm shrink-0">
+              <div className="w-8 h-8 rounded-lg bg-[#101B35] dark:bg-[#F59E0B] text-[#F59E0B] dark:text-[#101B35] flex items-center justify-center font-display font-bold text-sm shrink-0">
                 N
               </div>
               <div className="min-w-0">
-                <span className="font-display font-bold text-sm tracking-tight block truncate">
+                <span className="font-display font-bold text-sm tracking-tight block truncate text-[#101B35] dark:text-white">
                   NEXORA DRIVER
                 </span>
                 <span className="text-[11px] text-slate-500 truncate block">{actorEmail}</span>
@@ -555,38 +559,39 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         }`}
       >
         {/* Page Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-display font-bold tracking-tight flex items-center gap-2">
-              <Truck className="w-5 h-5 text-teal-600" />
-              <span>{t('driverPortal.title')}</span>
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              {t('driverPortal.subtitle')}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {gpsTracker.queuedCount > 0 && (
+        <ModuleHeader
+          module="tracking"
+          icon={Truck}
+          title={t('driverPortal.title')}
+          subtitle={t('driverPortal.subtitle')}
+          badge={
+            <StatusBadge tone="warning">
+              {assignedShipments.filter((s) => !isTerminalShipmentStatus(s.status)).length} {t('driverPortal.tabActive')}
+            </StatusBadge>
+          }
+          actions={
+            <>
+              {gpsTracker.queuedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void gpsTracker.flushQueue()}
+                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{t('driverPortal.retrySyncBtn', { count: gpsTracker.queuedCount })}</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => void gpsTracker.flushQueue()}
-                className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+                onClick={() => setQrScanOpen(true)}
+                className={`inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-xl border text-xs font-semibold ${trackingTheme.softBtn}`}
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>{t('driverPortal.retrySyncBtn', { count: gpsTracker.queuedCount })}</span>
+                <QrCode className="w-4 h-4" />
+                <span>{t('driverPortal.scanLookupBtn')}</span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setQrScanOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              <QrCode className="w-4 h-4 text-teal-600" />
-              <span>{t('driverPortal.scanLookupBtn')}</span>
-            </button>
-          </div>
-        </div>
+            </>
+          }
+        />
 
         {!isOnline && (
           <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2.5 text-xs text-amber-900 dark:text-amber-200">
@@ -612,8 +617,8 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
               onClick={() => setViewFilter('active')}
               className={`px-3.5 min-h-[38px] rounded-md text-xs font-semibold transition-colors ${
                 viewFilter === 'active'
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                  : 'text-slate-600 dark:text-slate-300'
+                  ? trackingTheme.activeTab
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-amber-50/70 dark:hover:bg-slate-800'
               }`}
             >
               {t('driverPortal.tabActive')} (
@@ -624,8 +629,8 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
               onClick={() => setViewFilter('completed')}
               className={`px-3.5 min-h-[38px] rounded-md text-xs font-semibold transition-colors ${
                 viewFilter === 'completed'
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                  : 'text-slate-600 dark:text-slate-300'
+                  ? trackingTheme.activeTab
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-amber-50/70 dark:hover:bg-slate-800'
               }`}
             >
               {t('driverPortal.tabCompleted')} (
@@ -673,17 +678,17 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                     onClick={() => setSelectedShipmentId(s.id)}
                     className={`w-full text-start p-4 rounded-xl border transition-colors ${
                       isSelected
-                        ? 'bg-teal-50/70 dark:bg-teal-950/40 border-teal-600 dark:border-teal-500'
-                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                        ? 'bg-amber-50/75 dark:bg-amber-950/35 border-[#F59E0B] dark:border-amber-500'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-amber-300 dark:hover:border-amber-700'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100">
+                      <span className="font-mono text-sm font-bold text-[#101B35] dark:text-slate-100">
                         {s.trackingCode}
                       </span>
-                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                      <StatusBadge tone="warning">
                         {stLabel}
-                      </span>
+                      </StatusBadge>
                     </div>
                     <p className="text-xs font-medium text-slate-700 dark:text-slate-300 mt-1 truncate">
                       {s.origin} → {s.destination}
@@ -691,8 +696,8 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                     <div className="flex items-center justify-between gap-2 mt-1.5 text-[11px] text-slate-500">
                       <span className="truncate">{s.cargoDescription}</span>
                       {isLive && !isTerminalShipmentStatus(s.status) && (
-                        <span className="inline-flex items-center gap-1 font-mono text-emerald-600 shrink-0">
-                          <Radio className="w-3 h-3 animate-pulse" />
+                        <span className="inline-flex items-center gap-1 font-mono text-emerald-700 dark:text-emerald-400 font-semibold shrink-0">
+                          <Radio className="w-3 h-3" />
                           LIVE
                         </span>
                       )}
@@ -806,7 +811,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                                 onClick={() => setGpsIntervalSec(sec)}
                                 className={`px-2.5 py-1 rounded text-[11px] font-mono font-semibold ${
                                   gpsIntervalSec === sec
-                                    ? 'bg-slate-900 dark:bg-teal-600 text-white'
+                                    ? trackingTheme.activeTab
                                     : 'text-slate-600 dark:text-slate-300'
                                 }`}
                               >
@@ -828,7 +833,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                             type="button"
                             disabled={busy}
                             onClick={() => void handleAcceptShipment()}
-                            className="inline-flex items-center justify-center gap-2 px-4 min-h-[46px] rounded-xl border border-teal-600 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/30 text-sm font-semibold disabled:opacity-50"
+                            className={`inline-flex items-center justify-center gap-2 px-4 min-h-[46px] rounded-xl border text-sm font-semibold disabled:opacity-50 ${trackingTheme.softBtn}`}
                           >
                             <CheckCircle2 className="w-4 h-4" />
                             <span>{busy ? '...' : t('driverPortal.acceptShipmentBtn')}</span>
@@ -841,7 +846,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                               type="button"
                               disabled={busy}
                               onClick={() => void handleStartDelivery()}
-                              className="inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold disabled:opacity-50"
+                              className={`inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-xl text-sm disabled:opacity-50 ${trackingTheme.primaryBtn}`}
                             >
                               <Play className="w-4 h-4" />
                               <span>

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowRight, ChevronLeft, ChevronRight, FastForward, Sparkles } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 
 interface SlideItem {
   id: number;
@@ -245,18 +246,18 @@ export function WelcomePage() {
   const handleNext = () => setActiveSlide((prev) => (prev + 1) % SLIDES.length);
 
   return (
-    <div className="min-h-screen relative overflow-hidden bg-[#060D1F] text-white flex flex-col selection:bg-amber-400 selection:text-slate-950">
-      {/* Subtle Glowing Animated Background (Dark Navy + Electric Blue + Gold) */}
+    <div className="min-h-screen relative overflow-hidden bg-[#0A1226] text-white flex flex-col selection:bg-[#079B87] selection:text-white">
+      {/* Subtle Glowing Animated Background (Dark Navy + Teal + Royal Blue) */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
         <motion.div
           animate={reducedMotion ? {} : { x: [0, 36, 0], y: [0, -24, 0], scale: [1, 1.08, 1] }}
           transition={{ duration: 12, repeat: Infinity, ease: 'easeInOut' }}
-          className="absolute -top-32 -left-24 w-[28rem] h-[28rem] rounded-full bg-blue-600/20 blur-3xl"
+          className="absolute -top-32 -left-24 w-[28rem] h-[28rem] rounded-full bg-[#079B87]/20 blur-3xl"
         />
         <motion.div
           animate={reducedMotion ? {} : { x: [0, -30, 0], y: [0, 28, 0], scale: [1, 1.1, 1] }}
           transition={{ duration: 14, repeat: Infinity, ease: 'easeInOut' }}
-          className="absolute -bottom-32 -right-24 w-[30rem] h-[30rem] rounded-full bg-amber-400/15 blur-3xl"
+          className="absolute -bottom-32 -right-24 w-[30rem] h-[30rem] rounded-full bg-blue-600/20 blur-3xl"
         />
       </div>
 
@@ -267,18 +268,12 @@ export function WelcomePage() {
           animate={{ opacity: 1, y: 0 }}
           className="flex items-center gap-3"
         >
-          <motion.div
-            animate={reducedMotion ? {} : { boxShadow: ['0 0 14px rgba(245,197,66,0.35)', '0 0 26px rgba(56,189,248,0.55)', '0 0 14px rgba(245,197,66,0.35)'] }}
-            transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
-            className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-600 via-blue-500 to-amber-400 text-slate-950 flex items-center justify-center font-display font-black text-xl shadow-lg"
-          >
-            N
-          </motion.div>
+          <NexoraLogoMark className="w-11 h-11 rounded-xl shadow-[0_0_24px_rgba(7,155,135,0.35)]" />
           <div>
             <div className="font-display font-extrabold text-lg sm:text-xl tracking-tight leading-none text-white">
-              NEXORA <span className="text-amber-400">MAX</span>
+              NEXORA <span className="text-[#079B87]">MAX</span>
             </div>
-            <div className="text-[10px] font-mono uppercase tracking-[0.2em] text-sky-300 mt-1">
+            <div className="text-[10px] font-mono uppercase tracking-[0.2em] text-teal-300 mt-1">
               RUN SMARTER · GROW FASTER
             </div>
           </div>
@@ -291,7 +286,7 @@ export function WelcomePage() {
               type="button"
               onClick={() => void changeLanguage('sw')}
               className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors ${
-                isSw ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                isSw ? 'bg-[#079B87] text-white' : 'text-slate-300 hover:text-white'
               }`}
             >
               SW
@@ -300,7 +295,7 @@ export function WelcomePage() {
               type="button"
               onClick={() => void changeLanguage('en')}
               className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors ${
-                !isSw ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                !isSw ? 'bg-[#079B87] text-white' : 'text-slate-300 hover:text-white'
               }`}
             >
               EN
@@ -313,7 +308,7 @@ export function WelcomePage() {
             onClick={() => navigate('/auth?mode=signin')}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-semibold text-white transition-colors whitespace-nowrap"
           >
-            <FastForward className="w-3.5 h-3.5 text-amber-400" />
+            <FastForward className="w-3.5 h-3.5 text-teal-300" />
             <span>{isSw ? 'Ruka Utangulizi' : 'Skip Intro'}</span>
           </button>
         </div>
@@ -414,7 +409,7 @@ export function WelcomePage() {
                               duration: paused || reducedMotion ? 0 : SLIDE_INTERVAL_MS / 1000,
                               ease: 'linear',
                             }}
-                            className="absolute inset-y-0 left-0 bg-gradient-to-r from-sky-400 to-amber-400 rounded-full"
+                            className="absolute inset-y-0 left-0 bg-gradient-to-r from-[#079B87] to-cyan-400 rounded-full"
                           />
                         )}
                       </button>
@@ -472,7 +467,7 @@ export function WelcomePage() {
             <button
               type="button"
               onClick={() => navigate('/auth?mode=signup')}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 min-h-[50px] rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 text-sm font-extrabold tracking-wide hover:brightness-105 transition shadow-[0_0_28px_rgba(245,197,66,0.3)]"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 min-h-[50px] rounded-xl bg-gradient-to-r from-[#079B87] to-teal-500 text-white text-sm font-extrabold tracking-wide hover:brightness-105 transition shadow-[0_0_28px_rgba(7,155,135,0.35)]"
             >
               <span>{isSw ? 'JISAJILI SASA' : 'REGISTER NOW'}</span>
               <ArrowRight className="w-4 h-4" />
@@ -481,7 +476,7 @@ export function WelcomePage() {
             <button
               type="button"
               onClick={() => navigate('/auth?mode=signin')}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 min-h-[50px] rounded-xl border border-sky-400/50 bg-blue-600/20 text-white text-sm font-bold tracking-wide hover:bg-blue-600/35 transition"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 min-h-[50px] rounded-xl border border-teal-400/50 bg-[#101B35]/80 text-white text-sm font-bold tracking-wide hover:bg-[#101B35] transition"
             >
               <span>{isSw ? 'INGIA KWENYE AKAUNTI' : 'SIGN IN TO ACCOUNT'}</span>
             </button>

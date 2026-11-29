@@ -164,37 +164,40 @@ export function NexoraAiInsightStrip({
   const Icon = context === 'guard' ? ShieldAlert : context === 'sales' ? TrendingUp : Bot;
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-teal-200/80 dark:border-teal-900/60 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-      <div className="flex items-start gap-3 min-w-0">
-        <div className="p-2 rounded-lg bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5">
-          <Icon className="w-4 h-4" />
-        </div>
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-mono font-semibold tracking-wider text-teal-700 dark:text-teal-400">
-              {content.badge}
-            </span>
-            <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-              {content.tag}
-            </span>
+    <div className="relative overflow-hidden bg-white dark:bg-slate-900 border border-cyan-200/80 dark:border-cyan-900/60 rounded-xl shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
+      <div aria-hidden="true" className="h-0.5 w-full bg-gradient-to-r from-[#06B6D4] to-[#079B87]" />
+      <div className="p-4 bg-gradient-to-r from-cyan-50/45 via-white to-teal-50/35 dark:from-cyan-950/20 dark:via-slate-900 dark:to-teal-950/15 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-cyan-50 dark:bg-cyan-950/60 border border-cyan-200 dark:border-cyan-800 text-cyan-800 dark:text-cyan-300 flex items-center justify-center shrink-0 mt-0.5">
+            <Icon className="w-4 h-4" />
           </div>
-          <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-            {content.headline}
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-mono font-bold tracking-wider text-cyan-800 dark:text-cyan-300">
+                {content.badge}
+              </span>
+              <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-[#079B87] dark:text-teal-300">
+                {content.tag}
+              </span>
+            </div>
+            <div className="text-xs font-semibold text-[#101B35] dark:text-slate-100">
+              {content.headline}
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+              {content.detail}
+            </p>
           </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            {content.detail}
-          </p>
         </div>
-      </div>
 
-      <button
-        type="button"
-        onClick={() => navigate('/ai')}
-        className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-      >
-        <span>{isSw ? 'Uliza NEXORA AI' : 'Ask NEXORA AI'}</span>
-        <ArrowRight className="w-3.5 h-3.5" />
-      </button>
+        <button
+          type="button"
+          onClick={() => navigate('/ai')}
+          className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[36px] rounded-lg border border-cyan-200 dark:border-cyan-800 bg-white dark:bg-slate-800 text-xs font-semibold text-cyan-900 dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-950/50 transition-colors whitespace-nowrap shrink-0"
+        >
+          <span>{isSw ? 'Uliza NEXORA AI' : 'Ask NEXORA AI'}</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
     </div>
   );
 }

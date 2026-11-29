@@ -5,7 +5,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { MAX_FINANCIAL_AMOUNT } from '../../shared/inventoryHelpers';
-import { Plus, Sprout, Trash2, X } from 'lucide-react';
+import { MapPin, Plus, Sprout, Trash2, TrendingUp, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createCrop,
@@ -17,6 +17,8 @@ import {
   updateCropStatus,
 } from '../services/firestoreService';
 import { roundCurrency } from '../lib/format';
+import { getModuleTheme } from '../lib/moduleTheme';
+import { ModuleHeader, ModuleStatCard, StatusBadge } from '../components/ui/ModuleChrome';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import type { Crop, Farm, Harvest } from '../types/domain';
@@ -94,6 +96,7 @@ export function AgriculturePage() {
     | { kind: 'harvest'; item: Harvest }
     | null
   >(null);
+  const agroTheme = getModuleTheme('agriculture');
 
   const farmForm = useForm<z.infer<typeof farmSchema>>({
     resolver: zodResolver(farmSchema),
@@ -279,31 +282,29 @@ export function AgriculturePage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-            {t('agriculture.title')}
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {t('agriculture.subtitle')}
-          </p>
-        </div>
-        {tab !== 'stock' && (
-          <button
-            type="button"
-            disabled={tab === 'crops' && farms.length === 0}
-            onClick={openModal}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-semibold"
-          >
-            <Plus className="w-4 h-4" />
-            {tab === 'farms'
-              ? t('agriculture.addFarm')
-              : tab === 'crops'
-                ? t('agriculture.addCrop')
-                : t('agriculture.addHarvest')}
-          </button>
-        )}
-      </div>
+      <ModuleHeader
+        module="agriculture"
+        icon={Sprout}
+        title={t('agriculture.title')}
+        subtitle={t('agriculture.subtitle')}
+        actions={
+          tab !== 'stock' ? (
+            <button
+              type="button"
+              disabled={tab === 'crops' && farms.length === 0}
+              onClick={openModal}
+              className={`inline-flex items-center gap-2 px-4 min-h-[40px] rounded-xl disabled:opacity-50 text-xs font-semibold transition-colors ${agroTheme.primaryBtn}`}
+            >
+              <Plus className="w-4 h-4" />
+              {tab === 'farms'
+                ? t('agriculture.addFarm')
+                : tab === 'crops'
+                  ? t('agriculture.addCrop')
+                  : t('agriculture.addHarvest')}
+            </button>
+          ) : undefined
+        }
+      />
 
       {pageError && (
         <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
@@ -316,26 +317,32 @@ export function AgriculturePage() {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">{t('agriculture.farmsTab')}</p>
-          <p className="text-xl font-display font-bold tabular-nums mt-1">{fmtNum(farms.length)}</p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">{t('agriculture.cropsTab')}</p>
-          <p className="text-xl font-display font-bold tabular-nums mt-1">{fmtNum(crops.length)}</p>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {t('agriculture.estimatedValue')}
-          </p>
-          <p className="text-xl font-display font-bold tabular-nums text-teal-700 dark:text-teal-400 mt-1">
-            {fmtMoney(totalHarvestValue)}
-          </p>
-        </div>
+        <ModuleStatCard
+          module="agriculture"
+          label={t('agriculture.farmsTab')}
+          value={fmtNum(farms.length)}
+          icon={MapPin}
+          onClick={() => selectTab('farms')}
+        />
+        <ModuleStatCard
+          module="agriculture"
+          label={t('agriculture.cropsTab')}
+          value={fmtNum(crops.length)}
+          icon={Sprout}
+          onClick={() => selectTab('crops')}
+        />
+        <ModuleStatCard
+          module="sales"
+          label={t('agriculture.estimatedValue')}
+          value={fmtMoney(totalHarvestValue)}
+          isMoney
+          icon={TrendingUp}
+          onClick={() => selectTab('harvests')}
+        />
       </div>
 
       {/* Tabs */}
-      <div className="inline-flex flex-wrap rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
+      <div className="inline-flex flex-wrap rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
         {(
           [
             { key: 'farms', label: t('agriculture.farmsTab') },
@@ -348,10 +355,10 @@ export function AgriculturePage() {
             key={item.key}
             type="button"
             onClick={() => selectTab(item.key)}
-            className={`px-3.5 min-h-[40px] rounded-md text-xs font-medium transition-colors ${
+            className={`px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors ${
               tab === item.key
-                ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                ? agroTheme.activeTab
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
             {item.label}
@@ -434,7 +441,13 @@ export function AgriculturePage() {
                         onChange={(e) =>
                           void handleCropStatusChange(c, e.target.value as Crop['status'])
                         }
-                        className="text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 disabled:opacity-50"
+                        className={`text-xs font-semibold rounded-lg border px-2.5 py-1 disabled:opacity-50 ${
+                          c.status === 'harvested'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                            : c.status === 'ready'
+                              ? 'bg-amber-50 text-amber-900 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                              : 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800'
+                        }`}
                       >
                         <option value="growing">{t('agriculture.growing')}</option>
                         <option value="ready">{t('agriculture.ready')}</option>
@@ -482,8 +495,20 @@ export function AgriculturePage() {
                     <td className="py-3 px-4 text-end tabular-nums">
                       {fmtNum(h.quantity)} {h.unit}
                     </td>
-                    <td className="py-3 px-4">{h.qualityGrade}</td>
-                    <td className="py-3 px-4 text-end tabular-nums font-semibold text-teal-700 dark:text-teal-400">
+                    <td className="py-3 px-4">
+                      <StatusBadge
+                        tone={
+                          h.qualityGrade === 'Grade A'
+                            ? 'success'
+                            : h.qualityGrade === 'Grade B'
+                              ? 'info'
+                              : 'warning'
+                        }
+                      >
+                        {h.qualityGrade}
+                      </StatusBadge>
+                    </td>
+                    <td className="py-3 px-4 text-end tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
                       {fmtMoney(h.estimatedValue, h.currency)}
                     </td>
                     <td className="py-3 px-4 text-end">
@@ -503,8 +528,8 @@ export function AgriculturePage() {
         )
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
+          <div className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 nx-card-hover ${agroTheme.cardHoverBorder}`}>
+            <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100 mb-3">
               {t('agriculture.agroStockTab')} ({fmtNum(agroProducts.length)})
             </h2>
             {agroProducts.length === 0 ? (
@@ -524,8 +549,8 @@ export function AgriculturePage() {
               </div>
             )}
           </div>
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-3">
+          <div className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 nx-card-hover ${agroTheme.cardHoverBorder}`}>
+            <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100 mb-3">
               {t('marketplace.listingsTab')} ({fmtNum(agroListings.length)})
             </h2>
             {agroListings.length === 0 ? (
@@ -537,7 +562,7 @@ export function AgriculturePage() {
                     <span>
                       {l.title} <span className="text-xs text-slate-400">({l.originCountry})</span>
                     </span>
-                    <span className="tabular-nums font-semibold text-teal-700 dark:text-teal-400">
+                    <span className="tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
                       {fmtMoney(l.unitPrice, l.currency)} / {l.unit}
                     </span>
                   </div>
@@ -551,9 +576,11 @@ export function AgriculturePage() {
       {/* Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
+            <div className={`h-1 w-full ${agroTheme.topBarClass}`} />
+            <div className="p-6">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-display font-bold">
+              <h2 className="text-lg font-display font-bold text-[#101B35] dark:text-white">
                 {tab === 'farms'
                   ? t('agriculture.addFarm')
                   : tab === 'crops'
@@ -642,7 +669,7 @@ export function AgriculturePage() {
                   <button
                     type="submit"
                     disabled={busy}
-                    className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
+                    className={`px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 ${agroTheme.primaryBtn}`}
                   >
                     {busy ? '...' : t('common.save')}
                   </button>
@@ -736,7 +763,7 @@ export function AgriculturePage() {
                   <button
                     type="submit"
                     disabled={busy}
-                    className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
+                    className={`px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 ${agroTheme.primaryBtn}`}
                   >
                     {busy ? '...' : t('common.save')}
                   </button>
@@ -854,13 +881,14 @@ export function AgriculturePage() {
                   <button
                     type="submit"
                     disabled={busy}
-                    className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
+                    className={`px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 ${agroTheme.primaryBtn}`}
                   >
                     {busy ? '...' : t('common.save')}
                   </button>
                 </div>
               </form>
             )}
+            </div>
           </div>
         </div>
       )}

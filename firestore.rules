@@ -541,13 +541,13 @@ service cloud.firestore {
         && (!('reportPeriod' in data) || (data.reportPeriod is string && data.reportPeriod.size() <= 64))
         && data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64
         && isSupportedCurrency(data.currency)
-        && (data.totalDailySales is int || data.totalDailySales is float) && data.totalDailySales >= 0 && data.totalDailySales <= 1000000000000
+        && (data.totalDailySales is int || data.totalDailySales is float) && data.totalDailySales >= 0 && data.totalDailySales <= 1000000000000000
         && data.salesCount is int && data.salesCount >= 0 && data.salesCount <= 1000000
-        && (data.otherDailyIncome is int || data.otherDailyIncome is float) && data.otherDailyIncome >= 0 && data.otherDailyIncome <= 1000000000000
-        && (data.dailyCogs is int || data.dailyCogs is float) && data.dailyCogs >= 0 && data.dailyCogs <= 1000000000000
-        && (data.totalDailyExpenses is int || data.totalDailyExpenses is float) && data.totalDailyExpenses >= 0 && data.totalDailyExpenses <= 1000000000000
+        && (data.otherDailyIncome is int || data.otherDailyIncome is float) && data.otherDailyIncome >= 0 && data.otherDailyIncome <= 1000000000000000
+        && (data.dailyCogs is int || data.dailyCogs is float) && data.dailyCogs >= 0 && data.dailyCogs <= 1000000000000000
+        && (data.totalDailyExpenses is int || data.totalDailyExpenses is float) && data.totalDailyExpenses >= 0 && data.totalDailyExpenses <= 1000000000000000
         && data.expensesCount is int && data.expensesCount >= 0 && data.expensesCount <= 1000000
-        && (data.dailyProfitOrLoss is int || data.dailyProfitOrLoss is float) && data.dailyProfitOrLoss >= -1000000000000 && data.dailyProfitOrLoss <= 1000000000000
+        && (data.dailyProfitOrLoss is int || data.dailyProfitOrLoss is float) && data.dailyProfitOrLoss >= -1000000000000000 && data.dailyProfitOrLoss <= 1000000000000000
         && (!('previousDaySummary' in data) || (
           data.previousDaySummary is map
           && data.previousDaySummary.keys().hasAll(['reportDate', 'totalSales', 'salesCount', 'totalExpenses', 'profitOrLoss'])
@@ -555,15 +555,15 @@ service cloud.firestore {
         ))
         && data.productsSold is list && data.productsSold.size() <= 50
         && data.lowStockProducts is list && data.lowStockProducts.size() <= 50
-        && (data.totalRemainingStockUnits is int || data.totalRemainingStockUnits is float) && data.totalRemainingStockUnits >= 0 && data.totalRemainingStockUnits <= 1000000000000
-        && (!('availableStockValue' in data) || data.availableStockValue == null || ((data.availableStockValue is int || data.availableStockValue is float) && data.availableStockValue >= 0 && data.availableStockValue <= 10000000000000))
+        && (data.totalRemainingStockUnits is int || data.totalRemainingStockUnits is float) && data.totalRemainingStockUnits >= 0 && data.totalRemainingStockUnits <= 1000000000000000
+        && (!('availableStockValue' in data) || data.availableStockValue == null || ((data.availableStockValue is int || data.availableStockValue is float) && data.availableStockValue >= 0 && data.availableStockValue <= 1000000000000000000))
         && (!('productsWithCostCount' in data) || (data.productsWithCostCount is int && data.productsWithCostCount >= 0 && data.productsWithCostCount <= 1000000))
         && (!('hasReliableStockCostData' in data) || data.hasReliableStockCostData is bool)
         && data.activeProductCount is int && data.activeProductCount >= 0 && data.activeProductCount <= 1000000
         && data.outOfStockCount is int && data.outOfStockCount >= 0 && data.outOfStockCount <= 1000000
-        && (data.baselineDailyExpenseAvg is int || data.baselineDailyExpenseAvg is float) && data.baselineDailyExpenseAvg >= 0 && data.baselineDailyExpenseAvg <= 1000000000000
-        && (data.expenseChangePct is int || data.expenseChangePct is float) && data.expenseChangePct >= -100 && data.expenseChangePct <= 1000000
-        && (data.outstandingDebts is int || data.outstandingDebts is float) && data.outstandingDebts >= 0 && data.outstandingDebts <= 1000000000000
+        && (data.baselineDailyExpenseAvg is int || data.baselineDailyExpenseAvg is float) && data.baselineDailyExpenseAvg >= 0 && data.baselineDailyExpenseAvg <= 1000000000000000
+        && (data.expenseChangePct is int || data.expenseChangePct is float) && data.expenseChangePct >= -100 && data.expenseChangePct <= 100000000000000
+        && (data.outstandingDebts is int || data.outstandingDebts is float) && data.outstandingDebts >= 0 && data.outstandingDebts <= 1000000000000000
         && data.unpaidSalesCount is int && data.unpaidSalesCount >= 0 && data.unpaidSalesCount <= 1000000
         && (!('debtSummary' in data) || (data.debtSummary is map && data.debtSummary.alerts is list && data.debtSummary.alerts.size() <= 30))
         && (!('stockForecasts' in data) || (data.stockForecasts is list && data.stockForecasts.size() <= 50))

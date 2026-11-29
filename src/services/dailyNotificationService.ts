@@ -41,8 +41,46 @@ import {
 } from '../../shared/dailyReportCalculator';
 
 function clampStr(val: string | undefined | null, maxLen: number): string {
-  return (val || '').trim().slice(0, maxLen);
+  return (typeof val === 'string' ? val : String(val ?? '')).trim().slice(0, maxLen);
 }
+
+const SUPPORTED_CURRENCIES_SET = new Set([
+  'USD', 'KES', 'TZS', 'UGX', 'EUR', 'GBP', 'NGN', 'ZAR', 'JPY', 'CNY', 'INR', 'BRL', 'AED', 'SAR', 'CAD', 'AUD', 'CHF', 'MXN',
+]);
+
+function safeSupportedCurrency(currency: string | undefined | null): string {
+  const upper = clampStr(currency, 8).toUpperCase();
+  return SUPPORTED_CURRENCIES_SET.has(upper) ? upper : 'TZS';
+}
+
+function safeTimezone(timezone: string | undefined | null): string {
+  const tz = clampStr(timezone, 64);
+  return tz.length >= 2 ? tz : 'UTC';
+}
+
+function safeBoundedNumber(value: unknown, min: number, max: number, fallback = 0): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function safeBoundedInt(value: unknown, min: number, max: number, fallback = 0): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(num)));
+}
+
+const ALLOWED_DAILY_REPORT_KEYS = new Set([
+  'id', 'businessId', 'ownerId', 'reportDate', 'reportPeriod', 'timezone', 'currency',
+  'totalDailySales', 'salesCount', 'otherDailyIncome', 'dailyCogs', 'totalDailyExpenses',
+  'expensesCount', 'dailyProfitOrLoss', 'previousDaySummary', 'productsSold',
+  'lowStockProducts', 'totalRemainingStockUnits', 'availableStockValue',
+  'productsWithCostCount', 'hasReliableStockCostData', 'activeProductCount',
+  'outOfStockCount', 'baselineDailyExpenseAvg', 'expenseChangePct',
+  'outstandingDebts', 'unpaidSalesCount', 'debtSummary', 'stockForecasts',
+  'slowMovingProducts', 'stockForecastSummary', 'importantChanges',
+  'aiInsights', 'model', 'generationSource', 'createdAt', 'updatedAt',
+]);
 
 function hashTokenShort(input: string): string {
   let hash = 2166136261;
@@ -80,9 +118,9 @@ export async function upsertNotificationPreferences(params: {
     ownerId: params.ownerId,
     businessId: params.business.id,
     businessName: clampStr(params.business.name, 120) || 'NEXORA Workspace',
-    timezone: clampStr(params.business.timezone, 64) || 'UTC',
+    timezone: safeTimezone(params.business.timezone),
     language: params.language,
-    currency: params.business.currency,
+    currency: safeSupportedCurrency(params.business.currency),
     enabled: Boolean(params.enabled),
     preferredTime: cleanTime,
     pushEnabled: Boolean(params.pushEnabled),
@@ -148,12 +186,13 @@ export async function generateAndPersistDailyReport(params: {
   shipments: Shipment[];
   crops: Crop[];
 }): Promise<{ report: DailyBusinessReport; notifications: BusinessNotification[] }> {
-  const timezone = params.business.timezone || 'UTC';
+  const timezone = safeTimezone(params.business.timezone);
+  const currency = safeSupportedCurrency(params.business.currency);
   const metrics = computeDailyBusinessMetrics({
     businessId: params.business.id,
     businessName: params.business.name,
     ownerId: params.ownerId,
-    currency: params.business.currency,
+    currency,
     timezone,
     products: params.products,
     sales: params.sales,
@@ -164,7 +203,8 @@ export async function generateAndPersistDailyReport(params: {
     crops: params.crops,
   });
 
-  let aiInsights: DailyBusinessAiInsights = buildFallbackDailyAiInsights(metrics, params.language);
+  const fallbackInsights = buildFallbackDailyAiInsights(metrics, params.language);
+  let aiInsights: DailyBusinessAiInsights = fallbackInsights;
   let model = 'deterministic-ledger-engine';
 
   try {
@@ -186,25 +226,50 @@ export async function generateAndPersistDailyReport(params: {
       };
       if (json.aiInsights && json.aiInsights.headline) {
         aiInsights = {
-          headline: clampStr(json.aiInsights.headline, 200) || aiInsights.headline,
-          dailyInsight: clampStr(json.aiInsights.dailyInsight, 1500) || aiInsights.dailyInsight,
-          salesAnalysis: clampStr(json.aiInsights.salesAnalysis, 1500) || aiInsights.salesAnalysis,
-          expenseAnalysis: clampStr(json.aiInsights.expenseAnalysis, 1500) || aiInsights.expenseAnalysis,
-          stockRecommendations: (json.aiInsights.stockRecommendations || aiInsights.stockRecommendations)
+          headline: clampStr(json.aiInsights.headline, 200) || fallbackInsights.headline,
+          dailyInsight: clampStr(json.aiInsights.dailyInsight, 1500) || fallbackInsights.dailyInsight,
+          salesAnalysis: clampStr(json.aiInsights.salesAnalysis, 1500) || fallbackInsights.salesAnalysis,
+          expenseAnalysis: clampStr(json.aiInsights.expenseAnalysis, 1500) || fallbackInsights.expenseAnalysis,
+          stockRecommendations: (
+            Array.isArray(json.aiInsights.stockRecommendations)
+              ? json.aiInsights.stockRecommendations
+              : fallbackInsights.stockRecommendations
+          )
             .slice(0, 10)
-            .map((s) => clampStr(s, 300)),
-          suggestions: (json.aiInsights.suggestions || aiInsights.suggestions)
+            .map((s) => clampStr(s, 300))
+            .filter((s) => s.length > 0),
+          suggestions: (
+            Array.isArray(json.aiInsights.suggestions)
+              ? json.aiInsights.suggestions
+              : fallbackInsights.suggestions
+          )
             .slice(0, 10)
-            .map((s) => clampStr(s, 300)),
+            .map((s) => clampStr(s, 300))
+            .filter((s) => s.length > 0),
         };
       }
       if (json.model) {
-        model = clampStr(json.model, 80);
+        model = clampStr(json.model, 80) || 'deterministic-ledger-engine';
       }
     }
   } catch (err) {
     console.warn('Daily AI insights API fallback:', err);
   }
+
+  const sanitizedAiInsights: DailyBusinessAiInsights = {
+    headline: clampStr(aiInsights.headline, 200) || clampStr(fallbackInsights.headline, 200) || 'Daily Business Report',
+    dailyInsight: clampStr(aiInsights.dailyInsight, 1500) || clampStr(fallbackInsights.dailyInsight, 1500) || 'Daily report generated.',
+    salesAnalysis: clampStr(aiInsights.salesAnalysis, 1500) || clampStr(fallbackInsights.salesAnalysis, 1500) || 'No sales recorded today.',
+    expenseAnalysis: clampStr(aiInsights.expenseAnalysis, 1500) || clampStr(fallbackInsights.expenseAnalysis, 1500) || 'No expenses recorded today.',
+    stockRecommendations: (Array.isArray(aiInsights.stockRecommendations) ? aiInsights.stockRecommendations : [])
+      .slice(0, 10)
+      .map((s) => clampStr(s, 300))
+      .filter((s) => s.length > 0),
+    suggestions: (Array.isArray(aiInsights.suggestions) ? aiInsights.suggestions : [])
+      .slice(0, 10)
+      .map((s) => clampStr(s, 300))
+      .filter((s) => s.length > 0),
+  };
 
   const dateCompact = metrics.reportDate.replace(/-/g, '');
   const reportId = `rep_${params.business.id}_${dateCompact}`;
@@ -218,27 +283,30 @@ export async function generateAndPersistDailyReport(params: {
     reportDate: metrics.reportDate,
     reportPeriod: clampStr(metrics.reportPeriod, 64),
     timezone,
-    currency: params.business.currency,
-    totalDailySales: metrics.totalDailySales,
-    salesCount: metrics.salesCount,
-    otherDailyIncome: metrics.otherDailyIncome,
-    dailyCogs: metrics.dailyCogs,
-    totalDailyExpenses: metrics.totalDailyExpenses,
-    expensesCount: metrics.expensesCount,
-    dailyProfitOrLoss: metrics.dailyProfitOrLoss,
+    currency,
+    totalDailySales: safeBoundedNumber(metrics.totalDailySales, 0, 1e15),
+    salesCount: safeBoundedInt(metrics.salesCount, 0, 1_000_000),
+    otherDailyIncome: safeBoundedNumber(metrics.otherDailyIncome, 0, 1e15),
+    dailyCogs: safeBoundedNumber(metrics.dailyCogs, 0, 1e15),
+    totalDailyExpenses: safeBoundedNumber(metrics.totalDailyExpenses, 0, 1e15),
+    expensesCount: safeBoundedInt(metrics.expensesCount, 0, 1_000_000),
+    dailyProfitOrLoss: safeBoundedNumber(metrics.dailyProfitOrLoss, -1e15, 1e15),
     previousDaySummary: metrics.previousDaySummary,
     productsSold: metrics.productsSold.slice(0, 50),
     lowStockProducts: metrics.lowStockProducts.slice(0, 50),
-    totalRemainingStockUnits: metrics.totalRemainingStockUnits,
-    availableStockValue: metrics.availableStockValue,
-    productsWithCostCount: metrics.productsWithCostCount,
-    hasReliableStockCostData: metrics.hasReliableStockCostData,
-    activeProductCount: metrics.activeProductCount,
-    outOfStockCount: metrics.outOfStockCount,
-    baselineDailyExpenseAvg: metrics.baselineDailyExpenseAvg,
-    expenseChangePct: metrics.expenseChangePct,
-    outstandingDebts: metrics.outstandingDebts,
-    unpaidSalesCount: metrics.unpaidSalesCount,
+    totalRemainingStockUnits: safeBoundedNumber(metrics.totalRemainingStockUnits, 0, 1e15),
+    availableStockValue:
+      metrics.availableStockValue === null
+        ? null
+        : safeBoundedNumber(metrics.availableStockValue, 0, 1e18),
+    productsWithCostCount: safeBoundedInt(metrics.productsWithCostCount, 0, 1_000_000),
+    hasReliableStockCostData: Boolean(metrics.hasReliableStockCostData),
+    activeProductCount: safeBoundedInt(metrics.activeProductCount, 0, 1_000_000),
+    outOfStockCount: safeBoundedInt(metrics.outOfStockCount, 0, 1_000_000),
+    baselineDailyExpenseAvg: safeBoundedNumber(metrics.baselineDailyExpenseAvg, 0, 1e15),
+    expenseChangePct: safeBoundedNumber(metrics.expenseChangePct, -100, 1e14),
+    outstandingDebts: safeBoundedNumber(metrics.outstandingDebts, 0, 1e15),
+    unpaidSalesCount: safeBoundedInt(metrics.unpaidSalesCount, 0, 1_000_000),
     debtSummary: {
       ...metrics.debtSummary,
       alerts: metrics.debtSummary.alerts.slice(0, 30),
@@ -247,15 +315,29 @@ export async function generateAndPersistDailyReport(params: {
     slowMovingProducts: metrics.slowMovingProducts.slice(0, 30),
     stockForecastSummary: metrics.stockForecastSummary,
     importantChanges: metrics.importantChanges.slice(0, 15),
-    aiInsights,
-    model,
+    aiInsights: sanitizedAiInsights,
+    model: clampStr(model, 80) || 'deterministic-ledger-engine',
     generationSource: params.source,
     updatedAt: serverTimestamp(),
   };
 
   try {
     if (existingReport.exists()) {
-      await updateDoc(reportRef, reportPayload);
+      const existingData = existingReport.data() as Record<string, unknown> | undefined;
+      const hasValidCreatedAt =
+        Boolean(existingData?.createdAt) &&
+        typeof (existingData?.createdAt as { toMillis?: unknown })?.toMillis === 'function';
+      const hasOnlyAllowedKeys = Boolean(
+        existingData && Object.keys(existingData).every((key) => ALLOWED_DAILY_REPORT_KEYS.has(key)),
+      );
+      if (hasValidCreatedAt && hasOnlyAllowedKeys) {
+        await updateDoc(reportRef, reportPayload);
+      } else {
+        await setDoc(reportRef, {
+          ...reportPayload,
+          createdAt: hasValidCreatedAt ? existingData!.createdAt : serverTimestamp(),
+        });
+      }
     } else {
       await setDoc(reportRef, {
         ...reportPayload,
@@ -290,9 +372,9 @@ export async function generateAndPersistDailyReport(params: {
       category: cand.category,
       severity: cand.severity,
       priority: cand.priority,
-      title: clampStr(cand.title, 180),
-      message: clampStr(cand.message, 600),
-      route: clampStr(cand.route, 200),
+      title: clampStr(cand.title, 180) || 'NEXORA Business Alert',
+      message: clampStr(cand.message, 600) || 'Daily business update ready.',
+      route: clampStr(cand.route, 200) || '/notifications',
       isRead: existingNotif.exists() ? Boolean(existingNotif.data()?.isRead) : false,
       pushDelivered: existingNotif.exists() ? Boolean(existingNotif.data()?.pushDelivered) : false,
       updatedAt: serverTimestamp(),

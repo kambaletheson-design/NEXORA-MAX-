@@ -709,7 +709,7 @@ export function ShipmentDetailDrawer({
               <div className="flex items-center gap-2">
                 <Radio
                   className={`w-4 h-4 ${
-                    gpsEval.isLive ? 'text-emerald-600 animate-pulse' : 'text-slate-400'
+                    gpsEval.isLive ? 'text-emerald-600' : 'text-slate-400'
                   }`}
                 />
                 <h3 className="text-xs font-bold uppercase tracking-wider">

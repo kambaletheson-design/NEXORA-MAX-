@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Globe, Plus, Search, ShoppingBag, Trash2, Users, X } from 'lucide-react';
+import { Globe, Plus, Search, ShoppingBag, Store, Trash2, Users, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createMarketplaceListing,
@@ -15,6 +15,8 @@ import {
   updateMarketplaceOrder,
 } from '../services/firestoreService';
 import { generateEntityId, roundCurrency } from '../lib/format';
+import { getModuleTheme } from '../lib/moduleTheme';
+import { ModuleHeader, ModuleStatCard, StatusBadge } from '../components/ui/ModuleChrome';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
@@ -97,6 +99,7 @@ export function MarketplacePage() {
   >(null);
   const orderClientTxIdRef = useRef<string>('');
   const mutation = useMutationStatus();
+  const mktTheme = getModuleTheme('marketplace');
 
   const listingForm = useForm<z.infer<typeof listingSchema>>({
     resolver: zodResolver(listingSchema),
@@ -140,6 +143,11 @@ export function MarketplacePage() {
   const activeListings = useMemo(
     () => marketplaceListings.filter((l) => l.status === 'active'),
     [marketplaceListings],
+  );
+
+  const totalOrdersVolume = useMemo(
+    () => roundCurrency(marketplaceOrders.reduce((acc, ord) => acc + (ord.totalAmount || 0), 0)),
+    [marketplaceOrders],
   );
 
   const buyersDirectory = useMemo(() => {
@@ -414,34 +422,66 @@ export function MarketplacePage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-            {t('marketplace.title')}
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            {t('marketplace.subtitle')}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={activeListings.length === 0}
-            onClick={() => openOrderForListing()}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
-          >
-            <ShoppingBag className="w-4 h-4" />
-            {t('marketplace.placeOrder')}
-          </button>
-          <button
-            type="button"
-            onClick={openNewListing}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold"
-          >
-            <Plus className="w-4 h-4" />
-            {t('marketplace.addListing')}
-          </button>
-        </div>
+      <ModuleHeader
+        module="marketplace"
+        icon={Store}
+        title={t('marketplace.title')}
+        subtitle={t('marketplace.subtitle')}
+        actions={
+          <>
+            <button
+              type="button"
+              disabled={activeListings.length === 0}
+              onClick={() => openOrderForListing()}
+              className={`inline-flex items-center gap-2 px-3.5 min-h-[40px] rounded-xl border text-xs font-semibold transition-colors disabled:opacity-50 ${mktTheme.softBtn}`}
+            >
+              <ShoppingBag className="w-4 h-4" />
+              {t('marketplace.placeOrder')}
+            </button>
+            <button
+              type="button"
+              onClick={openNewListing}
+              className={`inline-flex items-center gap-2 px-4 min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${mktTheme.primaryBtn}`}
+            >
+              <Plus className="w-4 h-4" />
+              {t('marketplace.addListing')}
+            </button>
+          </>
+        }
+      />
+
+      {/* Marketplace Summary KPIs */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <ModuleStatCard
+          module="marketplace"
+          label={t('marketplace.listingsTab')}
+          value={fmtNum(activeListings.length)}
+          subtext={`${fmtNum(marketplaceListings.length)} ${t('common.all')}`}
+          icon={Store}
+          onClick={() => selectTab('listings')}
+        />
+        <ModuleStatCard
+          module="reports"
+          label={t('marketplace.ordersTab')}
+          value={fmtNum(marketplaceOrders.length)}
+          icon={ShoppingBag}
+          onClick={() => selectTab('orders')}
+        />
+        <ModuleStatCard
+          module="sales"
+          label={t('sales.total')}
+          value={fmtMoney(totalOrdersVolume)}
+          isMoney
+          icon={Globe}
+          onClick={() => selectTab('orders')}
+        />
+        <ModuleStatCard
+          module="customers"
+          label={t('more.items.buyers')}
+          value={fmtNum(buyersDirectory.length)}
+          icon={Users}
+          onClick={() => selectTab('buyers')}
+        />
       </div>
 
       <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
@@ -457,14 +497,14 @@ export function MarketplacePage() {
 
       {/* Tabs + Search */}
       <div className="flex flex-col sm:flex-row gap-3 justify-between">
-        <div className="inline-flex flex-wrap rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
+        <div className="inline-flex flex-wrap rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
           <button
             type="button"
             onClick={() => selectTab('listings')}
-            className={`px-3.5 min-h-[40px] rounded-md text-xs font-medium ${
+            className={`px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors ${
               tab === 'listings'
-                ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                : 'text-slate-600 dark:text-slate-300'
+                ? mktTheme.activeTab
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
           >
             {t('marketplace.listingsTab')} ({fmtNum(marketplaceListings.length)})
@@ -472,10 +512,10 @@ export function MarketplacePage() {
           <button
             type="button"
             onClick={() => selectTab('orders')}
-            className={`px-3.5 min-h-[40px] rounded-md text-xs font-medium ${
+            className={`px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors ${
               tab === 'orders'
-                ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                : 'text-slate-600 dark:text-slate-300'
+                ? mktTheme.activeTab
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
           >
             {t('marketplace.ordersTab')} ({fmtNum(marketplaceOrders.length)})
@@ -483,10 +523,10 @@ export function MarketplacePage() {
           <button
             type="button"
             onClick={() => selectTab('buyers')}
-            className={`px-3.5 min-h-[40px] rounded-md text-xs font-medium ${
+            className={`px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors ${
               tab === 'buyers'
-                ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                : 'text-slate-600 dark:text-slate-300'
+                ? mktTheme.activeTab
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
             }`}
           >
             {t('more.items.buyers')} ({fmtNum(buyersDirectory.length)})
@@ -536,15 +576,28 @@ export function MarketplacePage() {
             {filteredListings.map((l) => (
               <div
                 key={l.id}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4"
+                className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 nx-card-hover ${mktTheme.cardHoverBorder}`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-[11px] font-mono uppercase tracking-wider text-teal-700 dark:text-teal-400">
-                        {l.listingType} · {l.category}
-                      </p>
-                      <h3 className="text-base font-display font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusBadge
+                          tone={
+                            l.listingType === 'agricultural'
+                              ? 'success'
+                              : l.listingType === 'industrial'
+                                ? 'indigo'
+                                : 'info'
+                          }
+                        >
+                          {l.listingType}
+                        </StatusBadge>
+                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          {l.category}
+                        </span>
+                      </div>
+                      <h3 className="text-base font-display font-bold text-[#101B35] dark:text-slate-100">
                         {l.title}
                       </h3>
                     </div>
@@ -552,7 +605,7 @@ export function MarketplacePage() {
                       <button
                         type="button"
                         onClick={() => setDeleteTarget({ kind: 'listing', item: l })}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -561,12 +614,12 @@ export function MarketplacePage() {
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">
                     {l.sellerName} · {l.originCountry}
                   </p>
-                  <div className="mt-4 flex items-baseline justify-between">
-                    <span className="text-lg font-display font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  <div className="mt-4 flex items-baseline justify-between gap-2">
+                    <span className="text-lg font-display font-bold tabular-nums text-[#101B35] dark:text-slate-100 break-words">
                       {fmtMoney(l.unitPrice, l.currency)}{' '}
                       <span className="text-xs font-normal text-slate-500">/ {l.unit}</span>
                     </span>
-                    <span className="text-xs text-slate-500 tabular-nums">
+                    <span className="text-xs text-slate-500 tabular-nums shrink-0">
                       {fmtNum(l.availableQty)} {l.unit}
                     </span>
                   </div>
@@ -582,7 +635,7 @@ export function MarketplacePage() {
                         type="button"
                         disabled={busy}
                         onClick={() => void handleToggleListing(l)}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-50"
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
                       >
                         {l.status === 'active' ? 'Pause' : 'Activate'}
                       </button>
@@ -591,7 +644,7 @@ export function MarketplacePage() {
                       type="button"
                       disabled={l.status !== 'active'}
                       onClick={() => openOrderForListing(l)}
-                      className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold disabled:opacity-50"
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${mktTheme.primaryBtn}`}
                     >
                       {t('marketplace.placeOrder')}
                     </button>
@@ -630,9 +683,7 @@ export function MarketplacePage() {
                     <div className="flex items-center gap-1.5">
                       <span>{ord.orderNumber}</span>
                       {pendingRecordIds.has(ord.id) && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
-                          {t('offline.pendingSyncBadge')}
-                        </span>
+                        <StatusBadge tone="warning">{t('offline.pendingSyncBadge')}</StatusBadge>
                       )}
                     </div>
                   </td>
@@ -648,20 +699,16 @@ export function MarketplacePage() {
                       type="button"
                       disabled={busy || ord.orderStatus === 'completed'}
                       onClick={() => void handleToggleOrderPayment(ord)}
-                      className={`text-xs font-semibold disabled:opacity-50 ${
-                        ord.paymentStatus === 'paid'
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-amber-600 dark:text-amber-400'
-                      }`}
+                      className="disabled:opacity-60"
                     >
-                      {ord.paymentStatus}
+                      <StatusBadge tone={ord.paymentStatus === 'paid' ? 'success' : 'warning'}>
+                        {ord.paymentStatus}
+                      </StatusBadge>
                     </button>
                   </td>
                   <td className="py-3 px-4">
                     {ord.orderStatus === 'completed' ? (
-                      <span className="text-xs font-semibold text-teal-700 dark:text-teal-400">
-                        completed
-                      </span>
+                      <StatusBadge tone="success">completed</StatusBadge>
                     ) : (
                       <select
                         value={ord.orderStatus}
@@ -777,7 +824,7 @@ export function MarketplacePage() {
                           });
                           setOrderModalOpen(true);
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium disabled:opacity-50"
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${mktTheme.primaryBtn}`}
                       >
                         {t('marketplace.placeOrder')}
                       </button>
@@ -818,9 +865,11 @@ export function MarketplacePage() {
       {/* New Listing Modal */}
       {listingModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
+            <div className={`h-1 w-full ${mktTheme.topBarClass}`} />
+            <div className="p-6">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-display font-bold">{t('marketplace.addListing')}</h2>
+              <h2 className="text-lg font-display font-bold text-[#101B35] dark:text-white">{t('marketplace.addListing')}</h2>
               <button
                 type="button"
                 onClick={() => setListingModalOpen(false)}
@@ -954,12 +1003,13 @@ export function MarketplacePage() {
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
+                  className={`px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 ${mktTheme.primaryBtn}`}
                 >
                   {busy ? '...' : t('common.save')}
                 </button>
               </div>
             </form>
+            </div>
           </div>
         </div>
       )}
@@ -967,9 +1017,11 @@ export function MarketplacePage() {
       {/* New Order Modal */}
       {orderModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
+            <div className={`h-1 w-full ${mktTheme.topBarClass}`} />
+            <div className="p-6">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-display font-bold">{t('marketplace.placeOrder')}</h2>
+              <h2 className="text-lg font-display font-bold text-[#101B35] dark:text-white">{t('marketplace.placeOrder')}</h2>
               <button
                 type="button"
                 onClick={() => setOrderModalOpen(false)}
@@ -1057,12 +1109,13 @@ export function MarketplacePage() {
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-4 py-2 rounded-lg bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
+                  className={`px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 ${mktTheme.primaryBtn}`}
                 >
                   {busy ? '...' : t('common.create')}
                 </button>
               </div>
             </form>
+            </div>
           </div>
         </div>
       )}

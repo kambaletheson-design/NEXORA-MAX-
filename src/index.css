@@ -6,6 +6,18 @@
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* NEXORA MAX Brand & Multi-Color Module Palette */
+    --nx-navy: #101B35;
+    --nx-teal: #079B87;
+    --nx-sales: #10B981;
+    --nx-inventory: #2563EB;
+    --nx-tracking: #F59E0B;
+    --nx-finance: #8B5CF6;
+    --nx-reports: #6366F1;
+    --nx-ai: #06B6D4;
+    --nx-customers: #0EA5E9;
+    --nx-settings: #64748B;
   }
 
   html,
@@ -13,6 +25,14 @@
     font-family: var(--font-sans);
     scroll-behavior: smooth;
     overflow-x: clip;
+    background-color: #f8fafc;
+    color: #101b35;
+  }
+
+  html.dark,
+  html.dark body {
+    background-color: #020617;
+    color: #f1f5f9;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -23,6 +43,21 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+}
+
+.nx-card-hover {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease;
+}
+
+.nx-card-hover:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px -10px rgba(16, 27, 53, 0.14);
+}
+
+.dark .nx-card-hover:hover {
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.45);
 }
 
 .pb-safe {
@@ -42,6 +77,6 @@
   }
   body {
     background: #ffffff !important;
-    color: #0f172a !important;
+    color: #101b35 !important;
   }
 }

@@ -3,10 +3,13 @@ import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  Boxes,
   Camera,
+  CheckCircle2,
   Download,
   Edit3,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Package,
   PackagePlus,
@@ -19,6 +22,12 @@ import { useAuth } from '../contexts/AuthContext';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { CurrencyInput } from '../components/ui/CurrencyInput';
 import { MoneyText } from '../components/ui/MoneyText';
+import {
+  ModuleBarDistributionChart,
+  ModuleHeader,
+  ModuleStatCard,
+  StatusBadge,
+} from '../components/ui/ModuleChrome';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
@@ -210,6 +219,7 @@ export function InventoryPage() {
   }, [modalOpen, editingProduct, productDraftKey, formState]);
 
   const totals = useMemo(() => computeInventoryTotals(products), [products]);
+  const activeProducts = useMemo(() => products.filter((p) => p.status !== 'archived'), [products]);
 
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -555,36 +565,71 @@ export function InventoryPage() {
     );
   };
 
+  const inventoryVisuals = useMemo(() => {
+    const catTotals = new Map<string, number>();
+    let healthyCount = 0;
+    let lowCount = 0;
+    let outCount = 0;
+
+    for (const p of activeProducts) {
+      const cat = p.category || 'General';
+      const val = safeMultiplyMoney(p.quantity, p.sellingPrice);
+      catTotals.set(cat, (catTotals.get(cat) || 0) + val);
+
+      if (p.quantity <= 0) outCount += 1;
+      else if (p.quantity <= p.minStockLevel) lowCount += 1;
+      else healthyCount += 1;
+    }
+
+    const categoryBars = Array.from(catTotals.entries())
+      .sort(([, a], [, b]) => b - a)
+      .slice(0, 5)
+      .map(([cat, value], i) => ({
+        label: cat,
+        value,
+        displayValue: fmtMoney(value),
+        hex: i === 0 ? '#2563EB' : i === 1 ? '#3B82F6' : '#60A5FA',
+      }));
+
+    const healthBars = [
+      { label: t('inventory.healthy'), value: healthyCount, displayValue: fmtNum(healthyCount), hex: '#10B981' },
+      { label: t('inventory.lowStock'), value: lowCount, displayValue: fmtNum(lowCount), hex: '#F59E0B' },
+      { label: t('inventory.outOfStock'), value: outCount, displayValue: fmtNum(outCount), hex: '#EF4444' },
+    ].filter((b) => b.value > 0);
+
+    return { categoryBars, healthBars };
+  }, [activeProducts, fmtMoney, fmtNum, t]);
+
   return (
     <div className="space-y-6">
       <NexoraAiInsightStrip context="inventory" />
 
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold tracking-tight">{t('inventory.title')}</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">{t('inventory.subtitle')}</p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExport}
-            className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-          >
-            <Download className="w-4 h-4" />
-            {t('common.exportCsv')}
-          </button>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs sm:text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 whitespace-nowrap"
-          >
-            <PackagePlus className="w-4 h-4" />
-            {t('inventory.addProduct')}
-          </button>
-        </div>
-      </div>
+      <ModuleHeader
+        module="inventory"
+        icon={Package}
+        title={t('inventory.title')}
+        subtitle={t('inventory.subtitle')}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={handleExport}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap transition-colors"
+            >
+              <Download className="w-4 h-4" />
+              {t('common.exportCsv')}
+            </button>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors shadow-xs"
+            >
+              <PackagePlus className="w-4 h-4" />
+              {t('inventory.addProduct')}
+            </button>
+          </>
+        }
+      />
 
       <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
 
@@ -597,42 +642,58 @@ export function InventoryPage() {
         </div>
       )}
 
-      {/* Responsive Valuation Strip (supports unlimited TZS values without truncation/overflow) */}
+      {/* Responsive Royal Blue Valuation Strip (supports unlimited TZS values without truncation/overflow) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 min-w-0">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {t('inventory.totalProducts')}
-          </div>
-          <div className="text-xl sm:text-2xl font-display font-bold font-mono-tabular mt-1.5 text-slate-900 dark:text-white">
-            {fmtNum(totals.count)}
-          </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 min-w-0">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {t('inventory.stockCostTotal')}
-          </div>
-          <MoneyText
-            value={fmtMoney(totals.costValue)}
-            className="mt-1.5 text-slate-900 dark:text-white"
-          />
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 min-w-0">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {t('inventory.stockRetailTotal')}
-          </div>
-          <MoneyText
-            value={fmtMoney(totals.retailValue)}
-            className="mt-1.5 text-teal-700 dark:text-teal-400"
-          />
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 min-w-0">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {t('inventory.lowStock')}
-          </div>
-          <div className="text-xl sm:text-2xl font-display font-bold font-mono-tabular mt-1.5 text-amber-700 dark:text-amber-400">
-            {fmtNum(totals.lowStockCount)}
-          </div>
-        </div>
+        <ModuleStatCard
+          module="inventory"
+          label={t('inventory.totalProducts')}
+          value={fmtNum(totals.count)}
+          icon={Boxes}
+        />
+        <ModuleStatCard
+          module="inventory"
+          label={t('inventory.stockCostTotal')}
+          value={fmtMoney(totals.costValue)}
+          isMoney
+          icon={Layers}
+        />
+        <ModuleStatCard
+          module="sales"
+          label={t('inventory.stockRetailTotal')}
+          value={fmtMoney(totals.retailValue)}
+          isMoney
+          icon={CheckCircle2}
+          valueClassName="text-[#2563EB] dark:text-blue-400"
+        />
+        <ModuleStatCard
+          module="tracking"
+          label={t('inventory.lowStock')}
+          value={fmtNum(totals.lowStockCount)}
+          icon={AlertTriangle}
+          valueClassName={
+            totals.lowStockCount > 0
+              ? 'text-amber-700 dark:text-amber-400'
+              : 'text-[#101B35] dark:text-white'
+          }
+        />
+      </div>
+
+      {/* Inventory Valuation & Health Charts */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <ModuleBarDistributionChart
+          module="inventory"
+          title={t('inventory.category')}
+          subtitle={t('inventory.stockRetailTotal')}
+          items={inventoryVisuals.categoryBars}
+          emptyText={t('common.noData')}
+        />
+        <ModuleBarDistributionChart
+          module="inventory"
+          title={t('common.status')}
+          subtitle={`${fmtNum(activeProducts.length)} ${t('inventory.totalProducts')}`}
+          items={inventoryVisuals.healthBars}
+          emptyText={t('common.noData')}
+        />
       </div>
 
       {/* Filter Toolbar */}
@@ -644,7 +705,7 @@ export function InventoryPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('common.search')}
-            className="w-full ps-9 pe-3 min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+            className="w-full ps-9 pe-3 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
           />
         </div>
 
@@ -731,19 +792,19 @@ export function InventoryPage() {
                       </div>
                       <div className="flex flex-wrap items-center gap-2 mt-1.5">
                         {isOut ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-medium text-red-600 dark:text-red-400">
-                            <AlertTriangle className="w-3.5 h-3.5" />
+                          <StatusBadge tone="danger">
+                            <AlertTriangle className="w-3 h-3" />
                             {t('inventory.outOfStock')}
-                          </span>
+                          </StatusBadge>
                         ) : isLow ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
-                            <AlertTriangle className="w-3.5 h-3.5" />
+                          <StatusBadge tone="warning">
+                            <AlertTriangle className="w-3 h-3" />
                             {t('inventory.lowStock')}
-                          </span>
+                          </StatusBadge>
                         ) : (
-                          <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                          <StatusBadge tone="success">
                             {t('inventory.healthy')}
-                          </span>
+                          </StatusBadge>
                         )}
                         {p.dateAdded && (
                           <span className="text-[11px] text-slate-400">
@@ -886,19 +947,19 @@ export function InventoryPage() {
                         </td>
                         <td className="py-3 px-4">
                           {isOut ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-medium text-red-600 dark:text-red-400">
-                              <AlertTriangle className="w-3.5 h-3.5" />
+                            <StatusBadge tone="danger">
+                              <AlertTriangle className="w-3 h-3" />
                               {t('inventory.outOfStock')}
-                            </span>
+                            </StatusBadge>
                           ) : isLow ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
-                              <AlertTriangle className="w-3.5 h-3.5" />
+                            <StatusBadge tone="warning">
+                              <AlertTriangle className="w-3 h-3" />
                               {t('inventory.lowStock')}
-                            </span>
+                            </StatusBadge>
                           ) : (
-                            <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                            <StatusBadge tone="success">
                               {t('inventory.healthy')}
-                            </span>
+                            </StatusBadge>
                           )}
                         </td>
                         <td className="py-3 px-4 text-end">
@@ -1294,7 +1355,7 @@ export function InventoryPage() {
                 <button
                   type="submit"
                   disabled={busy}
-                  className="inline-flex items-center justify-center gap-2 px-5 min-h-[48px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium disabled:opacity-50 hover:bg-slate-800 dark:hover:bg-teal-700"
+                  className="inline-flex items-center justify-center gap-2 px-5 min-h-[48px] rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-sm font-semibold disabled:opacity-50"
                 >
                   {busy && <Loader2 className="w-4 h-4 animate-spin" />}
                   {busy ? t('inventory.saving') : t('common.save')}
@@ -1358,7 +1419,7 @@ export function InventoryPage() {
                 type="button"
                 disabled={busy}
                 onClick={() => void handleAdjustStock()}
-                className="inline-flex items-center gap-2 px-5 min-h-[48px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-5 min-h-[48px] rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-sm font-semibold disabled:opacity-50"
               >
                 {busy && <Loader2 className="w-4 h-4 animate-spin" />}
                 {busy ? t('inventory.saving') : t('common.save')}

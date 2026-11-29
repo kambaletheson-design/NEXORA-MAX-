@@ -15,6 +15,12 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  ModuleBarDistributionChart,
+  ModuleHeader,
+  ModuleStatCard,
+  StatusBadge,
+} from '../components/ui/ModuleChrome';
 import { markAiUnavailable, useAiAvailability } from '../lib/aiConfig';
 import { buildBusinessAiSnapshot, computeBusinessAnalytics } from '../lib/analytics';
 import { computeBusinessIntelligence } from '../../shared/businessIntelligence';
@@ -320,70 +326,75 @@ export function AiAssistantPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold tracking-tight">{t('ai.title')}</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">{t('ai.subtitle')}</p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
-            {(['7d', '30d', '90d', 'all'] as DateRangePreset[]).map((preset) => (
+      <ModuleHeader
+        module="ai"
+        icon={Bot}
+        title={t('ai.title')}
+        subtitle={t('ai.subtitle')}
+        badge={
+          <StatusBadge tone={envMode === 'production' ? 'success' : 'warning'}>
+            {envMode === 'production' ? 'LIVE' : 'SANDBOX'}
+          </StatusBadge>
+        }
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg">
+              {(['7d', '30d', '90d', 'all'] as DateRangePreset[]).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setRange(preset)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors ${
+                    range === preset
+                      ? 'bg-[#0891B2] text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {t(`dashboard.ranges.${preset}`)}
+                </button>
+              ))}
+            </div>
+            <div className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800">
               <button
-                key={preset}
                 type="button"
-                onClick={() => setRange(preset)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                  range === preset
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                onClick={() => setEnvMode('production')}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  envMode === 'production'
+                    ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                {t(`dashboard.ranges.${preset}`)}
+                {isSw ? 'Uzalishaji (Live)' : 'Production (Live)'}
               </button>
-            ))}
-          </div>
-          <div className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setEnvMode('sandbox')}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  envMode === 'sandbox'
+                    ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {isSw ? 'Majaribio (Sandbox)' : 'Sandbox (No Write)'}
+              </button>
+            </div>
             <button
               type="button"
-              onClick={() => setEnvMode('production')}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
-                envMode === 'production'
-                  ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
+              onClick={() => navigate('/notifications')}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl border border-cyan-200 dark:border-cyan-800 bg-cyan-50/70 dark:bg-cyan-950/40 text-cyan-800 dark:text-cyan-300 text-xs font-semibold hover:bg-cyan-100/70 dark:hover:bg-cyan-950/70 whitespace-nowrap"
             >
-              {isSw ? 'Uzalishaji (Live)' : 'Production (Live)'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setEnvMode('sandbox')}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
-                envMode === 'sandbox'
-                  ? 'bg-white dark:bg-slate-800 text-amber-700 dark:text-amber-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              {isSw ? 'Majaribio (Sandbox)' : 'Sandbox (No Write)'}
+              <Bell className="w-3.5 h-3.5" />
+              <span>{t('nexoraBi.openNotifBtn')}</span>
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => navigate('/notifications')}
-            className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-          >
-            <Bell className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-            <span>{t('nexoraBi.openNotifBtn')}</span>
-          </button>
-        </div>
-      </div>
+        }
+      />
 
       {/* Environment Isolation Banner */}
       <div
-        className={`px-4 py-2 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+        className={`px-4 py-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
           envMode === 'production'
-            ? 'bg-emerald-50/60 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
+            ? 'bg-cyan-50/60 dark:bg-cyan-950/20 border-cyan-200 dark:border-cyan-900 text-cyan-900 dark:text-cyan-200'
             : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
         }`}
       >
@@ -402,40 +413,46 @@ export function AiAssistantPage() {
       </div>
 
       {/* Live Grounding Snapshot Summary (Actual Data) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <div className="text-xs text-slate-500 dark:text-slate-400">
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             {activeBusiness.name} · {activeBusiness.currency} · {t(`dashboard.ranges.${range}`)}
           </div>
-          <span className="text-[10px] font-mono font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900">
-            {t('nexoraBi.actualBadge')}
-          </span>
+          <StatusBadge tone="success">{t('nexoraBi.actualBadge')}</StatusBadge>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
-          <div>
-            <div className="text-xs text-slate-500">{t('dashboard.kpis.revenue')}</div>
-            <div className="font-mono-tabular font-semibold mt-0.5">
-              {fmtMoney(analytics.revenue)}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-slate-500">{t('dashboard.kpis.expenses')}</div>
-            <div className="font-mono-tabular font-semibold mt-0.5">
-              {fmtMoney(analytics.expensesTotal)}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-slate-500">{t('dashboard.kpis.netProfit')}</div>
-            <div className="font-mono-tabular font-semibold mt-0.5">
-              {fmtMoney(analytics.netProfit)}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-slate-500">{t('dashboard.lowStockTitle')}</div>
-            <div className="font-mono-tabular font-semibold mt-0.5">
-              {fmtNum(analytics.lowStockProducts.length)} / {fmtNum(analytics.activeProductCount)}
-            </div>
-          </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <ModuleStatCard
+            module="ai"
+            label={t('dashboard.kpis.revenue')}
+            value={fmtMoney(analytics.revenue)}
+            isMoney
+            icon={TrendingUp}
+          />
+          <ModuleStatCard
+            module="finance"
+            label={t('dashboard.kpis.expenses')}
+            value={fmtMoney(analytics.expensesTotal)}
+            isMoney
+            icon={FileBarChart2}
+          />
+          <ModuleStatCard
+            module="sales"
+            label={t('dashboard.kpis.netProfit')}
+            value={fmtMoney(analytics.netProfit)}
+            isMoney
+            icon={Bot}
+            valueClassName={
+              analytics.netProfit >= 0
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : 'text-rose-600 dark:text-rose-400'
+            }
+          />
+          <ModuleStatCard
+            module={analytics.lowStockProducts.length > 0 ? 'tracking' : 'inventory'}
+            label={t('dashboard.lowStockTitle')}
+            value={`${fmtNum(analytics.lowStockProducts.length)} / ${fmtNum(analytics.activeProductCount)}`}
+            icon={Boxes}
+          />
         </div>
       </div>
 
@@ -451,8 +468,8 @@ export function AiAssistantPage() {
               onClick={() => setActiveTab(tab.id)}
               className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 active
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white border-transparent'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  ? 'bg-gradient-to-r from-[#0891B2] to-[#079B87] text-white border-transparent shadow-xs'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-cyan-50/40 dark:hover:bg-slate-800'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -464,12 +481,16 @@ export function AiAssistantPage() {
 
       {/* TAB 1: INTERACTIVE AI BUSINESS ASSISTANT CHAT */}
       {activeTab === 'chat' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-            <div className="flex items-center gap-2">
-              <Bot className="w-5 h-5 text-teal-600 dark:text-teal-400" />
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#06B6D4] to-[#079B87] text-white flex items-center justify-center shrink-0">
+                <Bot className="w-4 h-4" />
+              </div>
               <div>
-                <h2 className="text-sm font-display font-semibold">{t('nexoraBi.tabs.chat')}</h2>
+                <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-white">
+                  {t('nexoraBi.tabs.chat')}
+                </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">{t('nexoraBi.chatWelcome')}</p>
               </div>
             </div>
@@ -485,7 +506,7 @@ export function AiAssistantPage() {
                   key={q}
                   type="button"
                   onClick={() => void handleSendChat(q)}
-                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                  className="px-3 py-2 rounded-lg border border-cyan-200/80 dark:border-cyan-800/60 bg-cyan-50/50 dark:bg-cyan-950/25 text-xs font-medium text-cyan-900 dark:text-cyan-200 hover:bg-cyan-100/70 dark:hover:bg-cyan-950/50 text-left transition-colors"
                 >
                   {q}
                 </button>
@@ -499,8 +520,8 @@ export function AiAssistantPage() {
                 key={msg.id}
                 className={`p-3.5 rounded-xl text-xs leading-relaxed whitespace-pre-wrap ${
                   msg.role === 'user'
-                    ? 'bg-slate-900 dark:bg-teal-700 text-white ml-8'
-                    : 'bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 mr-8'
+                    ? 'bg-gradient-to-r from-[#0891B2] to-[#079B87] text-white ml-8 shadow-xs'
+                    : 'bg-slate-50 dark:bg-slate-800/60 border border-cyan-200/60 dark:border-slate-700 text-slate-800 dark:text-slate-100 mr-8'
                 }`}
               >
                 <div>{msg.text}</div>
@@ -512,7 +533,7 @@ export function AiAssistantPage() {
               </div>
             ))}
             {chatLoading && (
-              <div className="flex items-center gap-2 text-xs text-slate-500 px-2">
+              <div className="flex items-center gap-2 text-xs text-cyan-700 dark:text-cyan-400 px-2">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 <span>{t('nexoraBi.chatThinking')}</span>
               </div>
@@ -532,12 +553,12 @@ export function AiAssistantPage() {
               onChange={(e) => setChatInput(e.target.value)}
               maxLength={800}
               placeholder={t('nexoraBi.chatPlaceholder')}
-              className="flex-1 px-3.5 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              className="flex-1 px-3.5 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#06B6D4]/30 focus:border-[#06B6D4]"
             />
             <button
               type="submit"
               disabled={chatLoading || !chatInput.trim()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-gradient-to-r from-[#0891B2] to-[#079B87] hover:from-cyan-700 hover:to-[#067F6F] text-white text-xs font-semibold shadow-xs disabled:opacity-50 whitespace-nowrap"
             >
               <Send className="w-3.5 h-3.5" />
               <span>{t('nexoraBi.chatSend')}</span>
@@ -634,44 +655,69 @@ export function AiAssistantPage() {
 
       {/* TAB 3: BUSINESS FORECASTING */}
       {activeTab === 'forecast' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-display font-semibold">{t('nexoraBi.forecastTitle')}</h2>
-            <span className="text-[10px] font-mono font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900">
-              {t('nexoraBi.estimateBadge')}
-            </span>
+            <h2 className="text-base font-display font-bold text-[#101B35] dark:text-white">
+              {t('nexoraBi.forecastTitle')}
+            </h2>
+            <StatusBadge tone="warning">{t('nexoraBi.estimateBadge')}</StatusBadge>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20">
-              <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                {t('nexoraBi.actualBadge')} · {t('nexoraBi.actualDailyAvg')}
-              </div>
-              <div className="mt-1 text-xl font-mono-tabular font-bold">
-                {fmtMoney(intelligence.forecast.actualDailyAverage)}
-              </div>
-            </div>
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] text-slate-500">{t('nexoraBi.estLow')}</div>
-              <div className="mt-1 text-xl font-mono-tabular font-bold">
-                {fmtMoney(intelligence.forecast.estimatedNext30DaysLow)}
-              </div>
-            </div>
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] text-slate-500">{t('nexoraBi.estMid')}</div>
-              <div className="mt-1 text-xl font-mono-tabular font-bold text-teal-700 dark:text-teal-400">
-                {fmtMoney(intelligence.forecast.estimatedNext30DaysMid)}
-              </div>
-            </div>
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] text-slate-500">{t('nexoraBi.estHigh')}</div>
-              <div className="mt-1 text-xl font-mono-tabular font-bold">
-                {fmtMoney(intelligence.forecast.estimatedNext30DaysHigh)}
-              </div>
-            </div>
+            <ModuleStatCard
+              module="sales"
+              label={`${t('nexoraBi.actualBadge')} · ${t('nexoraBi.actualDailyAvg')}`}
+              value={fmtMoney(intelligence.forecast.actualDailyAverage)}
+              isMoney
+            />
+            <ModuleStatCard
+              module="ai"
+              label={t('nexoraBi.estLow')}
+              value={fmtMoney(intelligence.forecast.estimatedNext30DaysLow)}
+              isMoney
+            />
+            <ModuleStatCard
+              module="ai"
+              label={t('nexoraBi.estMid')}
+              value={fmtMoney(intelligence.forecast.estimatedNext30DaysMid)}
+              isMoney
+              valueClassName="text-[#0891B2] dark:text-cyan-400"
+            />
+            <ModuleStatCard
+              module="dashboard"
+              label={t('nexoraBi.estHigh')}
+              value={fmtMoney(intelligence.forecast.estimatedNext30DaysHigh)}
+              isMoney
+            />
           </div>
 
-          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5">
+          <ModuleBarDistributionChart
+            module="ai"
+            title={t('nexoraBi.forecastTitle')}
+            subtitle="30d"
+            items={[
+              {
+                label: t('nexoraBi.estLow'),
+                value: intelligence.forecast.estimatedNext30DaysLow,
+                displayValue: fmtMoney(intelligence.forecast.estimatedNext30DaysLow),
+                hex: '#06B6D4',
+              },
+              {
+                label: t('nexoraBi.estMid'),
+                value: intelligence.forecast.estimatedNext30DaysMid,
+                displayValue: fmtMoney(intelligence.forecast.estimatedNext30DaysMid),
+                hex: '#079B87',
+              },
+              {
+                label: t('nexoraBi.estHigh'),
+                value: intelligence.forecast.estimatedNext30DaysHigh,
+                displayValue: fmtMoney(intelligence.forecast.estimatedNext30DaysHigh),
+                hex: '#101B35',
+              },
+            ]}
+          />
+
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed bg-cyan-50/40 dark:bg-slate-800/50 border border-cyan-200/70 dark:border-slate-800 rounded-lg p-3.5">
             {isSw ? intelligence.forecast.uncertaintyNoteSw : intelligence.forecast.uncertaintyNoteEn}
           </p>
         </div>
@@ -680,8 +726,10 @@ export function AiAssistantPage() {
       {/* TAB 4: AI ADVISOR & FRAUD INTELLIGENCE */}
       {activeTab === 'advisor' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
-            <h2 className="text-sm font-display font-semibold">{t('nexoraBi.advisorTitle')}</h2>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 space-y-3">
+            <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-white">
+              {t('nexoraBi.advisorTitle')}
+            </h2>
             {intelligence.advisor.length === 0 ? (
               <p className="text-xs text-slate-500">{t('nexoraBi.noItems')}</p>
             ) : (
@@ -689,15 +737,15 @@ export function AiAssistantPage() {
                 {intelligence.advisor.map((rec) => (
                   <div
                     key={rec.id}
-                    className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-1.5"
+                    className="p-3.5 rounded-lg border border-cyan-200/70 dark:border-slate-800 bg-cyan-50/30 dark:bg-slate-800/40 space-y-1.5"
                   >
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <div className="text-xs font-semibold text-[#101B35] dark:text-slate-100">
                       {isSw ? rec.titleSw : rec.titleEn}
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-300">
                       {isSw ? rec.rationaleSw : rec.rationaleEn}
                     </p>
-                    <p className="text-xs font-medium text-teal-700 dark:text-teal-400">
+                    <p className="text-xs font-medium text-[#0891B2] dark:text-cyan-400">
                       {isSw ? rec.actionSw : rec.actionEn}
                     </p>
                   </div>
@@ -706,11 +754,13 @@ export function AiAssistantPage() {
             )}
           </div>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-amber-600" />
-                <h2 className="text-sm font-display font-semibold">{t('nexoraBi.fraudTitle')}</h2>
+                <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-white">
+                  {t('nexoraBi.fraudTitle')}
+                </h2>
               </div>
               <button
                 type="button"
@@ -748,9 +798,11 @@ export function AiAssistantPage() {
       {activeTab === 'reports' && (
         <div className="space-y-5">
           {aiStatus === 'available' && (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
               <div>
-                <h2 className="text-sm font-display font-semibold mb-3">{t('ai.quickActions')}</h2>
+                <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-white mb-3">
+                  {t('ai.quickActions')}
+                </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                   {quickButtons.map((btn) => (
                     <button
@@ -758,9 +810,9 @@ export function AiAssistantPage() {
                       type="button"
                       disabled={loading}
                       onClick={() => void runAiAnalysis(btn.type, btn.prompt)}
-                      className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors disabled:opacity-50"
+                      className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-cyan-200/80 dark:border-cyan-800/60 bg-cyan-50/50 dark:bg-cyan-950/30 hover:bg-cyan-100/70 dark:hover:bg-cyan-950/50 text-xs font-semibold text-cyan-900 dark:text-cyan-200 transition-colors disabled:opacity-50"
                     >
-                      <Bot className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                      <Bot className="w-4 h-4 text-[#0891B2] dark:text-cyan-400 shrink-0" />
                       <span>{btn.label}</span>
                     </button>
                   ))}
@@ -781,12 +833,12 @@ export function AiAssistantPage() {
                   onChange={(e) => setCustomPrompt(e.target.value)}
                   maxLength={500}
                   placeholder={t('ai.placeholder')}
-                  className="flex-1 px-3.5 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  className="flex-1 px-3.5 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#06B6D4]/30 focus:border-[#06B6D4]"
                 />
                 <button
                   type="submit"
                   disabled={loading || !customPrompt.trim()}
-                  className="inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-xl bg-gradient-to-r from-[#0891B2] to-[#079B87] hover:from-cyan-700 hover:to-[#067F6F] text-white text-xs font-semibold shadow-xs disabled:opacity-50"
                 >
                   {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                   <span>{loading ? t('ai.generating') : t('ai.ask')}</span>

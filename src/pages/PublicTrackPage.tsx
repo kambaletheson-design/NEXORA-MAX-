@@ -368,13 +368,14 @@ export function PublicTrackPage() {
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Header */}
       <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <div aria-hidden="true" className="h-1 w-full bg-gradient-to-r from-[#101B35] via-[#F59E0B] to-amber-400" />
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <Link to="/" className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center font-display font-bold text-sm">
+            <div className="w-8 h-8 rounded-lg bg-[#101B35] dark:bg-[#F59E0B] text-[#F59E0B] dark:text-[#101B35] flex items-center justify-center font-display font-bold text-sm">
               N
             </div>
             <div>
-              <span className="font-display font-bold text-sm tracking-tight block leading-none">
+              <span className="font-display font-bold text-sm tracking-tight block leading-none text-[#101B35] dark:text-white">
                 NEXORA TRACK
               </span>
               <span className="text-[11px] text-slate-500">{t('trackPublic.portalTag')}</span>
@@ -392,7 +393,7 @@ export function PublicTrackPage() {
             </button>
             <Link
               to="/auth"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#101B35] dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90"
             >
               <span>{t('auth.signInBtn')}</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -403,50 +404,53 @@ export function PublicTrackPage() {
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
         {/* Search Banner */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-4">
-          <div className="max-w-2xl space-y-1.5">
-            <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight">
-              {t('trackPublic.title')}
-            </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400">
-              {t('trackPublic.subtitle')}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-[0_1px_3px_rgba(16,27,53,0.04)]">
+          <div aria-hidden="true" className="h-1 w-full bg-gradient-to-r from-[#F59E0B] to-amber-400" />
+          <div className="p-6 sm:p-8 space-y-4">
+            <div className="max-w-2xl space-y-1.5">
+              <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-[#101B35] dark:text-white">
+                {t('trackPublic.title')}
+              </h1>
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                {t('trackPublic.subtitle')}
+              </p>
+            </div>
+
+            <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2.5 max-w-2xl">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={queryInput}
+                  onChange={(e) => setQueryInput(e.target.value)}
+                  placeholder="NXR-2026-8K92PL"
+                  aria-label={t('logistics.trackingCode')}
+                  className="w-full ps-10 pe-3 min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#F59E0B]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(true)}
+                className="inline-flex items-center justify-center gap-2 px-4 min-h-[46px] rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100/70 text-amber-900 dark:text-amber-300 text-xs font-semibold shrink-0"
+              >
+                <QrCode className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                <span>{t('trackPublic.scanQrBtn')}</span>
+              </button>
+              <button
+                type="submit"
+                disabled={loading}
+                className="inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#101B35] text-sm font-semibold disabled:opacity-60 shrink-0 transition-colors"
+              >
+                <Truck className="w-4 h-4" />
+                <span>{loading ? '...' : t('trackPublic.trackBtn')}</span>
+              </button>
+            </form>
+
+            <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#079B87] shrink-0" />
+              <span>{t('trackPublic.privacyNotice')}</span>
             </p>
           </div>
-
-          <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2.5 max-w-2xl">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={queryInput}
-                onChange={(e) => setQueryInput(e.target.value)}
-                placeholder="NXR-2026-8K92PL"
-                aria-label={t('logistics.trackingCode')}
-                className="w-full ps-10 pe-3 min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setQrModalOpen(true)}
-              className="inline-flex items-center justify-center gap-2 px-4 min-h-[46px] rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold shrink-0"
-            >
-              <QrCode className="w-4 h-4 text-teal-600" />
-              <span>{t('trackPublic.scanQrBtn')}</span>
-            </button>
-            <button
-              type="submit"
-              disabled={loading}
-              className="inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold disabled:opacity-60 shrink-0"
-            >
-              <Truck className="w-4 h-4" />
-              <span>{loading ? '...' : t('trackPublic.trackBtn')}</span>
-            </button>
-          </form>
-
-          <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-            <span>{t('trackPublic.privacyNotice')}</span>
-          </p>
         </div>
 
         {isCachedOffline && (
@@ -543,7 +547,7 @@ export function PublicTrackPage() {
                 >
                   <div className="flex items-center gap-2">
                     {gpsBannerState.tone === 'emerald' ? (
-                      <Radio className="w-4 h-4 text-emerald-600 animate-pulse shrink-0" />
+                      <Radio className="w-4 h-4 text-emerald-600 shrink-0" />
                     ) : gpsBannerState.tone === 'amber' ? (
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                     ) : (
@@ -733,8 +737,10 @@ export function PublicTrackPage() {
                                 ? 'bg-rose-500/70'
                                 : reached
                                   ? isDelayed
-                                    ? 'bg-amber-600'
-                                    : 'bg-teal-600'
+                                    ? 'bg-rose-500'
+                                    : statusMeta.group === 'delivered'
+                                      ? 'bg-emerald-600'
+                                      : 'bg-[#F59E0B]'
                                   : 'bg-slate-200 dark:bg-slate-800'
                             }`}
                           />
@@ -819,7 +825,7 @@ export function PublicTrackPage() {
                       <Radio
                         className={`w-3 h-3 ${
                           gpsStatus.isLive
-                            ? 'text-emerald-600 animate-pulse'
+                            ? 'text-emerald-600'
                             : gpsStatus.reason === 'stale'
                               ? 'text-amber-500'
                               : 'text-slate-400'

@@ -4,8 +4,9 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
-import { Building2, Globe, LogOut, Sparkles } from 'lucide-react';
+import { Globe, LogOut, Sparkles } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 import { CurrencySelector } from '../components/ui/CurrencySelector';
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
 import { createBusinessWorkspace, upsertUserProfile } from '../services/firestoreService';
@@ -170,14 +171,14 @@ export function OnboardingPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center py-10 px-4 sm:px-6">
-      <div className="max-w-2xl w-full mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8">
+      <div className="max-w-2xl w-full mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs">
+        <div className="h-1 w-full bg-gradient-to-r from-[#101B35] via-[#079B87] to-teal-400" />
+        <div className="p-6 sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6 mb-6">
           <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
-              <Building2 className="w-5 h-5" />
-            </div>
+            <NexoraLogoMark className="w-10 h-10" />
             <div>
-              <h1 className="text-xl font-display font-bold tracking-tight">
+              <h1 className="text-xl font-display font-bold tracking-tight text-[#101B35] dark:text-white">
                 {t('onboarding.title')}
               </h1>
               <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
@@ -223,17 +224,17 @@ export function OnboardingPage() {
         </div>
 
         <div className="mb-6 grid grid-cols-3 gap-2 text-[11px]">
-          <div className="p-2.5 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800/70">
-            <div className="font-semibold text-teal-800 dark:text-teal-300">
+          <div className="p-2.5 rounded-xl bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800">
+            <div className="font-semibold text-[#066B5D] dark:text-teal-300">
               1. {t('onboarding.stepIdentity')}
             </div>
           </div>
-          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
             <div className="font-semibold text-slate-700 dark:text-slate-200">
               2. {t('onboarding.stepCurrency')}
             </div>
           </div>
-          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
             <div className="font-semibold text-slate-700 dark:text-slate-200">
               3. {t('onboarding.stepLaunch')}
             </div>
@@ -445,12 +446,13 @@ export function OnboardingPage() {
             <button
               type="submit"
               disabled={busy}
-              className="px-6 py-2.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50"
+              className="px-6 py-2.5 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
             >
               {busy ? '...' : t('onboarding.createWorkspace')}
             </button>
           </div>
         </form>
+        </div>
       </div>
     </div>
   );

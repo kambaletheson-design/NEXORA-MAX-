@@ -328,14 +328,17 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
   return (
     <section
       aria-label={t('dashboard.aiDaily.title')}
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+      className="relative bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(16,27,53,0.03)]"
     >
+      <div aria-hidden="true" className="h-1 w-full bg-gradient-to-r from-[#06B6D4] to-[#079B87]" />
       {/* Top Bar */}
-      <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+      <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-br from-cyan-50/55 via-white to-teal-50/40 dark:from-cyan-950/20 dark:via-slate-900 dark:to-teal-950/15 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Bot className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
-            <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-cyan-50 dark:bg-cyan-950/60 border border-cyan-200 dark:border-cyan-800 text-cyan-800 dark:text-cyan-300 flex items-center justify-center shrink-0">
+              <Bot className="w-4 h-4 shrink-0" />
+            </div>
+            <h2 className="text-base font-display font-bold text-[#101B35] dark:text-slate-100 truncate">
               {t('dashboard.aiDaily.title')}
             </h2>
           </div>
@@ -367,7 +370,7 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
                 onClick={() => handleFocusChange(area)}
                 className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
                   focusArea === area
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    ? 'bg-white dark:bg-slate-900 text-[#101B35] dark:text-cyan-300 font-semibold shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
@@ -398,7 +401,7 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
             type="button"
             disabled={loading}
             onClick={() => void generateDailySummary(focusArea)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-[#0891B2] to-[#079B87] text-white text-xs font-semibold hover:opacity-95 transition-opacity whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>

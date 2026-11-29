@@ -1,11 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Clock, CreditCard, Download, X } from 'lucide-react';
+import {
+  BarChart3,
+  Clock,
+  CreditCard,
+  Download,
+  FileBarChart2,
+  TrendingUp,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { DataFreshnessBar } from '../components/offline/DataFreshnessBar';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
+import {
+  ModuleBarDistributionChart,
+  ModuleHeader,
+  ModuleStatCard,
+  StatusBadge,
+} from '../components/ui/ModuleChrome';
 import { computeBusinessAnalytics } from '../lib/analytics';
 import { downloadCsv, generateEntityId } from '../lib/format';
 import { safeSubtractMoney } from '../../shared/inventoryHelpers';
@@ -134,43 +149,57 @@ export function ReportsPage() {
     }
   };
 
+  const expenseChartItems = analytics.expenseByCategory.map((item, idx) => ({
+    label: `${t(`expenses.categories.${item.category}`)} (${item.percentage}%)`,
+    value: item.amount,
+    displayValue: fmtMoney(item.amount),
+    hex: idx % 2 === 0 ? '#6366F1' : '#4F46E5',
+  }));
+
   return (
     <div className="space-y-6">
       <NexoraAiInsightStrip context="reports" />
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold tracking-tight">{t('reports.title')}</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">{t('reports.subtitle')}</p>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
-            {(['7d', '30d', '90d', 'all'] as DateRangePreset[]).map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => setRange(preset)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                  range === preset
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                }`}
-              >
-                {t(`dashboard.ranges.${preset}`)}
-              </button>
-            ))}
+      <ModuleHeader
+        module="reports"
+        icon={FileBarChart2}
+        title={t('reports.title')}
+        subtitle={t('reports.subtitle')}
+        badge={
+          <StatusBadge tone="indigo">
+            {t(`dashboard.ranges.${range}`)} · {analytics.profitMarginPct}%
+          </StatusBadge>
+        }
+        actions={
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg">
+              {(['7d', '30d', '90d', 'all'] as DateRangePreset[]).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setRange(preset)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+                    range === preset
+                      ? 'bg-[#4F46E5] text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {t(`dashboard.ranges.${preset}`)}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleExportPnl}
+              className="inline-flex items-center gap-1.5 px-4 min-h-[40px] rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap shadow-xs transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {t('common.exportCsv')}
+            </button>
           </div>
-
-          <button
-            type="button"
-            onClick={handleExportPnl}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            {t('common.exportCsv')}
-          </button>
-        </div>
-      </div>
+        }
+      />
 
       <DataFreshnessBar />
 
@@ -189,11 +218,53 @@ export function ReportsPage() {
 
       <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
 
+      {/* Indigo Financial Report KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <ModuleStatCard
+          module="reports"
+          label={t('reports.grossSales')}
+          value={fmtMoney(analytics.salesRevenue)}
+          isMoney
+          icon={BarChart3}
+        />
+        <ModuleStatCard
+          module="reports"
+          label={t('reports.netProfit')}
+          value={fmtMoney(analytics.netProfit)}
+          isMoney
+          icon={TrendingUp}
+          subtext={`${t('reports.profitMargin')}: ${analytics.profitMarginPct}%`}
+          valueClassName={
+            analytics.netProfit >= 0
+              ? 'text-emerald-700 dark:text-emerald-400'
+              : 'text-rose-600 dark:text-rose-400'
+          }
+        />
+        <ModuleStatCard
+          module="finance"
+          label={t('reports.netCashFlow')}
+          value={fmtMoney(netCashFlow)}
+          isMoney
+          icon={Wallet}
+        />
+        <ModuleStatCard
+          module={analytics.outstandingDebts > 0 ? 'tracking' : 'reports'}
+          label={t('reports.debtLedgerTitle')}
+          value={fmtMoney(analytics.outstandingDebts)}
+          isMoney
+          icon={CreditCard}
+          subtext={`${openDebts.length} ${t('sales.unpaid')}`}
+        />
+      </div>
+
       {/* P&L and Cash Flow */}
       <div id="section-pnl" className="grid grid-cols-1 lg:grid-cols-2 gap-6 scroll-mt-20">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-            <h2 className="text-base font-display font-semibold">{t('reports.pnlTitle')}</h2>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden nx-card-hover hover:border-indigo-300 dark:hover:border-indigo-700">
+          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-indigo-50/40 dark:bg-indigo-950/20">
+            <h2 className="text-base font-display font-bold text-[#101B35] dark:text-white">
+              {t('reports.pnlTitle')}
+            </h2>
+            <StatusBadge tone="indigo">{t(`dashboard.ranges.${range}`)}</StatusBadge>
           </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
             <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
@@ -244,9 +315,11 @@ export function ReportsPage() {
         </div>
 
         <div className="space-y-6">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-              <h2 className="text-base font-display font-semibold">{t('reports.cashFlowTitle')}</h2>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden nx-card-hover hover:border-indigo-300 dark:hover:border-indigo-700">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-indigo-50/40 dark:bg-indigo-950/20">
+              <h2 className="text-base font-display font-bold text-[#101B35] dark:text-white">
+                {t('reports.cashFlowTitle')}
+              </h2>
             </div>
             <div className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
               <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
@@ -276,33 +349,13 @@ export function ReportsPage() {
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-            <h3 className="text-sm font-display font-semibold mb-3">{t('expenses.title')}</h3>
-            {analytics.expenseByCategory.length === 0 ? (
-              <p className="text-xs text-slate-500">{t('common.noData')}</p>
-            ) : (
-              <div className="space-y-3">
-                {analytics.expenseByCategory.map((item) => (
-                  <div key={item.category} className="space-y-1">
-                    <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-xs">
-                      <span className="text-slate-700 dark:text-slate-300">
-                        {t(`expenses.categories.${item.category}`)}
-                      </span>
-                      <span className="font-mono-tabular break-words text-end">
-                        {fmtMoney(item.amount)} ({item.percentage}%)
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-teal-600 dark:bg-teal-500 rounded-full"
-                        style={{ width: `${Math.min(100, item.percentage)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <ModuleBarDistributionChart
+            module="reports"
+            title={t('expenses.title')}
+            subtitle={t(`dashboard.ranges.${range}`)}
+            items={expenseChartItems}
+            emptyText={t('common.noData')}
+          />
         </div>
       </div>
 
@@ -311,12 +364,19 @@ export function ReportsPage() {
         id="section-debts"
         className={`bg-white dark:bg-slate-900 border rounded-xl overflow-hidden scroll-mt-20 transition-shadow ${
           focusSection === 'debts'
-            ? 'border-teal-500 ring-2 ring-teal-500/20'
-            : 'border-slate-200 dark:border-slate-800'
+            ? 'border-[#6366F1] ring-2 ring-[#6366F1]/25'
+            : 'border-slate-200/90 dark:border-slate-800'
         }`}
       >
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-display font-semibold">{t('reports.debtLedgerTitle')}</h2>
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-indigo-50/30 dark:bg-indigo-950/15">
+          <div className="flex items-center gap-2">
+            <h2 className="text-base font-display font-bold text-[#101B35] dark:text-white">
+              {t('reports.debtLedgerTitle')}
+            </h2>
+            <StatusBadge tone={openDebts.length > 0 ? 'warning' : 'success'}>
+              {openDebts.length}
+            </StatusBadge>
+          </div>
           <span className="text-xs font-mono-tabular font-semibold text-amber-700 dark:text-amber-400 break-words">
             {t('sales.balanceDue')}: {fmtMoney(analytics.outstandingDebts)}
           </span>
@@ -341,8 +401,10 @@ export function ReportsPage() {
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {openDebts.map((s) => (
-                  <tr key={s.id}>
-                    <td className="py-3 px-5 font-mono-tabular font-medium">{s.invoiceNumber}</td>
+                  <tr key={s.id} className="hover:bg-indigo-50/30 dark:hover:bg-slate-800/40 transition-colors">
+                    <td className="py-3 px-5 font-mono-tabular font-semibold text-[#101B35] dark:text-white">
+                      {s.invoiceNumber}
+                    </td>
                     <td className="py-3 px-4">{s.customerName}</td>
                     <td className="py-3 px-4 text-slate-500">{fmtDate(s.saleDate)}</td>
                     <td className="py-3 px-4 text-end font-mono-tabular">
@@ -361,7 +423,7 @@ export function ReportsPage() {
                           setPayMethod('cash');
                           setDebtError(null);
                         }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors"
                       >
                         <CreditCard className="w-3.5 h-3.5" />
                         {t('sales.recordPayment')}
@@ -376,73 +438,76 @@ export function ReportsPage() {
       </div>
 
       {settlingSale && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl">
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <h3 className="text-base font-display font-semibold">
-                {t('sales.recordPayment')} · {settlingSale.invoiceNumber}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setSettlingSale(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-slate-500 mb-4">
-              {settlingSale.customerName} · {t('sales.balanceDue')}:{' '}
-              <span className="font-mono-tabular font-semibold">
-                {fmtMoney(settlingSale.balanceDue, settlingSale.currency)}
-              </span>
-            </p>
-            {debtError && (
-              <div className="mb-3 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
-                {debtError}
-              </div>
-            )}
-            <form onSubmit={handleSettleDebt} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium mb-1">{t('sales.paymentAmount')}</label>
-                <CurrencyInput
-                  allowDecimals
-                  allowZero={false}
-                  currencyPrefix={settlingSale.currency || cur}
-                  maxAmount={settlingSale.balanceDue}
-                  value={payAmount}
-                  onValueChange={setPayAmount}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">{t('sales.paymentMethod')}</label>
-                <select
-                  value={payMethod}
-                  onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-                >
-                  <option value="cash">{t('sales.methods.cash')}</option>
-                  <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
-                  <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
-                  <option value="card">{t('sales.methods.card')}</option>
-                </select>
-              </div>
-              <div className="flex justify-end gap-2">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
+            <div className="h-1 w-full bg-gradient-to-r from-[#6366F1] to-indigo-400" />
+            <div className="p-6">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <h3 className="text-base font-display font-bold text-[#101B35] dark:text-white">
+                  {t('sales.recordPayment')} · {settlingSale.invoiceNumber}
+                </h3>
                 <button
                   type="button"
                   onClick={() => setSettlingSale(null)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
                 >
-                  {t('common.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium disabled:opacity-50"
-                >
-                  {busy ? '...' : t('common.save')}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
+              <p className="text-xs text-slate-500 mb-4">
+                {settlingSale.customerName} · {t('sales.balanceDue')}:{' '}
+                <span className="font-mono-tabular font-semibold">
+                  {fmtMoney(settlingSale.balanceDue, settlingSale.currency)}
+                </span>
+              </p>
+              {debtError && (
+                <div className="mb-3 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+                  {debtError}
+                </div>
+              )}
+              <form onSubmit={handleSettleDebt} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('sales.paymentAmount')}</label>
+                  <CurrencyInput
+                    allowDecimals
+                    allowZero={false}
+                    currencyPrefix={settlingSale.currency || cur}
+                    maxAmount={settlingSale.balanceDue}
+                    value={payAmount}
+                    onValueChange={setPayAmount}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">{t('sales.paymentMethod')}</label>
+                  <select
+                    value={payMethod}
+                    onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#6366F1]/30 focus:border-[#6366F1]"
+                  >
+                    <option value="cash">{t('sales.methods.cash')}</option>
+                    <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
+                    <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
+                    <option value="card">{t('sales.methods.card')}</option>
+                  </select>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSettlingSale(null)}
+                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="px-4 py-2 rounded-lg bg-[#4F46E5] hover:bg-indigo-700 text-white text-sm font-semibold disabled:opacity-50"
+                  >
+                    {busy ? '...' : t('common.save')}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       )}

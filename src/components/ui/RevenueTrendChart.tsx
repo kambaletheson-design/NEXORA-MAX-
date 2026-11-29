@@ -57,15 +57,15 @@ export function RevenueTrendChart({
       <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
         <div className="flex items-center gap-5 text-slate-600 dark:text-slate-300">
           <span className="inline-flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-xs bg-teal-600 dark:bg-teal-400" />
+            <span className="w-2.5 h-2.5 rounded-xs bg-[#10B981]" />
             {t('dashboard.kpis.revenue')}
           </span>
           <span className="inline-flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 dark:bg-amber-400" />
+            <span className="w-2.5 h-2.5 rounded-xs bg-[#8B5CF6]" />
             {t('dashboard.kpis.expenses')}
           </span>
           <span className="inline-flex items-center gap-2">
-            <span className="w-2.5 h-0.5 bg-slate-900 dark:bg-slate-100" />
+            <span className="w-3 h-0.5 bg-[#101B35] dark:bg-[#06B6D4]" />
             {t('dashboard.kpis.netProfit')}
           </span>
         </div>
@@ -74,13 +74,17 @@ export function RevenueTrendChart({
             <span className="text-slate-500 dark:text-slate-400">
               {formatDateShort(activePoint.date, regionalFormat)}
             </span>
-            <span>{formatCurrency(activePoint.revenue, currency, regionalFormat)}</span>
-            <span>{formatCurrency(activePoint.expenses, currency, regionalFormat)}</span>
+            <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+              {formatCurrency(activePoint.revenue, currency, regionalFormat)}
+            </span>
+            <span className="text-violet-700 dark:text-violet-400 font-medium">
+              {formatCurrency(activePoint.expenses, currency, regionalFormat)}
+            </span>
             <span
               className={
                 activePoint.netProfit >= 0
-                  ? 'text-emerald-700 dark:text-emerald-400 font-medium'
-                  : 'text-red-600 dark:text-red-400 font-medium'
+                  ? 'text-[#079B87] dark:text-teal-400 font-semibold'
+                  : 'text-rose-600 dark:text-rose-400 font-semibold'
               }
             >
               {formatCurrency(activePoint.netProfit, currency, regionalFormat)}
@@ -140,26 +144,28 @@ export function RevenueTrendChart({
                     width={slotW - 4}
                     height={chartH}
                     rx={4}
-                    className="fill-slate-100/70 dark:fill-slate-800/50"
+                    className="fill-slate-100/80 dark:fill-slate-800/50"
                   />
                 )}
-                {/* Revenue bar */}
+                {/* Revenue bar (Emerald Green) */}
                 <rect
                   x={cx - barW - 1.5}
                   y={padTop + chartH - revH}
                   width={barW}
                   height={Math.max(2, revH)}
                   rx={3}
-                  className="fill-teal-600 dark:fill-teal-500 transition-opacity"
+                  fill="#10B981"
+                  className="transition-opacity"
                 />
-                {/* Expense bar */}
+                {/* Expense bar (Finance Purple) */}
                 <rect
                   x={cx + 1.5}
                   y={padTop + chartH - expH}
                   width={barW}
                   height={Math.max(2, expH)}
                   rx={3}
-                  className="fill-amber-500 dark:fill-amber-400 transition-opacity"
+                  fill="#8B5CF6"
+                  className="transition-opacity"
                 />
                 {/* Date label */}
                 {(visible.length <= 10 || idx % 2 === 0 || idx === visible.length - 1) && (
@@ -180,8 +186,8 @@ export function RevenueTrendChart({
           {visible.length > 1 && (
             <polyline
               fill="none"
-              strokeWidth={2}
-              className="stroke-slate-900 dark:stroke-slate-100"
+              strokeWidth={2.25}
+              className="stroke-[#101B35] dark:stroke-[#06B6D4]"
               points={visible
                 .map((point, idx) => {
                   const cx = padLeft + idx * slotW + slotW / 2;
@@ -204,7 +210,7 @@ export function RevenueTrendChart({
                 cx={cx}
                 cy={y}
                 r={hoveredIdx === idx ? 4.5 : 3}
-                className="fill-slate-900 dark:fill-slate-100"
+                className="fill-[#101B35] dark:fill-[#06B6D4]"
               />
             );
           })}

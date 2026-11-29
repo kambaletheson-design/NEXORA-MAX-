@@ -51,6 +51,7 @@ import { OfflineSyncDrawer } from '../offline/OfflineSyncDrawer';
 import { PWAInstallButton } from '../offline/PWAInstallButton';
 import { NexoraBrandLockup } from './NexoraLogo';
 import { SocialUploadBanner } from '../social/SocialUploadBanner';
+import { getModuleTheme, type ModuleKey } from '../../lib/moduleTheme';
 import {
   LANGUAGE_OPTIONS,
   type SupportedCurrency,
@@ -155,12 +156,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const searchParams = new URLSearchParams(location.search);
   const dashView = searchParams.get('view');
 
-  const primarySidebarItems = [
+  const primarySidebarItems: Array<{
+    id: string;
+    to: string;
+    label: string;
+    icon: typeof Home;
+    module: ModuleKey;
+    isActive: boolean;
+  }> = [
     {
       id: 'home',
       to: '/dashboard',
       label: t('homeFeed.nav.home'),
       icon: Home,
+      module: 'dashboard',
       isActive: location.pathname === '/dashboard' && dashView !== 'analytics',
     },
     {
@@ -168,6 +177,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/dashboard?view=analytics',
       label: t('homeFeed.nav.businessDashboard'),
       icon: LayoutDashboard,
+      module: 'dashboard',
       isActive: location.pathname === '/dashboard' && dashView === 'analytics',
     },
     {
@@ -175,6 +185,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/sales',
       label: t('homeFeed.nav.sales'),
       icon: Receipt,
+      module: 'sales',
       isActive: location.pathname.startsWith('/sales'),
     },
     {
@@ -182,6 +193,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/inventory',
       label: t('homeFeed.nav.inventory'),
       icon: Package,
+      module: 'inventory',
       isActive: location.pathname.startsWith('/inventory'),
     },
     {
@@ -189,6 +201,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/crm',
       label: t('homeFeed.nav.customers'),
       icon: UserCheck,
+      module: 'customers',
       isActive: location.pathname.startsWith('/crm'),
     },
     {
@@ -196,6 +209,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/marketplace',
       label: t('homeFeed.nav.marketplace'),
       icon: ShoppingCart,
+      module: 'marketplace',
       isActive: location.pathname.startsWith('/marketplace'),
     },
     {
@@ -203,6 +217,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/social',
       label: t('nav.social'),
       icon: Sparkles,
+      module: 'social',
       isActive: location.pathname.startsWith('/social'),
     },
     {
@@ -210,6 +225,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/logistics',
       label: t('homeFeed.nav.nexoraTrack'),
       icon: Truck,
+      module: 'tracking',
       isActive: location.pathname.startsWith('/logistics'),
     },
     {
@@ -217,6 +233,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/ai',
       label: t('homeFeed.nav.aiAssistant'),
       icon: Bot,
+      module: 'ai',
       isActive: location.pathname.startsWith('/ai'),
     },
     {
@@ -224,6 +241,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/reports',
       label: t('homeFeed.nav.reports'),
       icon: BarChart3,
+      module: 'reports',
       isActive: location.pathname.startsWith('/reports'),
     },
     {
@@ -231,23 +249,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/settings',
       label: t('homeFeed.nav.settings'),
       icon: Settings,
+      module: 'settings',
       isActive: location.pathname.startsWith('/settings'),
     },
   ];
 
-  const secondaryModules = [
-    { to: '/driver', label: t('logistics.nx.openDriverConsole'), icon: Truck },
-    { to: '/purchases', label: t('nav.purchases'), icon: ShoppingBag },
-    { to: '/income', label: t('nav.income'), icon: TrendingUp },
-    { to: '/expenses', label: t('nav.expenses'), icon: Wallet },
-    { to: '/partners', label: t('nav.partners'), icon: Users },
-    { to: '/agriculture', label: t('nav.agriculture'), icon: Sprout },
-    { to: '/community', label: t('nav.community'), icon: Globe },
-    { to: '/notifications', label: t('nav.notifications'), icon: Bell },
-    { to: '/security', label: t('guard.brand'), icon: ShieldCheck },
-    { to: '/plans', label: t('nav.plans'), icon: CreditCard },
-    { to: '/audit', label: t('nav.audit'), icon: Boxes },
-    ...(isAdmin ? [{ to: '/admin', label: t('nav.admin'), icon: ShieldCheck }] : []),
+  const secondaryModules: Array<{
+    to: string;
+    label: string;
+    icon: typeof Truck;
+    module: ModuleKey;
+  }> = [
+    { to: '/driver', label: t('logistics.nx.openDriverConsole'), icon: Truck, module: 'tracking' },
+    { to: '/purchases', label: t('nav.purchases'), icon: ShoppingBag, module: 'finance' },
+    { to: '/income', label: t('nav.income'), icon: TrendingUp, module: 'finance' },
+    { to: '/expenses', label: t('nav.expenses'), icon: Wallet, module: 'finance' },
+    { to: '/partners', label: t('nav.partners'), icon: Users, module: 'customers' },
+    { to: '/agriculture', label: t('nav.agriculture'), icon: Sprout, module: 'agriculture' },
+    { to: '/community', label: t('nav.community'), icon: Globe, module: 'social' },
+    { to: '/notifications', label: t('nav.notifications'), icon: Bell, module: 'reports' },
+    { to: '/security', label: t('guard.brand'), icon: ShieldCheck, module: 'settings' },
+    { to: '/plans', label: t('nav.plans'), icon: CreditCard, module: 'finance' },
+    { to: '/audit', label: t('nav.audit'), icon: Boxes, module: 'reports' },
+    ...(isAdmin ? [{ to: '/admin', label: t('nav.admin'), icon: ShieldCheck, module: 'admin' as ModuleKey }] : []),
   ];
 
   const isSecondaryRouteActive = secondaryModules.some((m) =>
@@ -265,12 +289,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const mobileBottomItems = [
+  const mobileBottomItems: Array<{
+    id: string;
+    label: string;
+    to: string;
+    icon: typeof Home;
+    module: ModuleKey;
+    active: boolean;
+  }> = [
     {
       id: 'home',
       label: t('homeFeed.nav.home'),
       to: '/dashboard',
       icon: Home,
+      module: 'dashboard',
       active: location.pathname.startsWith('/dashboard'),
     },
     {
@@ -278,6 +310,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('bottomNav.sales'),
       to: '/sales',
       icon: Receipt,
+      module: 'sales',
       active: location.pathname.startsWith('/sales'),
     },
     {
@@ -285,6 +318,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('bottomNav.inventory'),
       to: '/inventory',
       icon: Package,
+      module: 'inventory',
       active: location.pathname.startsWith('/inventory'),
     },
     {
@@ -292,6 +326,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: 'Track',
       to: '/logistics',
       icon: Truck,
+      module: 'tracking',
       active: location.pathname.startsWith('/logistics'),
     },
     {
@@ -299,6 +334,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('bottomNav.more'),
       to: '/more',
       icon: LayoutGrid,
+      module: 'settings',
       active:
         location.pathname.startsWith('/more') ||
         (!location.pathname.startsWith('/dashboard') &&
@@ -377,6 +413,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <nav aria-label="Main Navigation" className="flex-1 overflow-y-auto p-2.5 space-y-1">
         {primarySidebarItems.map((item) => {
           const Icon = item.icon;
+          const themeCfg = getModuleTheme(item.module);
           return (
             <button
               key={item.id}
@@ -386,17 +423,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               aria-current={item.isActive ? 'page' : undefined}
               className={`w-full flex items-center ${
                 compact ? 'justify-center px-2' : 'gap-3 px-3'
-              } min-h-[42px] rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+              } min-h-[42px] rounded-xl text-sm font-medium transition-all duration-150 whitespace-nowrap ${
                 item.isActive
-                  ? 'bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 font-semibold'
-                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100'
+                  ? themeCfg.navActive
+                  : 'text-slate-700 dark:text-slate-300 border border-transparent hover:bg-slate-100/90 dark:hover:bg-slate-800/80 hover:text-[#101B35] dark:hover:text-slate-100'
               }`}
             >
               <Icon
                 className={`w-4.5 h-4.5 shrink-0 ${
-                  item.isActive
-                    ? 'text-teal-700 dark:text-teal-400'
-                    : 'text-slate-500 dark:text-slate-400'
+                  item.isActive ? themeCfg.navIconActive : themeCfg.navIconIdle
                 }`}
               />
               {!compact && <span className="truncate">{item.label}</span>}
@@ -426,6 +461,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="mt-1 space-y-0.5">
               {secondaryModules.map((item) => {
                 const Icon = item.icon;
+                const themeCfg = getModuleTheme(item.module);
                 return (
                   <NavLink
                     key={item.to}
@@ -434,15 +470,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     className={({ isActive }) =>
                       `flex items-center ${
                         compact ? 'justify-center px-2' : 'gap-3 px-3'
-                      } min-h-[38px] rounded-xl text-xs font-medium transition-colors whitespace-nowrap ${
+                      } min-h-[38px] rounded-xl text-xs font-medium transition-all duration-150 whitespace-nowrap ${
                         isActive
-                          ? 'bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 font-semibold'
-                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100'
+                          ? themeCfg.navActive
+                          : 'text-slate-600 dark:text-slate-400 border border-transparent hover:bg-slate-100/90 dark:hover:bg-slate-800/80 hover:text-[#101B35] dark:hover:text-slate-100'
                       }`
                     }
                   >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    {!compact && <span className="truncate">{item.label}</span>}
+                    {({ isActive }) => (
+                      <>
+                        <Icon
+                          className={`w-4 h-4 shrink-0 ${
+                            isActive ? themeCfg.navIconActive : themeCfg.navIconIdle
+                          }`}
+                        />
+                        {!compact && <span className="truncate">{item.label}</span>}
+                      </>
+                    )}
                   </NavLink>
                 );
               })}
@@ -600,7 +644,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               aria-label={profile?.displayName || 'User menu'}
               className="relative flex items-center gap-2 ps-1.5 pe-1.5 sm:pe-2.5 h-9 sm:h-10 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
             >
-              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-teal-700 dark:bg-teal-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-[#101B35] text-[#079B87] dark:bg-[#079B87] dark:text-white text-[11px] font-bold flex items-center justify-center shrink-0">
                 {getInitials(profile?.displayName)}
               </div>
               <span className="hidden xl:inline text-xs font-semibold text-slate-800 dark:text-slate-100 max-w-[110px] truncate">
@@ -948,22 +992,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="grid grid-cols-5 items-center h-14 max-w-xl mx-auto px-1">
           {mobileBottomItems.map((item) => {
             const Icon = item.icon;
+            const themeCfg = getModuleTheme(item.module);
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => navigate(item.to)}
                 aria-current={item.active ? 'page' : undefined}
-                className={`relative flex flex-col items-center justify-center min-h-[48px] px-1 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${
+                className={`relative flex flex-col items-center justify-center min-h-[48px] px-1 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] ${
                   item.active
-                    ? 'text-teal-700 dark:text-teal-400'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    ? themeCfg.navIconActive + ' font-semibold'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-[#101B35] dark:hover:text-slate-200'
                 }`}
               >
                 {item.active && (
                   <span
                     aria-hidden="true"
-                    className="absolute top-0.5 w-6 h-0.5 rounded-full bg-teal-600 dark:bg-teal-400"
+                    className="absolute top-0.5 w-6 h-0.5 rounded-full"
+                    style={{ backgroundColor: themeCfg.hex }}
                   />
                 )}
                 <Icon className="w-5 h-5 shrink-0" />

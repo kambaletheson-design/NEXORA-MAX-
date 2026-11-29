@@ -2,12 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  CheckCircle2,
   CreditCard,
   Download,
   FileText,
   Plus,
+  Receipt,
   Search,
   Trash2,
+  TrendingUp,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -16,6 +20,13 @@ import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { CurrencyInput } from '../components/ui/CurrencyInput';
+import {
+  ModuleBarDistributionChart,
+  ModuleHeader,
+  ModuleSparkBars,
+  ModuleStatCard,
+  StatusBadge,
+} from '../components/ui/ModuleChrome';
 import { downloadCsv, generateEntityId, roundCurrency } from '../lib/format';
 import {
   MAX_FINANCIAL_AMOUNT,
@@ -421,35 +432,128 @@ export function SalesPage() {
     );
   };
 
+  const salesVisuals = useMemo(() => {
+    const totalRev = safeSumMoney(filteredSales, (s) => s.totalAmount);
+    const collected = safeSumMoney(filteredSales, (s) => s.amountPaid);
+    const unpaidBal = safeSumMoney(filteredSales, (s) => s.balanceDue);
+    let paidAmt = 0;
+    let partialAmt = 0;
+    let unpaidAmt = 0;
+    const byDate = new Map<string, number>();
+
+    for (const s of filteredSales) {
+      if (s.paymentStatus === 'paid') paidAmt = safeAddMoney(paidAmt, s.totalAmount);
+      else if (s.paymentStatus === 'partial') partialAmt = safeAddMoney(partialAmt, s.totalAmount);
+      else unpaidAmt = safeAddMoney(unpaidAmt, s.totalAmount);
+
+      const d = s.saleDate || '';
+      if (d) byDate.set(d, safeAddMoney(byDate.get(d) || 0, s.totalAmount));
+    }
+
+    const sparkPoints = Array.from(byDate.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(-7)
+      .map(([date, value]) => ({
+        label: date.slice(5),
+        value,
+      }));
+
+    const statusBars = [
+      { label: t('sales.paid'), value: paidAmt, displayValue: fmtMoney(paidAmt), hex: '#10B981' },
+      { label: t('sales.partial'), value: partialAmt, displayValue: fmtMoney(partialAmt), hex: '#F59E0B' },
+      { label: t('sales.unpaid'), value: unpaidAmt, displayValue: fmtMoney(unpaidAmt), hex: '#EF4444' },
+    ].filter((item) => item.value > 0);
+
+    return { totalRev, collected, unpaidBal, sparkPoints, statusBars };
+  }, [filteredSales, fmtMoney, t]);
+
   return (
     <div className="space-y-6">
       <NexoraAiInsightStrip context="sales" />
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold tracking-tight">{t('sales.title')}</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">{t('sales.subtitle')}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExport}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            {t('common.exportCsv')}
-          </button>
-          <button
-            type="button"
-            onClick={openNewSale}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-teal-700 whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            {t('sales.newSale')}
-          </button>
-        </div>
-      </div>
+
+      <ModuleHeader
+        module="sales"
+        icon={Receipt}
+        title={t('sales.title')}
+        subtitle={t('sales.subtitle')}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={handleExport}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {t('common.exportCsv')}
+            </button>
+            <button
+              type="button"
+              onClick={openNewSale}
+              className="inline-flex items-center gap-1.5 px-4 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap transition-colors shadow-xs"
+            >
+              <Plus className="w-4 h-4" />
+              {t('sales.newSale')}
+            </button>
+          </>
+        }
+      />
 
       <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
+
+      {/* Emerald Sales KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <ModuleStatCard
+          module="sales"
+          label={t('sales.total')}
+          value={fmtMoney(salesVisuals.totalRev)}
+          isMoney
+          icon={TrendingUp}
+        />
+        <ModuleStatCard
+          module="sales"
+          label={t('sales.amountPaid')}
+          value={fmtMoney(salesVisuals.collected)}
+          isMoney
+          icon={CheckCircle2}
+          valueClassName="text-emerald-700 dark:text-emerald-400"
+        />
+        <ModuleStatCard
+          module="tracking"
+          label={t('sales.balanceDue')}
+          value={fmtMoney(salesVisuals.unpaidBal)}
+          isMoney
+          icon={Wallet}
+          valueClassName={
+            salesVisuals.unpaidBal > 0
+              ? 'text-amber-700 dark:text-amber-400'
+              : 'text-[#101B35] dark:text-white'
+          }
+        />
+        <ModuleStatCard
+          module="sales"
+          label={t('homeFeed.cards.invoicesCount')}
+          value={fmtNum(filteredSales.length)}
+          icon={Receipt}
+        />
+      </div>
+
+      {/* Sales Matching Charts */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <ModuleSparkBars
+          module="sales"
+          title={t('sales.title')}
+          totalLabel={fmtMoney(salesVisuals.totalRev)}
+          points={salesVisuals.sparkPoints}
+          emptyText={t('common.noData')}
+        />
+        <ModuleBarDistributionChart
+          module="sales"
+          title={t('sales.paymentStatus')}
+          subtitle={`${fmtNum(filteredSales.length)} ${t('homeFeed.cards.invoicesCount')}`}
+          items={salesVisuals.statusBars}
+          emptyText={t('common.noData')}
+        />
+      </div>
 
       {/* Filters */}
       <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
@@ -460,12 +564,12 @@ export function SalesPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('common.search')}
-            className="w-full ps-9 pe-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+            className="w-full ps-9 pe-3 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+          <div className="inline-flex items-center p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
             {(
               [
                 { key: 'all', label: t('common.all') },
@@ -477,10 +581,10 @@ export function SalesPage() {
                 key={v.key}
                 type="button"
                 onClick={() => selectViewMode(v.key)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
                   viewMode === v.key
-                    ? 'bg-white dark:bg-slate-800 text-teal-700 dark:text-teal-400 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-[#101B35] dark:hover:text-slate-100'
                 }`}
               >
                 {v.label}
@@ -488,16 +592,16 @@ export function SalesPage() {
             ))}
           </div>
 
-          <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+          <div className="inline-flex items-center p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
             {(['all', 'paid', 'partial', 'unpaid'] as const).map((status) => (
               <button
                 key={status}
                 type="button"
                 onClick={() => setStatusFilter(status)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
                   statusFilter === status
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-[#101B35] dark:hover:text-slate-100 border border-transparent'
                 }`}
               >
                 {status === 'all' ? t('common.all') : t(`sales.${status}`)}
@@ -516,7 +620,7 @@ export function SalesPage() {
           <button
             type="button"
             onClick={openNewSale}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-medium"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
           >
             <Plus className="w-4 h-4" />
             {t('sales.newSale')}
@@ -560,17 +664,17 @@ export function SalesPage() {
                       </div>
                     </td>
                     <td className="py-3 px-4">
-                      <span
-                        className={`text-xs font-medium ${
+                      <StatusBadge
+                        tone={
                           s.paymentStatus === 'paid'
-                            ? 'text-emerald-700 dark:text-emerald-400'
+                            ? 'success'
                             : s.paymentStatus === 'partial'
-                              ? 'text-amber-700 dark:text-amber-400'
-                              : 'text-red-600 dark:text-red-400'
-                        }`}
+                              ? 'warning'
+                              : 'danger'
+                        }
                       >
                         {t(`sales.${s.paymentStatus}`)}
-                      </span>
+                      </StatusBadge>
                     </td>
                     <td className="py-3 px-4 text-end font-mono-tabular font-medium">
                       {fmtMoney(s.totalAmount, s.currency)}
@@ -603,7 +707,7 @@ export function SalesPage() {
                               setDebtPaymentMethod('cash');
                               setDebtError(null);
                             }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 text-xs font-medium hover:bg-teal-100 dark:hover:bg-teal-900/60"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
                           >
                             <CreditCard className="w-3.5 h-3.5" />
                             {t('sales.recordPayment')}
@@ -612,7 +716,7 @@ export function SalesPage() {
                         <button
                           type="button"
                           onClick={() => setInvoiceSale(s)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
                         >
                           <FileText className="w-3.5 h-3.5" />
                           {t('sales.viewInvoice')}
@@ -913,7 +1017,7 @@ export function SalesPage() {
                   <button
                     type="submit"
                     disabled={busy}
-                    className="px-5 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium disabled:opacity-50"
+                    className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold disabled:opacity-50"
                   >
                     {busy ? '...' : t('sales.newSale')}
                   </button>
@@ -987,7 +1091,7 @@ export function SalesPage() {
                 <button
                   type="submit"
                   disabled={busy}
-                  className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold disabled:opacity-50"
                 >
                   {busy ? '...' : t('common.save')}
                 </button>
