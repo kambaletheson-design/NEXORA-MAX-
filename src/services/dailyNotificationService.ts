@@ -91,6 +91,14 @@ function hashTokenShort(input: string): string {
   return (hash >>> 0).toString(36);
 }
 
+async function safeGetExistingDoc(ref: ReturnType<typeof doc>) {
+  try {
+    return await getDoc(ref);
+  } catch {
+    return null;
+  }
+}
+
 export function getPreferenceDocId(ownerId: string, businessId: string): string {
   return `${ownerId}_${businessId}`;
 }
@@ -107,7 +115,7 @@ export async function upsertNotificationPreferences(params: {
 }): Promise<NotificationPreferences> {
   const id = getPreferenceDocId(params.ownerId, params.business.id);
   const ref = doc(db, 'notification_preferences', id);
-  const existing = await getDoc(ref);
+  const existing = await safeGetExistingDoc(ref);
 
   const cleanTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(params.preferredTime.trim())
     ? params.preferredTime.trim()
@@ -138,32 +146,38 @@ export async function upsertNotificationPreferences(params: {
     basePayload.lastSentDate = params.lastSentDate.slice(0, 16);
   }
 
+  const updatePayload: Record<string, unknown> = {
+    businessName: basePayload.businessName,
+    timezone: basePayload.timezone,
+    language: basePayload.language,
+    currency: basePayload.currency,
+    enabled: basePayload.enabled,
+    preferredTime: basePayload.preferredTime,
+    pushEnabled: basePayload.pushEnabled,
+    categories: basePayload.categories,
+    updatedAt: serverTimestamp(),
+  };
+  if (params.lastSentDate) {
+    updatePayload.lastSentDate = params.lastSentDate.slice(0, 16);
+  }
+
   try {
-    if (existing.exists()) {
-      const updatePayload: Record<string, unknown> = {
-        businessName: basePayload.businessName,
-        timezone: basePayload.timezone,
-        language: basePayload.language,
-        currency: basePayload.currency,
-        enabled: basePayload.enabled,
-        preferredTime: basePayload.preferredTime,
-        pushEnabled: basePayload.pushEnabled,
-        categories: basePayload.categories,
-        updatedAt: serverTimestamp(),
-      };
-      if (params.lastSentDate) {
-        updatePayload.lastSentDate = params.lastSentDate.slice(0, 16);
-      }
+    if (existing?.exists()) {
       await updateDoc(ref, updatePayload);
       return {
         ...(existing.data() as NotificationPreferences),
         ...(updatePayload as Partial<NotificationPreferences>),
       };
-    } else {
+    }
+
+    try {
       await setDoc(ref, {
         ...basePayload,
         createdAt: serverTimestamp(),
       });
+      return basePayload as unknown as NotificationPreferences;
+    } catch {
+      await updateDoc(ref, updatePayload);
       return basePayload as unknown as NotificationPreferences;
     }
   } catch (error) {
@@ -274,7 +288,7 @@ export async function generateAndPersistDailyReport(params: {
   const dateCompact = metrics.reportDate.replace(/-/g, '');
   const reportId = `rep_${params.business.id}_${dateCompact}`;
   const reportRef = doc(db, 'daily_business_reports', reportId);
-  const existingReport = await getDoc(reportRef);
+  const existingReport = await safeGetExistingDoc(reportRef);
 
   const reportPayload: Record<string, unknown> = {
     id: reportId,
@@ -322,7 +336,7 @@ export async function generateAndPersistDailyReport(params: {
   };
 
   try {
-    if (existingReport.exists()) {
+    if (existingReport?.exists()) {
       const existingData = existingReport.data() as Record<string, unknown> | undefined;
       const hasValidCreatedAt =
         Boolean(existingData?.createdAt) &&
@@ -339,10 +353,15 @@ export async function generateAndPersistDailyReport(params: {
         });
       }
     } else {
-      await setDoc(reportRef, {
-        ...reportPayload,
-        createdAt: serverTimestamp(),
-      });
+      try {
+        await setDoc(reportRef, {
+          ...reportPayload,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Fallback if document already existed on server (e.g., created by scheduled job)
+        await updateDoc(reportRef, reportPayload);
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `daily_business_reports/${reportId}`);
@@ -361,7 +380,7 @@ export async function generateAndPersistDailyReport(params: {
 
   for (const cand of candidates) {
     const notifRef = doc(db, 'business_notifications', cand.id);
-    const existingNotif = await getDoc(notifRef);
+    const existingNotif = await safeGetExistingDoc(notifRef);
     const baseNotif: Record<string, unknown> = {
       id: cand.id,
       ownerId: params.ownerId,
@@ -375,27 +394,32 @@ export async function generateAndPersistDailyReport(params: {
       title: clampStr(cand.title, 180) || 'NEXORA Business Alert',
       message: clampStr(cand.message, 600) || 'Daily business update ready.',
       route: clampStr(cand.route, 200) || '/notifications',
-      isRead: existingNotif.exists() ? Boolean(existingNotif.data()?.isRead) : false,
-      pushDelivered: existingNotif.exists() ? Boolean(existingNotif.data()?.pushDelivered) : false,
+      isRead: existingNotif?.exists() ? Boolean(existingNotif.data()?.isRead) : false,
+      pushDelivered: existingNotif?.exists() ? Boolean(existingNotif.data()?.pushDelivered) : false,
       updatedAt: serverTimestamp(),
     };
 
     try {
-      if (existingNotif.exists()) {
-        await updateDoc(notifRef, {
-          title: baseNotif.title,
-          message: baseNotif.message,
-          severity: baseNotif.severity,
-          priority: baseNotif.priority,
-          reportPeriod: baseNotif.reportPeriod,
-          route: baseNotif.route,
-          updatedAt: serverTimestamp(),
-        });
+      const notifUpdate = {
+        title: baseNotif.title,
+        message: baseNotif.message,
+        severity: baseNotif.severity,
+        priority: baseNotif.priority,
+        reportPeriod: baseNotif.reportPeriod,
+        route: baseNotif.route,
+        updatedAt: serverTimestamp(),
+      };
+      if (existingNotif?.exists()) {
+        await updateDoc(notifRef, notifUpdate);
       } else {
-        await setDoc(notifRef, {
-          ...baseNotif,
-          createdAt: serverTimestamp(),
-        });
+        try {
+          await setDoc(notifRef, {
+            ...baseNotif,
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          await updateDoc(notifRef, notifUpdate);
+        }
       }
       persistedNotifications.push(baseNotif as unknown as BusinessNotification);
     } catch (error) {
@@ -534,7 +558,7 @@ export async function registerWebPushDevice(params: {
     if (token && token.length >= 10) {
       const tokenId = `fcm_${params.ownerId}_${hashTokenShort(token)}`;
       const tokenRef = doc(db, 'fcm_tokens', tokenId);
-      const existing = await getDoc(tokenRef);
+      const existing = await safeGetExistingDoc(tokenRef);
       const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
 
       const payload: Record<string, unknown> = {
@@ -548,20 +572,25 @@ export async function registerWebPushDevice(params: {
         updatedAt: serverTimestamp(),
       };
 
-      if (existing.exists()) {
-        await updateDoc(tokenRef, {
-          businessId: payload.businessId,
-          token: payload.token,
-          platform: payload.platform,
-          userAgent: payload.userAgent,
-          enabled: true,
-          updatedAt: serverTimestamp(),
-        });
+      const tokenUpdate = {
+        businessId: payload.businessId,
+        token: payload.token,
+        platform: payload.platform,
+        userAgent: payload.userAgent,
+        enabled: true,
+        updatedAt: serverTimestamp(),
+      };
+      if (existing?.exists()) {
+        await updateDoc(tokenRef, tokenUpdate);
       } else {
-        await setDoc(tokenRef, {
-          ...payload,
-          createdAt: serverTimestamp(),
-        });
+        try {
+          await setDoc(tokenRef, {
+            ...payload,
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          await updateDoc(tokenRef, tokenUpdate);
+        }
       }
 
       return {
