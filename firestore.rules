@@ -922,8 +922,7 @@ service cloud.firestore {
     }
 
     match /products/{productId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidProduct(incoming(), productId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -945,8 +944,7 @@ service cloud.firestore {
     }
 
     match /sales/{saleId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidSale(incoming(), saleId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -965,8 +963,7 @@ service cloud.firestore {
     }
 
     match /purchases/{purchaseId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidPurchase(incoming(), purchaseId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -985,8 +982,7 @@ service cloud.firestore {
     }
 
     match /incomes/{incomeId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidIncome(incoming(), incomeId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1005,8 +1001,7 @@ service cloud.firestore {
     }
 
     match /expenses/{expenseId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidExpense(incoming(), expenseId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1025,8 +1020,7 @@ service cloud.firestore {
     }
 
     match /customers/{customerId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidCustomer(incoming(), customerId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1045,8 +1039,7 @@ service cloud.firestore {
     }
 
     match /suppliers/{supplierId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidSupplier(incoming(), supplierId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1065,8 +1058,7 @@ service cloud.firestore {
     }
 
     match /employees/{employeeId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidEmployee(incoming(), employeeId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1085,8 +1077,7 @@ service cloud.firestore {
     }
 
     match /farms/{farmId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidFarm(incoming(), farmId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1105,8 +1096,7 @@ service cloud.firestore {
     }
 
     match /crops/{cropId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidCrop(incoming(), cropId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1125,8 +1115,7 @@ service cloud.firestore {
     }
 
     match /harvests/{harvestId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidHarvest(incoming(), harvestId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1136,8 +1125,7 @@ service cloud.firestore {
     }
 
     match /vehicles/{vehicleId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidVehicle(incoming(), vehicleId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1156,8 +1144,7 @@ service cloud.firestore {
     }
 
     match /drivers/{driverId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidDriver(incoming(), driverId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1227,8 +1214,7 @@ service cloud.firestore {
     }
 
     match /marketplace_orders/{orderId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidMarketplaceOrder(incoming(), orderId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1247,8 +1233,7 @@ service cloud.firestore {
     }
 
     match /ai_reports/{reportId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidAiReport(incoming(), reportId)
         && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && isBusinessOwner(incoming().businessId);
@@ -1257,8 +1242,7 @@ service cloud.firestore {
     }
 
     match /audit_logs/{logId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidAuditLog(incoming(), logId)
         && incoming().ownerId == request.auth.uid && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time && isBusinessOwner(incoming().businessId);
@@ -1527,7 +1511,7 @@ service cloud.firestore {
     }
 
     match /notification_preferences/{prefId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser()
         && isValidNotificationPreferences(incoming(), prefId)
@@ -1553,7 +1537,7 @@ service cloud.firestore {
     }
 
     match /daily_business_reports/{reportId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser()
         && isValidDailyBusinessReport(incoming(), reportId)
@@ -1578,7 +1562,7 @@ service cloud.firestore {
     }
 
     match /business_notifications/{notificationId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser()
         && isValidBusinessNotification(incoming(), notificationId)
@@ -1614,7 +1598,7 @@ service cloud.firestore {
     }
 
     match /fcm_tokens/{tokenId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser()
         && isValidFcmDeviceToken(incoming(), tokenId)

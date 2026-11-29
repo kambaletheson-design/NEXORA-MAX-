@@ -1,6 +1,7 @@
 import {
   doc,
   getDoc,
+  getDocFromServer,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -53,6 +54,15 @@ function safeSupportedCurrency(currency: string | undefined | null): string {
   return SUPPORTED_CURRENCIES_SET.has(upper) ? upper : 'TZS';
 }
 
+const SUPPORTED_LANGUAGES_SET = new Set<SupportedLanguage>([
+  'en', 'sw', 'fr', 'ar', 'es', 'pt', 'de', 'zh', 'hi', 'it',
+]);
+
+function safeSupportedLanguage(lang: string | undefined | null): SupportedLanguage {
+  const clean = clampStr(lang, 8).toLowerCase() as SupportedLanguage;
+  return SUPPORTED_LANGUAGES_SET.has(clean) ? clean : 'en';
+}
+
 function safeTimezone(timezone: string | undefined | null): string {
   const tz = clampStr(timezone, 64);
   return tz.length >= 2 ? tz : 'UTC';
@@ -99,6 +109,14 @@ async function safeGetExistingDoc(ref: ReturnType<typeof doc>) {
   }
 }
 
+async function safeGetExistingDocFromServer(ref: ReturnType<typeof doc>) {
+  try {
+    return await getDocFromServer(ref);
+  } catch {
+    return null;
+  }
+}
+
 export function getPreferenceDocId(ownerId: string, businessId: string): string {
   return `${ownerId}_${businessId}`;
 }
@@ -127,7 +145,7 @@ export async function upsertNotificationPreferences(params: {
     businessId: params.business.id,
     businessName: clampStr(params.business.name, 120) || 'NEXORA Workspace',
     timezone: safeTimezone(params.business.timezone),
-    language: params.language,
+    language: safeSupportedLanguage(params.language),
     currency: safeSupportedCurrency(params.business.currency),
     enabled: Boolean(params.enabled),
     preferredTime: cleanTime,
@@ -176,9 +194,13 @@ export async function upsertNotificationPreferences(params: {
         createdAt: serverTimestamp(),
       });
       return basePayload as unknown as NotificationPreferences;
-    } catch {
-      await updateDoc(ref, updatePayload);
-      return basePayload as unknown as NotificationPreferences;
+    } catch (createErr) {
+      const serverCheck = await safeGetExistingDocFromServer(ref);
+      if (serverCheck?.exists()) {
+        await updateDoc(ref, updatePayload);
+        return basePayload as unknown as NotificationPreferences;
+      }
+      throw createErr;
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `notification_preferences/${id}`);
@@ -341,10 +363,11 @@ export async function generateAndPersistDailyReport(params: {
       const hasValidCreatedAt =
         Boolean(existingData?.createdAt) &&
         typeof (existingData?.createdAt as { toMillis?: unknown })?.toMillis === 'function';
+      const hasPendingWrite = existingReport.metadata?.hasPendingWrites === true;
       const hasOnlyAllowedKeys = Boolean(
         existingData && Object.keys(existingData).every((key) => ALLOWED_DAILY_REPORT_KEYS.has(key)),
       );
-      if (hasValidCreatedAt && hasOnlyAllowedKeys) {
+      if ((hasValidCreatedAt || hasPendingWrite) && hasOnlyAllowedKeys) {
         await updateDoc(reportRef, reportPayload);
       } else {
         await setDoc(reportRef, {
@@ -358,9 +381,14 @@ export async function generateAndPersistDailyReport(params: {
           ...reportPayload,
           createdAt: serverTimestamp(),
         });
-      } catch {
-        // Fallback if document already existed on server (e.g., created by scheduled job)
-        await updateDoc(reportRef, reportPayload);
+      } catch (createErr) {
+        // Only fall back to updateDoc if the document already existed on server (e.g., created by scheduled job)
+        const serverCheck = await safeGetExistingDocFromServer(reportRef);
+        if (serverCheck?.exists()) {
+          await updateDoc(reportRef, reportPayload);
+        } else {
+          throw createErr;
+        }
       }
     }
   } catch (error) {
