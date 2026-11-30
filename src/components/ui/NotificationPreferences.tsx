@@ -5,6 +5,7 @@ import { AlertCircle, ArrowUpRight, Bell, CheckCircle2, Clock } from 'lucide-rea
 import { useAuth } from '../../contexts/AuthContext';
 import { TimezoneSelector } from './TimezoneSelector';
 import { formatLiveTimezoneClock } from '../../lib/format';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
   DEFAULT_DAILY_NOTIFICATION_TIME,
   isValidPreferredTime,
@@ -123,7 +124,7 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
       }
       showSaved();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -171,7 +172,7 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
       });
       showSaved(`${t('settings.instantSaved')} (${nextTz})`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -214,7 +215,7 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
       await updateActiveBusinessSettings({ notifications: mergedOps });
       showSaved();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }

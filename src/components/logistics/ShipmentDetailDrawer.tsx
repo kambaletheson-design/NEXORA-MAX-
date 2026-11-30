@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { copyTextSafe, shareTrackingDetails } from '../../lib/trackingShare';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
   canTransitionShipmentStatus,
   computeReliableEtaEstimate,
@@ -218,7 +219,7 @@ export function ShipmentDetailDrawer({
       });
       setDescriptionInput('');
     } catch (err) {
-      setStatusError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setStatusError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -252,7 +253,7 @@ export function ShipmentDetailDrawer({
         gpsConsentGranted: true,
       });
     } catch (err) {
-      setGpsError(err instanceof Error ? err.message : 'Unable to obtain browser GPS location.');
+      setGpsError(getFriendlyErrorMessage(err));
     } finally {
       setGpsBusy(false);
     }

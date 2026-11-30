@@ -31,9 +31,9 @@ import {
 import {
   auth,
   authPersistencePromise,
-  firebaseProjectInfo,
   googleProvider,
 } from '../lib/firebase';
+import { getFriendlyAuthErrorMessage } from '../lib/friendlyError';
 import { useAuth } from '../contexts/AuthContext';
 import { upsertUserProfile } from '../services/firestoreService';
 import { validatePasswordStrength } from '../../shared/securityHardening';
@@ -89,23 +89,17 @@ const resetSchema = z.object({
 
 function mapFirebaseAuthError(
   err: unknown,
-  fallbackMessage: string,
+  _fallbackMessage: string,
   contextEmail?: string,
 ): AuthErrorState {
-  const code = (err as { code?: string })?.code || '';
-  if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
-    return {
-      code,
-      message:
-        'Email/Password sign-in is disabled in Firebase Console for this project. Enable Email/Password or use Google Sign-In.',
-    };
-  }
-  if (code === 'auth/user-not-found') {
+  const friendly = getFriendlyAuthErrorMessage(err);
+  const code = friendly.code;
+  if (code === 'auth/user-not-found' || code === 'auth/invalid-credential' || code === 'auth/invalid-login-credentials') {
     return {
       code,
       action: 'signup',
       email: contextEmail,
-      message: 'No account exists for this email address. Create a new account first.',
+      message: friendly.message,
     };
   }
   if (code === 'auth/wrong-password') {
@@ -113,77 +107,18 @@ function mapFirebaseAuthError(
       code,
       action: 'reset',
       email: contextEmail,
-      message: 'Incorrect password for this account. Try again or reset your password.',
+      message: friendly.message,
     };
-  }
-  if (code === 'auth/invalid-credential' || code === 'auth/invalid-login-credentials') {
-    return {
-      code,
-      action: 'signup',
-      email: contextEmail,
-      message:
-        'Invalid email or password for NEXORA MAX. Check your password, create an account if you have not registered on this workspace yet, or sign in with Google.',
-    };
-  }
-  if (code === 'auth/invalid-email' || code === 'auth/missing-email') {
-    return { code, message: 'Please enter a valid email address.' };
-  }
-  if (code === 'auth/missing-password') {
-    return { code, message: 'Please enter your password.' };
-  }
-  if (code === 'auth/user-disabled') {
-    return { code, message: 'This account has been disabled. Contact support for assistance.' };
   }
   if (code === 'auth/email-already-in-use') {
     return {
       code,
       action: 'signin',
       email: contextEmail,
-      message: 'An account already exists with this email address. Sign in or reset your password.',
+      message: friendly.message,
     };
   }
-  if (code === 'auth/weak-password') {
-    return { code, message: 'Password is too weak. Use at least 6 characters.' };
-  }
-  if (code === 'auth/too-many-requests') {
-    return { code, message: 'Too many attempts detected by Firebase. Wait a minute and try again.' };
-  }
-  if (code === 'auth/popup-closed-by-user') {
-    return { code, message: 'Google sign-in window was closed before completing.' };
-  }
-  if (code === 'auth/popup-blocked') {
-    return {
-      code,
-      message: 'Sign-in pop-up was blocked by your browser. Allow pop-ups and try again.',
-    };
-  }
-  if (code === 'auth/cancelled-popup-request') {
-    return { code, message: 'Another sign-in pop-up is already open. Please try again.' };
-  }
-  if (code === 'auth/unauthorized-domain') {
-    const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'unknown';
-    return {
-      code,
-      message: `Domain "${currentHost}" is not authorized in Firebase Authentication for project "${firebaseProjectInfo.projectId}". Add "${currentHost}" in Firebase Console → Authentication → Settings → Authorized domains.`,
-    };
-  }
-  if (
-    code === 'auth/account-exists-with-different-credential' ||
-    code === 'auth/credential-already-in-use'
-  ) {
-    return {
-      code,
-      message: 'An account already exists for this email using another sign-in provider.',
-    };
-  }
-  if (code === 'auth/network-request-failed') {
-    return {
-      code,
-      message: 'Network error connecting to Firebase Authentication. Check your connection.',
-    };
-  }
-  const rawMessage = err instanceof Error ? err.message : fallbackMessage;
-  return { code: code || undefined, message: rawMessage };
+  return { code, message: friendly.message };
 }
 
 export function AuthPage() {

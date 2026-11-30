@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { AdminUserRecord, UserAccountStatus } from '../../types/domain';
 import { updateUserAccountStatusAdmin } from '../../services/adminService';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 
 interface AdminUserDetailModalProps {
   user: AdminUserRecord;
@@ -48,7 +49,7 @@ export function AdminUserDetailModal({
     } catch (error) {
       setFeedback({
         type: 'error',
-        message: error instanceof Error ? error.message : t('common.errorOccurred'),
+        message: getFriendlyErrorMessage(error),
       });
     } finally {
       setBusy(false);

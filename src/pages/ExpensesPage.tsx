@@ -20,6 +20,7 @@ import {
 } from '../components/ui/ModuleChrome';
 import { getModuleTheme } from '../lib/moduleTheme';
 import { downloadCsv, generateEntityId } from '../lib/format';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { MAX_FINANCIAL_AMOUNT, safeSumMoney } from '../../shared/inventoryHelpers';
 import { createExpense, deleteExpense, updateExpense } from '../services/firestoreService';
 
@@ -262,7 +263,7 @@ export function ExpensesPage() {
       expenseClientTxIdRef.current = '';
       setModalOpen(false);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      const msg = getFriendlyErrorMessage(err);
       setFormError(msg);
       mutation.setFailed(msg);
     } finally {
@@ -278,7 +279,7 @@ export function ExpensesPage() {
       await deleteExpense(deleteTarget, user.uid);
       setDeleteTarget(null);
     } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
       setDeleteTarget(null);
     } finally {
       setBusy(false);

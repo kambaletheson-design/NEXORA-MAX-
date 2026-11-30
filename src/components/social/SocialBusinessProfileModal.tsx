@@ -19,6 +19,7 @@ import {
   SOCIAL_CATEGORIES,
 } from '../../../shared/nexoraSocialEngine';
 import { uploadSocialImage } from '../../lib/mediaOptimizer';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
   adminSetSocialBusinessVerified,
   upsertSocialBusinessProfile,
@@ -113,7 +114,7 @@ export function SocialBusinessProfileModal({
       setLogoUrl(uploaded.mediaUrl);
       setLogoFailed(false);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Logo upload failed.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setUploadingLogo(false);
     }
@@ -140,7 +141,7 @@ export function SocialBusinessProfileModal({
       onProfileSaved(saved);
       setEditMode(false);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not save social profile.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -154,7 +155,7 @@ export function SocialBusinessProfileModal({
       await adminSetSocialBusinessVerified(profile.businessId, next);
       onProfileSaved({ ...profile, verified: next });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not update verification status.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setVerifying(false);
     }

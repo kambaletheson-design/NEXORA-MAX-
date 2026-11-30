@@ -15,6 +15,7 @@ import {
   updateMarketplaceOrder,
 } from '../services/firestoreService';
 import { generateEntityId, roundCurrency } from '../lib/format';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { getModuleTheme } from '../lib/moduleTheme';
 import { ModuleHeader, ModuleStatCard, StatusBadge } from '../components/ui/ModuleChrome';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
@@ -266,7 +267,7 @@ export function MarketplacePage() {
       });
       setListingModalOpen(false);
     } catch (err) {
-      setListingError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setListingError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -312,7 +313,7 @@ export function MarketplacePage() {
       setOrderModalOpen(false);
       selectTab('orders');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      const msg = getFriendlyErrorMessage(err);
       setOrderError(msg);
       mutation.setFailed(msg);
     } finally {
@@ -326,7 +327,7 @@ export function MarketplacePage() {
     try {
       await toggleListingStatus(l);
     } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -356,7 +357,7 @@ export function MarketplacePage() {
         res.entityId,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      const msg = getFriendlyErrorMessage(err);
       setPageError(msg);
       mutation.setFailed(msg);
     } finally {
@@ -391,7 +392,7 @@ export function MarketplacePage() {
         res.entityId,
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      const msg = getFriendlyErrorMessage(err);
       setPageError(msg);
       mutation.setFailed(msg);
     } finally {
@@ -408,7 +409,7 @@ export function MarketplacePage() {
       if (deleteTarget.kind === 'order') await deleteMarketplaceOrder(deleteTarget.item, user.uid);
       setDeleteTarget(null);
     } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
       setDeleteTarget(null);
     } finally {
       setBusy(false);

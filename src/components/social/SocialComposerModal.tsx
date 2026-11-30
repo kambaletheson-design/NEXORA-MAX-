@@ -25,6 +25,7 @@ import {
   inspectVideoAndExtractPoster,
   uploadSocialImage,
 } from '../../lib/mediaOptimizer';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import { isLowBandwidthConnection } from '../../lib/videoCompressor';
 import { createSocialPost } from '../../services/nexoraSocialService';
 import {
@@ -155,7 +156,7 @@ export function SocialComposerModal({
             : 'Already optimized for fast upload',
         );
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Could not read selected video.');
+        setErrorMsg(getFriendlyErrorMessage(err));
       } finally {
         setInspectingMedia(false);
       }
@@ -207,7 +208,7 @@ export function SocialComposerModal({
         prev.map((row, i) => (i === idx ? { ...row, imageUrl: uploaded.mediaUrl } : row)),
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Product photo upload failed.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setUploadingProductImageIdx(null);
     }
@@ -324,13 +325,11 @@ export function SocialComposerModal({
           await saveOfflineQueue();
           return;
         } catch (qErr) {
-          setErrorMsg(
-            qErr instanceof Error ? qErr.message : 'Unable to save post to offline storage.',
-          );
+          setErrorMsg(getFriendlyErrorMessage(qErr));
           return;
         }
       }
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to publish post.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setSubmitting(false);
     }

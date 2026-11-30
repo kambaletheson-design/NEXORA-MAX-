@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { LocateFixed, MapPin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 
 interface HubPreset {
   label: string;
@@ -65,7 +66,7 @@ export function CoordinateFieldGroup({
         setGpsBusy(false);
       },
       (err) => {
-        setGpsError(err.message || t('logistics.gpsDenied'));
+        setGpsError(getFriendlyErrorMessage(err));
         setGpsBusy(false);
       },
       { enableHighAccuracy: true, timeout: 10000 },

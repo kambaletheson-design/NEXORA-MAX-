@@ -12,6 +12,7 @@ import {
   updatePurchasePaymentStatus,
 } from '../services/firestoreService';
 import { downloadCsv } from '../lib/format';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
   MAX_FINANCIAL_AMOUNT,
   safeMultiplyMoney,
@@ -185,7 +186,7 @@ export function PurchasesPage() {
       });
       setModalOpen(false);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -199,7 +200,7 @@ export function PurchasesPage() {
       const prod = products.find((p) => p.id === po.productId);
       await receivePurchaseAtomic(po, prod, user.uid);
     } catch (err: unknown) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -211,7 +212,7 @@ export function PurchasesPage() {
     try {
       await updatePurchasePaymentStatus(po, po.paymentStatus === 'paid' ? 'unpaid' : 'paid');
     } catch (err: unknown) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -225,7 +226,7 @@ export function PurchasesPage() {
       await deletePurchase(deleteTarget, user.uid);
       setDeleteTarget(null);
     } catch (err: unknown) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
       setDeleteTarget(null);
     } finally {
       setBusy(false);

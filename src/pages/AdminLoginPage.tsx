@@ -27,9 +27,9 @@ import {
 import {
   auth,
   authPersistencePromise,
-  firebaseProjectInfo,
   googleProvider,
 } from '../lib/firebase';
+import { getFriendlyAuthErrorMessage } from '../lib/friendlyError';
 import { useAuth } from '../contexts/AuthContext';
 import { verifyAdminSessionServer } from '../services/adminService';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../types/domain';
@@ -41,31 +41,8 @@ const adminLoginSchema = z.object({
 
 type AdminLoginFormValues = z.infer<typeof adminLoginSchema>;
 
-function mapAdminLoginError(err: unknown, fallback: string): string {
-  const code = (err as { code?: string })?.code || '';
-  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/invalid-login-credentials') {
-    return `Invalid administrator email or password (${code}).`;
-  }
-  if (code === 'auth/user-not-found') {
-    return 'No administrator account exists for this email address (auth/user-not-found).';
-  }
-  if (code === 'auth/too-many-requests') {
-    return 'Too many authentication attempts. Please wait a minute and try again (auth/too-many-requests).';
-  }
-  if (code === 'auth/user-disabled') {
-    return 'This account has been disabled in Firebase Authentication (auth/user-disabled).';
-  }
-  if (code === 'auth/popup-closed-by-user') {
-    return 'Google sign-in popup was closed before completing.';
-  }
-  if (code === 'auth/unauthorized-domain') {
-    return `Domain "${window.location.hostname}" is not authorized in Firebase project "${firebaseProjectInfo.projectId}" (auth/unauthorized-domain).`;
-  }
-  if (code === 'auth/network-request-failed') {
-    return 'Network error occurred while contacting Firebase Authentication.';
-  }
-  const msg = err instanceof Error ? err.message : fallback;
-  return code ? `${msg} (${code})` : msg;
+function mapAdminLoginError(err: unknown, _fallback: string): string {
+  return getFriendlyAuthErrorMessage(err).message;
 }
 
 export function AdminLoginPage() {

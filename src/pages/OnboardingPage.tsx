@@ -12,6 +12,7 @@ import { TimezoneSelector } from '../components/ui/TimezoneSelector';
 import { createBusinessWorkspace, upsertUserProfile } from '../services/firestoreService';
 import { suggestCurrencyForCountry } from '../../shared/securityHardening';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
   DATE_FORMATS,
   GLOBAL_COUNTRIES,
@@ -163,7 +164,7 @@ export function OnboardingPage() {
       clearFormDraft(draftKey);
       navigate('/dashboard');
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }

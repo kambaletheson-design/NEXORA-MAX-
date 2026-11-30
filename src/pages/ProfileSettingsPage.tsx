@@ -25,6 +25,7 @@ import { NotificationPreferences } from '../components/ui/NotificationPreference
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
 import { getModuleTheme } from '../lib/moduleTheme';
 import { formatLiveTimezoneClock } from '../lib/format';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { updateBusinessWorkspace, upsertUserProfile } from '../services/firestoreService';
 import {
   deleteUserAccountAndWorkspaceData,
@@ -236,7 +237,7 @@ export function ProfileSettingsPage() {
       await updateActiveBusinessSettings({ currency: cur });
       setInstantMsg(`${t('settings.instantSaved')} (${cur})`);
     } catch (err) {
-      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setBizError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -248,7 +249,7 @@ export function ProfileSettingsPage() {
       await updateActiveBusinessSettings({ timezone: tz });
       setInstantMsg(`${t('settings.instantSaved')} (${tz})`);
     } catch (err) {
-      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setBizError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -260,7 +261,7 @@ export function ProfileSettingsPage() {
       await updateActiveBusinessSettings({ language: lang });
       setInstantMsg(t('settings.instantSaved'));
     } catch (err) {
-      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setBizError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -272,7 +273,7 @@ export function ProfileSettingsPage() {
       await updateActiveBusinessSettings({ dateFormat });
       setInstantMsg(`${t('settings.instantSaved')} (${dateFormat})`);
     } catch (err) {
-      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setBizError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -284,7 +285,7 @@ export function ProfileSettingsPage() {
       await updateActiveBusinessSettings({ numberFormat });
       setInstantMsg(t('settings.instantSaved'));
     } catch (err) {
-      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setBizError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -305,7 +306,7 @@ export function ProfileSettingsPage() {
       });
       setProfileSaved(true);
     } catch (err) {
-      setProfileError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setProfileError(getFriendlyErrorMessage(err));
     } finally {
       setProfileBusy(false);
     }
@@ -339,7 +340,7 @@ export function ProfileSettingsPage() {
       }
       setBizSaved(true);
     } catch (err) {
-      setBizError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setBizError(getFriendlyErrorMessage(err));
     } finally {
       setBizBusy(false);
     }
@@ -751,7 +752,7 @@ export function ProfileSettingsPage() {
                 void setIdleTimeoutMinutes(nextMin)
                   .then(() => setPrivacyMsg(t('common.savedSuccess')))
                   .catch((err) =>
-                    setPrivacyError(err instanceof Error ? err.message : t('common.errorOccurred')),
+                    setPrivacyError(getFriendlyErrorMessage(err)),
                   );
               }}
               className="w-full px-3 min-h-[42px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
@@ -863,9 +864,7 @@ export function ProfileSettingsPage() {
                   })
                     .then(() => setPrivacyMsg(t('securityPrivacy.exportDone')))
                     .catch((err) =>
-                      setPrivacyError(
-                        err instanceof Error ? err.message : t('common.errorOccurred'),
-                      ),
+                      setPrivacyError(getFriendlyErrorMessage(err)),
                     )
                     .finally(() => setExportBusy(null));
                 }}
@@ -895,9 +894,7 @@ export function ProfileSettingsPage() {
                   })
                     .then(() => setPrivacyMsg(t('securityPrivacy.exportDone')))
                     .catch((err) =>
-                      setPrivacyError(
-                        err instanceof Error ? err.message : t('common.errorOccurred'),
-                      ),
+                      setPrivacyError(getFriendlyErrorMessage(err)),
                     )
                     .finally(() => setExportBusy(null));
                 }}
@@ -969,9 +966,7 @@ export function ProfileSettingsPage() {
                     password: deletePassword,
                   })
                     .catch((err) => {
-                      setPrivacyError(
-                        err instanceof Error ? err.message : t('common.errorOccurred'),
-                      );
+                      setPrivacyError(getFriendlyErrorMessage(err));
                       setDeleteModalOpen(false);
                     })
                     .finally(() => setDeleteBusy(false));

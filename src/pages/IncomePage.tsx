@@ -7,6 +7,7 @@ import { Download, Edit3, Layers, Plus, Search, Trash2, TrendingUp, Wallet, X } 
 import { useAuth } from '../contexts/AuthContext';
 import { createIncome, deleteIncome, updateIncome } from '../services/firestoreService';
 import { downloadCsv } from '../lib/format';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { MAX_FINANCIAL_AMOUNT, safeSumMoney } from '../../shared/inventoryHelpers';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
@@ -158,7 +159,7 @@ export function IncomePage() {
       }
       setModalOpen(false);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -172,7 +173,7 @@ export function IncomePage() {
       await deleteIncome(deleteTarget, user.uid);
       setDeleteTarget(null);
     } catch (err: unknown) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
       setDeleteTarget(null);
     } finally {
       setBusy(false);

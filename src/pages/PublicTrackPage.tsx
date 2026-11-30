@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { getPublicShipmentByTrackingCode } from '../services/nexoraTrackService';
 import { computeDirectCorridorKm, type LatLngPoint } from '../lib/shipmentGeo';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { useRoadRoute } from '../lib/useRoadRoute';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
 import {
@@ -126,7 +127,7 @@ export function PublicTrackPage() {
           setIsCachedOffline(true);
         } else if (!opts?.silent) {
           setRecord(null);
-          setLookupError(err instanceof Error ? err.message : t('trackPublic.lookupError'));
+          setLookupError(getFriendlyErrorMessage(err));
         }
       } finally {
         setLoading(false);

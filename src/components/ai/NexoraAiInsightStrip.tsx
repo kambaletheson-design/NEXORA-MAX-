@@ -58,8 +58,6 @@ export function NexoraAiInsightStrip({
     [products, analytics.filteredSales, analytics.filteredExpenses, stockMovements, securityAlerts],
   );
 
-  if (!activeBusiness) return null;
-
   const isSw = language === 'sw';
 
   const content = useMemo(() => {
@@ -160,6 +158,8 @@ export function NexoraAiInsightStrip({
       detail: isSw ? intelligence.forecast.uncertaintyNoteSw : intelligence.forecast.uncertaintyNoteEn,
     };
   }, [context, intelligence, analytics, isSw, fmtMoney]);
+
+  if (!activeBusiness) return null;
 
   const Icon = context === 'guard' ? ShieldAlert : context === 'sales' ? TrendingUp : Bot;
 

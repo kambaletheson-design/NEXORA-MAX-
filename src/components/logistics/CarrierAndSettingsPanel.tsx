@@ -18,6 +18,7 @@ import type {
   TrackingSettings,
 } from '../../types/domain';
 import { DEFAULT_GPS_STALE_THRESHOLD_SEC } from '../../../shared/nexoraTrackEngine';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 
 interface CarrierAndSettingsPanelProps {
   settings: TrackingSettings | null;
@@ -130,7 +131,7 @@ export function CarrierAndSettingsPanel({
       setSettingsSaved(true);
       window.setTimeout(() => setSettingsSaved(false), 2500);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setErrorMsg(getFriendlyErrorMessage(err));
     }
   };
 
@@ -155,7 +156,7 @@ export function CarrierAndSettingsPanel({
       });
       setCarrierModalOpen(false);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setErrorMsg(getFriendlyErrorMessage(err));
     }
   };
 

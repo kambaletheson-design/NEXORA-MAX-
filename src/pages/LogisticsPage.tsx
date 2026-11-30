@@ -34,6 +34,7 @@ import {
   copyTextSafe,
   shareTrackingDetails,
 } from '../lib/trackingShare';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createDriver,
@@ -588,7 +589,7 @@ export function LogisticsPage() {
       setSelectedShipmentId(coordModalShipment.id);
       setCoordModalShipment(null);
     } catch (err) {
-      setCoordError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setCoordError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -688,7 +689,7 @@ export function LogisticsPage() {
       setCreateModalKind(null);
       setDetailShipmentId(shipmentId);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setFormError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -709,7 +710,7 @@ export function LogisticsPage() {
       });
       setCreateModalKind(null);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setFormError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -731,7 +732,7 @@ export function LogisticsPage() {
       });
       setCreateModalKind(null);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setFormError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -756,7 +757,7 @@ export function LogisticsPage() {
         notifyCtx,
       });
     } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -845,7 +846,7 @@ export function LogisticsPage() {
       });
       setAssignModalOpen(false);
     } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -865,7 +866,7 @@ export function LogisticsPage() {
       if (deleteTarget.kind === 'driver') await deleteDriver(deleteTarget.item, user.uid);
       setDeleteTarget(null);
     } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
       setDeleteTarget(null);
     } finally {
       setBusy(false);
@@ -2661,7 +2662,7 @@ export function LogisticsPage() {
                 notifyCtx,
               });
             } catch (err) {
-              setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+              setPageError(getFriendlyErrorMessage(err));
             } finally {
               setBusy(false);
             }
@@ -2681,7 +2682,7 @@ export function LogisticsPage() {
                 notifyCtx,
               });
             } catch (err) {
-              setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+              setPageError(getFriendlyErrorMessage(err));
             } finally {
               setBusy(false);
             }

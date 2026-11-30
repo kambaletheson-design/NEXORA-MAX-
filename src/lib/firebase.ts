@@ -19,6 +19,7 @@ import {
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { isDevLoggingEnabled, logDevError, logDevWarn } from './friendlyError';
 
 const EXPECTED_PROJECT_ID = firebaseConfig.projectId;
 const EXPECTED_AUTH_DOMAIN = firebaseConfig.authDomain;
@@ -30,17 +31,20 @@ function resolveFirebaseConfig(): FirebaseOptions {
   const envApiKey = env?.VITE_FIREBASE_API_KEY?.trim();
 
   if (envProjectId && envProjectId !== EXPECTED_PROJECT_ID) {
-    console.warn(
+    logDevWarn(
+      'firebaseConfig',
       `Ignoring mismatched VITE_FIREBASE_PROJECT_ID ("${envProjectId}"). Locked to "${EXPECTED_PROJECT_ID}".`,
     );
   }
   if (envAuthDomain && envAuthDomain !== EXPECTED_AUTH_DOMAIN) {
-    console.warn(
+    logDevWarn(
+      'firebaseConfig',
       `Ignoring mismatched VITE_FIREBASE_AUTH_DOMAIN ("${envAuthDomain}"). Locked to "${EXPECTED_AUTH_DOMAIN}" to preserve OAuth redirect compatibility.`,
     );
   }
   if (envApiKey && envApiKey !== firebaseConfig.apiKey) {
-    console.warn(
+    logDevWarn(
+      'firebaseConfig',
       `Ignoring mismatched VITE_FIREBASE_API_KEY for project "${EXPECTED_PROJECT_ID}". Using configured Web App key.`,
     );
   }
@@ -148,7 +152,7 @@ export const analyticsPromise: Promise<Analytics | null> =
 export const authPersistencePromise: Promise<void> =
   typeof window !== 'undefined'
     ? setPersistence(auth, browserLocalPersistence).catch((err) => {
-        console.warn('Could not set browserLocalPersistence:', err);
+        logDevWarn('authPersistence', err);
       })
     : Promise.resolve();
 export const googleProvider = new GoogleAuthProvider();
@@ -202,7 +206,9 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  if (isDevLoggingEnabled()) {
+    console.error('Firestore Error: ', JSON.stringify(errInfo));
+  }
   throw new Error(JSON.stringify(errInfo));
 }
 
@@ -213,7 +219,7 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: 
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      logDevError('testFirestoreConnection', 'Please check your Firebase configuration.');
       return { ok: false, error: message };
     }
     return { ok: true };

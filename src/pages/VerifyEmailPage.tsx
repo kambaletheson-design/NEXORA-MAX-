@@ -3,22 +3,12 @@ import { sendEmailVerification } from 'firebase/auth';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, CheckCircle2, Globe, LogOut, MailCheck, RefreshCw } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import { getFriendlyAuthErrorMessage } from '../lib/friendlyError';
 import { useAuth } from '../contexts/AuthContext';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../types/domain';
 
-function mapVerifyError(err: unknown, fallbackMessage: string): string {
-  const code = (err as { code?: string })?.code || '';
-  if (code === 'auth/too-many-requests') {
-    return 'Verification email was sent recently. Please wait a minute before requesting another (auth/too-many-requests).';
-  }
-  if (code === 'auth/user-token-expired' || code === 'auth/requires-recent-login') {
-    return 'Your session needs a fresh sign-in. Sign out and sign back in to continue.';
-  }
-  if (code === 'auth/network-request-failed') {
-    return 'Network error occurred. Check your internet connection and try again.';
-  }
-  const msg = err instanceof Error ? err.message : fallbackMessage;
-  return code ? `${msg} (${code})` : msg;
+function mapVerifyError(err: unknown, _fallbackMessage: string): string {
+  return getFriendlyAuthErrorMessage(err).message;
 }
 
 export function VerifyEmailPage() {

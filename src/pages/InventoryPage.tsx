@@ -28,6 +28,7 @@ import {
   ModuleStatCard,
   StatusBadge,
 } from '../components/ui/ModuleChrome';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
@@ -473,7 +474,7 @@ export function InventoryPage() {
       productClientTxIdRef.current = '';
       setModalOpen(false);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      const msg = getFriendlyErrorMessage(err);
       setFormError(msg);
       mutation.setFailed(msg);
     } finally {
@@ -512,7 +513,7 @@ export function InventoryPage() {
       adjustClientTxIdRef.current = '';
       setAdjustTarget(null);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      const msg = getFriendlyErrorMessage(err);
       setAdjustError(msg);
       mutation.setFailed(msg);
     } finally {
@@ -528,7 +529,7 @@ export function InventoryPage() {
       await deleteProduct(deleteTarget, user.uid);
       setDeleteTarget(null);
     } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
       setDeleteTarget(null);
     } finally {
       setBusy(false);

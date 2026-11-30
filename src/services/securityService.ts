@@ -12,6 +12,8 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { logDevWarn } from '../lib/friendlyError';
+import { todayIsoDate } from '../lib/format';
 import {
   DEFAULT_ROLE_PERMISSIONS,
   evaluateSecurityAnomalies,
@@ -67,7 +69,7 @@ export function subscribeStockMovements(
       onData(list);
     },
     (err) => {
-      console.warn('stock_movements listener fallback:', err);
+      logDevWarn('stock_movements listener fallback', err);
       onData([]);
     },
   );
@@ -93,7 +95,7 @@ export function subscribeFinancialTransactions(
       onData(list);
     },
     (err) => {
-      console.warn('financial_transactions listener fallback:', err);
+      logDevWarn('financial_transactions listener fallback', err);
       onData([]);
     },
   );
@@ -119,7 +121,7 @@ export function subscribeSecurityAlerts(
       onData(list);
     },
     (err) => {
-      console.warn('security_alerts listener fallback:', err);
+      logDevWarn('security_alerts listener fallback', err);
       onData([]);
     },
   );
@@ -145,7 +147,7 @@ export function subscribeEmployeeAccessControls(
       onData(list);
     },
     (err) => {
-      console.warn('employee_access_controls listener fallback:', err);
+      logDevWarn('employee_access_controls listener fallback', err);
       onData([]);
     },
   );
@@ -171,7 +173,7 @@ export function subscribeDeliveryTrackingLogs(
       onData(list);
     },
     (err) => {
-      console.warn('delivery_tracking_logs listener fallback:', err);
+      logDevWarn('delivery_tracking_logs listener fallback', err);
       onData([]);
     },
   );
@@ -331,6 +333,7 @@ export async function runBusinessSecurityScan(params: {
   ownerId: string;
   actorUid: string;
   idToken: string;
+  timezone?: string;
   products: Product[];
   sales: Sale[];
   stockMovements: StockMovementRecord[];
@@ -446,7 +449,7 @@ export async function runBusinessSecurityScan(params: {
           ownerId: params.ownerId,
           businessId: params.businessId,
           reportId: alertId,
-          reportDate: new Date().toISOString().slice(0, 10),
+          reportDate: todayIsoDate(params.timezone || 'UTC'),
           category: alert.category === 'stock_discrepancy' ? 'low_stock' : 'payment_alert',
           severity: alert.severity === 'critical' ? 'critical' : 'warning',
           title: `NEXORA GUARD: ${clamp(alert.title, 120)}`,

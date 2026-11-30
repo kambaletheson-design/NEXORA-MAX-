@@ -1,4 +1,5 @@
 import {
+  deleteField,
   doc,
   getDoc,
   getDocFromServer,
@@ -10,11 +11,13 @@ import {
 import { getApp } from 'firebase/app';
 import { getMessaging, getToken, isSupported as isMessagingSupported, onMessage } from 'firebase/messaging';
 import {
+  auth,
   db,
   getResolvedVapidPublicKey,
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
+import { logDevWarn } from '../lib/friendlyError';
 import {
   DEFAULT_NOTIFICATION_CATEGORIES,
   type Business,
@@ -92,6 +95,52 @@ const ALLOWED_DAILY_REPORT_KEYS = new Set([
   'aiInsights', 'model', 'generationSource', 'createdAt', 'updatedAt',
 ]);
 
+const ALLOWED_NOTIFICATION_PREF_KEYS = new Set([
+  'id', 'ownerId', 'businessId', 'businessName', 'timezone', 'language',
+  'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories',
+  'lastSentDate', 'createdAt', 'updatedAt',
+]);
+
+const ALLOWED_BUSINESS_NOTIFICATION_KEYS = new Set([
+  'id', 'ownerId', 'businessId', 'shipmentId', 'reportId', 'reportDate',
+  'reportPeriod', 'category', 'severity', 'priority', 'title', 'message',
+  'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt',
+]);
+
+const ALLOWED_FCM_TOKEN_KEYS = new Set([
+  'id', 'ownerId', 'businessId', 'token', 'platform', 'userAgent',
+  'enabled', 'createdAt', 'updatedAt',
+]);
+
+function hasValidTimestamp(value: unknown): boolean {
+  return Boolean(value) && typeof (value as { toMillis?: unknown })?.toMillis === 'function';
+}
+
+function buildCleanUpdatePayload(
+  existingData: Record<string, unknown> | undefined,
+  updateFields: Record<string, unknown>,
+  allowedKeys: Set<string>,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = { ...updateFields };
+  if (existingData) {
+    for (const key of Object.keys(existingData)) {
+      if (!allowedKeys.has(key)) {
+        payload[key] = deleteField();
+      }
+    }
+  }
+  return payload;
+}
+
+function assertVerifiedSessionOwner(ownerId: string): void {
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== ownerId || !currentUser.emailVerified) {
+    const authErr = new Error('Please sign in again with a verified account.');
+    (authErr as Error & { code?: string }).code = 'unauthenticated';
+    throw authErr;
+  }
+}
+
 function hashTokenShort(input: string): string {
   let hash = 2166136261;
   for (let i = 0; i < input.length; i += 1) {
@@ -131,6 +180,8 @@ export async function upsertNotificationPreferences(params: {
   categories: NotificationCategoriesConfig;
   lastSentDate?: string;
 }): Promise<NotificationPreferences> {
+  assertVerifiedSessionOwner(params.ownerId);
+
   const id = getPreferenceDocId(params.ownerId, params.business.id);
   const ref = doc(db, 'notification_preferences', id);
   const existing = await safeGetExistingDoc(ref);
@@ -181,7 +232,20 @@ export async function upsertNotificationPreferences(params: {
 
   try {
     if (existing?.exists()) {
-      await updateDoc(ref, updatePayload);
+      const existingData = existing.data() as Record<string, unknown> | undefined;
+      if (hasValidTimestamp(existingData?.createdAt) || existing.metadata?.hasPendingWrites) {
+        const cleanUpdate = buildCleanUpdatePayload(
+          existingData,
+          updatePayload,
+          ALLOWED_NOTIFICATION_PREF_KEYS,
+        );
+        await updateDoc(ref, cleanUpdate);
+      } else {
+        await setDoc(ref, {
+          ...basePayload,
+          createdAt: serverTimestamp(),
+        });
+      }
       return {
         ...(existing.data() as NotificationPreferences),
         ...(updatePayload as Partial<NotificationPreferences>),
@@ -197,7 +261,13 @@ export async function upsertNotificationPreferences(params: {
     } catch (createErr) {
       const serverCheck = await safeGetExistingDocFromServer(ref);
       if (serverCheck?.exists()) {
-        await updateDoc(ref, updatePayload);
+        const serverData = serverCheck.data() as Record<string, unknown> | undefined;
+        const cleanUpdate = buildCleanUpdatePayload(
+          serverData,
+          updatePayload,
+          ALLOWED_NOTIFICATION_PREF_KEYS,
+        );
+        await updateDoc(ref, cleanUpdate);
         return basePayload as unknown as NotificationPreferences;
       }
       throw createErr;
@@ -222,6 +292,8 @@ export async function generateAndPersistDailyReport(params: {
   shipments: Shipment[];
   crops: Crop[];
 }): Promise<{ report: DailyBusinessReport; notifications: BusinessNotification[] }> {
+  assertVerifiedSessionOwner(params.ownerId);
+
   const timezone = safeTimezone(params.business.timezone);
   const currency = safeSupportedCurrency(params.business.currency);
   const metrics = computeDailyBusinessMetrics({
@@ -289,7 +361,7 @@ export async function generateAndPersistDailyReport(params: {
       }
     }
   } catch (err) {
-    console.warn('Daily AI insights API fallback:', err);
+    logDevWarn('Daily AI insights API fallback', err);
   }
 
   const sanitizedAiInsights: DailyBusinessAiInsights = {
@@ -307,7 +379,8 @@ export async function generateAndPersistDailyReport(params: {
       .filter((s) => s.length > 0),
   };
 
-  const dateCompact = metrics.reportDate.replace(/-/g, '');
+  const normalizedReportDate = clampStr(metrics.reportDate, 10);
+  const dateCompact = normalizedReportDate.replace(/-/g, '');
   const reportId = `rep_${params.business.id}_${dateCompact}`;
   const reportRef = doc(db, 'daily_business_reports', reportId);
   const existingReport = await safeGetExistingDoc(reportRef);
@@ -316,7 +389,7 @@ export async function generateAndPersistDailyReport(params: {
     id: reportId,
     businessId: params.business.id,
     ownerId: params.ownerId,
-    reportDate: metrics.reportDate,
+    reportDate: normalizedReportDate,
     reportPeriod: clampStr(metrics.reportPeriod, 64),
     timezone,
     currency,
@@ -360,19 +433,19 @@ export async function generateAndPersistDailyReport(params: {
   try {
     if (existingReport?.exists()) {
       const existingData = existingReport.data() as Record<string, unknown> | undefined;
-      const hasValidCreatedAt =
-        Boolean(existingData?.createdAt) &&
-        typeof (existingData?.createdAt as { toMillis?: unknown })?.toMillis === 'function';
+      const hasValidCreatedAt = hasValidTimestamp(existingData?.createdAt);
       const hasPendingWrite = existingReport.metadata?.hasPendingWrites === true;
-      const hasOnlyAllowedKeys = Boolean(
-        existingData && Object.keys(existingData).every((key) => ALLOWED_DAILY_REPORT_KEYS.has(key)),
-      );
-      if ((hasValidCreatedAt || hasPendingWrite) && hasOnlyAllowedKeys) {
-        await updateDoc(reportRef, reportPayload);
+      if (hasValidCreatedAt || hasPendingWrite) {
+        const cleanUpdate = buildCleanUpdatePayload(
+          existingData,
+          reportPayload,
+          ALLOWED_DAILY_REPORT_KEYS,
+        );
+        await updateDoc(reportRef, cleanUpdate);
       } else {
         await setDoc(reportRef, {
           ...reportPayload,
-          createdAt: hasValidCreatedAt ? existingData!.createdAt : serverTimestamp(),
+          createdAt: serverTimestamp(),
         });
       }
     } else {
@@ -385,7 +458,13 @@ export async function generateAndPersistDailyReport(params: {
         // Only fall back to updateDoc if the document already existed on server (e.g., created by scheduled job)
         const serverCheck = await safeGetExistingDocFromServer(reportRef);
         if (serverCheck?.exists()) {
-          await updateDoc(reportRef, reportPayload);
+          const serverData = serverCheck.data() as Record<string, unknown> | undefined;
+          const cleanUpdate = buildCleanUpdatePayload(
+            serverData,
+            reportPayload,
+            ALLOWED_DAILY_REPORT_KEYS,
+          );
+          await updateDoc(reportRef, cleanUpdate);
         } else {
           throw createErr;
         }
@@ -438,20 +517,37 @@ export async function generateAndPersistDailyReport(params: {
         updatedAt: serverTimestamp(),
       };
       if (existingNotif?.exists()) {
-        await updateDoc(notifRef, notifUpdate);
+        const existingNotifData = existingNotif.data() as Record<string, unknown> | undefined;
+        const cleanUpdate = buildCleanUpdatePayload(
+          existingNotifData,
+          notifUpdate,
+          ALLOWED_BUSINESS_NOTIFICATION_KEYS,
+        );
+        await updateDoc(notifRef, cleanUpdate);
       } else {
         try {
           await setDoc(notifRef, {
             ...baseNotif,
             createdAt: serverTimestamp(),
           });
-        } catch {
-          await updateDoc(notifRef, notifUpdate);
+        } catch (notifCreateErr) {
+          const serverCheck = await safeGetExistingDocFromServer(notifRef);
+          if (serverCheck?.exists()) {
+            const serverData = serverCheck.data() as Record<string, unknown> | undefined;
+            const cleanUpdate = buildCleanUpdatePayload(
+              serverData,
+              notifUpdate,
+              ALLOWED_BUSINESS_NOTIFICATION_KEYS,
+            );
+            await updateDoc(notifRef, cleanUpdate);
+          } else {
+            throw notifCreateErr;
+          }
         }
       }
       persistedNotifications.push(baseNotif as unknown as BusinessNotification);
     } catch (error) {
-      console.warn(`Skipped notification persistence for ${cand.id}:`, error);
+      logDevWarn(`Skipped notification persistence for ${cand.id}`, error);
     }
   }
 
@@ -560,7 +656,7 @@ export async function registerWebPushDevice(params: {
         scope: '/firebase-cloud-messaging-push-scope',
       });
     } catch (swErr) {
-      console.warn('FCM Service Worker registration warning:', swErr);
+      logDevWarn('FCM Service Worker registration', swErr);
     }
   }
 
@@ -609,15 +705,32 @@ export async function registerWebPushDevice(params: {
         updatedAt: serverTimestamp(),
       };
       if (existing?.exists()) {
-        await updateDoc(tokenRef, tokenUpdate);
+        const existingTokenData = existing.data() as Record<string, unknown> | undefined;
+        const cleanUpdate = buildCleanUpdatePayload(
+          existingTokenData,
+          tokenUpdate,
+          ALLOWED_FCM_TOKEN_KEYS,
+        );
+        await updateDoc(tokenRef, cleanUpdate);
       } else {
         try {
           await setDoc(tokenRef, {
             ...payload,
             createdAt: serverTimestamp(),
           });
-        } catch {
-          await updateDoc(tokenRef, tokenUpdate);
+        } catch (tokenCreateErr) {
+          const serverCheck = await safeGetExistingDocFromServer(tokenRef);
+          if (serverCheck?.exists()) {
+            const serverData = serverCheck.data() as Record<string, unknown> | undefined;
+            const cleanUpdate = buildCleanUpdatePayload(
+              serverData,
+              tokenUpdate,
+              ALLOWED_FCM_TOKEN_KEYS,
+            );
+            await updateDoc(tokenRef, cleanUpdate);
+          } else {
+            throw tokenCreateErr;
+          }
         }
       }
 
@@ -629,7 +742,7 @@ export async function registerWebPushDevice(params: {
       };
     }
   } catch (err) {
-    console.warn('FCM getToken failed, using browser Notification fallback:', err);
+    logDevWarn('FCM getToken failed, using browser Notification fallback', err);
   }
 
   return {
@@ -663,7 +776,7 @@ export async function disablePushTokensForUser(tokens: FcmDeviceToken[]): Promis
   try {
     await batch.commit();
   } catch (error) {
-    console.warn('Could not disable FCM tokens:', error);
+    logDevWarn('Could not disable FCM tokens', error);
   }
 }
 

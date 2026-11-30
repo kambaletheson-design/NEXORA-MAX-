@@ -11,6 +11,7 @@ import {
   type CommunityReportReason,
 } from '../../types/domain';
 import { uploadCommunityImage } from '../../services/communityService';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 
 interface PostComposerModalProps {
   open: boolean;
@@ -96,8 +97,7 @@ export function PostComposerModal({
       const url = await uploadCommunityImage(file, uid);
       setImageUrl(url);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to upload image.';
-      setError(msg);
+      setError(getFriendlyErrorMessage(err));
     } finally {
       setUploading(false);
     }
@@ -123,7 +123,7 @@ export function PostComposerModal({
       });
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setError(getFriendlyErrorMessage(err));
     } finally {
       setSaving(false);
     }

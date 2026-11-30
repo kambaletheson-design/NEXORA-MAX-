@@ -21,6 +21,7 @@ import {
   copyTextSafe,
   shareTrackingDetails,
 } from '../../lib/trackingShare';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
   canTransitionShipmentStatus,
   extractTrackingCodeFromInput,
@@ -425,9 +426,7 @@ export function ShipmentQrScanner({
         rafRef.current = requestAnimationFrame((nextTs) => void scanTick(nextTs));
       }, 60);
     } catch (err) {
-      setCameraError(
-        err instanceof Error ? err.message : t('logistics.nx.cameraPermissionDenied'),
-      );
+      setCameraError(getFriendlyErrorMessage(err));
       stopCamera();
     }
   };
@@ -500,7 +499,7 @@ export function ShipmentQrScanner({
         latestLocation: scanLocation.trim() || matchedShipment.latestLocation,
       });
     } catch (err) {
-      setScanError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setScanError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -826,9 +825,7 @@ export function QrCodeLookupModal({
         rafRef.current = requestAnimationFrame((nextTs) => void scanTick(nextTs));
       }, 60);
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : t('logistics.nx.cameraPermissionDenied'),
-      );
+      setErrorMsg(getFriendlyErrorMessage(err));
       stopCamera();
     }
   };

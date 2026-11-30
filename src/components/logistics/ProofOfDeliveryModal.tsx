@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Camera, CheckCircle2, Eraser, PenTool, X } from 'lucide-react';
 import type { Shipment } from '../../types/domain';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 
 interface ProofOfDeliveryModalProps {
   shipment: Shipment;
@@ -136,7 +137,7 @@ export function ProofOfDeliveryModal({
       const compressed = await compressImageToDataUrl(file);
       setPhotoDataUrl(compressed);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setError(getFriendlyErrorMessage(err));
     }
     e.target.value = '';
   };
@@ -173,7 +174,7 @@ export function ProofOfDeliveryModal({
         photoConsentGranted,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setError(getFriendlyErrorMessage(err));
     }
   };
 

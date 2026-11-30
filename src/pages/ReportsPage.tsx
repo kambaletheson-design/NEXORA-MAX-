@@ -23,6 +23,7 @@ import {
 } from '../components/ui/ModuleChrome';
 import { computeBusinessAnalytics } from '../lib/analytics';
 import { downloadCsv, generateEntityId } from '../lib/format';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { safeSubtractMoney } from '../../shared/inventoryHelpers';
 import { CurrencyInput } from '../components/ui/CurrencyInput';
 import { recordDebtPaymentAtomic } from '../services/firestoreService';
@@ -141,7 +142,7 @@ export function ReportsPage() {
       debtClientTxIdRef.current = '';
       setSettlingSale(null);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      const msg = getFriendlyErrorMessage(err);
       setDebtError(msg);
       mutation.setFailed(msg);
     } finally {

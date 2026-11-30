@@ -17,6 +17,7 @@ import {
   updateCropStatus,
 } from '../services/firestoreService';
 import { roundCurrency } from '../lib/format';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { getModuleTheme } from '../lib/moduleTheme';
 import { ModuleHeader, ModuleStatCard, StatusBadge } from '../components/ui/ModuleChrome';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
@@ -190,7 +191,7 @@ export function AgriculturePage() {
       });
       setModalOpen(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setFormError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -219,7 +220,7 @@ export function AgriculturePage() {
       });
       setModalOpen(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setFormError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -245,7 +246,7 @@ export function AgriculturePage() {
       });
       setModalOpen(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setFormError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -257,7 +258,7 @@ export function AgriculturePage() {
     try {
       await updateCropStatus(crop, status);
     } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -273,7 +274,7 @@ export function AgriculturePage() {
       if (deleteTarget.kind === 'harvest') await deleteHarvest(deleteTarget.item, user.uid);
       setDeleteTarget(null);
     } catch (err) {
-      setPageError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setPageError(getFriendlyErrorMessage(err));
       setDeleteTarget(null);
     } finally {
       setBusy(false);

@@ -4,6 +4,7 @@ import { collection, doc, limit, onSnapshot, query, where } from 'firebase/fires
 import { useQueryClient } from '@tanstack/react-query';
 import i18n, { isSupportedLanguage, setAppLanguage, syncDocumentDirection } from '../lib/i18n';
 import { auth, db } from '../lib/firebase';
+import { logDevWarn } from '../lib/friendlyError';
 import {
   formatCurrency,
   formatDateShort,
@@ -479,7 +480,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfileLoaded(true);
       },
       (error) => {
-        console.warn(`Firestore read fallback for ${userPath}:`, error);
+        logDevWarn(`Firestore read fallback for ${userPath}`, error);
         setProfile(null);
         setProfileLoaded(true);
       },
@@ -492,7 +493,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setPrivateInfo(snap.exists() ? (snap.data() as UserPrivate) : null);
       },
       (error) => {
-        console.warn(`Firestore read fallback for ${privatePath}:`, error);
+        logDevWarn(`Firestore read fallback for ${privatePath}`, error);
         setPrivateInfo(null);
       },
     );
@@ -506,7 +507,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setBusinessesLoaded(true);
       },
       (error) => {
-        console.warn('Firestore read fallback for businesses:', error);
+        logDevWarn('Firestore read fallback for businesses', error);
         setBusinesses([]);
         setBusinessesLoaded(true);
       },
@@ -703,7 +704,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (isTier1) markTier1Loaded();
         },
         (error) => {
-          console.warn(`Firestore read fallback for ${colName}:`, error);
+          logDevWarn(`Firestore read fallback for ${colName}`, error);
           setDataFreshnessMode((prev) => (prev === 'cached' ? prev : 'cached'));
           if (isTier1) markTier1Loaded();
         },
@@ -765,7 +766,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           markTier1Loaded();
         },
         (error) => {
-          console.warn('Firestore read fallback for notification_preferences:', error);
+          logDevWarn('Firestore read fallback for notification_preferences', error);
           setNotificationPrefLoaded(true);
           markTier1Loaded();
         },
@@ -826,7 +827,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setActivePublicListings(dedupeRecordsById(snap.docs.map((d) => d.data() as MarketplaceListing)).items);
           },
           (error) => {
-            console.warn('Firestore read fallback for active marketplace_listings:', error);
+            logDevWarn('Firestore read fallback for active marketplace_listings', error);
           },
         ),
       );
@@ -845,7 +846,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             );
           },
           (error) => {
-            console.warn('Firestore read fallback for own marketplace_listings:', error);
+            logDevWarn('Firestore read fallback for own marketplace_listings', error);
           },
         ),
       );
@@ -1196,7 +1197,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     autoCatchupRunKeyRef.current = runKey;
 
     void generateDailyReportNow('auto_catchup').catch((err) => {
-      console.warn('Auto daily catch-up report skipped:', err);
+      logDevWarn('Auto daily catch-up report skipped', err);
     });
   }, [
     authReady,
@@ -1275,7 +1276,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const timer = window.setTimeout(() => {
       lastBiAutoRefreshMsRef.current = Date.now();
       void generateDailyReportNow('auto_catchup').catch((err) => {
-        console.warn('Verified BI auto-refresh skipped:', err);
+        logDevWarn('Verified BI auto-refresh skipped', err);
       });
     }, 3500);
 

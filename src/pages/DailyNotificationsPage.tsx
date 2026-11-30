@@ -10,6 +10,7 @@ import {
   BellOff,
   BellRing,
   Bot,
+  Calendar,
   Check,
   CheckCheck,
   CheckCircle2,
@@ -34,6 +35,7 @@ import {
 } from '../components/ui/ModuleChrome';
 import { getResolvedVapidPublicKey } from '../lib/firebase';
 import { formatLiveTimezoneClock } from '../lib/format';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { removePushToken } from '../services/dailyNotificationService';
 import { MoneyText } from '../components/ui/MoneyText';
 import {
@@ -83,6 +85,7 @@ export function DailyNotificationsPage() {
 
   const [activeTab, setActiveTab] = useState<PageTab>(initialTab);
   const [selectedReportId, setSelectedReportId] = useState<string>(urlParams.get('report') || '');
+  const [filterDate, setFilterDate] = useState<string>('');
   const [historyCategoryFilter, setHistoryCategoryFilter] = useState<
     'all' | BusinessNotificationCategory
   >('all');
@@ -90,6 +93,7 @@ export function DailyNotificationsPage() {
 
   const [prefSaving, setPrefSaving] = useState(false);
   const [prefSavedNotice, setPrefSavedNotice] = useState(false);
+  const [reportSavedNotice, setReportSavedNotice] = useState(false);
   const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -121,12 +125,15 @@ export function DailyNotificationsPage() {
 
   const activeReport = useMemo(() => {
     if (dailyReports.length === 0) return null;
+    if (filterDate) {
+      return dailyReports.find((r) => r.reportDate === filterDate) || null;
+    }
     if (selectedReportId) {
       const found = dailyReports.find((r) => r.id === selectedReportId);
       if (found) return found;
     }
     return dailyReports[0];
-  }, [dailyReports, selectedReportId]);
+  }, [dailyReports, selectedReportId, filterDate]);
 
   const filteredNotifications = useMemo(() => {
     return businessNotifications.filter((n) => {
@@ -173,7 +180,7 @@ export function DailyNotificationsPage() {
       setPrefSavedNotice(true);
       window.setTimeout(() => setPrefSavedNotice(false), 2500);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setPrefSaving(false);
     }
@@ -181,14 +188,18 @@ export function DailyNotificationsPage() {
 
   const handleGenerateNow = async () => {
     setActionError(null);
+    setReportSavedNotice(false);
     try {
       const result = await generateDailyReportNow('manual');
       if (result?.report) {
+        setFilterDate('');
         setSelectedReportId(result.report.id);
         setActiveTab('reports');
+        setReportSavedNotice(true);
+        window.setTimeout(() => setReportSavedNotice(false), 3500);
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setActionError(getFriendlyErrorMessage(err, { context: 'report' }));
     }
   };
 
@@ -203,7 +214,7 @@ export function DailyNotificationsPage() {
         setDraftPush(true);
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setPushBusy(false);
     }
@@ -216,9 +227,9 @@ export function DailyNotificationsPage() {
     try {
       await disablePushNotifications();
       setDraftPush(false);
-      setPushStatusMsg('Push notifications disabled for this workspace.');
+      setPushStatusMsg(t('dailyNotifications.pushDisabledNotice'));
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setPushBusy(false);
     }
@@ -262,9 +273,22 @@ export function DailyNotificationsPage() {
       />
 
       {actionError && (
-        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2"
+        >
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{actionError}</span>
+        </div>
+      )}
+
+      {reportSavedNotice && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{t('dailyNotifications.reportSavedNotice')}</span>
         </div>
       )}
 
@@ -346,10 +370,69 @@ export function DailyNotificationsPage() {
                 <span>{t('dailyNotifications.generateNow')}</span>
               </button>
             </div>
-          ) : activeReport ? (
+          ) : !activeReport ? (
+            <div className="space-y-4">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-[#6366F1] dark:text-indigo-400 shrink-0" />
+                  <label
+                    htmlFor="report-date-filter"
+                    className="text-xs font-medium text-slate-600 dark:text-slate-300"
+                  >
+                    {t('dailyNotifications.filterByDate')}:
+                  </label>
+                  <input
+                    id="report-date-filter"
+                    type="date"
+                    value={filterDate}
+                    onChange={(e) => setFilterDate(e.target.value)}
+                    className="px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-[#6366F1]/30 focus:border-[#6366F1]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFilterDate('')}
+                  className="px-3.5 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#4F46E5] dark:text-indigo-300 hover:bg-indigo-50/50 dark:hover:bg-slate-800"
+                >
+                  {t('dailyNotifications.clearDateFilter')}
+                </button>
+              </div>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-10 text-center space-y-4">
+                <div className="w-12 h-12 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-[#6366F1] dark:text-indigo-400 flex items-center justify-center mx-auto">
+                  <Calendar className="w-6 h-6" />
+                </div>
+                <div className="max-w-md mx-auto space-y-1.5">
+                  <h2 className="text-base font-display font-semibold text-[#101B35] dark:text-slate-100">
+                    {t('dailyNotifications.noReportForDate')}
+                  </h2>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    {t('dailyNotifications.noReportForDateBody')}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setFilterDate('')}
+                    className="inline-flex items-center gap-2 px-4 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    {t('dailyNotifications.clearDateFilter')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateNow()}
+                    disabled={generatingDailyReport}
+                    className="inline-flex items-center gap-2 px-4 min-h-[42px] rounded-xl bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>{t('dailyNotifications.generateNow')}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
             <>
               {/* Report Date, Period & Selector */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="space-y-1 min-w-0">
                   <div className="flex items-center gap-2.5 text-sm">
                     <Clock className="w-4 h-4 text-[#6366F1] dark:text-indigo-400 shrink-0" />
@@ -369,7 +452,20 @@ export function DailyNotificationsPage() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <label
+                    htmlFor="report-date-filter"
+                    className="text-xs font-medium text-slate-500 dark:text-slate-400 shrink-0"
+                  >
+                    {t('dailyNotifications.filterByDate')}:
+                  </label>
+                  <input
+                    id="report-date-filter"
+                    type="date"
+                    value={filterDate}
+                    onChange={(e) => setFilterDate(e.target.value)}
+                    className="px-2.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-[#6366F1]/30 focus:border-[#6366F1]"
+                  />
                   <label
                     htmlFor="report-select"
                     className="text-xs font-medium text-slate-500 dark:text-slate-400 shrink-0"
@@ -379,7 +475,10 @@ export function DailyNotificationsPage() {
                   <select
                     id="report-select"
                     value={activeReport.id}
-                    onChange={(e) => setSelectedReportId(e.target.value)}
+                    onChange={(e) => {
+                      setFilterDate('');
+                      setSelectedReportId(e.target.value);
+                    }}
                     className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#6366F1]/30 focus:border-[#6366F1]"
                   >
                     {dailyReports.map((r) => (
@@ -1143,7 +1242,7 @@ export function DailyNotificationsPage() {
                 </div>
               </div>
             </>
-          ) : null}
+          )}
         </div>
       )}
 
@@ -1615,14 +1714,14 @@ export function DailyNotificationsPage() {
                       </span>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                          Active
+                          {t('dailyNotifications.deviceActiveLabel')}
                         </span>
                         <button
                           type="button"
                           onClick={() => void removePushToken(tok.id)}
                           className="text-[11px] text-rose-600 dark:text-rose-400 hover:underline"
                         >
-                          Remove
+                          {t('dailyNotifications.deviceRemoveLabel')}
                         </button>
                       </div>
                     </div>

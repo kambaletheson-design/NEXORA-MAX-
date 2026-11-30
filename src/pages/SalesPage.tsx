@@ -28,6 +28,7 @@ import {
   StatusBadge,
 } from '../components/ui/ModuleChrome';
 import { downloadCsv, generateEntityId, roundCurrency } from '../lib/format';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
   MAX_FINANCIAL_AMOUNT,
   numberToEditableFormatted,
@@ -356,7 +357,7 @@ export function SalesPage() {
       }
       setSaleModalOpen(false);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      const msg = getFriendlyErrorMessage(err);
       setSaleError(msg);
       mutation.setFailed(msg);
     } finally {
@@ -390,7 +391,7 @@ export function SalesPage() {
       debtClientTxIdRef.current = '';
       setPaymentSale(null);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : t('common.errorOccurred');
+      const msg = getFriendlyErrorMessage(err);
       setDebtError(msg);
       mutation.setFailed(msg);
     } finally {

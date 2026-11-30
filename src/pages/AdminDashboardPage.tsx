@@ -45,6 +45,7 @@ import { DEFAULT_TRACKING_PLANS } from '../../shared/nexoraTrackEngine';
 import { AdminUserDetailModal } from '../components/admin/AdminUserDetailModal';
 import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 import { getModuleTheme, type ModuleKey } from '../lib/moduleTheme';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { ModuleHeader, ModuleStatCard, StatusBadge } from '../components/ui/ModuleChrome';
 import {
   LANGUAGE_OPTIONS,
@@ -136,7 +137,7 @@ export function AdminDashboardPage() {
         users: [],
         businesses: [],
       });
-      setLoadError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setLoadError(getFriendlyErrorMessage(err));
     } finally {
       setLoading(false);
     }

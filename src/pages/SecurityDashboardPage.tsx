@@ -21,6 +21,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { ModuleHeader, ModuleStatCard, StatusBadge } from '../components/ui/ModuleChrome';
 import { getModuleTheme } from '../lib/moduleTheme';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
   DEFAULT_ROLE_PERMISSIONS,
   type SecurityPermission,
@@ -306,6 +307,7 @@ export function SecurityDashboardPage() {
         ownerId: activeBusiness.ownerId,
         actorUid: user.uid,
         idToken,
+        timezone: activeBusiness.timezone,
         products,
         sales,
         stockMovements,
@@ -322,7 +324,7 @@ export function SecurityDashboardPage() {
     } catch (err) {
       setBanner({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to run security scan.',
+        text: getFriendlyErrorMessage(err),
       });
     } finally {
       setScanning(false);
@@ -368,7 +370,7 @@ export function SecurityDashboardPage() {
     } catch (err) {
       setBanner({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to record stock movement.',
+        text: getFriendlyErrorMessage(err),
       });
     } finally {
       setSavingMovement(false);
@@ -413,7 +415,7 @@ export function SecurityDashboardPage() {
     } catch (err) {
       setBanner({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to record transaction.',
+        text: getFriendlyErrorMessage(err),
       });
     } finally {
       setSavingTx(false);
@@ -449,7 +451,7 @@ export function SecurityDashboardPage() {
     } catch (err) {
       setBanner({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to save employee access profile.',
+        text: getFriendlyErrorMessage(err),
       });
     } finally {
       setSavingEmp(false);
@@ -536,7 +538,7 @@ export function SecurityDashboardPage() {
     } catch (err) {
       setBanner({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to record delivery tracking event.',
+        text: getFriendlyErrorMessage(err),
       });
     } finally {
       setSavingTrack(false);
@@ -560,7 +562,7 @@ export function SecurityDashboardPage() {
     } catch (err) {
       setBanner({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to update alert status.',
+        text: getFriendlyErrorMessage(err),
       });
     } finally {
       setSavingResolution(false);

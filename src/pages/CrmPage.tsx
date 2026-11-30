@@ -19,6 +19,7 @@ import {
   StatusBadge,
 } from '../components/ui/ModuleChrome';
 import { generateEntityId } from '../lib/format';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
   createCustomer,
   deleteCustomer,
@@ -273,7 +274,7 @@ export function CrmPage() {
       customerClientTxIdRef.current = '';
       setModalOpen(false);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to save customer.';
+      const msg = getFriendlyErrorMessage(err);
       setBanner({ type: 'err', text: msg });
       mutation.setFailed(msg);
     } finally {
@@ -290,7 +291,7 @@ export function CrmPage() {
     } catch (err) {
       setBanner({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to delete customer.',
+        text: getFriendlyErrorMessage(err),
       });
     } finally {
       setBusy(false);

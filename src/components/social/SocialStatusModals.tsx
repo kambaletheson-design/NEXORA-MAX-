@@ -23,6 +23,7 @@ import {
   uploadSocialImage,
   uploadSocialVideo,
 } from '../../lib/mediaOptimizer';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
   createSocialStatus,
   deleteSocialStatus,
@@ -131,7 +132,7 @@ export function StatusComposerModal({
         setSelectedFile(file);
         setPreviewUrl(meta.posterPreviewUrl);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Unable to read video file.');
+        setErrorMsg(getFriendlyErrorMessage(err));
       }
     }
   };
@@ -244,15 +245,13 @@ export function StatusComposerModal({
           return;
         } catch (qErr) {
           if (mountedRef.current) {
-            setErrorMsg(
-              qErr instanceof Error ? qErr.message : 'Unable to save status offline.',
-            );
+            setErrorMsg(getFriendlyErrorMessage(qErr));
           }
           return;
         }
       }
       if (mountedRef.current) {
-        setErrorMsg(err instanceof Error ? err.message : 'Failed to post status.');
+        setErrorMsg(getFriendlyErrorMessage(err));
       }
     } finally {
       if (uploadAbortRef.current === controller) {

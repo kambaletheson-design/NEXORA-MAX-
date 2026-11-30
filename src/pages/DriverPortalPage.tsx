@@ -38,6 +38,7 @@ import {
 import { useDriverLiveGps } from '../lib/driverGpsTracker';
 import { useRoadRoute } from '../lib/useRoadRoute';
 import { computeDirectCorridorKm, type LatLngPoint } from '../lib/shipmentGeo';
+import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
   computeReliableEtaEstimate,
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
@@ -359,7 +360,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         `${selectedShipment.trackingCode}: ${t('driverPortal.statusActive')}`,
       );
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -373,7 +374,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
       await gpsTracker.stopTracking({ shipment: selectedShipment, pauseRemote: true });
       setActionSuccess(t('driverPortal.statusPaused'));
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -404,7 +405,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
       setMilestoneNote('');
       setActionSuccess(`${selectedShipment.trackingCode} → ${meta.enLabel}`);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -426,7 +427,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
       });
       setActionSuccess(`${selectedShipment.trackingCode}: ${t('driverPortal.shipmentAcceptedMsg')}`);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+      setActionError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -1065,7 +1066,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
               setPodShipment(null);
               setActionSuccess(`${podShipment.trackingCode}: Delivered`);
             } catch (err) {
-              setActionError(err instanceof Error ? err.message : t('common.errorOccurred'));
+              setActionError(getFriendlyErrorMessage(err));
             } finally {
               setBusy(false);
             }

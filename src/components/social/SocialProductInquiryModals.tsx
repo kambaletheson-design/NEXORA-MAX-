@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatMoneyCompact, isSafeHttpUrl } from '../../../shared/nexoraSocialEngine';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
   addPostComment,
   deletePostComment,
@@ -219,7 +220,7 @@ export function InquiryModal({
       setSentDone(true);
       onSent(created);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to send inquiry.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setSending(false);
     }
@@ -388,7 +389,7 @@ export function CommentsDrawer({
         if (active) setComments(list);
       })
       .catch((err) => {
-        if (active) setErrorMsg(err instanceof Error ? err.message : 'Unable to load comments.');
+        if (active) setErrorMsg(getFriendlyErrorMessage(err));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -417,7 +418,7 @@ export function CommentsDrawer({
       setText('');
       setReplyTo(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to post comment.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setSubmitting(false);
     }
@@ -429,7 +430,7 @@ export function CommentsDrawer({
       setComments((prev) => prev.filter((c) => c.id !== comment.id));
       onCommentCountDelta(post.id, -1);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not delete comment.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     }
   };
 
@@ -639,7 +640,7 @@ export function ReportModal({
       onSubmitted();
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to submit report.');
+      setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setSubmitting(false);
     }
