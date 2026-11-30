@@ -293,6 +293,96 @@ export const DEFAULT_BUSINESS_NOTIFICATIONS: BusinessNotifications = {
   dailyDigest: false,
 };
 
+export type BusinessStatus = 'active' | 'inactive' | 'archived';
+
+export type BusinessMemberRole =
+  | 'owner'
+  | 'manager'
+  | 'cashier'
+  | 'inventory_clerk'
+  | 'accountant'
+  | 'viewer';
+
+export type BusinessModulePermission =
+  | 'sales'
+  | 'inventory'
+  | 'finance'
+  | 'customers'
+  | 'reports'
+  | 'logistics'
+  | 'ai'
+  | 'settings';
+
+export type BusinessMemberPermissions = Record<BusinessModulePermission, boolean>;
+
+export interface BusinessMember {
+  id: string; // `${businessId}_${memberUid}`
+  businessId: string;
+  businessName: string;
+  ownerId: string;
+  memberUid: string;
+  memberName: string;
+  memberEmail: string;
+  role: BusinessMemberRole;
+  permissions: BusinessMemberPermissions;
+  status: 'active' | 'suspended';
+  invitedBy: string;
+  inviteId?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BusinessInvite {
+  id: string;
+  businessId: string;
+  businessName: string;
+  ownerId: string;
+  memberEmail: string;
+  memberName?: string;
+  role: Exclude<BusinessMemberRole, 'owner'>;
+  permissions: BusinessMemberPermissions;
+  status: 'pending' | 'accepted' | 'revoked';
+  invitedBy: string;
+  invitedByName: string;
+  acceptedUid?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BusinessPortfolioRow {
+  business: Business;
+  role: BusinessMemberRole;
+  revenue: number;
+  otherIncome: number;
+  expenses: number;
+  cogs: number;
+  netProfit: number;
+  inventoryValue: number;
+  productCount: number;
+  salesCount: number;
+  receivables: number;
+}
+
+export interface BusinessPortfolioCurrencyGroup {
+  currency: SupportedCurrency;
+  businessCount: number;
+  totalRevenue: number;
+  totalOtherIncome: number;
+  totalExpenses: number;
+  totalNetProfit: number;
+  totalInventoryValue: number;
+  totalReceivables: number;
+  totalSalesCount: number;
+}
+
+export interface BusinessPortfolioSummary {
+  rows: BusinessPortfolioRow[];
+  currencyGroups: BusinessPortfolioCurrencyGroup[];
+  totalBusinesses: number;
+  activeBusinesses: number;
+  generatedAtIso: string;
+}
+
 export interface Business {
   id: string;
   name: string;
@@ -305,6 +395,11 @@ export interface Business {
   numberFormat?: NumberFormatLocale;
   taxRate: number;
   lowStockThreshold: number;
+  phone?: string;
+  location?: string;
+  logoUrl?: string;
+  status?: BusinessStatus;
+  registeredAt?: string;
   notifications?: BusinessNotifications;
   ownerId: string;
   subscriptionPlan: SubscriptionPlan;

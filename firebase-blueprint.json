@@ -47,6 +47,11 @@
         "numberFormat": { "type": "string", "enum": ["en-US", "de-DE", "fr-FR", "en-IN", "ar-EG"] },
         "taxRate": { "type": "number" },
         "lowStockThreshold": { "type": "integer" },
+        "phone": { "type": "string", "maxLength": 40 },
+        "location": { "type": "string", "maxLength": 160 },
+        "logoUrl": { "type": "string", "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["active", "inactive", "archived"] },
+        "registeredAt": { "type": "string", "maxLength": 40 },
         "notifications": { "type": "object", "description": "Workspace alert and digest notification preferences." },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "subscriptionPlan": { "type": "string", "enum": ["free", "starter", "professional", "enterprise"] },
@@ -55,6 +60,50 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name", "industry", "country", "currency", "taxRate", "lowStockThreshold", "ownerId", "subscriptionPlan", "subscriptionStatus", "createdAt", "updatedAt"]
+    },
+    "BusinessMember": {
+      "title": "BusinessMember",
+      "description": "Authorized staff membership and module permission matrix for a business workspace indexed as businessId_memberUid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "memberEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "role": { "type": "string", "enum": ["owner", "manager", "cashier", "inventory_clerk", "accountant", "viewer"] },
+        "permissions": { "type": "object" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "invitedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "inviteId": { "type": "string", "maxLength": 260 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "businessName", "ownerId", "memberUid", "memberName", "memberEmail", "role", "permissions", "status", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "BusinessInvite": {
+      "title": "BusinessInvite",
+      "description": "Pending or claimed staff invitation to access a specific business workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "memberName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["manager", "cashier", "inventory_clerk", "accountant", "viewer"] },
+        "permissions": { "type": "object" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "invitedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "invitedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "acceptedUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "businessName", "ownerId", "memberEmail", "role", "permissions", "status", "invitedBy", "invitedByName", "createdAt", "updatedAt"]
     },
     "Product": {
       "title": "Product",
@@ -1259,6 +1308,8 @@
     "/users/{userId}/private/info": { "schema": { "$ref": "#/entities/UserPrivate" }, "description": "Isolated PII document for user email and phone." },
     "/login_activity/{activityId}": { "schema": { "$ref": "#/entities/LoginActivity" }, "description": "Owner-only login & session activity history." },
     "/businesses/{businessId}": { "schema": { "$ref": "#/entities/Business" }, "description": "Private business workspace owned by a user." },
+    "/business_members/{memberId}": { "schema": { "$ref": "#/entities/BusinessMember" }, "description": "Active staff access and module permission assignments per business." },
+    "/business_invites/{inviteId}": { "schema": { "$ref": "#/entities/BusinessInvite" }, "description": "Email-based staff invitations per business." },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Business inventory product catalog and stock levels." },
     "/sales/{saleId}": { "schema": { "$ref": "#/entities/Sale" }, "description": "Business sales invoices, line items, and debt balances." },
     "/purchases/{purchaseId}": { "schema": { "$ref": "#/entities/Purchase" }, "description": "Supplier purchase orders and stock intake." },

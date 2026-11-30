@@ -62,6 +62,33 @@ service cloud.firestore {
       );
     }
 
+    function isActiveBusinessMember(businessId) {
+      return isSignedIn() && isValidId(businessId)
+        && exists(/databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid))
+        && get(/databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid)).data.status == 'active'
+        && get(/databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid)).data.memberUid == request.auth.uid
+        && get(/databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid)).data.businessId == businessId;
+    }
+
+    function hasBusinessPerm(businessId, perm) {
+      return isBusinessOwner(businessId) || (
+        isActiveBusinessMember(businessId)
+        && get(/databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid)).data.permissions[perm] == true
+      );
+    }
+
+    function matchesBusinessOwner(data) {
+      return ('businessId' in data) && isValidId(data.businessId) && (
+        (
+          exists(/databases/$(database)/documents/businesses/$(data.businessId)) &&
+          data.ownerId == get(/databases/$(database)/documents/businesses/$(data.businessId)).data.ownerId
+        ) || (
+          existsAfter(/databases/$(database)/documents/businesses/$(data.businessId)) &&
+          data.ownerId == getAfter(/databases/$(database)/documents/businesses/$(data.businessId)).data.ownerId
+        )
+      );
+    }
+
     function isSupportedLanguage(lang) {
       return lang is string && lang.matches('^(en|sw|fr|ar|es|pt|de|zh|hi|it)$');
     }
@@ -122,7 +149,7 @@ service cloud.firestore {
 
     function isValidBusiness(data, businessId) {
       return data.keys().hasAll(['id', 'name', 'industry', 'country', 'currency', 'taxRate', 'lowStockThreshold', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'notifications', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'registeredAt', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == businessId && isValidId(data.id)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && data.industry is string && data.industry.size() >= 2 && data.industry.size() <= 80
@@ -134,6 +161,11 @@ service cloud.firestore {
         && (!('numberFormat' in data) || (data.numberFormat is string && data.numberFormat in ['en-US', 'de-DE', 'fr-FR', 'en-IN', 'ar-EG']))
         && (data.taxRate is int || data.taxRate is float) && data.taxRate >= 0 && data.taxRate <= 100
         && data.lowStockThreshold is int && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 100000
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 140))
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 1500))
+        && (!('status' in data) || (data.status is string && data.status in ['active', 'inactive', 'archived']))
+        && (!('registeredAt' in data) || isValidTimestampString(data.registeredAt))
         && (!('notifications' in data) || (
           data.notifications is map
           && data.notifications.keys().hasAll(['lowStock', 'debts', 'orders', 'dailyDigest'])
@@ -148,6 +180,78 @@ service cloud.firestore {
         && data.subscriptionStatus is string && data.subscriptionStatus in ['active', 'trialing', 'past_due']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberRole(role) {
+      return role is string && role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer'];
+    }
+
+    function isValidMemberPermissions(perms) {
+      return perms is map
+        && perms.keys().hasAll(['sales', 'inventory', 'finance', 'customers', 'reports', 'logistics', 'ai', 'settings'])
+        && perms.keys().hasOnly(['sales', 'inventory', 'finance', 'customers', 'reports', 'logistics', 'ai', 'settings'])
+        && perms.sales is bool
+        && perms.inventory is bool
+        && perms.finance is bool
+        && perms.customers is bool
+        && perms.reports is bool
+        && perms.logistics is bool
+        && perms.ai is bool
+        && perms.settings is bool;
+    }
+
+    function isValidBusinessMember(data, memberId) {
+      return data.keys().hasAll(['id', 'businessId', 'businessName', 'ownerId', 'memberUid', 'memberEmail', 'memberName', 'role', 'permissions', 'status', 'invitedBy', 'joinedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'memberUid', 'memberEmail', 'memberName', 'role', 'permissions', 'status', 'invitedBy', 'inviteId', 'joinedAt', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == memberId && isValidCompositeId(memberId)
+        && memberId == (data.businessId + '_' + data.memberUid)
+        && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.memberUid) && isValidId(data.invitedBy)
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+        && data.memberEmail is string && data.memberEmail.size() >= 3 && data.memberEmail.size() <= 254
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120
+        && isValidMemberRole(data.role)
+        && isValidMemberPermissions(data.permissions)
+        && data.status is string && data.status in ['active', 'suspended']
+        && (!('inviteId' in data) || isValidCompositeId(data.inviteId))
+        && isValidTimestampString(data.joinedAt)
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidBusinessInvite(data, inviteId) {
+      return data.keys().hasAll(['id', 'businessId', 'businessName', 'ownerId', 'memberEmail', 'role', 'permissions', 'status', 'invitedBy', 'invitedByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'memberEmail', 'memberName', 'role', 'permissions', 'status', 'invitedBy', 'invitedByName', 'acceptedUid', 'acceptedAt', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == inviteId && isValidCompositeId(inviteId)
+        && isValidId(data.businessId) && isValidId(data.ownerId) && isValidId(data.invitedBy)
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+        && data.memberEmail is string && data.memberEmail.size() >= 3 && data.memberEmail.size() <= 254
+        && (!('memberName' in data) || (data.memberName is string && data.memberName.size() <= 120))
+        && isValidMemberRole(data.role)
+        && isValidMemberPermissions(data.permissions)
+        && data.status is string && data.status in ['pending', 'accepted', 'revoked']
+        && data.invitedByName is string && data.invitedByName.size() >= 1 && data.invitedByName.size() <= 120
+        && (!('acceptedUid' in data) || isValidId(data.acceptedUid))
+        && (!('acceptedAt' in data) || isValidTimestampString(data.acceptedAt))
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidInviteAccept(data) {
+      let invitePath = /databases/$(database)/documents/business_invites/$(data.inviteId);
+      return ('inviteId' in data)
+        && isValidCompositeId(data.inviteId)
+        && exists(invitePath)
+        && get(invitePath).data.status == 'pending'
+        && get(invitePath).data.businessId == data.businessId
+        && get(invitePath).data.ownerId == data.ownerId
+        && getAfter(invitePath).data.status == 'accepted'
+        && getAfter(invitePath).data.acceptedUid == request.auth.uid
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && get(invitePath).data.memberEmail == request.auth.token.email.lower()
+        && data.memberUid == request.auth.uid
+        && data.role == get(invitePath).data.role
+        && data.permissions == get(invitePath).data.permissions
+        && data.status == 'active'
+        && data.invitedBy == get(invitePath).data.invitedBy;
     }
 
     function isValidProduct(data, productId) {
@@ -900,8 +1004,8 @@ service cloud.firestore {
     }
 
     match /businesses/{businessId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isActiveBusinessMember(businessId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isActiveBusinessMember(resource.data.id) || isAdmin());
       allow create: if isVerifiedUser()
         && isValidBusiness(incoming(), businessId)
         && incoming().ownerId == request.auth.uid
@@ -914,35 +1018,148 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            existing().ownerId == request.auth.uid
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(businessId, 'settings'))
             && incoming().id == existing().id
             && incoming().ownerId == existing().ownerId
             && incoming().subscriptionPlan == existing().subscriptionPlan
             && incoming().subscriptionStatus == existing().subscriptionStatus
             && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'notifications', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'updatedAt'])
           )
         );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
+    match /business_members/{memberId} {
+      allow get: if isSignedIn() && (
+        resource == null
+        || existing().memberUid == request.auth.uid
+        || existing().ownerId == request.auth.uid
+        || isBusinessOwner(existing().businessId)
+        || hasBusinessPerm(existing().businessId, 'settings')
+        || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.memberUid == request.auth.uid
+        || resource.data.ownerId == request.auth.uid
+        || isBusinessOwner(resource.data.businessId)
+        || hasBusinessPerm(resource.data.businessId, 'settings')
+        || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isValidBusinessMember(incoming(), memberId)
+        && matchesBusinessOwner(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isBusinessOwner(incoming().businessId)
+          || isValidInviteAccept(incoming())
+          || isAdmin()
+        );
+      allow update: if isVerifiedUser()
+        && isValidBusinessMember(incoming(), memberId)
+        && (
+          isAdmin() || (
+            (isBusinessOwner(existing().businessId) || hasBusinessPerm(existing().businessId, 'settings'))
+            && incoming().id == existing().id
+            && incoming().businessId == existing().businessId
+            && incoming().ownerId == existing().ownerId
+            && incoming().memberUid == existing().memberUid
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberName', 'role', 'permissions', 'status', 'businessName', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && (
+        existing().ownerId == request.auth.uid
+        || isBusinessOwner(existing().businessId)
+        || existing().memberUid == request.auth.uid
+        || isAdmin()
+      );
+    }
+
+    match /business_invites/{inviteId} {
+      allow get: if isSignedIn() && (
+        resource == null
+        || existing().ownerId == request.auth.uid
+        || isBusinessOwner(existing().businessId)
+        || hasBusinessPerm(existing().businessId, 'settings')
+        || ('email' in request.auth.token && request.auth.token.email is string && existing().memberEmail == request.auth.token.email.lower())
+        || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid
+        || isBusinessOwner(resource.data.businessId)
+        || hasBusinessPerm(resource.data.businessId, 'settings')
+        || ('email' in request.auth.token && request.auth.token.email is string && resource.data.memberEmail == request.auth.token.email.lower())
+        || isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isValidBusinessInvite(incoming(), inviteId)
+        && matchesBusinessOwner(incoming())
+        && incoming().invitedBy == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isBusinessOwner(incoming().businessId) || hasBusinessPerm(incoming().businessId, 'settings') || isAdmin());
+      allow update: if isVerifiedUser()
+        && isValidBusinessInvite(incoming(), inviteId)
+        && (
+          isAdmin() || (
+            (isBusinessOwner(existing().businessId) || hasBusinessPerm(existing().businessId, 'settings'))
+            && incoming().id == existing().id
+            && incoming().businessId == existing().businessId
+            && incoming().ownerId == existing().ownerId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'permissions', 'memberName', 'updatedAt'])
+          ) || (
+            existing().status == 'pending'
+            && incoming().status == 'accepted'
+            && 'email' in request.auth.token
+            && request.auth.token.email is string
+            && existing().memberEmail == request.auth.token.email.lower()
+            && incoming().acceptedUid == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().businessId == existing().businessId
+            && incoming().ownerId == existing().ownerId
+            && incoming().role == existing().role
+            && incoming().permissions == existing().permissions
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedUid', 'acceptedAt', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && (
+        existing().ownerId == request.auth.uid
+        || isBusinessOwner(existing().businessId)
+        || hasBusinessPerm(existing().businessId, 'settings')
+        || isAdmin()
+      );
+    }
+
     match /products/{productId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'inventory') || hasBusinessPerm(resource.data.businessId, 'sales'));
       allow create: if isVerifiedUser() && isValidProduct(incoming(), productId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'inventory');
       allow update: if isVerifiedUser() && isValidProduct(incoming(), productId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
             && (
-              incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']) ||
-              incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'status', 'updatedAt'])
+              (
+                (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'inventory') || hasBusinessPerm(existing().businessId, 'sales'))
+                && incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt'])
+              ) || (
+                (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'inventory'))
+                && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'status', 'updatedAt'])
+              )
             )
           )
         );
@@ -950,15 +1167,16 @@ service cloud.firestore {
     }
 
     match /sales/{saleId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'sales') || hasBusinessPerm(resource.data.businessId, 'finance') || hasBusinessPerm(resource.data.businessId, 'reports'));
       allow create: if isVerifiedUser() && isValidSale(incoming(), saleId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'sales');
       allow update: if isVerifiedUser() && isValidSale(incoming(), saleId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && existing().paymentStatus != 'paid'
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'sales') || hasBusinessPerm(existing().businessId, 'finance'))
+            && existing().paymentStatus != 'paid'
             && incoming().id == existing().id && incoming().businessId == existing().businessId
             && incoming().ownerId == existing().ownerId && incoming().createdBy == existing().createdBy
             && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
@@ -969,15 +1187,16 @@ service cloud.firestore {
     }
 
     match /purchases/{purchaseId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'inventory') || hasBusinessPerm(resource.data.businessId, 'finance'));
       allow create: if isVerifiedUser() && isValidPurchase(incoming(), purchaseId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'inventory');
       allow update: if isVerifiedUser() && isValidPurchase(incoming(), purchaseId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'inventory'))
+            && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
@@ -988,15 +1207,16 @@ service cloud.firestore {
     }
 
     match /incomes/{incomeId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'finance') || hasBusinessPerm(resource.data.businessId, 'reports'));
       allow create: if isVerifiedUser() && isValidIncome(incoming(), incomeId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'finance');
       allow update: if isVerifiedUser() && isValidIncome(incoming(), incomeId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'finance'))
+            && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
@@ -1007,15 +1227,16 @@ service cloud.firestore {
     }
 
     match /expenses/{expenseId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'finance') || hasBusinessPerm(resource.data.businessId, 'reports'));
       allow create: if isVerifiedUser() && isValidExpense(incoming(), expenseId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'finance');
       allow update: if isVerifiedUser() && isValidExpense(incoming(), expenseId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'finance'))
+            && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
@@ -1026,15 +1247,16 @@ service cloud.firestore {
     }
 
     match /customers/{customerId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'customers') || hasBusinessPerm(resource.data.businessId, 'sales'));
       allow create: if isVerifiedUser() && isValidCustomer(incoming(), customerId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && (hasBusinessPerm(incoming().businessId, 'customers') || hasBusinessPerm(incoming().businessId, 'sales'));
       allow update: if isVerifiedUser() && isValidCustomer(incoming(), customerId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'customers'))
+            && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
@@ -1045,15 +1267,16 @@ service cloud.firestore {
     }
 
     match /suppliers/{supplierId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'inventory'));
       allow create: if isVerifiedUser() && isValidSupplier(incoming(), supplierId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'inventory');
       allow update: if isVerifiedUser() && isValidSupplier(incoming(), supplierId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'inventory'))
+            && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
@@ -1064,15 +1287,16 @@ service cloud.firestore {
     }
 
     match /employees/{employeeId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'settings'));
       allow create: if isVerifiedUser() && isValidEmployee(incoming(), employeeId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'settings');
       allow update: if isVerifiedUser() && isValidEmployee(incoming(), employeeId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'settings'))
+            && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
@@ -1083,15 +1307,16 @@ service cloud.firestore {
     }
 
     match /farms/{farmId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'inventory'));
       allow create: if isVerifiedUser() && isValidFarm(incoming(), farmId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'inventory');
       allow update: if isVerifiedUser() && isValidFarm(incoming(), farmId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'inventory'))
+            && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
@@ -1102,15 +1327,16 @@ service cloud.firestore {
     }
 
     match /crops/{cropId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'inventory'));
       allow create: if isVerifiedUser() && isValidCrop(incoming(), cropId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'inventory');
       allow update: if isVerifiedUser() && isValidCrop(incoming(), cropId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'inventory'))
+            && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
@@ -1121,25 +1347,26 @@ service cloud.firestore {
     }
 
     match /harvests/{harvestId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'inventory'));
       allow create: if isVerifiedUser() && isValidHarvest(incoming(), harvestId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'inventory');
       allow update: if false;
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /vehicles/{vehicleId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'logistics'));
       allow create: if isVerifiedUser() && isValidVehicle(incoming(), vehicleId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'logistics');
       allow update: if isVerifiedUser() && isValidVehicle(incoming(), vehicleId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'logistics'))
+            && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
@@ -1150,15 +1377,16 @@ service cloud.firestore {
     }
 
     match /drivers/{driverId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'logistics'));
       allow create: if isVerifiedUser() && isValidDriver(incoming(), driverId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'logistics');
       allow update: if isVerifiedUser() && isValidDriver(incoming(), driverId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'logistics'))
+            && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
@@ -1169,12 +1397,12 @@ service cloud.firestore {
     }
 
     match /shipments/{shipmentId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAssignedDriverData(existing()) || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAssignedDriverData(resource.data) || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'logistics') || isAssignedDriverData(existing()) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'logistics') || isAssignedDriverData(resource.data) || isAdmin());
       allow create: if isVerifiedUser() && isValidShipment(incoming(), shipmentId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'logistics');
       allow update: if isVerifiedUser() && isValidShipment(incoming(), shipmentId)
         && (
           isAdmin() || (
@@ -1187,7 +1415,7 @@ service cloud.firestore {
             && (!incoming().diff(existing()).affectedKeys().hasAny(['currentLat', 'currentLng', 'lastGpsUpdateAt']) || incoming().gpsConsentGranted == true)
             && (
               (
-                existing().ownerId == request.auth.uid
+                (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'logistics'))
                 && incoming().diff(existing()).affectedKeys().hasOnly(['shipmentName', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'status', 'updatedAt'])
               ) || (
                 matchesDriverIdentity(existing())
@@ -1200,16 +1428,17 @@ service cloud.firestore {
     }
 
     match /marketplace_listings/{listingId} {
-      allow get: if isSignedIn() && (existing().status == 'active' || existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.status == 'active' || resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().status == 'active' || existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'sales') || isAdmin());
+      allow list: if isSignedIn() && (resource.data.status == 'active' || resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'sales') || isAdmin());
       allow create: if isVerifiedUser() && isValidListing(incoming(), listingId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'sales');
       allow update: if isVerifiedUser() && isValidListing(incoming(), listingId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && incoming().id == existing().id
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'sales'))
+            && incoming().id == existing().id
             && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
             && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
@@ -1220,15 +1449,16 @@ service cloud.firestore {
     }
 
     match /marketplace_orders/{orderId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'sales'));
       allow create: if isVerifiedUser() && isValidMarketplaceOrder(incoming(), orderId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && isBusinessOwner(incoming().businessId);
+        && hasBusinessPerm(incoming().businessId, 'sales');
       allow update: if isVerifiedUser() && isValidMarketplaceOrder(incoming(), orderId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid && existing().orderStatus != 'completed'
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'sales'))
+            && existing().orderStatus != 'completed'
             && incoming().id == existing().id && incoming().businessId == existing().businessId
             && incoming().ownerId == existing().ownerId && incoming().createdBy == existing().createdBy
             && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
@@ -1239,19 +1469,20 @@ service cloud.firestore {
     }
 
     match /ai_reports/{reportId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'ai'));
       allow create: if isVerifiedUser() && isValidAiReport(incoming(), reportId)
-        && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
-        && incoming().createdAt == request.time && isBusinessOwner(incoming().businessId);
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && hasBusinessPerm(incoming().businessId, 'ai');
       allow update: if false;
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     match /audit_logs/{logId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasBusinessPerm(resource.data.businessId, 'settings') || hasBusinessPerm(resource.data.businessId, 'reports'));
       allow create: if isVerifiedUser() && isValidAuditLog(incoming(), logId)
-        && incoming().ownerId == request.auth.uid && incoming().actorUid == request.auth.uid
-        && incoming().createdAt == request.time && isBusinessOwner(incoming().businessId);
+        && matchesBusinessOwner(incoming()) && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId));
       allow update, delete: if false;
     }
 
@@ -1517,20 +1748,20 @@ service cloud.firestore {
     }
 
     match /notification_preferences/{prefId} {
-      allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'reports') || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'reports') || isAdmin());
       allow create: if isVerifiedUser()
         && isValidNotificationPreferences(incoming(), prefId)
-        && incoming().ownerId == request.auth.uid
-        && prefId == (request.auth.uid + '_' + incoming().businessId)
-        && isBusinessOwner(incoming().businessId)
+        && matchesBusinessOwner(incoming())
+        && prefId == (incoming().ownerId + '_' + incoming().businessId)
+        && hasBusinessPerm(incoming().businessId, 'reports')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
         && isValidNotificationPreferences(incoming(), prefId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'reports'))
             && incoming().id == existing().id
             && incoming().ownerId == existing().ownerId
             && incoming().businessId == existing().businessId
@@ -1543,19 +1774,19 @@ service cloud.firestore {
     }
 
     match /daily_business_reports/{reportId} {
-      allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'reports') || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'reports') || isAdmin());
       allow create: if isVerifiedUser()
         && isValidDailyBusinessReport(incoming(), reportId)
-        && incoming().ownerId == request.auth.uid
-        && isBusinessOwner(incoming().businessId)
+        && matchesBusinessOwner(incoming())
+        && hasBusinessPerm(incoming().businessId, 'reports')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
         && isValidDailyBusinessReport(incoming(), reportId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'reports'))
             && incoming().id == existing().id
             && incoming().ownerId == existing().ownerId
             && incoming().businessId == existing().businessId
@@ -1568,14 +1799,22 @@ service cloud.firestore {
     }
 
     match /business_notifications/{notificationId} {
-      allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'reports') || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'reports') || isAdmin());
       allow create: if isVerifiedUser()
         && isValidBusinessNotification(incoming(), notificationId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (incoming().ownerId == request.auth.uid && isBusinessOwner(incoming().businessId))
+          (
+            matchesBusinessOwner(incoming())
+            && (
+              hasBusinessPerm(incoming().businessId, 'reports')
+              || hasBusinessPerm(incoming().businessId, 'sales')
+              || hasBusinessPerm(incoming().businessId, 'inventory')
+              || hasBusinessPerm(incoming().businessId, 'logistics')
+            )
+          )
           || (
             incoming().category == 'shipment_update'
             && ('shipmentId' in incoming())
@@ -1589,7 +1828,7 @@ service cloud.firestore {
         && isValidBusinessNotification(incoming(), notificationId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'reports'))
             && incoming().id == existing().id
             && incoming().ownerId == existing().ownerId
             && incoming().businessId == existing().businessId
@@ -1609,7 +1848,7 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidFcmDeviceToken(incoming(), tokenId)
         && incoming().ownerId == request.auth.uid
-        && isBusinessOwner(incoming().businessId)
+        && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId))
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
@@ -1621,7 +1860,7 @@ service cloud.firestore {
             && incoming().ownerId == existing().ownerId
             && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
-            && isBusinessOwner(incoming().businessId)
+            && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId))
             && incoming().diff(existing()).affectedKeys().hasOnly(['businessId', 'token', 'platform', 'userAgent', 'enabled', 'updatedAt'])
           )
         );
@@ -1730,36 +1969,36 @@ service cloud.firestore {
     }
 
     match /stock_movements/{movementId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'inventory') || hasBusinessPerm(existing().businessId, 'reports') || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'inventory') || hasBusinessPerm(resource.data.businessId, 'reports') || isAdmin());
       allow create: if isVerifiedUser()
         && isValidStockMovement(incoming(), movementId)
-        && incoming().ownerId == request.auth.uid
+        && matchesBusinessOwner(incoming())
         && incoming().actorUid == request.auth.uid
-        && isBusinessOwner(incoming().businessId)
+        && hasBusinessPerm(incoming().businessId, 'inventory')
         && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 
     match /financial_transactions/{txId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'finance') || hasBusinessPerm(existing().businessId, 'sales') || hasBusinessPerm(existing().businessId, 'reports') || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'finance') || hasBusinessPerm(resource.data.businessId, 'sales') || hasBusinessPerm(resource.data.businessId, 'reports') || isAdmin());
       allow create: if isVerifiedUser()
         && isValidFinancialTransaction(incoming(), txId)
-        && incoming().ownerId == request.auth.uid
+        && matchesBusinessOwner(incoming())
         && incoming().actorUid == request.auth.uid
-        && isBusinessOwner(incoming().businessId)
+        && (hasBusinessPerm(incoming().businessId, 'finance') || hasBusinessPerm(incoming().businessId, 'sales'))
         && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 
     match /security_alerts/{alertId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'reports') || hasBusinessPerm(existing().businessId, 'settings') || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'reports') || hasBusinessPerm(resource.data.businessId, 'settings') || isAdmin());
       allow create: if isVerifiedUser()
         && isValidSecurityAlert(incoming(), alertId)
-        && incoming().ownerId == request.auth.uid
-        && isBusinessOwner(incoming().businessId)
+        && matchesBusinessOwner(incoming())
+        && (hasBusinessPerm(incoming().businessId, 'reports') || hasBusinessPerm(incoming().businessId, 'settings'))
         && incoming().status == 'open'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -1767,7 +2006,7 @@ service cloud.firestore {
         && isValidSecurityAlert(incoming(), alertId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'settings'))
             && incoming().id == existing().id
             && incoming().ownerId == existing().ownerId
             && incoming().businessId == existing().businessId
@@ -1781,19 +2020,19 @@ service cloud.firestore {
     }
 
     match /employee_access_controls/{accessId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'settings') || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'settings') || isAdmin());
       allow create: if isVerifiedUser()
         && isValidEmployeeAccess(incoming(), accessId)
-        && incoming().ownerId == request.auth.uid
-        && isBusinessOwner(incoming().businessId)
+        && matchesBusinessOwner(incoming())
+        && hasBusinessPerm(incoming().businessId, 'settings')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
         && isValidEmployeeAccess(incoming(), accessId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'settings'))
             && incoming().id == existing().id
             && incoming().ownerId == existing().ownerId
             && incoming().businessId == existing().businessId
@@ -1805,14 +2044,14 @@ service cloud.firestore {
     }
 
     match /delivery_tracking_logs/{logId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAssignedDriverData(existing()) || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAssignedDriverData(resource.data) || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'logistics') || isAssignedDriverData(existing()) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'logistics') || isAssignedDriverData(resource.data) || isAdmin());
       allow create: if isVerifiedUser()
         && isValidDeliveryTrackingLog(incoming(), logId)
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time
         && (
-          (incoming().ownerId == request.auth.uid && isBusinessOwner(incoming().businessId))
+          (matchesBusinessOwner(incoming()) && hasBusinessPerm(incoming().businessId, 'logistics'))
           || isDriverOfShipmentDoc(incoming().shipmentId, incoming())
         );
       allow update, delete: if false;
@@ -1936,14 +2175,14 @@ service cloud.firestore {
     }
 
     match /shipment_events/{eventId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAssignedDriverData(existing()) || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAssignedDriverData(resource.data) || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'logistics') || isAssignedDriverData(existing()) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'logistics') || isAssignedDriverData(resource.data) || isAdmin());
       allow create: if isVerifiedUser()
         && isValidShipmentEvent(incoming(), eventId)
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time
         && (
-          (incoming().ownerId == request.auth.uid && isBusinessOwner(incoming().businessId))
+          (matchesBusinessOwner(incoming()) && hasBusinessPerm(incoming().businessId, 'logistics'))
           || isDriverOfShipmentDoc(incoming().shipmentId, incoming())
         );
       allow update: if false;
@@ -1963,12 +2202,14 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
               && (
                 get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId == request.auth.uid
+                || hasBusinessPerm(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.businessId, 'logistics')
                 || isAssignedDriverData(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
               )
             ) || (
               existsAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
               && (
                 getAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId == request.auth.uid
+                || hasBusinessPerm(getAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.businessId, 'logistics')
                 || isAssignedDriverData(getAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
               )
             )
@@ -1984,6 +2225,7 @@ service cloud.firestore {
             exists(/databases/$(database)/documents/shipments/$(existing().shipmentId))
             && (
               get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data.ownerId == request.auth.uid
+              || hasBusinessPerm(get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data.businessId, 'logistics')
               || (
                 matchesDriverIdentity(get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data)
                 && !(get(/databases/$(database)/documents/shipments/$(existing().shipmentId)).data.status in ['delivered', 'cancelled', 'returned'])
@@ -2001,13 +2243,13 @@ service cloud.firestore {
     }
 
     match /delivery_assignments/{assignmentId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAssignedDriverData(existing()) || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAssignedDriverData(resource.data) || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'logistics') || isAssignedDriverData(existing()) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'logistics') || isAssignedDriverData(resource.data) || isAdmin());
       allow create: if isVerifiedUser()
         && isValidDeliveryAssignment(incoming(), assignmentId)
-        && incoming().ownerId == request.auth.uid
+        && matchesBusinessOwner(incoming())
         && incoming().createdBy == request.auth.uid
-        && isBusinessOwner(incoming().businessId)
+        && hasBusinessPerm(incoming().businessId, 'logistics')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
@@ -2023,7 +2265,7 @@ service cloud.firestore {
             && incoming().updatedAt == request.time
             && (
               (
-                existing().ownerId == request.auth.uid
+                (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'logistics'))
                 && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'vehicleId', 'vehicleReg', 'scheduledWindowStart', 'scheduledWindowEnd', 'attemptCount', 'status', 'lastAttemptNotes', 'podCompleted', 'updatedAt'])
               ) || (
                 matchesDriverIdentity(existing())
@@ -2037,20 +2279,20 @@ service cloud.firestore {
     }
 
     match /carrier_integrations/{carrierId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'logistics') || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'logistics') || isAdmin());
       allow create: if isVerifiedUser()
         && isValidCarrierIntegration(incoming(), carrierId)
-        && incoming().ownerId == request.auth.uid
+        && matchesBusinessOwner(incoming())
         && incoming().createdBy == request.auth.uid
-        && isBusinessOwner(incoming().businessId)
+        && hasBusinessPerm(incoming().businessId, 'logistics')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
         && isValidCarrierIntegration(incoming(), carrierId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(existing().businessId, 'logistics'))
             && incoming().id == existing().id
             && incoming().businessId == existing().businessId
             && incoming().ownerId == existing().ownerId
@@ -2064,19 +2306,19 @@ service cloud.firestore {
     }
 
     match /tracking_settings/{businessId} {
-      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && (existing().ownerId == request.auth.uid || hasBusinessPerm(businessId, 'logistics') || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasBusinessPerm(resource.data.businessId, 'logistics') || isAdmin());
       allow create: if isVerifiedUser()
         && isValidTrackingSettings(incoming(), businessId)
-        && incoming().ownerId == request.auth.uid
-        && isBusinessOwner(businessId)
+        && matchesBusinessOwner(incoming())
+        && hasBusinessPerm(businessId, 'logistics')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
         && isValidTrackingSettings(incoming(), businessId)
         && (
           isAdmin() || (
-            existing().ownerId == request.auth.uid
+            (existing().ownerId == request.auth.uid || hasBusinessPerm(businessId, 'logistics'))
             && incoming().id == existing().id
             && incoming().businessId == existing().businessId
             && incoming().ownerId == existing().ownerId
