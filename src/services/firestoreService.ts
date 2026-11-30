@@ -216,20 +216,23 @@ export async function createBusinessWorkspace(params: {
     updatedAt: serverTimestamp(),
   });
 
-  batch.set(doc(db, 'audit_logs', logId), {
-    id: logId,
-    businessId,
-    ownerId: params.uid,
-    actorUid: params.uid,
-    action: 'BUSINESS_CREATED',
-    entityType: 'business',
-    entityId: businessId,
-    details: clampStr(`Created workspace ${params.name} (${params.currency})`, 500),
-    createdAt: serverTimestamp(),
-  });
-
   try {
     await batch.commit();
+    try {
+      await setDoc(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId,
+        ownerId: params.uid,
+        actorUid: params.uid,
+        action: 'BUSINESS_CREATED',
+        entityType: 'business',
+        entityId: businessId,
+        details: clampStr(`Created workspace ${params.name} (${params.currency})`, 500),
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-blocking audit trail write after workspace creation
+    }
     return businessId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `businesses/${businessId}`);

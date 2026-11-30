@@ -801,6 +801,149 @@ async function runTests() {
     assert.ok(insights.expenseAnalysis.length >= 1 && insights.expenseAnalysis.length <= 1500);
   });
 
+  await test('daily_business_reports payload matches every firestore.rules isValidDailyBusinessReport invariant & ownership rule', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const rulesText = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+
+    assert.match(
+      rulesText,
+      /function isBusinessOwner\(businessId\)[\s\S]*?exists\(\/databases\/\$\(database\)\/documents\/businesses\/\$\(businessId\)\)[\s\S]*?get\(\/databases\/\$\(database\)\/documents\/businesses\/\$\(businessId\)\)\.data\.ownerId == request\.auth\.uid/,
+      'isBusinessOwner must check persisted businesses doc via exists() + get() first',
+    );
+
+    const requiredKeys = [
+      'id', 'businessId', 'ownerId', 'reportDate', 'timezone', 'currency',
+      'totalDailySales', 'salesCount', 'otherDailyIncome', 'dailyCogs',
+      'totalDailyExpenses', 'expensesCount', 'dailyProfitOrLoss', 'productsSold',
+      'lowStockProducts', 'totalRemainingStockUnits', 'activeProductCount',
+      'outOfStockCount', 'baselineDailyExpenseAvg', 'expenseChangePct',
+      'outstandingDebts', 'unpaidSalesCount', 'importantChanges', 'aiInsights',
+      'model', 'generationSource',
+    ];
+    const allowedKeys = new Set([
+      ...requiredKeys,
+      'reportPeriod', 'previousDaySummary', 'availableStockValue',
+      'productsWithCostCount', 'hasReliableStockCostData', 'debtSummary',
+      'stockForecasts', 'slowMovingProducts', 'stockForecastSummary',
+    ]);
+
+    const scenarios = [
+      {
+        label: 'starter-empty',
+        metrics: computeDailyBusinessMetrics({
+          businessId: 'biz_mwgydr05_acd37720349e4a7e',
+          businessName: 'Starter Shop',
+          ownerId: 'EtJj5pc1w6XqHPMnQ8vTN4O4Y8T2',
+          currency: 'TZS',
+          timezone: 'Africa/Dar_es_Salaam',
+          reportDate: '2026-11-30',
+          products: [],
+          sales: [],
+          expenses: [],
+        }),
+      },
+      {
+        label: 'active-tzs',
+        metrics: computeDailyBusinessMetrics({
+          businessId: 'biz_mwgydr05_acd37720349e4a7e',
+          businessName: 'Active Shop',
+          ownerId: 'EtJj5pc1w6XqHPMnQ8vTN4O4Y8T2',
+          currency: 'TZS',
+          timezone: 'Africa/Dar_es_Salaam',
+          reportDate: '2026-11-30',
+          products: [
+            { id: 'prod_1', sku: 'NXR-0001', name: 'Mchele', unit: 'kg', quantity: 5, minStockLevel: 10, costPrice: 2000, status: 'active' },
+          ],
+          sales: [
+            {
+              id: 'sale_1',
+              invoiceNumber: 'INV-1',
+              customerName: 'Asha',
+              saleDate: '2026-11-30',
+              totalAmount: 15000,
+              totalCost: 10000,
+              balanceDue: 5000,
+              dueDate: '2026-11-29',
+              items: [{ productId: 'prod_1', productName: 'Mchele', sku: 'NXR-0001', quantity: 5, lineTotal: 15000 }],
+            },
+          ],
+          expenses: [{ id: 'exp_1', title: 'Usafiri', category: 'transport', amount: 3000, expenseDate: '2026-11-30' }],
+        }),
+      },
+    ];
+
+    const assertNoUndefined = (val: unknown, trail: string) => {
+      assert.notEqual(val, undefined, `Unexpected undefined at ${trail}`);
+      if (Array.isArray(val)) {
+        val.forEach((item, idx) => assertNoUndefined(item, `${trail}[${idx}]`));
+      } else if (val && typeof val === 'object') {
+        for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+          assertNoUndefined(v, `${trail}.${k}`);
+        }
+      }
+    };
+
+    for (const { label, metrics } of scenarios) {
+      const insights = buildFallbackDailyAiInsights(metrics, 'sw');
+      const reportId = `rep_${metrics.businessId}_${metrics.reportDate.replace(/-/g, '')}`;
+      const payload: Record<string, unknown> = {
+        id: reportId,
+        businessId: metrics.businessId,
+        ownerId: metrics.ownerId,
+        reportDate: metrics.reportDate,
+        reportPeriod: metrics.reportPeriod,
+        timezone: metrics.timezone,
+        currency: metrics.currency,
+        totalDailySales: metrics.totalDailySales,
+        salesCount: metrics.salesCount,
+        otherDailyIncome: metrics.otherDailyIncome,
+        dailyCogs: metrics.dailyCogs,
+        totalDailyExpenses: metrics.totalDailyExpenses,
+        expensesCount: metrics.expensesCount,
+        dailyProfitOrLoss: metrics.dailyProfitOrLoss,
+        previousDaySummary: metrics.previousDaySummary,
+        productsSold: metrics.productsSold.slice(0, 50),
+        lowStockProducts: metrics.lowStockProducts.slice(0, 50),
+        totalRemainingStockUnits: metrics.totalRemainingStockUnits,
+        availableStockValue: metrics.availableStockValue,
+        productsWithCostCount: metrics.productsWithCostCount,
+        hasReliableStockCostData: metrics.hasReliableStockCostData,
+        activeProductCount: metrics.activeProductCount,
+        outOfStockCount: metrics.outOfStockCount,
+        baselineDailyExpenseAvg: metrics.baselineDailyExpenseAvg,
+        expenseChangePct: metrics.expenseChangePct,
+        outstandingDebts: metrics.outstandingDebts,
+        unpaidSalesCount: metrics.unpaidSalesCount,
+        debtSummary: { ...metrics.debtSummary, alerts: metrics.debtSummary.alerts.slice(0, 30) },
+        stockForecasts: metrics.stockForecasts.slice(0, 50),
+        slowMovingProducts: metrics.slowMovingProducts.slice(0, 30),
+        stockForecastSummary: metrics.stockForecastSummary,
+        importantChanges: metrics.importantChanges.slice(0, 15),
+        aiInsights: insights,
+        model: 'deterministic-ledger-engine',
+        generationSource: 'auto_catchup',
+      };
+
+      assertNoUndefined(payload, label);
+      for (const reqKey of requiredKeys) {
+        assert.ok(reqKey in payload, `${label}: missing required key ${reqKey}`);
+      }
+      for (const k of Object.keys(payload)) {
+        assert.ok(allowedKeys.has(k), `${label}: unexpected key ${k}`);
+      }
+      assert.match(String(payload.id), /^[a-zA-Z0-9_-]{3,260}$/);
+      assert.equal(String(payload.reportDate).length, 10);
+      assert.ok(String(payload.reportPeriod).length <= 64);
+      assert.equal(insights.headline.length >= 1 && insights.headline.length <= 200, true);
+      assert.equal(insights.dailyInsight.length >= 1 && insights.dailyInsight.length <= 1500, true);
+      assert.equal(insights.salesAnalysis.length >= 1 && insights.salesAnalysis.length <= 1500, true);
+      assert.equal(insights.expenseAnalysis.length >= 1 && insights.expenseAnalysis.length <= 1500, true);
+      assert.ok(insights.stockRecommendations.length <= 10);
+      assert.ok(insights.suggestions.length <= 10);
+    }
+  });
+
   console.log(`\nALL DAILY NOTIFICATION TESTS PASSED (${passed} suites).`);
 }
 

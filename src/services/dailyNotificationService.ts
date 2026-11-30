@@ -101,12 +101,6 @@ const ALLOWED_NOTIFICATION_PREF_KEYS = new Set([
   'lastSentDate', 'createdAt', 'updatedAt',
 ]);
 
-const ALLOWED_BUSINESS_NOTIFICATION_KEYS = new Set([
-  'id', 'ownerId', 'businessId', 'shipmentId', 'reportId', 'reportDate',
-  'reportPeriod', 'category', 'severity', 'priority', 'title', 'message',
-  'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt',
-]);
-
 const ALLOWED_FCM_TOKEN_KEYS = new Set([
   'id', 'ownerId', 'businessId', 'token', 'platform', 'userAgent',
   'enabled', 'createdAt', 'updatedAt',
@@ -114,6 +108,27 @@ const ALLOWED_FCM_TOKEN_KEYS = new Set([
 
 function hasValidTimestamp(value: unknown): boolean {
   return Boolean(value) && typeof (value as { toMillis?: unknown })?.toMillis === 'function';
+}
+
+function stripUndefinedValues<T>(value: T): T {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedValues(item)) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return value;
+    }
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (entry !== undefined) {
+        cleaned[key] = stripUndefinedValues(entry);
+      }
+    }
+    return cleaned as T;
+  }
+  return value;
 }
 
 function buildCleanUpdatePayload(
@@ -166,6 +181,15 @@ async function safeGetExistingDocFromServer(ref: ReturnType<typeof doc>) {
   }
 }
 
+async function resolveAuthoritativeDocSnapshot(ref: ReturnType<typeof doc>) {
+  if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+    const serverSnap = await safeGetExistingDocFromServer(ref);
+    if (serverSnap) return { snap: serverSnap, fromServer: true as const };
+  }
+  const cacheSnap = await safeGetExistingDoc(ref);
+  return { snap: cacheSnap, fromServer: false as const };
+}
+
 export function getPreferenceDocId(ownerId: string, businessId: string): string {
   return `${ownerId}_${businessId}`;
 }
@@ -184,7 +208,7 @@ export async function upsertNotificationPreferences(params: {
 
   const id = getPreferenceDocId(params.ownerId, params.business.id);
   const ref = doc(db, 'notification_preferences', id);
-  const existing = await safeGetExistingDoc(ref);
+  const { snap: existing } = await resolveAuthoritativeDocSnapshot(ref);
 
   const cleanTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(params.preferredTime.trim())
     ? params.preferredTime.trim()
@@ -239,7 +263,19 @@ export async function upsertNotificationPreferences(params: {
           updatePayload,
           ALLOWED_NOTIFICATION_PREF_KEYS,
         );
-        await updateDoc(ref, cleanUpdate);
+        try {
+          await updateDoc(ref, cleanUpdate);
+        } catch (updateErr) {
+          const serverCheck = await safeGetExistingDocFromServer(ref);
+          if (serverCheck && !serverCheck.exists()) {
+            await setDoc(ref, {
+              ...basePayload,
+              createdAt: serverTimestamp(),
+            });
+          } else {
+            throw updateErr;
+          }
+        }
       } else {
         await setDoc(ref, {
           ...basePayload,
@@ -383,7 +419,7 @@ export async function generateAndPersistDailyReport(params: {
   const dateCompact = normalizedReportDate.replace(/-/g, '');
   const reportId = `rep_${params.business.id}_${dateCompact}`;
   const reportRef = doc(db, 'daily_business_reports', reportId);
-  const existingReport = await safeGetExistingDoc(reportRef);
+  const { snap: existingReport } = await resolveAuthoritativeDocSnapshot(reportRef);
 
   const reportPayload: Record<string, unknown> = {
     id: reportId,
@@ -400,9 +436,9 @@ export async function generateAndPersistDailyReport(params: {
     totalDailyExpenses: safeBoundedNumber(metrics.totalDailyExpenses, 0, 1e15),
     expensesCount: safeBoundedInt(metrics.expensesCount, 0, 1_000_000),
     dailyProfitOrLoss: safeBoundedNumber(metrics.dailyProfitOrLoss, -1e15, 1e15),
-    previousDaySummary: metrics.previousDaySummary,
-    productsSold: metrics.productsSold.slice(0, 50),
-    lowStockProducts: metrics.lowStockProducts.slice(0, 50),
+    previousDaySummary: stripUndefinedValues(metrics.previousDaySummary),
+    productsSold: stripUndefinedValues(metrics.productsSold.slice(0, 50)),
+    lowStockProducts: stripUndefinedValues(metrics.lowStockProducts.slice(0, 50)),
     totalRemainingStockUnits: safeBoundedNumber(metrics.totalRemainingStockUnits, 0, 1e15),
     availableStockValue:
       metrics.availableStockValue === null
@@ -416,14 +452,14 @@ export async function generateAndPersistDailyReport(params: {
     expenseChangePct: safeBoundedNumber(metrics.expenseChangePct, -100, 1e14),
     outstandingDebts: safeBoundedNumber(metrics.outstandingDebts, 0, 1e15),
     unpaidSalesCount: safeBoundedInt(metrics.unpaidSalesCount, 0, 1_000_000),
-    debtSummary: {
+    debtSummary: stripUndefinedValues({
       ...metrics.debtSummary,
       alerts: metrics.debtSummary.alerts.slice(0, 30),
-    },
-    stockForecasts: metrics.stockForecasts.slice(0, 50),
-    slowMovingProducts: metrics.slowMovingProducts.slice(0, 30),
-    stockForecastSummary: metrics.stockForecastSummary,
-    importantChanges: metrics.importantChanges.slice(0, 15),
+    }),
+    stockForecasts: stripUndefinedValues(metrics.stockForecasts.slice(0, 50)),
+    slowMovingProducts: stripUndefinedValues(metrics.slowMovingProducts.slice(0, 30)),
+    stockForecastSummary: stripUndefinedValues(metrics.stockForecastSummary),
+    importantChanges: stripUndefinedValues(metrics.importantChanges.slice(0, 15)),
     aiInsights: sanitizedAiInsights,
     model: clampStr(model, 80) || 'deterministic-ledger-engine',
     generationSource: params.source,
@@ -441,7 +477,19 @@ export async function generateAndPersistDailyReport(params: {
           reportPayload,
           ALLOWED_DAILY_REPORT_KEYS,
         );
-        await updateDoc(reportRef, cleanUpdate);
+        try {
+          await updateDoc(reportRef, cleanUpdate);
+        } catch (updateErr) {
+          const serverCheck = await safeGetExistingDocFromServer(reportRef);
+          if (serverCheck && !serverCheck.exists()) {
+            await setDoc(reportRef, {
+              ...reportPayload,
+              createdAt: serverTimestamp(),
+            });
+          } else {
+            throw updateErr;
+          }
+        }
       } else {
         await setDoc(reportRef, {
           ...reportPayload,
@@ -487,7 +535,7 @@ export async function generateAndPersistDailyReport(params: {
 
   for (const cand of candidates) {
     const notifRef = doc(db, 'business_notifications', cand.id);
-    const existingNotif = await safeGetExistingDoc(notifRef);
+    const { snap: existingNotif } = await resolveAuthoritativeDocSnapshot(notifRef);
     const baseNotif: Record<string, unknown> = {
       id: cand.id,
       ownerId: params.ownerId,
@@ -517,13 +565,19 @@ export async function generateAndPersistDailyReport(params: {
         updatedAt: serverTimestamp(),
       };
       if (existingNotif?.exists()) {
-        const existingNotifData = existingNotif.data() as Record<string, unknown> | undefined;
-        const cleanUpdate = buildCleanUpdatePayload(
-          existingNotifData,
-          notifUpdate,
-          ALLOWED_BUSINESS_NOTIFICATION_KEYS,
-        );
-        await updateDoc(notifRef, cleanUpdate);
+        try {
+          await updateDoc(notifRef, notifUpdate);
+        } catch (updateErr) {
+          const serverCheck = await safeGetExistingDocFromServer(notifRef);
+          if (serverCheck && !serverCheck.exists()) {
+            await setDoc(notifRef, {
+              ...baseNotif,
+              createdAt: serverTimestamp(),
+            });
+          } else {
+            throw updateErr;
+          }
+        }
       } else {
         try {
           await setDoc(notifRef, {
@@ -533,13 +587,7 @@ export async function generateAndPersistDailyReport(params: {
         } catch (notifCreateErr) {
           const serverCheck = await safeGetExistingDocFromServer(notifRef);
           if (serverCheck?.exists()) {
-            const serverData = serverCheck.data() as Record<string, unknown> | undefined;
-            const cleanUpdate = buildCleanUpdatePayload(
-              serverData,
-              notifUpdate,
-              ALLOWED_BUSINESS_NOTIFICATION_KEYS,
-            );
-            await updateDoc(notifRef, cleanUpdate);
+            await updateDoc(notifRef, notifUpdate);
           } else {
             throw notifCreateErr;
           }

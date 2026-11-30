@@ -51,9 +51,15 @@ service cloud.firestore {
     }
 
     function isBusinessOwner(businessId) {
-      return isValidId(businessId) &&
-        existsAfter(/databases/$(database)/documents/businesses/$(businessId)) &&
-        getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid;
+      return isValidId(businessId) && (
+        (
+          exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+          get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid
+        ) || (
+          existsAfter(/databases/$(database)/documents/businesses/$(businessId)) &&
+          getAfter(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid
+        )
+      );
     }
 
     function isSupportedLanguage(lang) {
@@ -1953,10 +1959,18 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() || (
-            existsAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
-            && (
-              getAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId == request.auth.uid
-              || isAssignedDriverData(getAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
+            (
+              exists(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
+              && (
+                get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId == request.auth.uid
+                || isAssignedDriverData(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
+              )
+            ) || (
+              existsAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
+              && (
+                getAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId == request.auth.uid
+                || isAssignedDriverData(getAfter(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
+              )
             )
           )
         );

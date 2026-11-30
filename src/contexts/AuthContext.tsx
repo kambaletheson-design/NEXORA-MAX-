@@ -220,6 +220,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [businessesLoaded, setBusinessesLoaded] = useState(false);
+  const [businessesSynced, setBusinessesSynced] = useState(false);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
@@ -273,6 +274,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const lastActivityAtRef = useRef<number>(Date.now());
   const autoCatchupRunKeyRef = useRef<string>('');
   const seededPrefBizRef = useRef<string>('');
+  const inFlightDailyReportRef = useRef<Promise<{
+    report: DailyBusinessReport;
+    notifications: BusinessNotification[];
+  } | null> | null>(null);
   const [workspaceDataLoading, setWorkspaceDataLoading] = useState(false);
   const [pendingQueueOps, setPendingQueueOps] = useState<OfflineQueuedOperation[]>([]);
   const [cachedAtIso, setCachedAtIso] = useState<string | null>(null);
@@ -335,6 +340,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfileLoaded(false);
         setBusinesses([]);
         setBusinessesLoaded(false);
+        setBusinessesSynced(false);
         setProducts([]);
         setSales([]);
         setPurchases([]);
@@ -505,11 +511,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const list = snap.docs.map((d) => d.data() as Business);
         setBusinesses(list);
         setBusinessesLoaded(true);
+        if (!snap.metadata.fromCache) {
+          setBusinessesSynced(true);
+        }
       },
       (error) => {
         logDevWarn('Firestore read fallback for businesses', error);
         setBusinesses([]);
         setBusinessesLoaded(true);
+        setBusinessesSynced(false);
       },
     );
 
@@ -1070,47 +1080,55 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const generateDailyReportNow = useCallback(
     async (source: DailyReportGenerationSource = 'manual') => {
       if (!user || !emailVerified || !activeBusiness) return null;
-      setGeneratingDailyReport(true);
-      try {
-        const idToken = await user.getIdToken();
-        const result = await generateAndPersistDailyReport({
-          idToken,
-          ownerId: user.uid,
-          business: activeBusiness,
-          language,
-          preferences: notificationPreferences,
-          source,
-          products: verifiedWorkspace.products,
-          sales: verifiedWorkspace.sales,
-          expenses: verifiedWorkspace.expenses,
-          incomes: verifiedWorkspace.incomes,
-          purchases: verifiedWorkspace.purchases,
-          shipments: verifiedWorkspace.shipments,
-          crops,
-        });
-
-        const leadNotif = result.notifications[0];
-        if (
-          leadNotif &&
-          (notificationPreferences?.pushEnabled ?? false) &&
-          typeof Notification !== 'undefined' &&
-          Notification.permission === 'granted'
-        ) {
-          showBrowserNotificationSafe(leadNotif.title, leadNotif.message, leadNotif.route);
-        }
-
-        if (leadNotif) {
-          setForegroundPushToast({
-            title: leadNotif.title,
-            body: leadNotif.message,
-            route: leadNotif.route,
-          });
-        }
-
-        return result;
-      } finally {
-        setGeneratingDailyReport(false);
+      if (inFlightDailyReportRef.current) {
+        return inFlightDailyReportRef.current;
       }
+      const runPromise = (async () => {
+        setGeneratingDailyReport(true);
+        try {
+          const idToken = await user.getIdToken();
+          const result = await generateAndPersistDailyReport({
+            idToken,
+            ownerId: user.uid,
+            business: activeBusiness,
+            language,
+            preferences: notificationPreferences,
+            source,
+            products: verifiedWorkspace.products,
+            sales: verifiedWorkspace.sales,
+            expenses: verifiedWorkspace.expenses,
+            incomes: verifiedWorkspace.incomes,
+            purchases: verifiedWorkspace.purchases,
+            shipments: verifiedWorkspace.shipments,
+            crops,
+          });
+
+          const leadNotif = result.notifications[0];
+          if (
+            leadNotif &&
+            (notificationPreferences?.pushEnabled ?? false) &&
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted'
+          ) {
+            showBrowserNotificationSafe(leadNotif.title, leadNotif.message, leadNotif.route);
+          }
+
+          if (leadNotif) {
+            setForegroundPushToast({
+              title: leadNotif.title,
+              body: leadNotif.message,
+              route: leadNotif.route,
+            });
+          }
+
+          return result;
+        } finally {
+          inFlightDailyReportRef.current = null;
+          setGeneratingDailyReport(false);
+        }
+      })();
+      inFlightDailyReportRef.current = runPromise;
+      return runPromise;
     },
     [
       user,
@@ -1174,6 +1192,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       !user ||
       !emailVerified ||
       !activeBusiness ||
+      !businessesSynced ||
       workspaceDataLoading ||
       !notificationPrefLoaded ||
       !notificationPreferences ||
@@ -1204,6 +1223,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     user,
     emailVerified,
     activeBusiness,
+    businessesSynced,
     workspaceDataLoading,
     notificationPrefLoaded,
     notificationPreferences,
