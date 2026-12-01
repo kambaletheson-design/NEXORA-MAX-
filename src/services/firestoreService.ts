@@ -2,6 +2,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -676,14 +677,12 @@ export async function recordSaleAtomic(params: {
   if (params.items.length === 0) {
     throw new Error('At least one product line item is required.');
   }
-  const productById = new Map<string, Product>(params.items.map((i) => [i.product.id, i.product]));
 
   try {
     return await recordSaleOfflineFirst({
       ...params,
       liveCommitFn: async (saleData) => {
         const logId = generateEntityId('log');
-        const batch = writeBatch(db);
         const qtyByProductId = new Map<string, number>();
         for (const item of saleData.lineItems) {
           qtyByProductId.set(
@@ -691,69 +690,152 @@ export async function recordSaleAtomic(params: {
             safeAddMoney(qtyByProductId.get(item.productId) ?? 0, item.quantity),
           );
         }
+        const uniqueProdIds = Array.from(qtyByProductId.keys());
+        const topSaleRef = doc(db, 'sales', saleData.saleId);
+        const subSaleRef = doc(db, 'businesses', params.businessId, 'sales', saleData.saleId);
 
-        for (const [prodId, soldQty] of qtyByProductId.entries()) {
-          const product = productById.get(prodId)!;
-          const remainingQty = Math.max(0, safeSubtractMoney(product.quantity, soldQty));
-          batch.update(doc(db, 'products', prodId), {
-            quantity: remainingQty,
-            updatedAt: serverTimestamp(),
+        await runTransaction(db, async (tx) => {
+          // 1. Perform all reads first inside transaction
+          const [topSaleSnap, subSaleSnap, ...prodSnaps] = await Promise.all([
+            tx.get(topSaleRef),
+            tx.get(subSaleRef),
+            ...uniqueProdIds.map((prodId) => tx.get(doc(db, 'products', prodId))),
+          ]);
+
+          // 2. Server-side idempotency guard: never deduct stock twice for the same saleId
+          if (topSaleSnap.exists() && subSaleSnap.exists()) {
+            return;
+          }
+          if (topSaleSnap.exists() && !subSaleSnap.exists()) {
+            tx.set(subSaleRef, {
+              ...topSaleSnap.data(),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            return;
+          }
+          if (subSaleSnap.exists() && !topSaleSnap.exists()) {
+            tx.set(topSaleRef, {
+              ...subSaleSnap.data(),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            return;
+          }
+
+          // 3. Validate live stock on server and enrich line item metadata
+          const liveProductById = new Map<string, Product>();
+          const nextStockByProdId = new Map<string, number>();
+
+          for (let idx = 0; idx < uniqueProdIds.length; idx += 1) {
+            const prodId = uniqueProdIds[idx];
+            const soldQty = qtyByProductId.get(prodId) ?? 0;
+            const prodSnap = prodSnaps[idx];
+            if (!prodSnap.exists()) {
+              throw new Error('Selected product could not be found in inventory.');
+            }
+            const liveProd = prodSnap.data() as Product;
+            if (liveProd.businessId !== params.businessId) {
+              throw new Error('Selected product does not belong to this business.');
+            }
+            const liveQty = Math.max(0, roundCurrency(Number(liveProd.quantity) || 0));
+            if (liveQty < soldQty) {
+              throw new Error(
+                `Insufficient stock for ${liveProd.name}. Available: ${liveQty} ${liveProd.unit || 'pcs'}`,
+              );
+            }
+            liveProductById.set(prodId, liveProd);
+            nextStockByProdId.set(prodId, Math.max(0, safeSubtractMoney(liveQty, soldQty)));
+          }
+
+          const safeLineItems: SaleLineItem[] = saleData.lineItems.map((item) => {
+            const liveProd = liveProductById.get(item.productId);
+            const resolvedCost = Number.isFinite(Number(item.costPrice))
+              ? Math.max(0, roundCurrency(Number(item.costPrice)))
+              : Math.max(0, roundCurrency(Number(liveProd?.costPrice) || 0));
+            return {
+              productId: item.productId,
+              sku: clampStr(item.sku || liveProd?.sku || item.productId.slice(0, 16), FIELD_LIMITS.SKU_MAX) || 'ITEM',
+              productName: clampStr(item.productName || liveProd?.name || 'Product', FIELD_LIMITS.PRODUCT_NAME_MAX) || 'Product',
+              unit: clampStr(item.unit || liveProd?.unit || 'pcs', FIELD_LIMITS.UNIT_MAX) || 'pcs',
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+              costPrice: resolvedCost,
+              lineTotal: item.lineTotal,
+            };
           });
-        }
 
-        const salePayload: Record<string, unknown> = {
-          id: saleData.saleId,
-          businessId: params.businessId,
-          ownerId: params.ownerId,
-          createdBy: params.actorUid,
-          invoiceNumber: saleData.invoiceNumber,
-          customerName: clampStr(saleData.customerName, FIELD_LIMITS.CUSTOMER_NAME_MAX),
-          items: saleData.lineItems,
-          subtotal: saleData.subtotal,
-          taxAmount: saleData.taxAmount,
-          discountAmount: saleData.discountAmount,
-          totalAmount: saleData.totalAmount,
-          totalCost: saleData.totalCost,
-          amountPaid: saleData.amountPaid,
-          balanceDue: saleData.balanceDue,
-          paymentMethod: saleData.paymentMethod,
-          paymentStatus: saleData.paymentStatus,
-          saleDate: saleData.saleDate,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-        if (saleData.currency) salePayload.currency = saleData.currency;
-        if (saleData.dueDate && saleData.dueDate.trim()) {
-          salePayload.dueDate = clampStr(saleData.dueDate, 32);
-        }
-        if (saleData.customerPhone && saleData.customerPhone.trim()) {
-          salePayload.customerPhone = clampStr(saleData.customerPhone, FIELD_LIMITS.PHONE_MAX);
-        }
-        if (saleData.notes && saleData.notes.trim()) {
-          salePayload.notes = clampStr(saleData.notes, FIELD_LIMITS.NOTES_MAX);
-        }
+          const totalCost = safeLineItems.reduce(
+            (sum, li) => safeAddMoney(sum, safeMultiplyMoney(li.quantity, li.costPrice)),
+            0,
+          );
 
-        batch.set(doc(db, 'sales', saleData.saleId), salePayload);
-        batch.set(doc(db, 'businesses', params.businessId, 'sales', saleData.saleId), salePayload);
-        batch.set(doc(db, 'audit_logs', logId), {
-          id: logId,
-          businessId: params.businessId,
-          ownerId: params.ownerId,
-          actorUid: params.actorUid,
-          action: 'SALE_RECORDED',
-          entityType: 'sale',
-          entityId: saleData.saleId,
-          details: clampStr(
-            `Invoice ${saleData.invoiceNumber} for ${saleData.customerName}: total ${saleData.totalAmount} (${saleData.paymentStatus})`,
-            500,
-          ),
-          createdAt: serverTimestamp(),
+          // 4. Perform atomic writes (deduct stock + save sale in both scopes + audit log)
+          for (const [prodId, remainingQty] of nextStockByProdId.entries()) {
+            tx.update(doc(db, 'products', prodId), {
+              quantity: remainingQty,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const salePayload: Record<string, unknown> = {
+            id: saleData.saleId,
+            businessId: params.businessId,
+            ownerId: params.ownerId,
+            createdBy: params.actorUid,
+            invoiceNumber: saleData.invoiceNumber,
+            customerName: clampStr(saleData.customerName, FIELD_LIMITS.CUSTOMER_NAME_MAX) || 'Walk-in Customer',
+            items: safeLineItems,
+            subtotal: saleData.subtotal,
+            taxAmount: saleData.taxAmount,
+            discountAmount: saleData.discountAmount,
+            totalAmount: saleData.totalAmount,
+            totalCost,
+            amountPaid: saleData.amountPaid,
+            balanceDue: saleData.balanceDue,
+            paymentMethod: saleData.paymentMethod,
+            paymentStatus: saleData.paymentStatus,
+            saleDate: saleData.saleDate,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (saleData.currency) salePayload.currency = saleData.currency;
+          if (saleData.dueDate && saleData.dueDate.trim().length >= 8) {
+            salePayload.dueDate = clampStr(saleData.dueDate, 32);
+          }
+          if (saleData.customerPhone && saleData.customerPhone.trim()) {
+            salePayload.customerPhone = clampStr(saleData.customerPhone, FIELD_LIMITS.PHONE_MAX);
+          }
+          if (saleData.notes && saleData.notes.trim()) {
+            salePayload.notes = clampStr(saleData.notes, FIELD_LIMITS.NOTES_MAX);
+          }
+
+          tx.set(topSaleRef, salePayload);
+          tx.set(subSaleRef, salePayload);
+          tx.set(doc(db, 'audit_logs', logId), {
+            id: logId,
+            businessId: params.businessId,
+            ownerId: params.ownerId,
+            actorUid: params.actorUid,
+            action: 'SALE_RECORDED',
+            entityType: 'sale',
+            entityId: saleData.saleId,
+            details: clampStr(
+              `Invoice ${saleData.invoiceNumber} for ${saleData.customerName}: total ${saleData.totalAmount} (${saleData.paymentStatus})`,
+              500,
+            ),
+            createdAt: serverTimestamp(),
+          });
         });
-        await batch.commit();
       },
     });
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith('Insufficient stock')) {
+    if (
+      error instanceof Error &&
+      (error.message.startsWith('Insufficient stock') ||
+        error.message.startsWith('At least one product') ||
+        error.message.startsWith('Selected product'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.CREATE, 'sales');
@@ -771,9 +853,6 @@ export async function recordDebtPaymentAtomic(
     throw new Error('This invoice is already fully paid.');
   }
   const safePayment = Math.max(0.01, roundCurrency(paymentAmount));
-  const newPaid = Math.min(sale.totalAmount, safeAddMoney(sale.amountPaid, safePayment));
-  const newBalance = Math.max(0, safeSubtractMoney(sale.totalAmount, newPaid));
-  const newStatus: Sale['paymentStatus'] = newBalance === 0 ? 'paid' : 'partial';
 
   try {
     return await recordDebtPaymentOfflineFirst({
@@ -783,39 +862,60 @@ export async function recordDebtPaymentAtomic(
       actorUid,
       clientTxId,
       liveCommitFn: async () => {
+        const topSaleRef = doc(db, 'sales', sale.id);
         const subRef = doc(db, 'businesses', sale.businessId, 'sales', sale.id);
-        const subSnap = await getDoc(subRef).catch(() => null);
-        const paymentPatch = {
-          amountPaid: newPaid,
-          balanceDue: newBalance,
-          paymentStatus: newStatus,
-          paymentMethod,
-          updatedAt: serverTimestamp(),
-        };
         const logId = generateEntityId('log');
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'sales', sale.id), paymentPatch);
-        if (subSnap?.exists()) {
-          batch.update(subRef, paymentPatch);
-        }
-        batch.set(doc(db, 'audit_logs', logId), {
-          id: logId,
-          businessId: sale.businessId,
-          ownerId: sale.ownerId,
-          actorUid,
-          action: 'DEBT_PAYMENT_RECORDED',
-          entityType: 'sale',
-          entityId: sale.id,
-          details: clampStr(
-            `Received ${safePayment} on ${sale.invoiceNumber}. Remaining balance: ${newBalance}`,
-            500,
-          ),
-          createdAt: serverTimestamp(),
+
+        await runTransaction(db, async (tx) => {
+          const [topSnap, subSnap] = await Promise.all([tx.get(topSaleRef), tx.get(subRef)]);
+          const liveSale = topSnap.exists()
+            ? (topSnap.data() as Sale)
+            : subSnap.exists()
+              ? (subSnap.data() as Sale)
+              : null;
+          if (!liveSale) {
+            throw new Error('Invoice record could not be found.');
+          }
+          if (liveSale.paymentStatus === 'paid' || liveSale.balanceDue <= 0) {
+            return;
+          }
+          const newPaid = Math.min(liveSale.totalAmount, safeAddMoney(liveSale.amountPaid, safePayment));
+          const newBalance = Math.max(0, safeSubtractMoney(liveSale.totalAmount, newPaid));
+          const newStatus: Sale['paymentStatus'] = newBalance === 0 ? 'paid' : 'partial';
+          const paymentPatch = {
+            amountPaid: newPaid,
+            balanceDue: newBalance,
+            paymentStatus: newStatus,
+            paymentMethod,
+            updatedAt: serverTimestamp(),
+          };
+          if (topSnap.exists()) {
+            tx.update(topSaleRef, paymentPatch);
+          }
+          if (subSnap.exists()) {
+            tx.update(subRef, paymentPatch);
+          }
+          tx.set(doc(db, 'audit_logs', logId), {
+            id: logId,
+            businessId: liveSale.businessId,
+            ownerId: liveSale.ownerId,
+            actorUid,
+            action: 'DEBT_PAYMENT_RECORDED',
+            entityType: 'sale',
+            entityId: liveSale.id,
+            details: clampStr(
+              `Received ${safePayment} on ${liveSale.invoiceNumber}. Remaining balance: ${newBalance}`,
+              500,
+            ),
+            createdAt: serverTimestamp(),
+          });
         });
-        await batch.commit();
       },
     });
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Invoice record')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, `sales/${sale.id}`);
   }
 }

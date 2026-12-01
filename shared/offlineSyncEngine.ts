@@ -688,6 +688,7 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
           paymentStatus: sp.paymentStatus,
           currency: sp.currency,
           saleDate: sp.saleDate,
+          ...(sp.dueDate ? { dueDate: sp.dueDate } : {}),
           ...(sp.notes ? { notes: sp.notes } : {}),
           createdAt: op.recordedOfflineAtIso,
           updatedAt: op.recordedOfflineAtIso,

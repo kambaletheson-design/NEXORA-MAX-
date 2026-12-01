@@ -1000,7 +1000,11 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
 
       match /sales/{saleId} {
-        allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasMemberPerm(businessId, 'sales') || hasMemberPerm(businessId, 'finance') || hasMemberPerm(businessId, 'reports'));
+        allow get: if isSignedIn() && (
+          (resource == null && (isBusinessOwner(businessId) || hasMemberPerm(businessId, 'sales') || hasMemberPerm(businessId, 'finance') || hasMemberPerm(businessId, 'reports') || isAdmin()))
+          || (resource != null && (resource.data.ownerId == request.auth.uid || isAdmin() || hasMemberPerm(businessId, 'sales') || hasMemberPerm(businessId, 'finance') || hasMemberPerm(businessId, 'reports')))
+        );
+        allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasMemberPerm(businessId, 'sales') || hasMemberPerm(businessId, 'finance') || hasMemberPerm(businessId, 'reports'));
         allow create: if isVerifiedUser() && isValidSale(incoming(), saleId) && incoming().businessId == businessId && canBizCreate('sales');
         allow update: if isVerifiedUser() && isValidSale(incoming(), saleId)
           && (
@@ -1085,7 +1089,8 @@ service cloud.firestore {
     }
 
     match /products/{productId} {
-      allow read: if canBizRead('inventory') || canBizRead('sales');
+      allow get: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdmin() || hasMemberPerm(resource.data.businessId, 'inventory') || hasMemberPerm(resource.data.businessId, 'sales'));
+      allow list: if canBizRead('inventory') || canBizRead('sales');
       allow create: if isVerifiedUser() && isValidProduct(incoming(), productId) && canBizCreate('inventory');
       allow update: if isVerifiedUser() && isValidProduct(incoming(), productId)
         && (
@@ -1105,7 +1110,8 @@ service cloud.firestore {
     }
 
     match /sales/{saleId} {
-      allow read: if canBizRead('sales') || canBizRead('finance') || canBizRead('reports');
+      allow get: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdmin() || hasMemberPerm(resource.data.businessId, 'sales') || hasMemberPerm(resource.data.businessId, 'finance') || hasMemberPerm(resource.data.businessId, 'reports'));
+      allow list: if canBizRead('sales') || canBizRead('finance') || canBizRead('reports');
       allow create: if isVerifiedUser() && isValidSale(incoming(), saleId) && canBizCreate('sales');
       allow update: if isVerifiedUser() && isValidSale(incoming(), saleId)
         && (

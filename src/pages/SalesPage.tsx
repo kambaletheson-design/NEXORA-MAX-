@@ -53,7 +53,7 @@ interface DraftLine {
 }
 
 export function SalesPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const {
     user,
     activeBusiness,
@@ -112,6 +112,7 @@ export function SalesPage() {
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [saleError, setSaleError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const saleErrorRef = useRef<HTMLDivElement | null>(null);
 
   const [invoiceSale, setInvoiceSale] = useState<Sale | null>(null);
   const [paymentSale, setPaymentSale] = useState<Sale | null>(null);
@@ -259,7 +260,11 @@ export function SalesPage() {
 
     setCustomerName(saved?.data?.customerName || '');
     setCustomerPhone(saved?.data?.customerPhone || '');
-    setSaleDate(saved?.data?.saleDate || todayBizDate);
+    const restoredSaleDate =
+      typeof saved?.data?.saleDate === 'string' && saved.data.saleDate.trim().length >= 8
+        ? saved.data.saleDate.trim()
+        : todayBizDate;
+    setSaleDate(restoredSaleDate);
     setDueDate(saved?.data?.dueDate || '');
     const savedDiscount = saved?.data?.discountAmount;
     setDiscountAmount(
@@ -301,37 +306,127 @@ export function SalesPage() {
     setLines((prev) => [...prev, { productId: first.id, quantity: 1, unitPrice: first.sellingPrice }]);
   };
 
+  const showSaleValidationError = (message: string) => {
+    setSaleError(message);
+    window.setTimeout(() => {
+      saleErrorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 0);
+  };
+
+  const resetSaleForm = () => {
+    setCustomerName('');
+    setCustomerPhone('');
+    setSaleDate(todayBizDate);
+    setDueDate('');
+    setDiscountAmount(0);
+    setApplyTax(activeBusiness.taxRate > 0);
+    setPaymentMethod('cash');
+    setAmountPaidInput('');
+    setNotes('');
+    const first = activeProducts[0];
+    setLines(first ? [{ productId: first.id, quantity: 1, unitPrice: first.sellingPrice }] : []);
+  };
+
   const handleSubmitSale = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setSaleError(null);
 
-    if (!customerName.trim()) {
-      setSaleError(t('common.errorOccurred'));
+    const trimmedSaleDate = saleDate.trim();
+    if (trimmedSaleDate.length < 8) {
+      showSaleValidationError(t('sales.validation.invalidSaleDate'));
       return;
     }
 
-    const validItems = lines
-      .map((l) => ({
-        product: productById.get(l.productId),
-        quantity: Number(l.quantity),
-        unitPrice: Number(l.unitPrice),
-      }))
-      .filter((x): x is { product: Product; quantity: number; unitPrice: number } =>
-        Boolean(x.product && x.quantity > 0),
-      );
+    const trimmedDueDate = dueDate.trim();
+    if (trimmedDueDate && (trimmedDueDate.length < 8 || trimmedDueDate < trimmedSaleDate)) {
+      showSaleValidationError(t('sales.validation.invalidDueDate'));
+      return;
+    }
+
+    if (lines.length === 0) {
+      showSaleValidationError(t('sales.validation.itemsRequired'));
+      return;
+    }
+
+    const validItems: Array<{ product: Product; quantity: number; unitPrice: number }> = [];
+    const requestedQtyByProduct = new Map<string, number>();
+
+    for (const l of lines) {
+      const prod = productById.get(l.productId);
+      if (!prod) {
+        showSaleValidationError(t('sales.validation.itemsRequired'));
+        return;
+      }
+      const qty = l.quantity === '' ? NaN : Number(l.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        showSaleValidationError(t('sales.validation.invalidLineQty', { product: prod.name }));
+        return;
+      }
+      const price = l.unitPrice === '' ? NaN : Number(l.unitPrice);
+      if (!Number.isFinite(price) || price < 0) {
+        showSaleValidationError(t('sales.validation.invalidLinePrice', { product: prod.name }));
+        return;
+      }
+      const nextRequested = safeAddMoney(requestedQtyByProduct.get(prod.id) ?? 0, qty);
+      requestedQtyByProduct.set(prod.id, nextRequested);
+      validItems.push({ product: prod, quantity: qty, unitPrice: price });
+    }
 
     if (validItems.length === 0) {
-      setSaleError(t('common.errorOccurred'));
+      showSaleValidationError(t('sales.validation.itemsRequired'));
       return;
     }
 
-    const resolvedPaid =
-      paymentMethod === 'credit'
-        ? 0
-        : amountPaidInput === ''
-          ? draftTotals.total
-          : Math.max(0, Number(amountPaidInput) || 0);
+    for (const [prodId, requested] of requestedQtyByProduct.entries()) {
+      const prod = productById.get(prodId)!;
+      const available = Math.max(0, roundCurrency(Number(prod.quantity) || 0));
+      if (requested > available) {
+        showSaleValidationError(
+          t('sales.validation.insufficientStock', {
+            product: prod.name,
+            requested: fmtNum(requested),
+            available: fmtNum(available),
+            unit: prod.unit || 'pcs',
+          }),
+        );
+        return;
+      }
+    }
 
+    const rawDiscount =
+      discountAmount === '' ? 0 : roundCurrency(Number(discountAmount));
+    if (!Number.isFinite(rawDiscount) || rawDiscount < 0 || rawDiscount > draftTotals.subtotal) {
+      showSaleValidationError(t('sales.validation.discountExceedsSubtotal'));
+      return;
+    }
+
+    let resolvedPaid = draftTotals.total;
+    if (paymentMethod === 'credit') {
+      resolvedPaid = 0;
+    } else if (amountPaidInput !== '') {
+      const typedPaid = roundCurrency(Number(amountPaidInput));
+      if (!Number.isFinite(typedPaid) || typedPaid < 0) {
+        showSaleValidationError(t('sales.validation.invalidPaymentAmount'));
+        return;
+      }
+      if (typedPaid > draftTotals.total) {
+        showSaleValidationError(
+          t('sales.validation.paidExceedsTotal', { total: fmtMoney(draftTotals.total) }),
+        );
+        return;
+      }
+      resolvedPaid = typedPaid;
+    }
+
+    const expectedBalance = Math.max(0, safeSubtractMoney(draftTotals.total, resolvedPaid));
+    const trimmedCustomer = customerName.trim();
+    if (!trimmedCustomer && (paymentMethod === 'credit' || expectedBalance > 0)) {
+      showSaleValidationError(t('sales.validation.customerRequiredForCredit'));
+      return;
+    }
+
+    const effectiveCustomerName = trimmedCustomer || t('sales.walkInCustomer');
     const txId = saleClientTxIdRef.current || generateEntityId('txsale');
     saleClientTxIdRef.current = txId;
     setBusy(true);
@@ -341,24 +436,26 @@ export function SalesPage() {
         businessId: activeBusiness.id,
         ownerId: activeBusiness.ownerId,
         actorUid: user.uid,
-        customerName: customerName.trim(),
+        customerName: effectiveCustomerName,
         customerPhone: customerPhone.trim() || undefined,
         items: validItems,
         taxRate: applyTax ? activeBusiness.taxRate : 0,
-        discountAmount: discountAmount === '' ? 0 : Math.max(0, Number(discountAmount) || 0),
+        discountAmount: rawDiscount,
         amountPaid: resolvedPaid,
         paymentMethod,
         currency: activeBusiness.currency,
-        saleDate,
-        dueDate: dueDate.trim() || undefined,
+        saleDate: trimmedSaleDate,
+        dueDate: trimmedDueDate || undefined,
         notes: notes.trim() || undefined,
         clientTxId: txId,
       });
       mutation.applyOutcome(
         res.mode,
         {
-          saved: `${t('sales.newSale')}: ${customerName.trim()} confirmed saved on server.`,
-          pending: `${t('sales.newSale')}: ${customerName.trim()} saved offline — queued for server sync.`,
+          saved: t('sales.savedConfirmed', {
+            invoice: `${effectiveCustomerName} (${fmtMoney(draftTotals.total)})`,
+          }),
+          pending: t('sales.savedQueued'),
         },
         res.entityId,
       );
@@ -366,10 +463,14 @@ export function SalesPage() {
       if (saleDraftKey) {
         clearFormDraft(saleDraftKey);
       }
+      resetSaleForm();
       setSaleModalOpen(false);
     } catch (err) {
-      const msg = getFriendlyErrorMessage(err);
-      setSaleError(msg);
+      const msg = getFriendlyErrorMessage(err, {
+        allowCleanValidationMessage: true,
+        language: i18n.language,
+      });
+      showSaleValidationError(msg);
       mutation.setFailed(msg);
     } finally {
       setBusy(false);
@@ -382,7 +483,7 @@ export function SalesPage() {
     setDebtError(null);
     const amt = debtPaymentAmount === '' ? NaN : Number(debtPaymentAmount);
     if (!Number.isFinite(amt) || amt <= 0 || amt > paymentSale.balanceDue) {
-      setDebtError(t('common.errorOccurred'));
+      setDebtError(t('sales.validation.invalidPaymentAmount'));
       return;
     }
     const txId = debtClientTxIdRef.current || generateEntityId('txpay');
@@ -394,15 +495,18 @@ export function SalesPage() {
       mutation.applyOutcome(
         res.mode,
         {
-          saved: `${t('sales.recordPayment')}: ${paymentSale.invoiceNumber} confirmed saved on server.`,
-          pending: `${t('sales.recordPayment')}: ${paymentSale.invoiceNumber} saved offline — queued for server sync.`,
+          saved: `${t('sales.recordPayment')}: ${paymentSale.invoiceNumber} — ${fmtMoney(amt, paymentSale.currency)}.`,
+          pending: `${t('sales.recordPayment')}: ${paymentSale.invoiceNumber} — ${t('sales.savedQueued')}`,
         },
         res.entityId,
       );
       debtClientTxIdRef.current = '';
       setPaymentSale(null);
     } catch (err) {
-      const msg = getFriendlyErrorMessage(err);
+      const msg = getFriendlyErrorMessage(err, {
+        allowCleanValidationMessage: true,
+        language: i18n.language,
+      });
       setDebtError(msg);
       mutation.setFailed(msg);
     } finally {
@@ -830,7 +934,11 @@ export function SalesPage() {
             </div>
 
             {saleError && (
-              <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+              <div
+                ref={saleErrorRef}
+                role="alert"
+                className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-medium text-red-700 dark:text-red-300"
+              >
                 {saleError}
               </div>
             )}
@@ -840,13 +948,20 @@ export function SalesPage() {
                 {t('common.noData')} · {t('nav.inventory')}
               </div>
             ) : (
-              <form onSubmit={handleSubmitSale} className="space-y-5">
+              <form onSubmit={handleSubmitSale} noValidate className="space-y-5">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('sales.customerName')}</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('sales.customerName')}
+                      {(paymentMethod === 'credit' ||
+                        (amountPaidInput !== '' && Number(amountPaidInput) < draftTotals.total)) && (
+                        <span className="text-red-500 ms-1">*</span>
+                      )}
+                    </label>
                     <input
                       type="text"
                       list="sales-customers-list"
+                      placeholder={t('sales.customerPlaceholder')}
                       value={customerName}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -1039,6 +1154,20 @@ export function SalesPage() {
                   </div>
                 </div>
 
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    {t('common.notes')} ({t('common.optional')})
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    placeholder={t('sales.notesPlaceholder')}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                  />
+                </div>
+
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50 dark:bg-slate-800/50 rounded-lg p-4 text-xs">
                   <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
                     <input
@@ -1055,20 +1184,49 @@ export function SalesPage() {
                     <span>
                       {t('sales.subtotal')}: {fmtMoney(draftTotals.subtotal)}
                     </span>
+                    {draftTotals.discount > 0 && (
+                      <span>
+                        {t('sales.discount')}: -{fmtMoney(draftTotals.discount)}
+                      </span>
+                    )}
                     <span>
                       {t('sales.tax')}: {fmtMoney(draftTotals.tax)}
                     </span>
                     <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
                       {t('sales.total')}: {fmtMoney(draftTotals.total)}
                     </span>
+                    {(() => {
+                      const previewPaid =
+                        paymentMethod === 'credit'
+                          ? 0
+                          : amountPaidInput === ''
+                            ? draftTotals.total
+                            : Math.max(0, Math.min(draftTotals.total, Number(amountPaidInput) || 0));
+                      const previewBal = Math.max(0, safeSubtractMoney(draftTotals.total, previewPaid));
+                      return previewBal > 0 ? (
+                        <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                          {t('sales.balanceDue')}: {fmtMoney(previewBal)}
+                        </span>
+                      ) : null;
+                    })()}
                   </div>
                 </div>
+
+                {saleError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-medium text-red-700 dark:text-red-300"
+                  >
+                    {saleError}
+                  </div>
+                )}
 
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
+                    disabled={busy}
                     onClick={() => setSaleModalOpen(false)}
-                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium"
+                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium disabled:opacity-50"
                   >
                     {t('common.cancel')}
                   </button>
@@ -1077,7 +1235,7 @@ export function SalesPage() {
                     disabled={busy}
                     className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold disabled:opacity-50"
                   >
-                    {busy ? '...' : t('sales.newSale')}
+                    {busy ? t('sales.saving') : t('sales.saveSale')}
                   </button>
                 </div>
               </form>

@@ -3,6 +3,7 @@ import {
   getDoc,
   getDocFromServer,
   increment,
+  runTransaction,
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
@@ -301,48 +302,70 @@ export async function recordSaleOfflineFirst(params: {
     const qtyByProductId = new Map<string, number>();
 
   const lineItems: SaleLineItem[] = params.items.map((entry) => {
-    const qty = Math.max(0.01, roundCurrency(entry.quantity));
-    const unitPrice = Math.max(0, roundCurrency(entry.unitPrice));
+    const qty = Math.max(0.01, roundCurrency(Number(entry.quantity) || 0));
+    const unitPrice = Math.max(0, roundCurrency(Number(entry.unitPrice) || 0));
+    const rawCost = Number(entry.product.costPrice);
+    const safeCostPrice = Number.isFinite(rawCost) && rawCost >= 0 ? roundCurrency(rawCost) : 0;
+    const safeSku = clampStr(entry.product.sku, 64) || entry.product.id.slice(0, 16);
+    const safeName = clampStr(entry.product.name, 140) || 'Product';
+    const safeUnit = clampStr(entry.product.unit, 32) || 'pcs';
     const lineTotal = safeMultiplyMoney(qty, unitPrice);
     qtyByProductId.set(
       entry.product.id,
       safeAddMoney(qtyByProductId.get(entry.product.id) ?? 0, qty),
     );
-    baseProductQuantities[entry.product.id] = entry.product.quantity;
+    const availableProdQty = Math.max(0, roundCurrency(Number(entry.product.quantity) || 0));
+    baseProductQuantities[entry.product.id] = availableProdQty;
     return {
       productId: entry.product.id,
-      sku: entry.product.sku,
-      productName: entry.product.name,
-      unit: entry.product.unit,
+      sku: safeSku,
+      productName: safeName,
+      unit: safeUnit,
       quantity: qty,
       unitPrice,
-      costPrice: entry.product.costPrice,
+      costPrice: safeCostPrice,
       lineTotal,
     };
   });
 
   for (const [prodId, soldQty] of qtyByProductId.entries()) {
     const product = params.items.find((i) => i.product.id === prodId)!.product;
-    if (soldQty > product.quantity) {
-      throw new Error(`Insufficient stock for ${product.name}. Available: ${product.quantity} ${product.unit}`);
+    const availableQty = Math.max(0, roundCurrency(Number(product.quantity) || 0));
+    if (soldQty > availableQty) {
+      throw new Error(
+        `Insufficient stock for ${product.name}. Available: ${availableQty} ${product.unit || 'pcs'}`,
+      );
     }
   }
 
   const subtotal = safeSumMoney(lineItems, (i) => i.lineTotal);
   const totalCost = safeSumMoney(lineItems, (i) => safeMultiplyMoney(i.quantity, i.costPrice));
-  const discountAmount = Math.max(0, Math.min(subtotal, roundCurrency(params.discountAmount)));
+  const rawDiscount = Number(params.discountAmount);
+  const discountAmount = Math.max(
+    0,
+    Math.min(subtotal, roundCurrency(Number.isFinite(rawDiscount) ? rawDiscount : 0)),
+  );
   const taxableBase = Math.max(0, safeSubtractMoney(subtotal, discountAmount));
-  const taxAmount = roundCurrency(safeMultiplyMoney(taxableBase, Math.max(0, params.taxRate)) / 100);
+  const rawTaxRate = Number(params.taxRate);
+  const safeTaxRate = Number.isFinite(rawTaxRate) && rawTaxRate >= 0 ? Math.min(100, rawTaxRate) : 0;
+  const taxAmount = roundCurrency(safeMultiplyMoney(taxableBase, safeTaxRate) / 100);
   const totalAmount = safeAddMoney(taxableBase, taxAmount);
-  const amountPaid = Math.max(0, Math.min(totalAmount, roundCurrency(params.amountPaid)));
+  const rawPaid = Number(params.amountPaid);
+  const amountPaid = Math.max(
+    0,
+    Math.min(totalAmount, roundCurrency(Number.isFinite(rawPaid) ? rawPaid : 0)),
+  );
   const balanceDue = Math.max(0, safeSubtractMoney(totalAmount, amountPaid));
   const paymentStatus: Sale['paymentStatus'] =
     balanceDue === 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
+  const rawSaleDate = clampStr(params.saleDate, 32);
+  const safeSaleDate = rawSaleDate.length >= 8 ? rawSaleDate : todayIsoDate();
+  const safeCustomerName = clampStr(params.customerName, 120) || 'Walk-in Customer';
 
-  const saleData: OfflineSalePayload = {
+  const saleData: OfflineSalePayload = cleanObj({
     saleId,
     invoiceNumber,
-    customerName: clampStr(params.customerName, 120),
+    customerName: safeCustomerName,
     customerPhone: params.customerPhone?.trim() ? clampStr(params.customerPhone, 40) : undefined,
     lineItems,
     subtotal,
@@ -355,15 +378,15 @@ export async function recordSaleOfflineFirst(params: {
     paymentMethod: params.paymentMethod,
     paymentStatus,
     currency: params.currency,
-    saleDate: params.saleDate,
-    dueDate: params.dueDate?.trim() ? clampStr(params.dueDate, 32) : undefined,
+    saleDate: safeSaleDate,
+    dueDate: params.dueDate?.trim() && params.dueDate.trim().length >= 8 ? clampStr(params.dueDate, 32) : undefined,
     notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
     actorUid: params.actorUid,
-  };
+  });
 
     if (!isNavigatorOffline()) {
       try {
-        await withNetworkTimeout(params.liveCommitFn(saleData));
+        await withNetworkTimeout(params.liveCommitFn(saleData), 15000);
         await markTxApplied({
           clientTxId,
           uid: scopeActorUid,
@@ -2237,120 +2260,185 @@ async function replaySingleOperationToFirestore(
     case 'sale_create': {
       const subSaleRef = doc(db, 'businesses', op.businessId, 'sales', op.entityId);
       const topSaleRef = doc(db, 'sales', op.entityId);
-      const [existingSale, existingSubSale] = await Promise.all([
-        getDocFromServer(topSaleRef),
-        getDocFromServer(subSaleRef).catch(() => null),
-      ]);
-      if (existingSale.exists() && existingSubSale?.exists()) return 'synced';
-
       const sp = p as unknown as OfflineSalePayload;
-      if (existingSale.exists() && !existingSubSale?.exists()) {
-        const backFillBatch = writeBatch(db);
-        backFillBatch.set(subSaleRef, existingSale.data());
-        await backFillBatch.commit();
-        return 'synced';
-      }
-
       const qtyByProduct = new Map<string, number>();
-      for (const item of sp.lineItems || []) {
-        qtyByProduct.set(item.productId, roundCurrency((qtyByProduct.get(item.productId) ?? 0) + item.quantity));
-      }
+      const normalizedLineItems: SaleLineItem[] = (sp.lineItems || []).map((item) => {
+        const qty = Math.max(0.01, roundCurrency(Number(item.quantity) || 0));
+        const unitPrice = Math.max(0, roundCurrency(Number(item.unitPrice) || 0));
+        const costPrice = Number.isFinite(Number(item.costPrice))
+          ? Math.max(0, roundCurrency(Number(item.costPrice)))
+          : 0;
+        qtyByProduct.set(item.productId, safeAddMoney(qtyByProduct.get(item.productId) ?? 0, qty));
+        return {
+          productId: item.productId,
+          sku: clampStr(item.sku, 64) || item.productId.slice(0, 16),
+          productName: clampStr(item.productName, 140) || 'Product',
+          unit: clampStr(item.unit, 32) || 'pcs',
+          quantity: qty,
+          unitPrice,
+          costPrice,
+          lineTotal: safeMultiplyMoney(qty, unitPrice),
+        };
+      });
+      const uniqueProdIds = Array.from(qtyByProduct.keys());
 
-      const nextQtyByProduct = new Map<string, number>();
-      for (const [prodId, soldQty] of qtyByProduct.entries()) {
-        const prodSnap = await getDocFromServer(doc(db, 'products', prodId));
-        if (!prodSnap.exists()) {
-          await createConflictFromOp({
-            op,
-            entityType: 'sale',
-            entityLabel: `${sp.invoiceNumber} (${sp.customerName})`,
-            conflictType: 'missing_server_record',
-            reason: `Product ${prodId} referenced in offline sale no longer exists on server.`,
-            localValues: { invoiceNumber: sp.invoiceNumber, totalAmount: sp.totalAmount },
-            serverValues: {},
-          });
-          return 'conflict';
-        }
-        const serverProd = prodSnap.data() as Product;
-        const baseQty = op.baseSnapshot?.productQuantities?.[prodId] ?? serverProd.quantity;
-        const rec = reconcileSaleStockOnServer({
-          baseQty,
-          serverQty: serverProd.quantity,
-          soldQty,
-        });
-        if (!rec.ok) {
-          await createConflictFromOp({
-            op,
-            entityType: 'sale',
-            entityLabel: `${sp.invoiceNumber} — ${serverProd.name}`,
-            conflictType: rec.conflictType!,
-            reason: rec.reason!,
-            localValues: {
-              soldQty,
-              invoiceNumber: sp.invoiceNumber,
-              totalAmount: sp.totalAmount,
-              productId: prodId,
-              productName: serverProd.name,
-            },
-            serverValues: { serverQty: serverProd.quantity, unit: serverProd.unit },
-          });
-          return 'conflict';
-        }
-        nextQtyByProduct.set(prodId, rec.nextQty);
-      }
+      type SaleReplayTxResult =
+        | { status: 'synced' }
+        | {
+            status: 'conflict';
+            entityLabel: string;
+            conflictType: OfflineConflictType;
+            reason: string;
+            localValues: Record<string, unknown>;
+            serverValues: Record<string, unknown>;
+          };
 
-      const batch = writeBatch(db);
-      for (const [prodId, nextQty] of nextQtyByProduct.entries()) {
-        batch.update(doc(db, 'products', prodId), {
-          quantity: nextQty,
+      const txResult = await runTransaction<SaleReplayTxResult>(db, async (tx) => {
+        const [existingTopSnap, existingSubSnap] = await Promise.all([
+          tx.get(topSaleRef),
+          tx.get(subSaleRef),
+        ]);
+
+        if (existingTopSnap.exists() && existingSubSnap.exists()) {
+          return { status: 'synced' };
+        }
+        if (existingTopSnap.exists() && !existingSubSnap.exists()) {
+          tx.set(subSaleRef, {
+            ...existingTopSnap.data(),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          return { status: 'synced' };
+        }
+        if (existingSubSnap.exists() && !existingTopSnap.exists()) {
+          tx.set(topSaleRef, {
+            ...existingSubSnap.data(),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          return { status: 'synced' };
+        }
+
+        const prodSnaps = await Promise.all(
+          uniqueProdIds.map((prodId) => tx.get(doc(db, 'products', prodId))),
+        );
+        const nextQtyByProduct = new Map<string, number>();
+
+        for (let idx = 0; idx < uniqueProdIds.length; idx += 1) {
+          const prodId = uniqueProdIds[idx];
+          const soldQty = qtyByProduct.get(prodId) ?? 0;
+          const prodSnap = prodSnaps[idx];
+          if (!prodSnap.exists()) {
+            return {
+              status: 'conflict',
+              entityLabel: `${sp.invoiceNumber} (${sp.customerName})`,
+              conflictType: 'missing_server_record',
+              reason: `Product ${prodId} referenced in offline sale no longer exists on server.`,
+              localValues: { invoiceNumber: sp.invoiceNumber, totalAmount: sp.totalAmount },
+              serverValues: {},
+            };
+          }
+          const serverProd = prodSnap.data() as Product;
+          const baseQty = op.baseSnapshot?.productQuantities?.[prodId] ?? serverProd.quantity;
+          const rec = reconcileSaleStockOnServer({
+            baseQty,
+            serverQty: serverProd.quantity,
+            soldQty,
+          });
+          if (!rec.ok) {
+            return {
+              status: 'conflict',
+              entityLabel: `${sp.invoiceNumber} — ${serverProd.name}`,
+              conflictType: rec.conflictType!,
+              reason: rec.reason!,
+              localValues: {
+                soldQty,
+                invoiceNumber: sp.invoiceNumber,
+                totalAmount: sp.totalAmount,
+                productId: prodId,
+                productName: serverProd.name,
+              },
+              serverValues: { serverQty: serverProd.quantity, unit: serverProd.unit },
+            };
+          }
+          nextQtyByProduct.set(prodId, rec.nextQty);
+        }
+
+        for (const [prodId, nextQty] of nextQtyByProduct.entries()) {
+          tx.update(doc(db, 'products', prodId), {
+            quantity: nextQty,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const safeSaleDate =
+          typeof sp.saleDate === 'string' && sp.saleDate.trim().length >= 8
+            ? clampStr(sp.saleDate, 32)
+            : op.recordedOfflineAtIso.slice(0, 10);
+
+        const salePayload = cleanObj({
+          id: op.entityId,
+          businessId: op.businessId,
+          ownerId: resolvedOwnerId,
+          createdBy: sp.actorUid || resolvedActorUid,
+          invoiceNumber: sp.invoiceNumber,
+          customerName: clampStr(sp.customerName, 120) || 'Walk-in Customer',
+          ...(sp.customerPhone?.trim() ? { customerPhone: clampStr(sp.customerPhone, 40) } : {}),
+          items: normalizedLineItems,
+          subtotal: roundCurrency(Number(sp.subtotal) || 0),
+          taxAmount: roundCurrency(Number(sp.taxAmount) || 0),
+          discountAmount: roundCurrency(Number(sp.discountAmount) || 0),
+          totalAmount: roundCurrency(Number(sp.totalAmount) || 0),
+          totalCost: roundCurrency(Number(sp.totalCost) || 0),
+          amountPaid: roundCurrency(Number(sp.amountPaid) || 0),
+          balanceDue: roundCurrency(Number(sp.balanceDue) || 0),
+          paymentMethod: sp.paymentMethod,
+          paymentStatus: sp.paymentStatus,
+          ...(sp.currency ? { currency: sp.currency } : {}),
+          saleDate: safeSaleDate,
+          ...(sp.dueDate?.trim() && sp.dueDate.trim().length >= 8
+            ? { dueDate: clampStr(sp.dueDate, 32) }
+            : {}),
+          ...(sp.notes?.trim() ? { notes: clampStr(sp.notes, 500) } : {}),
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+
+        tx.set(topSaleRef, salePayload);
+        tx.set(subSaleRef, salePayload);
+
+        const logId = generateEntityId('log');
+        tx.set(doc(db, 'audit_logs', logId), {
+          id: logId,
+          businessId: op.businessId,
+          ownerId: resolvedOwnerId,
+          actorUid: resolvedActorUid,
+          action: 'SALE_RECORDED',
+          entityType: 'sale',
+          entityId: op.entityId,
+          details: clampStr(
+            `Synced offline invoice ${sp.invoiceNumber} (recorded ${op.recordedOfflineAtIso}): ${sp.totalAmount}`,
+            500,
+          ),
+          createdAt: serverTimestamp(),
+        });
+
+        return { status: 'synced' };
+      });
+
+      if (txResult.status === 'conflict') {
+        await createConflictFromOp({
+          op,
+          entityType: 'sale',
+          entityLabel: txResult.entityLabel,
+          conflictType: txResult.conflictType,
+          reason: txResult.reason,
+          localValues: txResult.localValues,
+          serverValues: txResult.serverValues,
+        });
+        return 'conflict';
       }
 
-      const salePayload = cleanObj({
-        id: op.entityId,
-        businessId: op.businessId,
-        ownerId: resolvedOwnerId,
-        createdBy: sp.actorUid || resolvedActorUid,
-        invoiceNumber: sp.invoiceNumber,
-        customerName: clampStr(sp.customerName, 120),
-        ...(sp.customerPhone ? { customerPhone: clampStr(sp.customerPhone, 40) } : {}),
-        items: sp.lineItems,
-        subtotal: sp.subtotal,
-        taxAmount: sp.taxAmount,
-        discountAmount: sp.discountAmount,
-        totalAmount: sp.totalAmount,
-        totalCost: sp.totalCost,
-        amountPaid: sp.amountPaid,
-        balanceDue: sp.balanceDue,
-        paymentMethod: sp.paymentMethod,
-        paymentStatus: sp.paymentStatus,
-        ...(sp.currency ? { currency: sp.currency } : {}),
-        saleDate: sp.saleDate,
-        ...(sp.dueDate ? { dueDate: clampStr(sp.dueDate, 32) } : {}),
-        ...(sp.notes ? { notes: clampStr(sp.notes, 500) } : {}),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(topSaleRef, salePayload);
-      batch.set(subSaleRef, salePayload);
-
-      const logId = generateEntityId('log');
-      batch.set(doc(db, 'audit_logs', logId), {
-        id: logId,
-        businessId: op.businessId,
-        ownerId: resolvedOwnerId,
-        actorUid: resolvedActorUid,
-        action: 'SALE_RECORDED',
-        entityType: 'sale',
-        entityId: op.entityId,
-        details: clampStr(
-          `Synced offline invoice ${sp.invoiceNumber} (recorded ${op.recordedOfflineAtIso}): ${sp.totalAmount}`,
-          500,
-        ),
-        createdAt: serverTimestamp(),
-      });
-      await batch.commit();
       return 'synced';
     }
 
