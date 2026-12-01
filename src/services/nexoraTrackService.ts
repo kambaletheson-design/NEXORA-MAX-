@@ -156,13 +156,12 @@ function buildPublicBatchPayload(sanitized: PublicShipmentRecord): Record<string
 // ---------------------------------------------------------------------------
 
 export function subscribeShipmentEvents(
-  ownerId: string,
+  _ownerId: string,
   businessId: string,
   onData: (events: ShipmentEvent[]) => void,
 ): Unsubscribe {
   const q = query(
     collection(db, 'shipment_events'),
-    where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
     limit(250),
   );
@@ -182,13 +181,12 @@ export function subscribeShipmentEvents(
 }
 
 export function subscribeDeliveryAssignments(
-  ownerId: string,
+  _ownerId: string,
   businessId: string,
   onData: (items: DeliveryAssignment[]) => void,
 ): Unsubscribe {
   const q = query(
     collection(db, 'delivery_assignments'),
-    where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
     limit(250),
   );
@@ -208,13 +206,12 @@ export function subscribeDeliveryAssignments(
 }
 
 export function subscribeCarrierIntegrations(
-  ownerId: string,
+  _ownerId: string,
   businessId: string,
   onData: (items: CarrierIntegration[]) => void,
 ): Unsubscribe {
   const q = query(
     collection(db, 'carrier_integrations'),
-    where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
     limit(250),
   );
@@ -234,7 +231,7 @@ export function subscribeCarrierIntegrations(
 }
 
 export function subscribeTrackingSettings(
-  ownerId: string,
+  _ownerId: string,
   businessId: string,
   onData: (settings: TrackingSettings | null) => void,
 ): Unsubscribe {
@@ -247,7 +244,7 @@ export function subscribeTrackingSettings(
         return;
       }
       const data = snap.data() as TrackingSettings;
-      if (data.ownerId !== ownerId) {
+      if (data.businessId && data.businessId !== businessId) {
         onData(null);
         return;
       }

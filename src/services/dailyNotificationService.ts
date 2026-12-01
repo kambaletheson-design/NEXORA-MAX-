@@ -147,13 +147,14 @@ function buildCleanUpdatePayload(
   return payload;
 }
 
-function assertVerifiedSessionOwner(ownerId: string): void {
+function assertVerifiedUser(): string {
   const currentUser = auth.currentUser;
-  if (!currentUser || currentUser.uid !== ownerId || !currentUser.emailVerified) {
+  if (!currentUser || !currentUser.uid || !currentUser.emailVerified) {
     const authErr = new Error('Please sign in again with a verified account.');
     (authErr as Error & { code?: string }).code = 'unauthenticated';
     throw authErr;
   }
+  return currentUser.uid;
 }
 
 function hashTokenShort(input: string): string {
@@ -204,7 +205,7 @@ export async function upsertNotificationPreferences(params: {
   categories: NotificationCategoriesConfig;
   lastSentDate?: string;
 }): Promise<NotificationPreferences> {
-  assertVerifiedSessionOwner(params.ownerId);
+  assertVerifiedUser();
 
   const id = getPreferenceDocId(params.ownerId, params.business.id);
   const ref = doc(db, 'notification_preferences', id);
@@ -328,7 +329,7 @@ export async function generateAndPersistDailyReport(params: {
   shipments: Shipment[];
   crops: Crop[];
 }): Promise<{ report: DailyBusinessReport; notifications: BusinessNotification[] }> {
-  assertVerifiedSessionOwner(params.ownerId);
+  assertVerifiedUser();
 
   const timezone = safeTimezone(params.business.timezone);
   const currency = safeSupportedCurrency(params.business.currency);
@@ -728,14 +729,15 @@ export async function registerWebPushDevice(params: {
     });
 
     if (token && token.length >= 10) {
-      const tokenId = `fcm_${params.ownerId}_${hashTokenShort(token)}`;
+      const tokenOwnerUid = auth.currentUser?.uid || params.ownerId;
+      const tokenId = `fcm_${tokenOwnerUid}_${hashTokenShort(token)}`;
       const tokenRef = doc(db, 'fcm_tokens', tokenId);
       const existing = await safeGetExistingDoc(tokenRef);
       const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
 
       const payload: Record<string, unknown> = {
         id: tokenId,
-        ownerId: params.ownerId,
+        ownerId: tokenOwnerUid,
         businessId: params.businessId,
         token: clampStr(token, 1024),
         platform: isMobile ? 'mobile_web' : 'web',

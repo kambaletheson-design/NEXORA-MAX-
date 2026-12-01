@@ -615,6 +615,104 @@ async function verifyAdminAccount(authHeader: string | undefined): Promise<
   return { ok: false, status: 403, error: 'Forbidden: Authorized NEXORA MAX administrator access only.' };
 }
 
+type ApiBusinessModulePerm =
+  | 'sales'
+  | 'inventory'
+  | 'finance'
+  | 'customers'
+  | 'reports'
+  | 'logistics'
+  | 'ai'
+  | 'settings';
+
+async function verifyBusinessMemberPermission(
+  firestoreBase: string,
+  token: string,
+  uid: string,
+  businessId: string,
+  requiredPerm?: ApiBusinessModulePerm,
+  fetchImpl: typeof fetch = fetch,
+): Promise<
+  | { ok: true; ownerId: string; isOwner: boolean }
+  | { ok: false; status: number; error: string }
+> {
+  const bizRes = await fetchImpl(
+    `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+
+  if (bizRes.status === 404) {
+    return { ok: false, status: 404, error: 'Business workspace not found.' };
+  }
+  if (bizRes.status === 401 || bizRes.status === 403) {
+    return { ok: false, status: 403, error: 'Forbidden: Business access denied.' };
+  }
+  if (!bizRes.ok) {
+    return { ok: false, status: 503, error: 'Unable to verify business access right now.' };
+  }
+
+  const bizDoc = (await bizRes.json()) as {
+    fields?: { ownerId?: { stringValue?: string } };
+  };
+  const ownerId = bizDoc.fields?.ownerId?.stringValue;
+  if (!ownerId) {
+    return { ok: false, status: 403, error: 'Forbidden: Business ownership record incomplete.' };
+  }
+  if (ownerId === uid) {
+    return { ok: true, ownerId, isOwner: true };
+  }
+
+  const memberId = `${businessId}_${uid}`;
+  const memberRes = await fetchImpl(
+    `${firestoreBase}/documents/business_members/${encodeURIComponent(memberId)}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+
+  if (!memberRes.ok) {
+    return { ok: false, status: 403, error: 'Forbidden: Business access denied.' };
+  }
+
+  const memberDoc = (await memberRes.json()) as {
+    fields?: {
+      businessId?: { stringValue?: string };
+      memberUid?: { stringValue?: string };
+      status?: { stringValue?: string };
+      permissions?: {
+        mapValue?: {
+          fields?: Record<string, { booleanValue?: boolean }>;
+        };
+      };
+    };
+  };
+
+  const fields = memberDoc.fields;
+  const status = fields?.status?.stringValue;
+  const memberBusinessId = fields?.businessId?.stringValue;
+  const memberUid = fields?.memberUid?.stringValue;
+  if (
+    status !== 'active' ||
+    (memberBusinessId && memberBusinessId !== businessId) ||
+    (memberUid && memberUid !== uid)
+  ) {
+    return { ok: false, status: 403, error: 'Forbidden: Active business membership required.' };
+  }
+
+  if (requiredPerm) {
+    const permFields = fields?.permissions?.mapValue?.fields || {};
+    if (permFields[requiredPerm]?.booleanValue !== true) {
+      return { ok: false, status: 403, error: `Forbidden: Missing ${requiredPerm} permission.` };
+    }
+  }
+
+  return { ok: true, ownerId, isOwner: false };
+}
+
 export interface VerifiedApiAccount {
   uid: string;
   email: string;
@@ -893,34 +991,16 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       const projectEnc = encodeURIComponent(firebaseConfig.projectId);
       const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
 
-      // Verify business ownership via caller's Firebase token before generating a code
-      const bizRes = await fetchFn(
-        `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
-        {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${token}` },
-        },
+      const accessCheck = await verifyBusinessMemberPermission(
+        firestoreBase,
+        token,
+        account.uid,
+        businessId,
+        'logistics',
+        fetchFn,
       );
-
-      if (bizRes.status === 404) {
-        res.status(404).json({ error: 'Business workspace not found.' });
-        return;
-      }
-      if (bizRes.status === 401 || bizRes.status === 403) {
-        res.status(403).json({ error: 'Forbidden: Only an authorized business owner can create shipments.' });
-        return;
-      }
-      if (!bizRes.ok) {
-        res.status(503).json({ error: 'Unable to verify business ownership right now.' });
-        return;
-      }
-
-      const bizDoc = (await bizRes.json()) as {
-        fields?: { ownerId?: { stringValue?: string } };
-      };
-      const ownerId = bizDoc.fields?.ownerId?.stringValue;
-      if (!ownerId || ownerId !== account.uid) {
-        res.status(403).json({ error: 'Forbidden: Business ownership mismatch.' });
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ error: accessCheck.error });
         return;
       }
 
@@ -958,7 +1038,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           return;
         }
 
-        // Collision check 2: Owner's private shipments query (covers unpublished shipments)
+        // Collision check 2: Business private shipments query (covers unpublished shipments)
         const privCheck = await fetchFn(`${firestoreBase}/documents:runQuery`, {
           method: 'POST',
           headers: {
@@ -972,13 +1052,21 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                 compositeFilter: {
                   op: 'AND',
                   filters: [
-                    {
-                      fieldFilter: {
-                        field: { fieldPath: 'ownerId' },
-                        op: 'EQUAL',
-                        value: { stringValue: account.uid },
-                      },
-                    },
+                    accessCheck.isOwner
+                      ? {
+                          fieldFilter: {
+                            field: { fieldPath: 'ownerId' },
+                            op: 'EQUAL',
+                            value: { stringValue: account.uid },
+                          },
+                        }
+                      : {
+                          fieldFilter: {
+                            field: { fieldPath: 'businessId' },
+                            op: 'EQUAL',
+                            value: { stringValue: businessId },
+                          },
+                        },
                     {
                       fieldFilter: {
                         field: { fieldPath: 'trackingCode' },
@@ -1871,8 +1959,20 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       }
 
       if (metrics.ownerId !== verifiedAccount.uid) {
-        res.status(403).json({ error: 'Forbidden: Reports can only be generated for your own business.' });
-        return;
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+        const memberAccess = await verifyBusinessMemberPermission(
+          firestoreBase,
+          token,
+          verifiedAccount.uid,
+          metrics.businessId,
+          'reports',
+        );
+        if (memberAccess.ok === false || memberAccess.ownerId !== metrics.ownerId) {
+          res.status(403).json({ error: 'Forbidden: Reports can only be generated for an authorized business.' });
+          return;
+        }
       }
 
       const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : 'en';
@@ -2486,6 +2586,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
       const body = parsedBody.data as {
         ownerId?: string;
+        businessId?: string;
         products?: EvalProductCatalogInput[];
         sales?: EvalSalePriceInput[];
         stockMovements?: EvalStockMovementInput[];
@@ -2493,8 +2594,24 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       };
 
       if (body.ownerId && body.ownerId !== verified.uid) {
-        res.status(403).json({ error: 'Forbidden: Business-level isolation enforced.' });
-        return;
+        if (!body.businessId) {
+          res.status(403).json({ error: 'Forbidden: Business-level isolation enforced.' });
+          return;
+        }
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+        const memberAccess = await verifyBusinessMemberPermission(
+          firestoreBase,
+          token,
+          verified.uid,
+          body.businessId,
+          'reports',
+        );
+        if (memberAccess.ok === false || memberAccess.ownerId !== body.ownerId) {
+          res.status(403).json({ error: 'Forbidden: Business-level isolation enforced.' });
+          return;
+        }
       }
 
       const alerts = evaluateSecurityAnomalies({

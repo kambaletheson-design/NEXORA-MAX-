@@ -50,13 +50,12 @@ function tsMillis(val: unknown): number {
 }
 
 export function subscribeStockMovements(
-  ownerId: string,
+  _ownerId: string,
   businessId: string,
   onData: (rows: StockMovementRecord[]) => void,
 ) {
   const q = query(
     collection(db, 'stock_movements'),
-    where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
     limit(250),
   );
@@ -76,13 +75,12 @@ export function subscribeStockMovements(
 }
 
 export function subscribeFinancialTransactions(
-  ownerId: string,
+  _ownerId: string,
   businessId: string,
   onData: (rows: FinancialTransactionRecord[]) => void,
 ) {
   const q = query(
     collection(db, 'financial_transactions'),
-    where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
     limit(250),
   );
@@ -102,13 +100,12 @@ export function subscribeFinancialTransactions(
 }
 
 export function subscribeSecurityAlerts(
-  ownerId: string,
+  _ownerId: string,
   businessId: string,
   onData: (rows: SecurityAlertRecord[]) => void,
 ) {
   const q = query(
     collection(db, 'security_alerts'),
-    where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
     limit(250),
   );
@@ -128,13 +125,12 @@ export function subscribeSecurityAlerts(
 }
 
 export function subscribeEmployeeAccessControls(
-  ownerId: string,
+  _ownerId: string,
   businessId: string,
   onData: (rows: EmployeeAccessRecord[]) => void,
 ) {
   const q = query(
     collection(db, 'employee_access_controls'),
-    where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
     limit(250),
   );
@@ -154,13 +150,12 @@ export function subscribeEmployeeAccessControls(
 }
 
 export function subscribeDeliveryTrackingLogs(
-  ownerId: string,
+  _ownerId: string,
   businessId: string,
   onData: (rows: DeliveryTrackingLog[]) => void,
 ) {
   const q = query(
     collection(db, 'delivery_tracking_logs'),
-    where('ownerId', '==', ownerId),
     where('businessId', '==', businessId),
     limit(250),
   );
@@ -342,6 +337,7 @@ export async function runBusinessSecurityScan(params: {
 }): Promise<{ detectedCount: number; newlyCreatedCount: number }> {
   const evalPayload = {
     ownerId: params.ownerId,
+    businessId: params.businessId,
     products: params.products.map((p) => ({
       id: p.id,
       name: p.name,

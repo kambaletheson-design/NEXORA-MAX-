@@ -16,11 +16,13 @@ import {
   FileCheck,
   FileSpreadsheet,
   Globe,
+  Layers,
   LogOut,
   MapPin,
   Package,
   Plus,
   Receipt,
+  Repeat,
   ScanLine,
   Search,
   Settings,
@@ -41,6 +43,11 @@ import { useAuth } from '../contexts/AuthContext';
 import { useAiAvailability } from '../lib/aiConfig';
 import { ModuleHeader } from '../components/ui/ModuleChrome';
 import { getModuleTheme, type ModuleKey } from '../lib/moduleTheme';
+import { BusinessAvatar } from '../components/business/BusinessAvatar';
+import { BusinessSwitcherModal } from '../components/business/BusinessSwitcherModal';
+import { CreateBusinessModal } from '../components/business/CreateBusinessModal';
+import { MultiBusinessOverviewModal } from '../components/business/MultiBusinessOverviewModal';
+import type { BusinessModulePermission } from '../types/domain';
 
 interface MoreItem {
   id: string;
@@ -48,6 +55,7 @@ interface MoreItem {
   to: string;
   icon: React.ComponentType<{ className?: string }>;
   module: ModuleKey;
+  perm?: BusinessModulePermission;
 }
 
 interface MoreCategory {
@@ -59,9 +67,12 @@ interface MoreCategory {
 export function MorePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { profile, businesses, activeBusiness, switchBusiness, logout, language } = useAuth();
+  const { profile, businesses, activeBusiness, canAccessModule, logout, language } = useAuth();
   const aiStatus = useAiAvailability();
   const [search, setSearch] = useState('');
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [overviewOpen, setOverviewOpen] = useState(false);
 
   const categories: MoreCategory[] = useMemo(
     () => [
@@ -69,39 +80,39 @@ export function MorePage() {
         id: 'business',
         title: t('more.categories.business'),
         items: [
-          { id: 'crm', label: language === 'sw' ? 'Wateja (CRM)' : 'Customers (CRM)', to: '/crm', icon: UserCheck, module: 'customers' },
-          { id: 'purchases', label: t('more.items.purchases'), to: '/purchases', icon: ShoppingBag, module: 'finance' },
-          { id: 'suppliers', label: t('more.items.suppliers'), to: '/partners?tab=suppliers', icon: Building2, module: 'customers' },
-          { id: 'employees', label: t('more.items.employees'), to: '/partners?tab=employees', icon: Users, module: 'customers' },
-          { id: 'invoices', label: t('more.items.invoices'), to: '/sales?view=invoices', icon: Receipt, module: 'sales' },
-          { id: 'receipts', label: t('more.items.receipts'), to: '/sales?view=receipts', icon: FileCheck, module: 'sales' },
-          { id: 'income', label: t('more.items.income'), to: '/income', icon: TrendingUp, module: 'finance' },
-          { id: 'financialReports', label: t('more.items.financialReports'), to: '/reports?section=pnl', icon: BarChart3, module: 'reports' },
-          { id: 'debtManagement', label: t('more.items.debtManagement'), to: '/reports?section=debts', icon: Wallet, module: 'reports' },
+          { id: 'crm', label: language === 'sw' ? 'Wateja (CRM)' : 'Customers (CRM)', to: '/crm', icon: UserCheck, module: 'customers', perm: 'customers' },
+          { id: 'purchases', label: t('more.items.purchases'), to: '/purchases', icon: ShoppingBag, module: 'finance', perm: 'finance' },
+          { id: 'suppliers', label: t('more.items.suppliers'), to: '/partners?tab=suppliers', icon: Building2, module: 'customers', perm: 'customers' },
+          { id: 'employees', label: t('more.items.employees'), to: '/partners?tab=employees', icon: Users, module: 'customers', perm: 'customers' },
+          { id: 'invoices', label: t('more.items.invoices'), to: '/sales?view=invoices', icon: Receipt, module: 'sales', perm: 'sales' },
+          { id: 'receipts', label: t('more.items.receipts'), to: '/sales?view=receipts', icon: FileCheck, module: 'sales', perm: 'sales' },
+          { id: 'income', label: t('more.items.income'), to: '/income', icon: TrendingUp, module: 'finance', perm: 'finance' },
+          { id: 'financialReports', label: t('more.items.financialReports'), to: '/reports?section=pnl', icon: BarChart3, module: 'reports', perm: 'reports' },
+          { id: 'debtManagement', label: t('more.items.debtManagement'), to: '/reports?section=debts', icon: Wallet, module: 'reports', perm: 'reports' },
         ],
       },
       {
         id: 'agriculture',
         title: t('more.categories.agriculture'),
         items: [
-          { id: 'farmManagement', label: t('more.items.farmManagement'), to: '/agriculture?tab=farms', icon: MapPin, module: 'agriculture' },
-          { id: 'crops', label: t('more.items.crops'), to: '/agriculture?tab=crops', icon: Sprout, module: 'agriculture' },
-          { id: 'harvests', label: t('more.items.harvests'), to: '/agriculture?tab=harvests', icon: Wheat, module: 'agriculture' },
-          { id: 'agroInventory', label: t('more.items.agroInventory'), to: '/agriculture?tab=stock', icon: Boxes, module: 'agriculture' },
+          { id: 'farmManagement', label: t('more.items.farmManagement'), to: '/agriculture?tab=farms', icon: MapPin, module: 'agriculture', perm: 'inventory' },
+          { id: 'crops', label: t('more.items.crops'), to: '/agriculture?tab=crops', icon: Sprout, module: 'agriculture', perm: 'inventory' },
+          { id: 'harvests', label: t('more.items.harvests'), to: '/agriculture?tab=harvests', icon: Wheat, module: 'agriculture', perm: 'inventory' },
+          { id: 'agroInventory', label: t('more.items.agroInventory'), to: '/agriculture?tab=stock', icon: Boxes, module: 'agriculture', perm: 'inventory' },
         ],
       },
       {
         id: 'logistics',
         title: t('more.categories.logistics'),
         items: [
-          { id: 'nxDashboard', label: 'NEXORA TRACK', to: '/logistics?tab=dashboard', icon: Truck, module: 'tracking' },
-          { id: 'driverConsole', label: t('logistics.nx.openDriverConsole'), to: '/driver', icon: Truck, module: 'tracking' },
-          { id: 'shipments', label: t('more.items.shipments'), to: '/logistics?tab=shipments', icon: FileSpreadsheet, module: 'tracking' },
-          { id: 'qrScanner', label: t('logistics.nx.tabScanner'), to: '/logistics?tab=scanner', icon: ScanLine, module: 'tracking' },
-          { id: 'deliveries', label: t('more.items.deliveries'), to: '/logistics?tab=deliveries', icon: MapPin, module: 'tracking' },
-          { id: 'vehicles', label: t('more.items.vehicles'), to: '/logistics?tab=vehicles', icon: Truck, module: 'tracking' },
-          { id: 'drivers', label: t('more.items.drivers'), to: '/logistics?tab=drivers', icon: UserCheck, module: 'tracking' },
-          { id: 'cargo', label: t('more.items.cargo'), to: '/logistics?tab=shipments&view=cargo', icon: Package, module: 'tracking' },
+          { id: 'nxDashboard', label: 'NEXORA TRACK', to: '/logistics?tab=dashboard', icon: Truck, module: 'tracking', perm: 'logistics' },
+          { id: 'driverConsole', label: t('logistics.nx.openDriverConsole'), to: '/driver', icon: Truck, module: 'tracking', perm: 'logistics' },
+          { id: 'shipments', label: t('more.items.shipments'), to: '/logistics?tab=shipments', icon: FileSpreadsheet, module: 'tracking', perm: 'logistics' },
+          { id: 'qrScanner', label: t('logistics.nx.tabScanner'), to: '/logistics?tab=scanner', icon: ScanLine, module: 'tracking', perm: 'logistics' },
+          { id: 'deliveries', label: t('more.items.deliveries'), to: '/logistics?tab=deliveries', icon: MapPin, module: 'tracking', perm: 'logistics' },
+          { id: 'vehicles', label: t('more.items.vehicles'), to: '/logistics?tab=vehicles', icon: Truck, module: 'tracking', perm: 'logistics' },
+          { id: 'drivers', label: t('more.items.drivers'), to: '/logistics?tab=drivers', icon: UserCheck, module: 'tracking', perm: 'logistics' },
+          { id: 'cargo', label: t('more.items.cargo'), to: '/logistics?tab=shipments&view=cargo', icon: Package, module: 'tracking', perm: 'logistics' },
           { id: 'publicTrack', label: t('logistics.nx.publicPortalBtn'), to: '/track', icon: Globe, module: 'tracking' },
         ],
       },
@@ -110,36 +121,36 @@ export function MorePage() {
         title: t('more.categories.trade'),
         items: [
           { id: 'nexoraSocial', label: t('nav.social'), to: '/social', icon: Sparkles, module: 'social' },
-          { id: 'b2bMarketplace', label: t('more.items.b2bMarketplace'), to: '/marketplace?tab=listings', icon: Store, module: 'marketplace' },
+          { id: 'b2bMarketplace', label: t('more.items.b2bMarketplace'), to: '/marketplace?tab=listings', icon: Store, module: 'marketplace', perm: 'sales' },
           { id: 'community', label: t('more.items.community'), to: '/community', icon: Globe, module: 'social' },
-          { id: 'productListings', label: t('more.items.productListings'), to: '/marketplace?tab=listings', icon: ShoppingCart, module: 'marketplace' },
-          { id: 'buyers', label: t('more.items.buyers'), to: '/marketplace?tab=buyers', icon: Briefcase, module: 'marketplace' },
-          { id: 'orders', label: t('more.items.orders'), to: '/marketplace?tab=orders', icon: ShoppingBag, module: 'marketplace' },
+          { id: 'productListings', label: t('more.items.productListings'), to: '/marketplace?tab=listings', icon: ShoppingCart, module: 'marketplace', perm: 'sales' },
+          { id: 'buyers', label: t('more.items.buyers'), to: '/marketplace?tab=buyers', icon: Briefcase, module: 'marketplace', perm: 'sales' },
+          { id: 'orders', label: t('more.items.orders'), to: '/marketplace?tab=orders', icon: ShoppingBag, module: 'marketplace', perm: 'sales' },
         ],
       },
       {
         id: 'intelligence',
         title: t('more.categories.intelligence'),
         items: [
-          { id: 'nexoraAi', label: t('more.items.nexoraAi'), to: '/ai', icon: Bot, module: 'ai' },
-          { id: 'dailyNotifications', label: t('nav.notifications'), to: '/notifications', icon: Bell, module: 'reports' },
-          { id: 'securityHub', label: t('guard.brand'), to: '/security', icon: ShieldCheck, module: 'settings' },
+          { id: 'nexoraAi', label: t('more.items.nexoraAi'), to: '/ai', icon: Bot, module: 'ai', perm: 'ai' },
+          { id: 'dailyNotifications', label: t('nav.notifications'), to: '/notifications', icon: Bell, module: 'reports', perm: 'reports' },
+          { id: 'securityHub', label: t('guard.brand'), to: '/security', icon: ShieldCheck, module: 'settings', perm: 'settings' },
           { id: 'businessAnalytics', label: t('more.items.businessAnalytics'), to: '/dashboard', icon: BarChart3, module: 'dashboard' },
-          { id: 'aiReports', label: t('more.items.aiReports'), to: '/ai?section=reports', icon: FileBarChart, module: 'ai' },
+          { id: 'aiReports', label: t('more.items.aiReports'), to: '/ai?section=reports', icon: FileBarChart, module: 'ai', perm: 'ai' },
         ],
       },
       {
         id: 'settings',
         title: t('more.categories.settings'),
         items: [
-          { id: 'businessProfile', label: t('more.items.businessProfile'), to: '/settings?section=business', icon: Building2, module: 'settings' },
-          { id: 'currency', label: t('more.items.currency'), to: '/settings?section=currency', icon: Coins, module: 'settings' },
-          { id: 'timezone', label: t('more.items.timezone'), to: '/settings?section=timezone', icon: Clock, module: 'settings' },
-          { id: 'language', label: t('more.items.language'), to: '/settings?section=language', icon: Globe, module: 'settings' },
-          { id: 'notifications', label: t('more.items.notifications'), to: '/settings?section=notifications', icon: Bell, module: 'settings' },
-          { id: 'accountSettings', label: t('more.items.accountSettings'), to: '/settings?section=account', icon: Settings, module: 'settings' },
-          { id: 'plansBilling', label: t('more.items.plansBilling'), to: '/plans', icon: CreditCard, module: 'finance' },
-          { id: 'auditLog', label: t('more.items.auditLog'), to: '/audit', icon: ShieldCheck, module: 'reports' },
+          { id: 'businessProfile', label: t('more.items.businessProfile'), to: '/settings?section=business', icon: Building2, module: 'settings', perm: 'settings' },
+          { id: 'currency', label: t('more.items.currency'), to: '/settings?section=currency', icon: Coins, module: 'settings', perm: 'settings' },
+          { id: 'timezone', label: t('more.items.timezone'), to: '/settings?section=timezone', icon: Clock, module: 'settings', perm: 'settings' },
+          { id: 'language', label: t('more.items.language'), to: '/settings?section=language', icon: Globe, module: 'settings', perm: 'settings' },
+          { id: 'notifications', label: t('more.items.notifications'), to: '/settings?section=notifications', icon: Bell, module: 'settings', perm: 'settings' },
+          { id: 'accountSettings', label: t('more.items.accountSettings'), to: '/settings?section=account', icon: Settings, module: 'settings', perm: 'settings' },
+          { id: 'plansBilling', label: t('more.items.plansBilling'), to: '/plans', icon: CreditCard, module: 'finance', perm: 'finance' },
+          { id: 'auditLog', label: t('more.items.auditLog'), to: '/audit', icon: ShieldCheck, module: 'reports', perm: 'reports' },
         ],
       },
     ],
@@ -148,17 +159,17 @@ export function MorePage() {
 
   const filteredCategories = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return categories;
     return categories
       .map((cat) => ({
         ...cat,
-        items: cat.items.filter(
-          (item) =>
-            item.label.toLowerCase().includes(q) || cat.title.toLowerCase().includes(q),
-        ),
+        items: cat.items.filter((item) => {
+          if (item.perm && !canAccessModule(item.perm)) return false;
+          if (!q) return true;
+          return item.label.toLowerCase().includes(q) || cat.title.toLowerCase().includes(q);
+        }),
       }))
       .filter((cat) => cat.items.length > 0);
-  }, [categories, search]);
+  }, [categories, search, canAccessModule]);
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -183,42 +194,54 @@ export function MorePage() {
 
       {/* Workspace Quick Switcher */}
       {activeBusiness && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              {t('common.switchBusiness')}
-            </div>
-            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate mt-0.5">
-              {activeBusiness.name} ·{' '}
-              <span className="font-mono-tabular text-teal-700 dark:text-teal-400">
-                {activeBusiness.currency}
-              </span>{' '}
-              · <span className="text-xs font-normal text-slate-500">{activeBusiness.timezone || 'UTC'}</span>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+          <div className="flex items-center gap-3 min-w-0">
+            <BusinessAvatar
+              name={activeBusiness.name}
+              logoUrl={activeBusiness.logoUrl}
+              size="md"
+            />
+            <div className="min-w-0">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                {t('multiBusiness.currentBadge')} · {businesses.length} {t('multiBusiness.ownedLabel')}
+              </div>
+              <div className="text-sm font-display font-bold text-slate-900 dark:text-slate-100 truncate mt-0.5">
+                {activeBusiness.name}
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {activeBusiness.industry} ·{' '}
+                <span className="font-mono-tabular text-[#079B87] dark:text-teal-400 font-semibold">
+                  {activeBusiness.currency}
+                </span>{' '}
+                · {activeBusiness.timezone || 'Africa/Dar_es_Salaam'}
+              </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {businesses.length > 1 && (
-              <select
-                aria-label={t('common.switchBusiness')}
-                value={activeBusiness.id}
-                onChange={(e) => void switchBusiness(e.target.value)}
-                className="px-3 min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium"
-              >
-                {businesses.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name} ({b.currency})
-                  </option>
-                ))}
-              </select>
-            )}
             <button
               type="button"
-              onClick={() => navigate('/onboarding')}
-              className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              onClick={() => setSwitcherOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-xs font-semibold transition-colors"
+            >
+              <Repeat className="w-3.5 h-3.5" />
+              <span>{t('multiBusiness.switchBtn')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOverviewOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#079B87]" />
+              <span>{t('multiBusiness.overviewBtn')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-xs font-semibold text-[#079B87] dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/40 transition-colors"
             >
               <Plus className="w-4 h-4" />
-              {t('common.newWorkspace')}
+              <span>{t('multiBusiness.addNewBtn')}</span>
             </button>
           </div>
         </div>
@@ -288,6 +311,22 @@ export function MorePage() {
           <span>{t('common.signOut')}</span>
         </button>
       </div>
+      <BusinessSwitcherModal
+        open={switcherOpen}
+        onClose={() => setSwitcherOpen(false)}
+        onOpenCreate={() => setCreateOpen(true)}
+        onOpenOverview={() => setOverviewOpen(true)}
+      />
+
+      <CreateBusinessModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+      />
+
+      <MultiBusinessOverviewModal
+        open={overviewOpen}
+        onClose={() => setOverviewOpen(false)}
+      />
     </div>
   );
 }

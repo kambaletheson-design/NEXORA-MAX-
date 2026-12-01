@@ -15,9 +15,11 @@ import {
   CreditCard,
   Globe,
   Home,
+  Layers,
   LayoutDashboard,
   LayoutGrid,
   LogOut,
+  MailCheck,
   Menu,
   Moon,
   Package,
@@ -51,9 +53,14 @@ import { OfflineSyncDrawer } from '../offline/OfflineSyncDrawer';
 import { PWAInstallButton } from '../offline/PWAInstallButton';
 import { NexoraBrandLockup } from './NexoraLogo';
 import { SocialUploadBanner } from '../social/SocialUploadBanner';
+import { BusinessAvatar } from '../business/BusinessAvatar';
+import { BusinessSwitcherModal } from '../business/BusinessSwitcherModal';
+import { CreateBusinessModal } from '../business/CreateBusinessModal';
+import { MultiBusinessOverviewModal } from '../business/MultiBusinessOverviewModal';
 import { getModuleTheme, type ModuleKey } from '../../lib/moduleTheme';
 import {
   LANGUAGE_OPTIONS,
+  type BusinessModulePermission,
   type SupportedCurrency,
   type SupportedLanguage,
 } from '../../types/domain';
@@ -74,6 +81,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     privateInfo,
     businesses,
     activeBusiness,
+    canAccessModule,
+    pendingBusinessInvites,
+    acceptPendingInvite,
     switchBusiness,
     updateActiveBusinessSettings,
     theme,
@@ -107,6 +117,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [moreModulesOpen, setMoreModulesOpen] = useState(false);
   const [bizMenuOpen, setBizMenuOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [switcherModalOpen, setSwitcherModalOpen] = useState(false);
+  const [createBizOpen, setCreateBizOpen] = useState(false);
+  const [overviewModalOpen, setOverviewModalOpen] = useState(false);
+  const [acceptingInviteId, setAcceptingInviteId] = useState<string | null>(null);
 
   const bizMenuRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -162,6 +176,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     label: string;
     icon: typeof Home;
     module: ModuleKey;
+    perm?: BusinessModulePermission;
     isActive: boolean;
   }> = [
     {
@@ -186,6 +201,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('homeFeed.nav.sales'),
       icon: Receipt,
       module: 'sales',
+      perm: 'sales',
       isActive: location.pathname.startsWith('/sales'),
     },
     {
@@ -194,6 +210,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('homeFeed.nav.inventory'),
       icon: Package,
       module: 'inventory',
+      perm: 'inventory',
       isActive: location.pathname.startsWith('/inventory'),
     },
     {
@@ -202,6 +219,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('homeFeed.nav.customers'),
       icon: UserCheck,
       module: 'customers',
+      perm: 'customers',
       isActive: location.pathname.startsWith('/crm'),
     },
     {
@@ -210,6 +228,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('homeFeed.nav.marketplace'),
       icon: ShoppingCart,
       module: 'marketplace',
+      perm: 'sales',
       isActive: location.pathname.startsWith('/marketplace'),
     },
     {
@@ -226,6 +245,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('homeFeed.nav.nexoraTrack'),
       icon: Truck,
       module: 'tracking',
+      perm: 'logistics',
       isActive: location.pathname.startsWith('/logistics'),
     },
     {
@@ -234,6 +254,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('homeFeed.nav.aiAssistant'),
       icon: Bot,
       module: 'ai',
+      perm: 'ai',
       isActive: location.pathname.startsWith('/ai'),
     },
     {
@@ -242,6 +263,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('homeFeed.nav.reports'),
       icon: BarChart3,
       module: 'reports',
+      perm: 'reports',
       isActive: location.pathname.startsWith('/reports'),
     },
     {
@@ -250,6 +272,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       label: t('homeFeed.nav.settings'),
       icon: Settings,
       module: 'settings',
+      perm: 'settings',
       isActive: location.pathname.startsWith('/settings'),
     },
   ];
@@ -259,22 +282,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     label: string;
     icon: typeof Truck;
     module: ModuleKey;
+    perm?: BusinessModulePermission;
   }> = [
-    { to: '/driver', label: t('logistics.nx.openDriverConsole'), icon: Truck, module: 'tracking' },
-    { to: '/purchases', label: t('nav.purchases'), icon: ShoppingBag, module: 'finance' },
-    { to: '/income', label: t('nav.income'), icon: TrendingUp, module: 'finance' },
-    { to: '/expenses', label: t('nav.expenses'), icon: Wallet, module: 'finance' },
-    { to: '/partners', label: t('nav.partners'), icon: Users, module: 'customers' },
-    { to: '/agriculture', label: t('nav.agriculture'), icon: Sprout, module: 'agriculture' },
+    { to: '/driver', label: t('logistics.nx.openDriverConsole'), icon: Truck, module: 'tracking', perm: 'logistics' },
+    { to: '/purchases', label: t('nav.purchases'), icon: ShoppingBag, module: 'finance', perm: 'finance' },
+    { to: '/income', label: t('nav.income'), icon: TrendingUp, module: 'finance', perm: 'finance' },
+    { to: '/expenses', label: t('nav.expenses'), icon: Wallet, module: 'finance', perm: 'finance' },
+    { to: '/partners', label: t('nav.partners'), icon: Users, module: 'customers', perm: 'customers' },
+    { to: '/agriculture', label: t('nav.agriculture'), icon: Sprout, module: 'agriculture', perm: 'inventory' },
     { to: '/community', label: t('nav.community'), icon: Globe, module: 'social' },
-    { to: '/notifications', label: t('nav.notifications'), icon: Bell, module: 'reports' },
-    { to: '/security', label: t('guard.brand'), icon: ShieldCheck, module: 'settings' },
-    { to: '/plans', label: t('nav.plans'), icon: CreditCard, module: 'finance' },
-    { to: '/audit', label: t('nav.audit'), icon: Boxes, module: 'reports' },
+    { to: '/notifications', label: t('nav.notifications'), icon: Bell, module: 'reports', perm: 'reports' },
+    { to: '/security', label: t('guard.brand'), icon: ShieldCheck, module: 'settings', perm: 'settings' },
+    { to: '/plans', label: t('nav.plans'), icon: CreditCard, module: 'finance', perm: 'finance' },
+    { to: '/audit', label: t('nav.audit'), icon: Boxes, module: 'reports', perm: 'reports' },
     ...(isAdmin ? [{ to: '/admin', label: t('nav.admin'), icon: ShieldCheck, module: 'admin' as ModuleKey }] : []),
   ];
 
-  const isSecondaryRouteActive = secondaryModules.some((m) =>
+  const visiblePrimarySidebarItems = primarySidebarItems.filter(
+    (item) => !item.perm || canAccessModule(item.perm),
+  );
+  const visibleSecondaryModules = secondaryModules.filter(
+    (item) => !item.perm || canAccessModule(item.perm),
+  );
+
+  const isSecondaryRouteActive = visibleSecondaryModules.some((m) =>
     location.pathname.startsWith(m.to),
   );
 
@@ -295,6 +326,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     to: string;
     icon: typeof Home;
     module: ModuleKey;
+    perm?: BusinessModulePermission;
     active: boolean;
   }> = [
     {
@@ -311,6 +343,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/sales',
       icon: Receipt,
       module: 'sales',
+      perm: 'sales',
       active: location.pathname.startsWith('/sales'),
     },
     {
@@ -319,6 +352,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/inventory',
       icon: Package,
       module: 'inventory',
+      perm: 'inventory',
       active: location.pathname.startsWith('/inventory'),
     },
     {
@@ -327,6 +361,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       to: '/logistics',
       icon: Truck,
       module: 'tracking',
+      perm: 'logistics',
       active: location.pathname.startsWith('/logistics'),
     },
     {
@@ -344,23 +379,60 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     },
   ];
 
+  const visibleMobileBottomItems = mobileBottomItems.filter(
+    (item) => !item.perm || canAccessModule(item.perm),
+  );
+  const mobileGridClass =
+    {
+      1: 'grid-cols-1',
+      2: 'grid-cols-2',
+      3: 'grid-cols-3',
+      4: 'grid-cols-4',
+      5: 'grid-cols-5',
+    }[visibleMobileBottomItems.length] || 'grid-cols-5';
+
   const renderSidebarInner = (compact: boolean) => (
     <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-e border-slate-200 dark:border-slate-800 select-none">
       {/* Business Workspace Switcher */}
+      {activeBusiness && compact && (
+        <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setSwitcherModalOpen(true)}
+            title={activeBusiness.name}
+            aria-label={t('multiBusiness.switchBtn')}
+            className="rounded-xl hover:ring-2 hover:ring-[#079B87]/50 transition-all"
+          >
+            <BusinessAvatar
+              name={activeBusiness.name}
+              logoUrl={activeBusiness.logoUrl}
+              size="sm"
+            />
+          </button>
+        </div>
+      )}
+
       {activeBusiness && !compact && (
         <div ref={bizMenuRef} className="p-3 border-b border-slate-200 dark:border-slate-800 relative">
           <button
             type="button"
             onClick={() => setBizMenuOpen((v) => !v)}
             aria-expanded={bizMenuOpen}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-start hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-start hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {activeBusiness.name}
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {activeBusiness.currency} · {activeBusiness.country}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <BusinessAvatar
+                name={activeBusiness.name}
+                logoUrl={activeBusiness.logoUrl}
+                size="sm"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {activeBusiness.name}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {activeBusiness.industry} · {activeBusiness.currency}
+                </div>
               </div>
             </div>
             <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
@@ -368,40 +440,65 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           {bizMenuOpen && (
             <div className="absolute start-3 end-3 top-full mt-1 z-30 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg py-1">
-              {businesses.map((biz) => (
-                <button
-                  key={biz.id}
-                  type="button"
-                  onClick={() => {
-                    void switchBusiness(biz.id);
-                    setBizMenuOpen(false);
-                  }}
-                  className={`w-full px-3 py-2 text-start text-xs flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800 ${
-                    biz.id === activeBusiness.id
-                      ? 'font-semibold text-teal-700 dark:text-teal-400'
-                      : 'text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <span className="truncate flex items-center gap-1.5">
-                    {biz.id === activeBusiness.id && <Check className="w-3.5 h-3.5 shrink-0" />}
-                    <span className="truncate">{biz.name}</span>
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-400 shrink-0 ms-2">
-                    {biz.currency}
-                  </span>
-                </button>
-              ))}
+              <div className="max-h-56 overflow-y-auto">
+                {businesses.map((biz) => (
+                  <button
+                    key={biz.id}
+                    type="button"
+                    onClick={() => {
+                      void switchBusiness(biz.id);
+                      setBizMenuOpen(false);
+                    }}
+                    className={`w-full px-3 py-2 text-start text-xs flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800 ${
+                      biz.id === activeBusiness.id
+                        ? 'font-semibold text-teal-700 dark:text-teal-400'
+                        : 'text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <span className="truncate flex items-center gap-2 min-w-0">
+                      <BusinessAvatar name={biz.name} logoUrl={biz.logoUrl} size="xs" />
+                      <span className="truncate">{biz.name}</span>
+                      {biz.id === activeBusiness.id && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400 shrink-0 ms-2">
+                      {biz.currency}
+                    </span>
+                  </button>
+                ))}
+              </div>
               <div className="border-t border-slate-200 dark:border-slate-800 mt-1 pt-1">
                 <button
                   type="button"
                   onClick={() => {
                     setBizMenuOpen(false);
-                    navigate('/onboarding');
+                    setSwitcherModalOpen(true);
                   }}
-                  className="w-full px-3 py-2 text-start text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2"
+                  className="w-full px-3 py-2 text-start text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2"
+                >
+                  <Layers className="w-3.5 h-3.5 text-[#079B87]" />
+                  {t('multiBusiness.switchBtn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBizMenuOpen(false);
+                    setOverviewModalOpen(true);
+                  }}
+                  className="w-full px-3 py-2 text-start text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2"
+                >
+                  <BarChart3 className="w-3.5 h-3.5 text-[#079B87]" />
+                  {t('multiBusiness.overviewBtn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBizMenuOpen(false);
+                    setCreateBizOpen(true);
+                  }}
+                  className="w-full px-3 py-2 text-start text-xs font-semibold text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  {t('common.newWorkspace')}
+                  {t('multiBusiness.addNewBtn')}
                 </button>
               </div>
             </div>
@@ -411,7 +508,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Navigation Links */}
       <nav aria-label="Main Navigation" className="flex-1 overflow-y-auto p-2.5 space-y-1">
-        {primarySidebarItems.map((item) => {
+        {visiblePrimarySidebarItems.map((item) => {
           const Icon = item.icon;
           const themeCfg = getModuleTheme(item.module);
           return (
@@ -440,6 +537,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         })}
 
         {/* Expandable More Modules */}
+        {visibleSecondaryModules.length > 0 && (
         <div className="pt-2 mt-2 border-t border-slate-200 dark:border-slate-800">
           {!compact && (
             <button
@@ -459,7 +557,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           {(moreModulesOpen || isSecondaryRouteActive || compact) && (
             <div className="mt-1 space-y-0.5">
-              {secondaryModules.map((item) => {
+              {visibleSecondaryModules.map((item) => {
                 const Icon = item.icon;
                 const themeCfg = getModuleTheme(item.module);
                 return (
@@ -493,6 +591,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           )}
         </div>
+        )}
       </nav>
 
       {/* Collapse Toggle Footer on Desktop */}
@@ -568,7 +667,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           {/* Workspace Preferences Group (Tablet/Desktop) */}
           <div className="hidden sm:flex items-center gap-1.5 sm:gap-2">
-            {activeBusiness && (
+            {activeBusiness && canAccessModule('settings') && (
               <CurrencySelector
                 compact
                 align="end"
@@ -611,14 +710,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-1.5 sm:gap-2">
             {activeBusiness && <NotificationCenter />}
 
-            <button
-              type="button"
-              onClick={() => navigate('/settings')}
-              aria-label={t('nav.settings')}
-              className="hidden sm:flex w-9 h-9 sm:w-10 sm:h-10 items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
+            {canAccessModule('settings') && (
+              <button
+                type="button"
+                onClick={() => navigate('/settings')}
+                aria-label={t('nav.settings')}
+                className="hidden sm:flex w-9 h-9 sm:w-10 sm:h-10 items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -980,6 +1081,44 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           )}
           <SocialUploadBanner />
+
+          {pendingBusinessInvites.length > 0 && (
+            <div className="mb-4 p-4 rounded-2xl bg-gradient-to-r from-[#101B35] via-slate-900 to-teal-950 text-white border border-teal-500/40 shadow-sm space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-teal-300">
+                <MailCheck className="w-4 h-4 shrink-0" />
+                <span>{t('multiBusiness.pendingInvitesBannerTitle')}</span>
+              </div>
+              <div className="space-y-2">
+                {pendingBusinessInvites.map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="flex flex-wrap items-center justify-between gap-3 p-2.5 rounded-xl bg-white/10 border border-white/10"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-display font-bold truncate">
+                        {inv.businessName}
+                      </div>
+                      <div className="text-[11px] text-slate-300 truncate">
+                        {inv.invitedByName} · {t(`multiBusiness.roles.${inv.role}`)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={acceptingInviteId === inv.id}
+                      onClick={() => {
+                        setAcceptingInviteId(inv.id);
+                        void acceptPendingInvite(inv).finally(() => setAcceptingInviteId(null));
+                      }}
+                      className="px-3.5 min-h-[38px] rounded-xl bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold transition-colors disabled:opacity-50 shrink-0"
+                    >
+                      {acceptingInviteId === inv.id ? '...' : t('multiBusiness.acceptInviteBtn')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {children}
         </main>
       </div>
@@ -989,8 +1128,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         aria-label="Mobile Bottom Navigation"
         className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe"
       >
-        <div className="grid grid-cols-5 items-center h-14 max-w-xl mx-auto px-1">
-          {mobileBottomItems.map((item) => {
+        <div className={`grid ${mobileGridClass} items-center h-14 max-w-xl mx-auto px-1`}>
+          {visibleMobileBottomItems.map((item) => {
             const Icon = item.icon;
             const themeCfg = getModuleTheme(item.module);
             return (
@@ -1023,6 +1162,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </nav>
 
       <OfflineSyncDrawer />
+
+      <BusinessSwitcherModal
+        open={switcherModalOpen}
+        onClose={() => setSwitcherModalOpen(false)}
+        onOpenCreate={() => setCreateBizOpen(true)}
+        onOpenOverview={() => setOverviewModalOpen(true)}
+      />
+
+      <CreateBusinessModal
+        open={createBizOpen}
+        onClose={() => setCreateBizOpen(false)}
+      />
+
+      <MultiBusinessOverviewModal
+        open={overviewModalOpen}
+        onClose={() => setOverviewModalOpen(false)}
+      />
     </div>
   );
 }

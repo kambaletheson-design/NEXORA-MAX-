@@ -1,15 +1,16 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { lazy, Suspense, type ReactNode } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MotionConfig } from 'motion/react';
 import { useTranslation } from 'react-i18next';
-import { Ban, LogOut } from 'lucide-react';
+import { Ban, LogOut, Shield } from 'lucide-react';
 import './lib/i18n';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { OfflineProvider } from './contexts/OfflineContext';
 import { SocialUploadProvider } from './contexts/SocialUploadContext';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { AppShell } from './components/layout/AppShell';
+import type { BusinessModulePermission } from './types/domain';
 const AuthPage = lazy(() =>
   import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })),
 );
@@ -150,6 +151,45 @@ function SuspendedAccountScreen() {
   );
 }
 
+function ModuleRouteGuard({
+  perm,
+  children,
+}: {
+  perm: BusinessModulePermission;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const { canAccessModule } = useAuth();
+
+  if (canAccessModule(perm)) {
+    return <>{children}</>;
+  }
+
+  return (
+    <div className="max-w-lg mx-auto my-12 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-4">
+      <div className="w-12 h-12 mx-auto rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+        <Shield className="w-6 h-6" />
+      </div>
+      <div className="space-y-1.5">
+        <h2 className="text-lg font-display font-bold text-[#101B35] dark:text-white">
+          {t('multiBusiness.accessRestrictedTitle')}
+        </h2>
+        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          {t('multiBusiness.accessRestrictedBody')}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={() => navigate('/dashboard')}
+        className="px-5 min-h-[42px] rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-xs font-semibold transition-colors"
+      >
+        {t('multiBusiness.backToDashboard')}
+      </button>
+    </div>
+  );
+}
+
 function AppRoutes() {
   const {
     user,
@@ -262,7 +302,9 @@ function AppRoutes() {
         path="/inventory"
         element={
           <AppShell>
-            <InventoryPage />
+            <ModuleRouteGuard perm="inventory">
+              <InventoryPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -270,7 +312,9 @@ function AppRoutes() {
         path="/sales"
         element={
           <AppShell>
-            <SalesPage />
+            <ModuleRouteGuard perm="sales">
+              <SalesPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -278,7 +322,9 @@ function AppRoutes() {
         path="/purchases"
         element={
           <AppShell>
-            <PurchasesPage />
+            <ModuleRouteGuard perm="finance">
+              <PurchasesPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -286,7 +332,9 @@ function AppRoutes() {
         path="/income"
         element={
           <AppShell>
-            <IncomePage />
+            <ModuleRouteGuard perm="finance">
+              <IncomePage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -294,7 +342,9 @@ function AppRoutes() {
         path="/expenses"
         element={
           <AppShell>
-            <ExpensesPage />
+            <ModuleRouteGuard perm="finance">
+              <ExpensesPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -302,7 +352,9 @@ function AppRoutes() {
         path="/partners"
         element={
           <AppShell>
-            <PartnersPage />
+            <ModuleRouteGuard perm="customers">
+              <PartnersPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -310,7 +362,9 @@ function AppRoutes() {
         path="/reports"
         element={
           <AppShell>
-            <ReportsPage />
+            <ModuleRouteGuard perm="reports">
+              <ReportsPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -318,7 +372,9 @@ function AppRoutes() {
         path="/agriculture"
         element={
           <AppShell>
-            <AgriculturePage />
+            <ModuleRouteGuard perm="inventory">
+              <AgriculturePage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -326,7 +382,9 @@ function AppRoutes() {
         path="/logistics"
         element={
           <AppShell>
-            <LogisticsPage />
+            <ModuleRouteGuard perm="logistics">
+              <LogisticsPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -334,7 +392,9 @@ function AppRoutes() {
         path="/driver"
         element={
           <AppShell>
-            <DriverPortalPage />
+            <ModuleRouteGuard perm="logistics">
+              <DriverPortalPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -342,7 +402,9 @@ function AppRoutes() {
         path="/marketplace"
         element={
           <AppShell>
-            <MarketplacePage />
+            <ModuleRouteGuard perm="sales">
+              <MarketplacePage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -358,7 +420,9 @@ function AppRoutes() {
         path="/crm"
         element={
           <AppShell>
-            <CrmPage />
+            <ModuleRouteGuard perm="customers">
+              <CrmPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -374,7 +438,9 @@ function AppRoutes() {
         path="/ai"
         element={
           <AppShell>
-            <AiAssistantPage />
+            <ModuleRouteGuard perm="ai">
+              <AiAssistantPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -382,7 +448,9 @@ function AppRoutes() {
         path="/notifications"
         element={
           <AppShell>
-            <DailyNotificationsPage />
+            <ModuleRouteGuard perm="reports">
+              <DailyNotificationsPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -390,7 +458,9 @@ function AppRoutes() {
         path="/plans"
         element={
           <AppShell>
-            <PlansPage />
+            <ModuleRouteGuard perm="finance">
+              <PlansPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -398,7 +468,9 @@ function AppRoutes() {
         path="/audit"
         element={
           <AppShell>
-            <AuditLogsPage />
+            <ModuleRouteGuard perm="reports">
+              <AuditLogsPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -406,7 +478,9 @@ function AppRoutes() {
         path="/security"
         element={
           <AppShell>
-            <SecurityDashboardPage />
+            <ModuleRouteGuard perm="settings">
+              <SecurityDashboardPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />
@@ -414,7 +488,9 @@ function AppRoutes() {
         path="/settings"
         element={
           <AppShell>
-            <ProfileSettingsPage />
+            <ModuleRouteGuard perm="settings">
+              <ProfileSettingsPage />
+            </ModuleRouteGuard>
           </AppShell>
         }
       />

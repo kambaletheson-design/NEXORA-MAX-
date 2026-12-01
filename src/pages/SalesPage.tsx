@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  Calendar,
   CheckCircle2,
   CreditCard,
   Download,
@@ -38,6 +39,7 @@ import {
   safeSubtractMoney,
   safeSumMoney,
 } from '../../shared/inventoryHelpers';
+import { computeSalesAggregation } from '../../shared/salesAggregation';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
 import { recordDebtPaymentAtomic, recordSaleAtomic } from '../services/firestoreService';
 import type { PaymentMethod, Product, Sale } from '../types/domain';
@@ -128,6 +130,15 @@ export function SalesPage() {
   const productById = useMemo(
     () => new Map<string, Product>(products.map((p) => [p.id, p])),
     [products],
+  );
+
+  const salesAgg = useMemo(
+    () =>
+      computeSalesAggregation(sales, {
+        businessId: activeBusiness?.id,
+        timezone: activeBusiness?.timezone,
+      }),
+    [sales, activeBusiness?.id, activeBusiness?.timezone],
   );
 
   const filteredSales = useMemo(() => {
@@ -501,42 +512,73 @@ export function SalesPage() {
 
       <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
 
-      {/* Emerald Sales KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <ModuleStatCard
-          module="sales"
-          label={t('sales.total')}
-          value={fmtMoney(salesVisuals.totalRev)}
-          isMoney
-          icon={TrendingUp}
-        />
-        <ModuleStatCard
-          module="sales"
-          label={t('sales.amountPaid')}
-          value={fmtMoney(salesVisuals.collected)}
-          isMoney
-          icon={CheckCircle2}
-          valueClassName="text-emerald-700 dark:text-emerald-400"
-        />
-        <ModuleStatCard
-          module="tracking"
-          label={t('sales.balanceDue')}
-          value={fmtMoney(salesVisuals.unpaidBal)}
-          isMoney
-          icon={Wallet}
-          valueClassName={
-            salesVisuals.unpaidBal > 0
-              ? 'text-amber-700 dark:text-amber-400'
-              : 'text-[#101B35] dark:text-white'
-          }
-        />
-        <ModuleStatCard
-          module="sales"
-          label={t('homeFeed.cards.invoicesCount')}
-          value={fmtNum(filteredSales.length)}
-          icon={Receipt}
-        />
-      </div>
+      {/* Live Business Sales Aggregation Cards (From Individual Saved Transactions) */}
+      <section aria-label={t('salesSummary.periodOverviewTitle')} className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            {t('salesSummary.periodOverviewTitle')} · {activeBusiness.name}
+          </h2>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            {t('salesSummary.recordedFromTransactions')}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+          <ModuleStatCard
+            module="sales"
+            label={t('salesSummary.todayTotal')}
+            value={fmtMoney(salesAgg.todaySalesTotal)}
+            isMoney
+            icon={Receipt}
+            subtext={`${t('salesSummary.transactionsShort')}: ${fmtNum(salesAgg.todayTransactionsCount)}`}
+          />
+          <ModuleStatCard
+            module="sales"
+            label={t('salesSummary.weekTotal')}
+            value={fmtMoney(salesAgg.weekSalesTotal)}
+            isMoney
+            icon={Calendar}
+            subtext={`${t('salesSummary.transactionsShort')}: ${fmtNum(salesAgg.weekTransactionsCount)}`}
+          />
+          <ModuleStatCard
+            module="reports"
+            label={t('salesSummary.monthTotal')}
+            value={fmtMoney(salesAgg.monthSalesTotal)}
+            isMoney
+            icon={TrendingUp}
+            subtext={`${t('salesSummary.transactionsShort')}: ${fmtNum(salesAgg.monthTransactionsCount)}`}
+          />
+          <ModuleStatCard
+            module="dashboard"
+            label={t('salesSummary.yearTotal')}
+            value={fmtMoney(salesAgg.yearSalesTotal)}
+            isMoney
+            icon={TrendingUp}
+            subtext={`${t('salesSummary.transactionsShort')}: ${fmtNum(salesAgg.yearTransactionsCount)}`}
+          />
+          <ModuleStatCard
+            module="sales"
+            label={t('salesSummary.transactionsLabel')}
+            value={fmtNum(salesAgg.totalTransactionsCount)}
+            icon={CheckCircle2}
+            subtext={`${t('sales.amountPaid')}: ${fmtMoney(salesAgg.totalAmountCollected)}`}
+            valueClassName="text-emerald-700 dark:text-emerald-400"
+          />
+          <ModuleStatCard
+            module="tracking"
+            label={t('salesSummary.outstandingPayments')}
+            value={fmtMoney(salesAgg.totalOutstandingPayments)}
+            isMoney
+            icon={Wallet}
+            valueClassName={
+              salesAgg.totalOutstandingPayments > 0
+                ? 'text-amber-700 dark:text-amber-400'
+                : 'text-[#101B35] dark:text-white'
+            }
+            subtext={`${fmtNum(salesAgg.unpaidTransactionsCount)} ${t('salesSummary.transactionsShort')}`}
+          />
+        </div>
+      </section>
 
       {/* Sales Matching Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -554,6 +596,21 @@ export function SalesPage() {
           items={salesVisuals.statusBars}
           emptyText={t('common.noData')}
         />
+      </div>
+
+      {/* Individual Sales History Heading */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div>
+          <h2 className="text-base font-display font-bold text-[#101B35] dark:text-white">
+            {t('salesSummary.salesHistoryTitle')}
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {t('salesSummary.salesHistorySubtitle')}
+          </p>
+        </div>
+        <span className="text-xs font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400">
+          {fmtNum(filteredSales.length)} / {fmtNum(sales.length)} {t('salesSummary.transactionsShort')}
+        </span>
       </div>
 
       {/* Filters */}

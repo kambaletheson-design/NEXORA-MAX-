@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -9,24 +9,34 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  ImagePlus,
   KeyRound,
   Lock,
   LogOut,
+  MapPin,
+  Phone,
   Settings,
   Shield,
   ShieldCheck,
   Smartphone,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { CurrencySelector } from '../components/ui/CurrencySelector';
 import { ModuleHeader, StatusBadge } from '../components/ui/ModuleChrome';
 import { NotificationPreferences } from '../components/ui/NotificationPreferences';
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
+import { BusinessAvatar } from '../components/business/BusinessAvatar';
+import { BusinessStaffSection } from '../components/business/BusinessStaffSection';
 import { getModuleTheme } from '../lib/moduleTheme';
 import { formatLiveTimezoneClock } from '../lib/format';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
-import { updateBusinessWorkspace, upsertUserProfile } from '../services/firestoreService';
+import {
+  updateBusinessWorkspace,
+  uploadBusinessLogoFile,
+  upsertUserProfile,
+} from '../services/firestoreService';
 import {
   deleteUserAccountAndWorkspaceData,
   exportOwnerWorkspaceData,
@@ -81,6 +91,10 @@ const businessSchema = z.object({
   numberFormat: z.enum(['en-US', 'de-DE', 'fr-FR', 'en-IN', 'ar-EG']),
   taxRate: z.number().min(0).max(100),
   lowStockThreshold: z.number().int().min(0).max(100000),
+  phone: z.string().max(40).optional(),
+  location: z.string().max(140).optional(),
+  logoUrl: z.string().max(1500).optional(),
+  status: z.enum(['active', 'inactive', 'archived']),
 });
 
 type SettingsSection =
@@ -103,6 +117,8 @@ export function ProfileSettingsPage() {
     privateInfo,
     businesses,
     activeBusiness,
+    isActiveBusinessOwner,
+    canAccessModule,
     language,
     changeLanguage,
     updateActiveBusinessSettings,
@@ -120,6 +136,9 @@ export function ProfileSettingsPage() {
   const [instantMsg, setInstantMsg] = useState<string | null>(null);
   const [profileBusy, setProfileBusy] = useState(false);
   const [bizBusy, setBizBusy] = useState(false);
+  const [logoUploading, setLogoUploading] = useState(false);
+  const [logoUploadPct, setLogoUploadPct] = useState(0);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [privacyMsg, setPrivacyMsg] = useState<string | null>(null);
   const [privacyError, setPrivacyError] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState<'json' | 'csv' | null>(null);
@@ -146,11 +165,15 @@ export function ProfileSettingsPage() {
       country: activeBusiness?.country || '',
       currency: activeBusiness?.currency || 'TZS',
       language: activeBusiness?.language || language,
-      timezone: activeBusiness?.timezone || 'UTC',
+      timezone: activeBusiness?.timezone || 'Africa/Dar_es_Salaam',
       dateFormat: activeBusiness?.dateFormat || 'YYYY-MM-DD',
       numberFormat: activeBusiness?.numberFormat || 'en-US',
       taxRate: activeBusiness?.taxRate ?? 0,
       lowStockThreshold: activeBusiness?.lowStockThreshold ?? 10,
+      phone: activeBusiness?.phone || '',
+      location: activeBusiness?.location || '',
+      logoUrl: activeBusiness?.logoUrl || '',
+      status: activeBusiness?.status || 'active',
     },
   });
 
@@ -170,11 +193,15 @@ export function ProfileSettingsPage() {
       country: activeBusiness.country,
       currency: activeBusiness.currency,
       language: activeBusiness.language || language,
-      timezone: activeBusiness.timezone || 'UTC',
+      timezone: activeBusiness.timezone || 'Africa/Dar_es_Salaam',
       dateFormat: activeBusiness.dateFormat || 'YYYY-MM-DD',
       numberFormat: activeBusiness.numberFormat || 'en-US',
       taxRate: activeBusiness.taxRate ?? 0,
       lowStockThreshold: activeBusiness.lowStockThreshold ?? 10,
+      phone: activeBusiness.phone || '',
+      location: activeBusiness.location || '',
+      logoUrl: activeBusiness.logoUrl || '',
+      status: activeBusiness.status || 'active',
     });
   }, [
     activeBusiness?.id,
@@ -188,6 +215,10 @@ export function ProfileSettingsPage() {
     activeBusiness?.numberFormat,
     activeBusiness?.taxRate,
     activeBusiness?.lowStockThreshold,
+    activeBusiness?.phone,
+    activeBusiness?.location,
+    activeBusiness?.logoUrl,
+    activeBusiness?.status,
     bizForm,
   ]);
 
@@ -312,7 +343,32 @@ export function ProfileSettingsPage() {
     }
   };
 
+  const canEditBusinessSettings = isActiveBusinessOwner || canAccessModule('settings');
+
+  const handleBusinessLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !canEditBusinessSettings) return;
+    setBizError(null);
+    setLogoUploading(true);
+    setLogoUploadPct(0);
+    try {
+      const uploadedUrl = await uploadBusinessLogoFile({
+        uid: user.uid,
+        businessId: activeBusiness.id,
+        file,
+        onProgress: setLogoUploadPct,
+      });
+      bizForm.setValue('logoUrl', uploadedUrl, { shouldDirty: true });
+    } catch (err) {
+      setBizError(getFriendlyErrorMessage(err));
+    } finally {
+      setLogoUploading(false);
+      if (logoInputRef.current) logoInputRef.current.value = '';
+    }
+  };
+
   const handleSaveBusiness = async (values: z.infer<typeof businessSchema>) => {
+    if (!canEditBusinessSettings) return;
     setBizSaved(false);
     setBizError(null);
     setInstantMsg(null);
@@ -331,6 +387,10 @@ export function ProfileSettingsPage() {
           numberFormat: values.numberFormat as NumberFormatLocale,
           taxRate: values.taxRate,
           lowStockThreshold: values.lowStockThreshold,
+          phone: values.phone?.trim() ?? '',
+          location: values.location?.trim() ?? '',
+          logoUrl: values.logoUrl?.trim() ?? '',
+          status: values.status,
           notifications,
         },
         user.uid,
@@ -418,6 +478,104 @@ export function ProfileSettingsPage() {
               <span>{bizError}</span>
             </div>
           )}
+
+          {/* Logo, Phone, Location & Business Status */}
+          <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 p-3.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 items-center">
+            <div className="flex items-center gap-3 lg:col-span-2">
+              <BusinessAvatar
+                name={bizForm.watch('name') || activeBusiness.name}
+                logoUrl={bizForm.watch('logoUrl')}
+                size="lg"
+              />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  {t('multiBusiness.logoLabel')}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => void handleBusinessLogoUpload(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={logoUploading || !canEditBusinessSettings}
+                    onClick={() => logoInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {logoUploading ? (
+                      <Upload className="w-3.5 h-3.5 animate-pulse text-[#079B87]" />
+                    ) : (
+                      <ImagePlus className="w-3.5 h-3.5 text-[#079B87]" />
+                    )}
+                    <span>
+                      {logoUploading
+                        ? `${logoUploadPct}%`
+                        : bizForm.watch('logoUrl')
+                          ? t('multiBusiness.changeLogo')
+                          : t('multiBusiness.uploadLogo')}
+                    </span>
+                  </button>
+                  {bizForm.watch('logoUrl') && canEditBusinessSettings && (
+                    <button
+                      type="button"
+                      onClick={() => bizForm.setValue('logoUrl', '', { shouldDirty: true })}
+                      className="px-2.5 min-h-[38px] rounded-lg text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                    >
+                      {t('common.delete')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                {t('multiBusiness.phoneLabel')}
+              </label>
+              <div className="relative">
+                <Phone className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="tel"
+                  {...bizForm.register('phone')}
+                  placeholder={t('multiBusiness.phonePlaceholder')}
+                  className="w-full ps-9 pe-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                {t('common.status')}
+              </label>
+              <select
+                {...bizForm.register('status')}
+                disabled={!isActiveBusinessOwner}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm disabled:opacity-60"
+              >
+                <option value="active">{t('multiBusiness.statusActive')}</option>
+                <option value="inactive">{t('multiBusiness.statusInactive')}</option>
+                <option value="archived">{t('multiBusiness.statusArchived')}</option>
+              </select>
+            </div>
+
+            <div className="lg:col-span-4">
+              <label className="block text-xs font-medium mb-1">
+                {t('multiBusiness.locationLabel')}
+              </label>
+              <div className="relative">
+                <MapPin className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  {...bizForm.register('location')}
+                  placeholder={t('multiBusiness.locationPlaceholder')}
+                  className="w-full ps-9 pe-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                />
+              </div>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
@@ -592,7 +750,7 @@ export function ProfileSettingsPage() {
             )}
             <button
               type="submit"
-              disabled={bizBusy}
+              disabled={bizBusy || logoUploading || !canEditBusinessSettings}
               className={`px-5 min-h-[44px] rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${settingsTheme.primaryBtn}`}
             >
               {bizBusy ? '...' : t('common.save')}
@@ -600,6 +758,9 @@ export function ProfileSettingsPage() {
           </div>
         </form>
       </div>
+
+      {/* Multi-Business Team & Permissions */}
+      <BusinessStaffSection />
 
       {/* Notification Preferences Component */}
       <NotificationPreferences highlighted={sectionParam === 'notifications'} />

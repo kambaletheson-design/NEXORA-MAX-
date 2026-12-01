@@ -16,10 +16,17 @@ import {
 import {
   recordUserLogin,
   setActiveBusiness,
+  createBusinessWorkspace,
   updateBusinessSettingsPartial,
   updateUserLanguage,
   upsertUserProfile,
 } from '../services/firestoreService';
+import {
+  acceptBusinessInvite,
+  DEFAULT_BUSINESS_MEMBER_PERMISSIONS,
+  FULL_OWNER_PERMISSIONS,
+} from '../services/businessMemberService';
+import { mergeSalesRecords } from '../../shared/salesAggregation';
 import { checkIsAdminUser } from '../services/communityService';
 import {
   disablePushTokensForUser,
@@ -63,8 +70,14 @@ import {
   type AiReport,
   AuditLog,
   Business,
+  BusinessInvite,
+  BusinessMember,
+  BusinessMemberPermissions,
+  BusinessMemberRole,
+  BusinessModulePermission,
   BusinessNotification,
   BusinessNotifications,
+  BusinessStatus,
   Crop,
   Customer,
   DailyBusinessReport,
@@ -108,6 +121,30 @@ interface AuthContextValue {
   businesses: Business[];
   businessesLoaded: boolean;
   activeBusiness: Business | null;
+  isActiveBusinessOwner: boolean;
+  activeBusinessRole: 'owner' | BusinessMemberRole | null;
+  activeBusinessPermissions: BusinessMemberPermissions;
+  activeMemberships: BusinessMember[];
+  pendingBusinessInvites: BusinessInvite[];
+  canAccessModule: (module: BusinessModulePermission) => boolean;
+  acceptPendingInvite: (invite: BusinessInvite) => Promise<void>;
+  createBusiness: (input: {
+    name: string;
+    industry: string;
+    country?: string;
+    currency?: SupportedCurrency;
+    language?: SupportedLanguage;
+    timezone?: string;
+    dateFormat?: DateFormatOption;
+    numberFormat?: NumberFormatLocale;
+    taxRate?: number;
+    lowStockThreshold?: number;
+    phone?: string;
+    location?: string;
+    logoUrl?: string;
+    status?: BusinessStatus;
+    switchOnCreate?: boolean;
+  }) => Promise<Business>;
   regionalFormat: RegionalFormatOptions;
   fmtMoney: (amount: number, txCurrency?: SupportedCurrency) => string;
   fmtNum: (value: number) => string;
@@ -184,6 +221,10 @@ interface AuthContextValue {
       numberFormat: NumberFormatLocale;
       taxRate: number;
       lowStockThreshold: number;
+      phone: string;
+      location: string;
+      logoUrl: string;
+      status: BusinessStatus;
       notifications: BusinessNotifications;
     }>,
   ) => Promise<void>;
@@ -218,8 +259,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [privateInfo, setPrivateInfo] = useState<UserPrivate | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
 
-  const [businesses, setBusinesses] = useState<Business[]>([]);
-  const [businessesLoaded, setBusinessesLoaded] = useState(false);
+  const [ownedBusinesses, setOwnedBusinesses] = useState<Business[]>([]);
+  const [ownedBusinessesLoaded, setOwnedBusinessesLoaded] = useState(false);
+  const [activeMemberships, setActiveMemberships] = useState<BusinessMember[]>([]);
+  const [membershipsLoaded, setMembershipsLoaded] = useState(false);
+  const [memberBusinesses, setMemberBusinesses] = useState<Business[]>([]);
+  const [memberBusinessesLoaded, setMemberBusinessesLoaded] = useState(false);
+  const [pendingBusinessInvites, setPendingBusinessInvites] = useState<BusinessInvite[]>([]);
+  const [optimisticActiveBizId, setOptimisticActiveBizId] = useState<string | null>(null);
   const [businessesSynced, setBusinessesSynced] = useState(false);
 
   const [products, setProducts] = useState<Product[]>([]);
@@ -338,8 +385,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfile(null);
         setPrivateInfo(null);
         setProfileLoaded(false);
-        setBusinesses([]);
-        setBusinessesLoaded(false);
+        setOwnedBusinesses([]);
+        setOwnedBusinessesLoaded(false);
+        setActiveMemberships([]);
+        setMembershipsLoaded(false);
+        setMemberBusinesses([]);
+        setMemberBusinessesLoaded(false);
+        setPendingBusinessInvites([]);
+        setOptimisticActiveBizId(null);
         setBusinessesSynced(false);
         setProducts([]);
         setSales([]);
@@ -458,8 +511,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setProfile(null);
       setPrivateInfo(null);
       setProfileLoaded(false);
-      setBusinesses([]);
-      setBusinessesLoaded(false);
+      setOwnedBusinesses([]);
+      setOwnedBusinessesLoaded(false);
+      setActiveMemberships([]);
+      setMembershipsLoaded(false);
+      setMemberBusinesses([]);
+      setMemberBusinessesLoaded(false);
+      setPendingBusinessInvites([]);
+      setOptimisticActiveBizId(null);
       setLoginActivity([]);
       return;
     }
@@ -471,6 +530,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (snap.exists()) {
           const data = snap.data() as UserPublic;
           setProfile(data);
+          setOptimisticActiveBizId((prev) =>
+            prev && data.activeBusinessId === prev ? null : prev,
+          );
           if (typeof data.idleTimeoutMinutes === 'number') {
             setIdleTimeoutMinutesState(data.idleTimeoutMinutes);
             localStorage.setItem('nexora_idle_timeout_min', String(data.idleTimeoutMinutes));
@@ -509,19 +571,58 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       bizQuery,
       (snap) => {
         const list = snap.docs.map((d) => d.data() as Business);
-        setBusinesses(list);
-        setBusinessesLoaded(true);
+        setOwnedBusinesses(list);
+        setOwnedBusinessesLoaded(true);
         if (!snap.metadata.fromCache) {
           setBusinessesSynced(true);
         }
       },
       (error) => {
         logDevWarn('Firestore read fallback for businesses', error);
-        setBusinesses([]);
-        setBusinessesLoaded(true);
+        setOwnedBusinesses([]);
+        setOwnedBusinessesLoaded(true);
         setBusinessesSynced(false);
       },
     );
+
+    const memberQuery = query(
+      collection(db, 'business_members'),
+      where('memberUid', '==', user.uid),
+      where('status', '==', 'active'),
+    );
+    const unsubMembers = onSnapshot(
+      memberQuery,
+      (snap) => {
+        setActiveMemberships(snap.docs.map((d) => d.data() as BusinessMember));
+        setMembershipsLoaded(true);
+      },
+      (error) => {
+        logDevWarn('Firestore read fallback for business_members', error);
+        setActiveMemberships([]);
+        setMembershipsLoaded(true);
+      },
+    );
+
+    let unsubInvites = () => {};
+    const emailLower = (user.email || '').trim().toLowerCase();
+    if (emailLower) {
+      unsubInvites = onSnapshot(
+        query(
+          collection(db, 'business_invites'),
+          where('memberEmail', '==', emailLower),
+          where('status', '==', 'pending'),
+        ),
+        (snap) => {
+          setPendingBusinessInvites(snap.docs.map((d) => d.data() as BusinessInvite));
+        },
+        (error) => {
+          logDevWarn('Firestore read fallback for business_invites', error);
+          setPendingBusinessInvites([]);
+        },
+      );
+    } else {
+      setPendingBusinessInvites([]);
+    }
 
     const unsubLoginActivity = subscribeLoginActivity(user.uid, setLoginActivity);
 
@@ -529,18 +630,136 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       unsubProfile();
       unsubPrivate();
       unsubBusinesses();
+      unsubMembers();
+      unsubInvites();
       unsubLoginActivity();
     };
   }, [authReady, user, emailVerified]);
 
+  const memberBusinessIdsKey = useMemo(() => {
+    const ownedIds = new Set(ownedBusinesses.map((b) => b.id));
+    const ids = Array.from(
+      new Set(
+        activeMemberships
+          .filter((m) => m.status === 'active' && !ownedIds.has(m.businessId))
+          .map((m) => m.businessId),
+      ),
+    ).sort();
+    return ids.join(',');
+  }, [ownedBusinesses, activeMemberships]);
+
+  // Listen to shared business records where the user is an active staff member
+  useEffect(() => {
+    if (!authReady || !user || !emailVerified || !membershipsLoaded) {
+      setMemberBusinesses([]);
+      setMemberBusinessesLoaded(false);
+      return;
+    }
+
+    const ids = memberBusinessIdsKey ? memberBusinessIdsKey.split(',').filter(Boolean) : [];
+    if (ids.length === 0) {
+      setMemberBusinesses([]);
+      setMemberBusinessesLoaded(true);
+      return;
+    }
+
+    setMemberBusinessesLoaded(false);
+    const resolvedMap = new Map<string, Business>();
+    const settledIds = new Set<string>();
+    const markSettled = (bizId: string) => {
+      settledIds.add(bizId);
+      if (settledIds.size >= ids.length) {
+        setMemberBusinessesLoaded(true);
+      }
+    };
+
+    const unsubs = ids.map((bizId) =>
+      onSnapshot(
+        doc(db, 'businesses', bizId),
+        (snap) => {
+          if (snap.exists()) {
+            resolvedMap.set(bizId, snap.data() as Business);
+          } else {
+            resolvedMap.delete(bizId);
+          }
+          setMemberBusinesses(Array.from(resolvedMap.values()));
+          markSettled(bizId);
+        },
+        (error) => {
+          logDevWarn(`Firestore read fallback for shared business ${bizId}`, error);
+          markSettled(bizId);
+        },
+      ),
+    );
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [authReady, user?.uid, emailVerified, membershipsLoaded, memberBusinessIdsKey]);
+
+  const businessesLoaded = ownedBusinessesLoaded && membershipsLoaded && memberBusinessesLoaded;
+
+  const businesses = useMemo(() => {
+    const map = new Map<string, Business>();
+    for (const b of ownedBusinesses) {
+      map.set(b.id, b);
+    }
+    for (const b of memberBusinesses) {
+      if (!map.has(b.id)) {
+        map.set(b.id, b);
+      }
+    }
+    const uid = user?.uid;
+    return Array.from(map.values()).sort((a, b) => {
+      const aOwned = uid && a.ownerId === uid ? 0 : 1;
+      const bOwned = uid && b.ownerId === uid ? 0 : 1;
+      if (aOwned !== bOwned) return aOwned - bOwned;
+      return a.name.localeCompare(b.name);
+    });
+  }, [ownedBusinesses, memberBusinesses, user?.uid]);
+
   const activeBusiness = useMemo(() => {
     if (businesses.length === 0) return null;
+    if (optimisticActiveBizId) {
+      const opt = businesses.find((b) => b.id === optimisticActiveBizId);
+      if (opt) return opt;
+    }
     if (profile?.activeBusinessId) {
       const found = businesses.find((b) => b.id === profile.activeBusinessId);
       if (found) return found;
     }
     return businesses[0];
-  }, [businesses, profile?.activeBusinessId]);
+  }, [businesses, optimisticActiveBizId, profile?.activeBusinessId]);
+
+  const activeMembership = useMemo(() => {
+    if (!activeBusiness) return null;
+    return activeMemberships.find((m) => m.businessId === activeBusiness.id && m.status === 'active') ?? null;
+  }, [activeBusiness?.id, activeMemberships]);
+
+  const isActiveBusinessOwner = Boolean(
+    activeBusiness && user && activeBusiness.ownerId === user.uid,
+  );
+
+  const activeBusinessRole: 'owner' | BusinessMemberRole | null = useMemo(() => {
+    if (!activeBusiness || !user) return null;
+    if (activeBusiness.ownerId === user.uid) return 'owner';
+    return activeMembership?.role ?? null;
+  }, [activeBusiness?.id, activeBusiness?.ownerId, user?.uid, activeMembership]);
+
+  const activeBusinessPermissions: BusinessMemberPermissions = useMemo(() => {
+    if (!activeBusiness || !user) return DEFAULT_BUSINESS_MEMBER_PERMISSIONS;
+    if (activeBusiness.ownerId === user.uid || isAdmin) return FULL_OWNER_PERMISSIONS;
+    return activeMembership?.permissions ?? DEFAULT_BUSINESS_MEMBER_PERMISSIONS;
+  }, [activeBusiness?.id, activeBusiness?.ownerId, user?.uid, isAdmin, activeMembership]);
+
+  const canAccessModule = useCallback(
+    (module: BusinessModulePermission): boolean => {
+      if (!activeBusiness || !user) return false;
+      if (activeBusiness.ownerId === user.uid || isAdmin) return true;
+      return Boolean(activeBusinessPermissions[module]);
+    },
+    [activeBusiness, user, isAdmin, activeBusinessPermissions],
+  );
 
   const regionalFormat = useMemo<RegionalFormatOptions>(
     () => ({
@@ -635,12 +854,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     const bizId = activeBusiness.id;
-    const ownerId = user.uid;
-    const scopeKey = `${ownerId}::${bizId}`;
+    const actorUid = user.uid;
+    const bizOwnerId = activeBusiness.ownerId;
+    const isOwner = bizOwnerId === actorUid || isAdmin;
+    const perms = isOwner ? FULL_OWNER_PERMISSIONS : activeBusinessPermissions;
+    const hasPerm = (...keys: BusinessModulePermission[]) =>
+      isOwner || keys.some((k) => Boolean(perms[k]));
+    const scopeKey = `${actorUid}::${bizId}`;
     snapshotHydratedRef.current = '';
 
     // 1. Immediately hydrate IndexedDB snapshot for instant offline startup & weak-network shell
-    void loadWorkspaceSnapshot(ownerId, bizId).then((snap) => {
+    void loadWorkspaceSnapshot(actorUid, bizId).then((snap) => {
       if (cancelled || !snap) return;
       snapshotHydratedRef.current = scopeKey;
       setCachedAtIso(snap.cachedAtIso);
@@ -675,14 +899,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       sorter?: (a: T, b: T) => number,
       limitCount?: number,
       isTier1 = false,
+      allowed = true,
+      extraFilters: Array<ReturnType<typeof where>> = [],
     ) => {
+      if (!allowed) {
+        setter([]);
+        if (isTier1) markTier1Loaded();
+        return;
+      }
       const queryCap = limitCount ? Math.max(limitCount * 2, 100) : 500;
       streamAttachTimeMs.set(colName, Date.now());
       const unsub = onSnapshot(
-        query(collection(db, colName), where('ownerId', '==', ownerId), limit(queryCap)),
+        query(collection(db, colName), where('businessId', '==', bizId), ...extraFilters, limit(queryCap)),
         (snap) => {
           const alreadyInit = initializedStreams.has(colName);
-          // Skip redundant metadata-only cache updates after initial hydration
           if (alreadyInit && snap.docChanges().length === 0) {
             return;
           }
@@ -729,20 +959,78 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       (a, b) => a.name.localeCompare(b.name),
       undefined,
       true,
+      hasPerm('inventory', 'sales', 'reports', 'ai'),
     );
-    listenBizCollection<Sale>(
-      'sales',
-      setSales,
-      (a, b) => b.saleDate.localeCompare(a.saleDate) || b.id.localeCompare(a.id),
-      undefined,
-      true,
-    );
+
+    // Dual-source real-time sales listener: businesses/{bizId}/sales + legacy top-level sales
+    if (hasPerm('sales', 'reports', 'finance', 'ai', 'logistics')) {
+      let subSalesCache: Sale[] = [];
+      let topSalesCache: Sale[] = [];
+      let salesTier1Settled = false;
+      const settleSalesTier1 = () => {
+        if (!salesTier1Settled) {
+          salesTier1Settled = true;
+          markTier1Loaded();
+        }
+      };
+      const applyMergedSales = (fromCache: boolean) => {
+        const merged = mergeSalesRecords(subSalesCache, topSalesCache).filter(
+          (item) => item.businessId === bizId,
+        );
+        merged.sort((a, b) => b.saleDate.localeCompare(a.saleDate) || b.id.localeCompare(a.id));
+        setSales(merged);
+        if (!fromCache && navigator.onLine) {
+          setDataFreshnessMode((prev) => (prev === 'live' ? prev : 'live'));
+          const nowMs = Date.now();
+          if (nowMs - lastLiveSyncUpdateMsRef.current >= 5000) {
+            lastLiveSyncUpdateMsRef.current = nowMs;
+            setLastLiveSyncAtIso(new Date(nowMs).toISOString());
+          }
+        } else if (!navigator.onLine) {
+          setDataFreshnessMode((prev) => (prev === 'cached' ? prev : 'cached'));
+        }
+        settleSalesTier1();
+      };
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'businesses', bizId, 'sales'), limit(500)),
+          (snap) => {
+            subSalesCache = snap.docs.map((d) => d.data() as Sale);
+            applyMergedSales(snap.metadata.fromCache);
+          },
+          (error) => {
+            logDevWarn('Firestore read fallback for business sales subcollection', error);
+            settleSalesTier1();
+          },
+        ),
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'sales'), where('businessId', '==', bizId), limit(500)),
+          (snap) => {
+            topSalesCache = snap.docs.map((d) => d.data() as Sale);
+            applyMergedSales(snap.metadata.fromCache);
+          },
+          (error) => {
+            logDevWarn('Firestore read fallback for legacy sales collection', error);
+            settleSalesTier1();
+          },
+        ),
+      );
+    } else {
+      setSales([]);
+      markTier1Loaded();
+    }
+
     listenBizCollection<Expense>(
       'expenses',
       setExpenses,
       (a, b) => b.expenseDate.localeCompare(a.expenseDate) || b.id.localeCompare(a.id),
       undefined,
       true,
+      hasPerm('finance', 'reports', 'ai'),
     );
     listenBizCollection<Customer>(
       'customers',
@@ -750,6 +1038,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       (a, b) => a.name.localeCompare(b.name),
       undefined,
       true,
+      hasPerm('customers', 'sales', 'reports'),
     );
     listenBizCollection<DailyBusinessReport>(
       'daily_business_reports',
@@ -757,6 +1046,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       (a, b) => b.reportDate.localeCompare(a.reportDate),
       60,
       true,
+      hasPerm('reports'),
     );
     listenBizCollection<BusinessNotification>(
       'business_notifications',
@@ -764,24 +1054,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       (a, b) => b.reportDate.localeCompare(a.reportDate) || b.id.localeCompare(a.id),
       150,
       true,
+      hasPerm('reports'),
     );
 
-    const prefDocId = getPreferenceDocId(ownerId, bizId);
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'notification_preferences', prefDocId),
-        (snap) => {
-          setNotificationPreferences(snap.exists() ? (snap.data() as NotificationPreferences) : null);
-          setNotificationPrefLoaded(true);
-          markTier1Loaded();
-        },
-        (error) => {
-          logDevWarn('Firestore read fallback for notification_preferences', error);
-          setNotificationPrefLoaded(true);
-          markTier1Loaded();
-        },
-      ),
-    );
+    if (hasPerm('reports')) {
+      const prefDocId = getPreferenceDocId(bizOwnerId, bizId);
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'notification_preferences', prefDocId),
+          (snap) => {
+            setNotificationPreferences(snap.exists() ? (snap.data() as NotificationPreferences) : null);
+            setNotificationPrefLoaded(true);
+            markTier1Loaded();
+          },
+          (error) => {
+            logDevWarn('Firestore read fallback for notification_preferences', error);
+            setNotificationPrefLoaded(true);
+            markTier1Loaded();
+          },
+        ),
+      );
+    } else {
+      setNotificationPreferences(null);
+      setNotificationPrefLoaded(true);
+      markTier1Loaded();
+    }
 
     // Tier 2: Deferred secondary operational modules to avoid listener congestion on low-end Android startup
     const attachTier2Listeners = () => {
@@ -790,42 +1087,114 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'purchases',
         setPurchases,
         (a, b) => b.purchaseDate.localeCompare(a.purchaseDate) || b.id.localeCompare(a.id),
+        undefined,
+        false,
+        hasPerm('finance', 'reports', 'ai'),
       );
       listenBizCollection<Income>(
         'incomes',
         setIncomes,
         (a, b) => b.incomeDate.localeCompare(a.incomeDate) || b.id.localeCompare(a.id),
+        undefined,
+        false,
+        hasPerm('finance', 'reports', 'ai'),
       );
-      listenBizCollection<Supplier>('suppliers', setSuppliers, (a, b) => a.name.localeCompare(b.name));
-      listenBizCollection<Employee>('employees', setEmployees, (a, b) =>
-        a.fullName.localeCompare(b.fullName),
+      listenBizCollection<Supplier>(
+        'suppliers',
+        setSuppliers,
+        (a, b) => a.name.localeCompare(b.name),
+        undefined,
+        false,
+        hasPerm('customers', 'inventory', 'finance'),
       );
-      listenBizCollection<Farm>('farms', setFarms, (a, b) => a.name.localeCompare(b.name));
-      listenBizCollection<Crop>('crops', setCrops, (a, b) =>
-        b.plantedDate.localeCompare(a.plantedDate),
+      listenBizCollection<Employee>(
+        'employees',
+        setEmployees,
+        (a, b) => a.fullName.localeCompare(b.fullName),
+        undefined,
+        false,
+        hasPerm('customers', 'finance'),
       );
-      listenBizCollection<Harvest>('harvests', setHarvests, (a, b) =>
-        b.harvestDate.localeCompare(a.harvestDate),
+      listenBizCollection<Farm>(
+        'farms',
+        setFarms,
+        (a, b) => a.name.localeCompare(b.name),
+        undefined,
+        false,
+        hasPerm('inventory', 'reports', 'ai'),
       );
-      listenBizCollection<Vehicle>('vehicles', setVehicles, (a, b) =>
-        a.registration.localeCompare(b.registration),
+      listenBizCollection<Crop>(
+        'crops',
+        setCrops,
+        (a, b) => b.plantedDate.localeCompare(a.plantedDate),
+        undefined,
+        false,
+        hasPerm('inventory', 'reports', 'ai'),
       );
-      listenBizCollection<Driver>('drivers', setDrivers, (a, b) =>
-        a.fullName.localeCompare(b.fullName),
+      listenBizCollection<Harvest>(
+        'harvests',
+        setHarvests,
+        (a, b) => b.harvestDate.localeCompare(a.harvestDate),
+        undefined,
+        false,
+        hasPerm('inventory', 'reports', 'ai'),
       );
-      listenBizCollection<Shipment>('shipments', setShipments, (a, b) =>
-        b.scheduledDate.localeCompare(a.scheduledDate),
+      listenBizCollection<Vehicle>(
+        'vehicles',
+        setVehicles,
+        (a, b) => a.registration.localeCompare(b.registration),
+        undefined,
+        false,
+        hasPerm('logistics'),
       );
-      listenBizCollection<MarketplaceOrder>('marketplace_orders', setMarketplaceOrders, (a, b) =>
-        b.orderDate.localeCompare(a.orderDate),
+      listenBizCollection<Driver>(
+        'drivers',
+        setDrivers,
+        (a, b) => a.fullName.localeCompare(b.fullName),
+        undefined,
+        false,
+        hasPerm('logistics'),
       );
-      listenBizCollection<AiReport>('ai_reports', setAiReports, (a, b) => b.id.localeCompare(a.id));
-      listenBizCollection<AuditLog>('audit_logs', setAuditLogs, (a, b) => b.id.localeCompare(a.id), 150);
+      listenBizCollection<Shipment>(
+        'shipments',
+        setShipments,
+        (a, b) => b.scheduledDate.localeCompare(a.scheduledDate),
+        undefined,
+        false,
+        hasPerm('logistics', 'sales', 'reports'),
+      );
+      listenBizCollection<MarketplaceOrder>(
+        'marketplace_orders',
+        setMarketplaceOrders,
+        (a, b) => b.orderDate.localeCompare(a.orderDate),
+        undefined,
+        false,
+        hasPerm('sales'),
+      );
+      listenBizCollection<AiReport>(
+        'ai_reports',
+        setAiReports,
+        (a, b) => b.id.localeCompare(a.id),
+        undefined,
+        false,
+        hasPerm('ai'),
+      );
+      listenBizCollection<AuditLog>(
+        'audit_logs',
+        setAuditLogs,
+        (a, b) => b.id.localeCompare(a.id),
+        150,
+        false,
+        hasPerm('settings', 'reports'),
+      );
       listenBizCollection<FcmDeviceToken>(
         'fcm_tokens',
         setFcmTokens,
         (a, b) => b.id.localeCompare(a.id),
         20,
+        false,
+        true,
+        [where('ownerId', '==', actorUid)],
       );
 
       unsubs.push(
@@ -841,25 +1210,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           },
         ),
       );
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'marketplace_listings'), where('ownerId', '==', ownerId), limit(100)),
-          (snap) => {
-            if (initializedStreams.has('mkt_own') && snap.docChanges().length === 0) return;
-            initializedStreams.add('mkt_own');
-            setOwnListings(
-              dedupeRecordsById(
-                snap.docs
-                  .map((d) => d.data() as MarketplaceListing)
-                  .filter((l) => l.businessId === bizId),
-              ).items,
-            );
-          },
-          (error) => {
-            logDevWarn('Firestore read fallback for own marketplace_listings', error);
-          },
-        ),
-      );
+      if (hasPerm('sales')) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'marketplace_listings'), where('businessId', '==', bizId), limit(100)),
+            (snap) => {
+              if (initializedStreams.has('mkt_own') && snap.docChanges().length === 0) return;
+              initializedStreams.add('mkt_own');
+              setOwnListings(
+                dedupeRecordsById(
+                  snap.docs
+                    .map((d) => d.data() as MarketplaceListing)
+                    .filter((l) => l.businessId === bizId),
+                ).items,
+              );
+            },
+            (error) => {
+              logDevWarn('Firestore read fallback for own marketplace_listings', error);
+            },
+          ),
+        );
+      } else {
+        setOwnListings([]);
+      }
     };
 
     const tier2Timer = window.setTimeout(attachTier2Listeners, 300);
@@ -870,7 +1243,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       window.clearTimeout(tier2Timer);
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, user, emailVerified, activeBusiness?.id]);
+  }, [authReady, user?.uid, emailVerified, activeBusiness?.id, activeBusiness?.ownerId, activeBusinessRole, activeBusinessPermissions, isAdmin]);
 
   // Keep queued offline operations loaded & reactive for instant UI overlay
   useEffect(() => {
@@ -1066,7 +1439,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ? { ...activeBusiness, timezone: patch.timezone }
         : activeBusiness;
     await upsertNotificationPreferences({
-      ownerId: user.uid,
+      ownerId: activeBusiness.ownerId,
       business: effectiveBusiness,
       language,
       enabled: patch.enabled,
@@ -1089,7 +1462,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const idToken = await user.getIdToken();
           const result = await generateAndPersistDailyReport({
             idToken,
-            ownerId: user.uid,
+            ownerId: activeBusiness.ownerId,
             business: activeBusiness,
             language,
             preferences: notificationPreferences,
@@ -1150,7 +1523,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       !activeBusiness ||
       workspaceDataLoading ||
       !notificationPrefLoaded ||
-      notificationPreferences
+      notificationPreferences ||
+      !canAccessModule('reports')
     ) {
       return;
     }
@@ -1158,7 +1532,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     seededPrefBizRef.current = activeBusiness.id;
     const bizNotifs = activeBusiness.notifications;
     void upsertNotificationPreferences({
-      ownerId: user.uid,
+      ownerId: activeBusiness.ownerId,
       business: activeBusiness,
       language,
       enabled: bizNotifs?.dailyDigest ?? true,
@@ -1183,6 +1557,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     notificationPrefLoaded,
     notificationPreferences,
     language,
+    canAccessModule,
   ]);
 
   // Automatic catch-up execution when user opens app past their preferred daily schedule time
@@ -1340,9 +1715,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       businessId: activeBusiness.id,
     });
     setPushPermissionState(res.permission);
-    if (res.permission === 'granted') {
+    if (res.permission === 'granted' && canAccessModule('reports')) {
       await upsertNotificationPreferences({
-        ownerId: user.uid,
+        ownerId: activeBusiness.ownerId,
         business: activeBusiness,
         language,
         enabled: notificationPreferences?.enabled ?? true,
@@ -1358,16 +1733,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const disablePushNotifications = async () => {
     if (!user || !activeBusiness) return;
     await disablePushTokensForUser(fcmTokens);
-    await upsertNotificationPreferences({
-      ownerId: user.uid,
-      business: activeBusiness,
-      language,
-      enabled: notificationPreferences?.enabled ?? true,
-      preferredTime: notificationPreferences?.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME,
-      pushEnabled: false,
-      categories: notificationPreferences?.categories || DEFAULT_NOTIFICATION_CATEGORIES,
-      lastSentDate: notificationPreferences?.lastSentDate,
-    });
+    if (canAccessModule('reports')) {
+      await upsertNotificationPreferences({
+        ownerId: activeBusiness.ownerId,
+        business: activeBusiness,
+        language,
+        enabled: notificationPreferences?.enabled ?? true,
+        preferredTime: notificationPreferences?.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME,
+        pushEnabled: false,
+        categories: notificationPreferences?.categories || DEFAULT_NOTIFICATION_CATEGORIES,
+        lastSentDate: notificationPreferences?.lastSentDate,
+      });
+    }
   };
 
   const dismissForegroundPushToast = () => {
@@ -1383,12 +1760,149 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const resetActiveWorkspaceStreams = () => {
+    setProducts([]);
+    setSales([]);
+    setPurchases([]);
+    setIncomes([]);
+    setExpenses([]);
+    setCustomers([]);
+    setSuppliers([]);
+    setEmployees([]);
+    setFarms([]);
+    setCrops([]);
+    setHarvests([]);
+    setVehicles([]);
+    setDrivers([]);
+    setShipments([]);
+    setOwnListings([]);
+    setMarketplaceOrders([]);
+    setAiReports([]);
+    setAuditLogs([]);
+    setNotificationPreferences(null);
+    setNotificationPrefLoaded(false);
+    setDailyReports([]);
+    setBusinessNotifications([]);
+    setFcmTokens([]);
+  };
+
   const switchBusiness = async (businessId: string) => {
     if (!user || !profile) return;
-    await setActiveBusiness(user.uid, businessId);
+    if (activeBusiness?.id === businessId) return;
+    resetActiveWorkspaceStreams();
+    setOptimisticActiveBizId(businessId);
+    try {
+      await setActiveBusiness(user.uid, businessId);
+    } catch (err) {
+      logDevWarn('switchBusiness persisted locally, cloud update skipped', err);
+    }
     const targetBiz = businesses.find((b) => b.id === businessId);
     if (targetBiz?.language && isSupportedLanguage(targetBiz.language) && targetBiz.language !== language) {
       await changeLanguage(targetBiz.language);
+    }
+  };
+
+  const createBusiness = async (input: {
+    name: string;
+    industry: string;
+    country?: string;
+    currency?: SupportedCurrency;
+    language?: SupportedLanguage;
+    timezone?: string;
+    dateFormat?: DateFormatOption;
+    numberFormat?: NumberFormatLocale;
+    taxRate?: number;
+    lowStockThreshold?: number;
+    phone?: string;
+    location?: string;
+    logoUrl?: string;
+    status?: BusinessStatus;
+    switchOnCreate?: boolean;
+  }): Promise<Business> => {
+    if (!user) {
+      throw new Error('Authentication required');
+    }
+    const shouldSwitch = input.switchOnCreate !== false;
+    if (shouldSwitch) {
+      resetActiveWorkspaceStreams();
+    }
+    const resolvedCurrency = input.currency || 'TZS';
+    const resolvedTimezone = input.timezone || 'Africa/Dar_es_Salaam';
+    const resolvedCountry = input.country || activeBusiness?.country || 'Tanzania';
+    const resolvedLanguage = input.language || language;
+    const resolvedDateFormat = input.dateFormat || activeBusiness?.dateFormat || 'DD MMM YYYY';
+    const resolvedNumberFormat = input.numberFormat || activeBusiness?.numberFormat || 'en-US';
+    const resolvedTaxRate =
+      typeof input.taxRate === 'number' ? input.taxRate : activeBusiness?.taxRate ?? 18;
+    const resolvedLowStock =
+      typeof input.lowStockThreshold === 'number'
+        ? input.lowStockThreshold
+        : activeBusiness?.lowStockThreshold ?? 10;
+    const resolvedStatus: BusinessStatus = input.status || 'active';
+
+    const createdId = await createBusinessWorkspace({
+      uid: user.uid,
+      name: input.name,
+      industry: input.industry,
+      country: resolvedCountry,
+      currency: resolvedCurrency,
+      language: resolvedLanguage,
+      timezone: resolvedTimezone,
+      dateFormat: resolvedDateFormat,
+      numberFormat: resolvedNumberFormat,
+      taxRate: resolvedTaxRate,
+      lowStockThreshold: resolvedLowStock,
+      phone: input.phone,
+      location: input.location,
+      logoUrl: input.logoUrl,
+      status: resolvedStatus,
+      switchOnCreate: shouldSwitch,
+    });
+
+    const createdBiz: Business = {
+      id: createdId,
+      name: input.name.trim(),
+      industry: input.industry.trim(),
+      country: resolvedCountry,
+      currency: resolvedCurrency,
+      language: resolvedLanguage,
+      timezone: resolvedTimezone,
+      dateFormat: resolvedDateFormat,
+      numberFormat: resolvedNumberFormat,
+      taxRate: resolvedTaxRate,
+      lowStockThreshold: resolvedLowStock,
+      ownerId: user.uid,
+      status: resolvedStatus,
+      registeredAt: todayIsoDate(resolvedTimezone),
+      subscriptionPlan: 'free',
+      subscriptionStatus: 'active',
+      ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
+      ...(input.location?.trim() ? { location: input.location.trim() } : {}),
+      ...(input.logoUrl?.trim() ? { logoUrl: input.logoUrl.trim() } : {}),
+    };
+
+    setOwnedBusinesses((prev) =>
+      prev.some((b) => b.id === createdBiz.id) ? prev : [...prev, createdBiz],
+    );
+    if (shouldSwitch) {
+      setOptimisticActiveBizId(createdBiz.id);
+    }
+    return createdBiz;
+  };
+
+  const acceptPendingInvite = async (invite: BusinessInvite) => {
+    if (!user || !emailVerified) return;
+    await acceptBusinessInvite({
+      invite,
+      uid: user.uid,
+      userEmail: user.email || '',
+      userName:
+        profile?.displayName || user.displayName || user.email?.split('@')[0] || 'Staff',
+    });
+    setPendingBusinessInvites((prev) => prev.filter((item) => item.id !== invite.id));
+    if (!activeBusiness) {
+      setOptimisticActiveBizId(invite.businessId);
+      await setActiveBusiness(user.uid, invite.businessId).catch(() => {});
     }
   };
 
@@ -1404,14 +1918,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       numberFormat: NumberFormatLocale;
       taxRate: number;
       lowStockThreshold: number;
+      phone: string;
+      location: string;
+      logoUrl: string;
+      status: BusinessStatus;
       notifications: BusinessNotifications;
     }>,
   ) => {
     if (!user || !activeBusiness) return;
     await updateBusinessSettingsPartial(activeBusiness, patch, user.uid);
-    if (patch.timezone && patch.timezone !== activeBusiness.timezone && notificationPreferences) {
+    if (
+      patch.timezone &&
+      patch.timezone !== activeBusiness.timezone &&
+      notificationPreferences &&
+      canAccessModule('reports')
+    ) {
       await upsertNotificationPreferences({
-        ownerId: user.uid,
+        ownerId: activeBusiness.ownerId,
         business: { ...activeBusiness, timezone: patch.timezone },
         language,
         enabled: notificationPreferences.enabled,
@@ -1539,6 +2062,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       businesses,
       businessesLoaded,
       activeBusiness,
+      isActiveBusinessOwner,
+      activeBusinessRole,
+      activeBusinessPermissions,
+      activeMemberships,
+      pendingBusinessInvites,
+      canAccessModule,
+      acceptPendingInvite,
+      createBusiness,
       regionalFormat,
       fmtMoney,
       fmtNum,
@@ -1612,6 +2143,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       businesses,
       businessesLoaded,
       activeBusiness,
+      isActiveBusinessOwner,
+      activeBusinessRole,
+      activeBusinessPermissions,
+      activeMemberships,
+      pendingBusinessInvites,
+      canAccessModule,
       regionalFormat,
       fmtMoney,
       fmtNum,

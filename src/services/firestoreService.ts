@@ -1,6 +1,7 @@
 import {
   deleteDoc,
   doc,
+  getDoc,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -16,6 +17,8 @@ import {
   safeSubtractMoney,
   todayIsoDate,
 } from '../lib/format';
+import { prepareProductImageBlob } from './productMediaService';
+import { uploadBlobWithProgress } from '../lib/mediaOptimizer';
 import {
   generateNxTrackingNumber,
   SERVER_TRACKING_CODE_SUFFIX_LENGTH,
@@ -164,32 +167,62 @@ export async function setActiveBusiness(uid: string, businessId: string) {
   }
 }
 
+export async function uploadBusinessLogoFile(params: {
+  uid: string;
+  businessId?: string;
+  file: File;
+  onProgress?: (pct: number) => void;
+}): Promise<string> {
+  const prepared = await prepareProductImageBlob(params.file);
+  const safeName = prepared.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'logo.webp';
+  const bizSegment = (params.businessId || 'biz').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'biz';
+  const path = `social_media/${params.uid}/logos/${bizSegment}_${Date.now()}_${safeName}`;
+  return uploadBlobWithProgress(path, prepared.blob, prepared.mimeType, params.onProgress);
+}
+
 export async function createBusinessWorkspace(params: {
   uid: string;
   name: string;
   industry: string;
-  country: string;
-  currency: SupportedCurrency;
+  country?: string;
+  currency?: SupportedCurrency;
   language?: SupportedLanguage;
   timezone?: string;
   dateFormat?: DateFormatOption;
   numberFormat?: NumberFormatLocale;
-  taxRate: number;
-  lowStockThreshold: number;
+  taxRate?: number;
+  lowStockThreshold?: number;
+  phone?: string;
+  location?: string;
+  logoUrl?: string;
+  status?: 'active' | 'inactive' | 'archived';
+  switchOnCreate?: boolean;
 }): Promise<string> {
   const businessId = generateEntityId('biz');
   const logId = generateEntityId('log');
   const batch = writeBatch(db);
+  const resolvedCurrency: SupportedCurrency = params.currency || 'TZS';
+  const resolvedTimezone =
+    params.timezone && params.timezone.trim().length >= 2
+      ? clampStr(params.timezone, FIELD_LIMITS.TIMEZONE_MAX)
+      : 'Africa/Dar_es_Salaam';
+  const resolvedCountry = clampStr(params.country || 'Tanzania', FIELD_LIMITS.COUNTRY_MAX) || 'Tanzania';
+  const resolvedTaxRate = Math.max(0, Math.min(100, roundCurrency(params.taxRate ?? 0)));
+  const resolvedLowStock = Math.max(0, Math.min(100000, Math.round(params.lowStockThreshold ?? 5)));
+  const resolvedStatus = params.status || 'active';
 
   const bizPayload: Record<string, unknown> = {
     id: businessId,
     name: clampStr(params.name, FIELD_LIMITS.BUSINESS_NAME_MAX),
     industry: clampStr(params.industry, FIELD_LIMITS.INDUSTRY_MAX),
-    country: clampStr(params.country, FIELD_LIMITS.COUNTRY_MAX),
-    currency: params.currency,
-    taxRate: Math.max(0, Math.min(100, roundCurrency(params.taxRate))),
-    lowStockThreshold: Math.max(0, Math.min(100000, Math.round(params.lowStockThreshold))),
+    country: resolvedCountry,
+    currency: resolvedCurrency,
+    timezone: resolvedTimezone,
+    taxRate: resolvedTaxRate,
+    lowStockThreshold: resolvedLowStock,
     ownerId: params.uid,
+    status: resolvedStatus,
+    registeredAt: todayIsoDate(resolvedTimezone),
     subscriptionPlan: 'free',
     subscriptionStatus: 'active',
     createdAt: serverTimestamp(),
@@ -199,22 +232,30 @@ export async function createBusinessWorkspace(params: {
   if (params.language) {
     bizPayload.language = params.language;
   }
-  if (params.timezone && params.timezone.trim().length >= 2) {
-    bizPayload.timezone = clampStr(params.timezone, FIELD_LIMITS.TIMEZONE_MAX);
-  }
   if (params.dateFormat) {
     bizPayload.dateFormat = params.dateFormat;
   }
   if (params.numberFormat) {
     bizPayload.numberFormat = params.numberFormat;
   }
+  if (params.phone && params.phone.trim()) {
+    bizPayload.phone = clampStr(params.phone, FIELD_LIMITS.PHONE_MAX);
+  }
+  if (params.location && params.location.trim()) {
+    bizPayload.location = clampStr(params.location, 140);
+  }
+  if (params.logoUrl && params.logoUrl.trim()) {
+    bizPayload.logoUrl = clampStr(params.logoUrl, 1500);
+  }
 
   batch.set(doc(db, 'businesses', businessId), bizPayload);
 
-  batch.update(doc(db, 'users', params.uid), {
-    activeBusinessId: businessId,
-    updatedAt: serverTimestamp(),
-  });
+  if (params.switchOnCreate !== false) {
+    batch.update(doc(db, 'users', params.uid), {
+      activeBusinessId: businessId,
+      updatedAt: serverTimestamp(),
+    });
+  }
 
   try {
     await batch.commit();
@@ -227,7 +268,7 @@ export async function createBusinessWorkspace(params: {
         action: 'BUSINESS_CREATED',
         entityType: 'business',
         entityId: businessId,
-        details: clampStr(`Created workspace ${params.name} (${params.currency})`, 500),
+        details: clampStr(`Created workspace ${params.name} (${resolvedCurrency})`, 500),
         createdAt: serverTimestamp(),
       });
     } catch {
@@ -252,6 +293,10 @@ export async function updateBusinessWorkspace(
     numberFormat?: NumberFormatLocale;
     taxRate: number;
     lowStockThreshold: number;
+    phone?: string;
+    location?: string;
+    logoUrl?: string;
+    status?: 'active' | 'inactive' | 'archived';
     notifications?: BusinessNotifications;
   },
   actorUid: string,
@@ -280,6 +325,18 @@ export async function updateBusinessWorkspace(
   }
   if (updates.numberFormat) {
     bizUpdate.numberFormat = updates.numberFormat;
+  }
+  if (updates.phone !== undefined) {
+    bizUpdate.phone = clampStr(updates.phone, FIELD_LIMITS.PHONE_MAX);
+  }
+  if (updates.location !== undefined) {
+    bizUpdate.location = clampStr(updates.location, 140);
+  }
+  if (updates.logoUrl !== undefined) {
+    bizUpdate.logoUrl = clampStr(updates.logoUrl, 1500);
+  }
+  if (updates.status !== undefined) {
+    bizUpdate.status = updates.status;
   }
   if (updates.notifications) {
     bizUpdate.notifications = {
@@ -324,6 +381,10 @@ export async function updateBusinessSettingsPartial(
     numberFormat: NumberFormatLocale;
     taxRate: number;
     lowStockThreshold: number;
+    phone: string;
+    location: string;
+    logoUrl: string;
+    status: 'active' | 'inactive' | 'archived';
     notifications: BusinessNotifications;
   }>,
   actorUid: string,
@@ -344,6 +405,10 @@ export async function updateBusinessSettingsPartial(
   }
   if (patch.dateFormat !== undefined) bizUpdate.dateFormat = patch.dateFormat;
   if (patch.numberFormat !== undefined) bizUpdate.numberFormat = patch.numberFormat;
+  if (patch.phone !== undefined) bizUpdate.phone = clampStr(patch.phone, FIELD_LIMITS.PHONE_MAX);
+  if (patch.location !== undefined) bizUpdate.location = clampStr(patch.location, 160);
+  if (patch.logoUrl !== undefined) bizUpdate.logoUrl = clampStr(patch.logoUrl, 1500);
+  if (patch.status !== undefined) bizUpdate.status = patch.status;
   if (patch.taxRate !== undefined) {
     bizUpdate.taxRate = Math.max(0, Math.min(100, roundCurrency(patch.taxRate)));
   }
@@ -669,6 +734,7 @@ export async function recordSaleAtomic(params: {
         }
 
         batch.set(doc(db, 'sales', saleData.saleId), salePayload);
+        batch.set(doc(db, 'businesses', params.businessId, 'sales', saleData.saleId), salePayload);
         batch.set(doc(db, 'audit_logs', logId), {
           id: logId,
           businessId: params.businessId,
@@ -717,15 +783,21 @@ export async function recordDebtPaymentAtomic(
       actorUid,
       clientTxId,
       liveCommitFn: async () => {
-        const logId = generateEntityId('log');
-        const batch = writeBatch(db);
-        batch.update(doc(db, 'sales', sale.id), {
+        const subRef = doc(db, 'businesses', sale.businessId, 'sales', sale.id);
+        const subSnap = await getDoc(subRef).catch(() => null);
+        const paymentPatch = {
           amountPaid: newPaid,
           balanceDue: newBalance,
           paymentStatus: newStatus,
           paymentMethod,
           updatedAt: serverTimestamp(),
-        });
+        };
+        const logId = generateEntityId('log');
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'sales', sale.id), paymentPatch);
+        if (subSnap?.exists()) {
+          batch.update(subRef, paymentPatch);
+        }
         batch.set(doc(db, 'audit_logs', logId), {
           id: logId,
           businessId: sale.businessId,
@@ -1244,11 +1316,13 @@ export async function updateCustomer(
   customer: Customer,
   updates: { name: string; phone?: string; email?: string; location?: string; creditLimit: number },
   clientTxId?: string,
+  actorUid?: string,
 ): Promise<OfflineMutationResult> {
   try {
     return await updateCustomerOfflineFirst({
       customer,
       updates,
+      actorUid,
       clientTxId,
       liveCommitFn: async () => {
         const payload: Record<string, unknown> = {

@@ -291,7 +291,8 @@ export async function recordSaleOfflineFirst(params: {
     : generateEntityId('sale');
   const invoiceNumber = generateInvoiceNumber();
   const clientTxId = params.clientTxId || `tx_${saleId}`;
-  const duplicate = await checkDuplicateSubmission(params.ownerId, params.businessId, clientTxId, saleId);
+  const scopeActorUid = params.actorUid || params.ownerId;
+  const duplicate = await checkDuplicateSubmission(scopeActorUid, params.businessId, clientTxId, saleId);
   if (duplicate) return duplicate;
   inFlightClientTxIds.add(clientTxId);
   const startedAtMs = Date.now();
@@ -365,7 +366,7 @@ export async function recordSaleOfflineFirst(params: {
         await withNetworkTimeout(params.liveCommitFn(saleData));
         await markTxApplied({
           clientTxId,
-          uid: params.ownerId,
+          uid: scopeActorUid,
           businessId: params.businessId,
           opType: 'sale_create',
           entityId: saleId,
@@ -385,8 +386,8 @@ export async function recordSaleOfflineFirst(params: {
     const queued = await queueAndNotify({
       id: `op_${clientTxId}`,
       clientTxId,
-      scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
-      uid: params.ownerId,
+      scopeKey: buildUserBusinessScope(scopeActorUid, params.businessId),
+      uid: scopeActorUid,
       businessId: params.businessId,
       module: 'sales',
       opType: 'sale_create',
@@ -394,6 +395,7 @@ export async function recordSaleOfflineFirst(params: {
       summary: `${invoiceNumber} · ${saleData.customerName} (${totalAmount})`,
       payload: {
         ...saleData,
+        ownerId: params.ownerId,
         items: lineItems,
       },
       baseSnapshot: {
@@ -423,8 +425,9 @@ export async function recordDebtPaymentOfflineFirst(params: {
   const clientTxId =
     params.clientTxId ||
     `tx_pay_${params.sale.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const scopeActorUid = params.actorUid || params.sale.ownerId;
   const duplicate = await checkDuplicateSubmission(
-    params.sale.ownerId,
+    scopeActorUid,
     params.sale.businessId,
     clientTxId,
     params.sale.id,
@@ -438,7 +441,7 @@ export async function recordDebtPaymentOfflineFirst(params: {
         await withNetworkTimeout(params.liveCommitFn());
         await markTxApplied({
           clientTxId,
-          uid: params.sale.ownerId,
+          uid: scopeActorUid,
           businessId: params.sale.businessId,
           opType: 'debt_payment',
           entityId: params.sale.id,
@@ -458,8 +461,8 @@ export async function recordDebtPaymentOfflineFirst(params: {
     const queued = await queueAndNotify({
       id: `op_${clientTxId}`,
       clientTxId,
-      scopeKey: buildUserBusinessScope(params.sale.ownerId, params.sale.businessId),
-      uid: params.sale.ownerId,
+      scopeKey: buildUserBusinessScope(scopeActorUid, params.sale.businessId),
+      uid: scopeActorUid,
       businessId: params.sale.businessId,
       module: 'sales',
       opType: 'debt_payment',
@@ -467,10 +470,11 @@ export async function recordDebtPaymentOfflineFirst(params: {
       summary: `Payment ${roundCurrency(params.paymentAmount)} on ${params.sale.invoiceNumber}`,
       payload: {
         saleId: params.sale.id,
+        ownerId: params.sale.ownerId,
         invoiceNumber: params.sale.invoiceNumber,
         paymentAmount: roundCurrency(params.paymentAmount),
         paymentMethod: params.paymentMethod,
-        actorUid: params.actorUid,
+        actorUid: scopeActorUid,
       },
       baseSnapshot: {
         updatedAtMs: extractTimestampMs(params.sale.updatedAt),
@@ -514,7 +518,8 @@ export async function createProductOfflineFirst(params: {
     ? `prod_${params.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 44)}`
     : generateEntityId('prod');
   const clientTxId = params.clientTxId || `tx_${productId}`;
-  const duplicate = await checkDuplicateSubmission(params.ownerId, params.businessId, clientTxId, productId);
+  const scopeActorUid = params.actorUid || params.ownerId;
+  const duplicate = await checkDuplicateSubmission(scopeActorUid, params.businessId, clientTxId, productId);
   if (duplicate) return duplicate;
   inFlightClientTxIds.add(clientTxId);
   const startedAtMs = Date.now();
@@ -533,7 +538,7 @@ export async function createProductOfflineFirst(params: {
         if (preparedMedia && !uploadedUrl) {
           uploadedUrl = await withNetworkTimeout(
             uploadProductImageBlob({
-              uid: params.ownerId,
+              uid: scopeActorUid,
               productId,
               blob: preparedMedia.blob,
               mimeType: preparedMedia.mimeType,
@@ -546,7 +551,7 @@ export async function createProductOfflineFirst(params: {
         await withNetworkTimeout(params.liveCommitFn(productId, uploadedUrl));
         await markTxApplied({
           clientTxId,
-          uid: params.ownerId,
+          uid: scopeActorUid,
           businessId: params.businessId,
           opType: 'product_create',
           entityId: productId,
@@ -564,7 +569,7 @@ export async function createProductOfflineFirst(params: {
 
     const nowMs = Date.now();
     const queueItemId = `op_${clientTxId}`;
-    const scopeKey = buildUserBusinessScope(params.ownerId, params.businessId);
+    const scopeKey = buildUserBusinessScope(scopeActorUid, params.businessId);
     let imageBlobId: string | undefined;
     const mediaBlobIds: string[] = [];
 
@@ -573,7 +578,7 @@ export async function createProductOfflineFirst(params: {
       await storeOfflineMediaBlob({
         id: imageBlobId,
         scopeKey,
-        uid: params.ownerId,
+        uid: scopeActorUid,
         businessId: params.businessId,
         queueItemId,
         role: 'product_image',
@@ -590,7 +595,7 @@ export async function createProductOfflineFirst(params: {
       id: queueItemId,
       clientTxId,
       scopeKey,
-      uid: params.ownerId,
+      uid: scopeActorUid,
       businessId: params.businessId,
       module: 'inventory',
       opType: 'product_create',
@@ -600,7 +605,7 @@ export async function createProductOfflineFirst(params: {
         id: productId,
         businessId: params.businessId,
         ownerId: params.ownerId,
-        createdBy: params.actorUid,
+        createdBy: scopeActorUid,
         sku: clampStr(params.sku, 64),
         name: clampStr(params.name, 140),
         category: clampStr(params.category, 80),
@@ -653,8 +658,9 @@ export async function updateProductOfflineFirst(params: {
   const clientTxId =
     params.clientTxId ||
     `tx_up_${params.product.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const scopeActorUid = params.actorUid || params.product.ownerId;
   const duplicate = await checkDuplicateSubmission(
-    params.product.ownerId,
+    scopeActorUid,
     params.product.businessId,
     clientTxId,
     params.product.id,
@@ -681,7 +687,7 @@ export async function updateProductOfflineFirst(params: {
         if (preparedMedia) {
           resolvedImageUrl = await withNetworkTimeout(
             uploadProductImageBlob({
-              uid: params.product.ownerId,
+              uid: scopeActorUid,
               productId: params.product.id,
               blob: preparedMedia.blob,
               mimeType: preparedMedia.mimeType,
@@ -694,7 +700,7 @@ export async function updateProductOfflineFirst(params: {
         await withNetworkTimeout(params.liveCommitFn(resolvedImageUrl));
         await markTxApplied({
           clientTxId,
-          uid: params.product.ownerId,
+          uid: scopeActorUid,
           businessId: params.product.businessId,
           opType: 'product_update',
           entityId: params.product.id,
@@ -712,7 +718,7 @@ export async function updateProductOfflineFirst(params: {
 
     const nowMs = Date.now();
     const queueItemId = `op_${clientTxId}`;
-    const scopeKey = buildUserBusinessScope(params.product.ownerId, params.product.businessId);
+    const scopeKey = buildUserBusinessScope(scopeActorUid, params.product.businessId);
     let imageBlobId: string | undefined;
     const mediaBlobIds: string[] = [];
 
@@ -721,7 +727,7 @@ export async function updateProductOfflineFirst(params: {
       await storeOfflineMediaBlob({
         id: imageBlobId,
         scopeKey,
-        uid: params.product.ownerId,
+        uid: scopeActorUid,
         businessId: params.product.businessId,
         queueItemId,
         role: 'product_image',
@@ -738,7 +744,7 @@ export async function updateProductOfflineFirst(params: {
       id: queueItemId,
       clientTxId,
       scopeKey,
-      uid: params.product.ownerId,
+      uid: scopeActorUid,
       businessId: params.product.businessId,
       module: 'inventory',
       opType: 'product_update',
@@ -746,6 +752,7 @@ export async function updateProductOfflineFirst(params: {
       summary: `Update ${params.updates.name} (Qty: ${params.updates.quantity})`,
       payload: {
         productId: params.product.id,
+        ownerId: params.product.ownerId,
         updates: {
           ...params.updates,
           quantity: Math.max(0, roundCurrency(params.updates.quantity)),
@@ -755,7 +762,7 @@ export async function updateProductOfflineFirst(params: {
           ...(resolvedImageUrl !== undefined ? { imageUrl: resolvedImageUrl } : {}),
         },
         ...(imageBlobId ? { imageBlobId } : {}),
-        actorUid: params.actorUid,
+        actorUid: scopeActorUid,
       },
       baseSnapshot: {
         updatedAtMs: extractTimestampMs(params.product.updatedAt),
@@ -786,8 +793,9 @@ export async function adjustProductStockOfflineFirst(params: {
   const clientTxId =
     params.clientTxId ||
     `tx_stk_${params.product.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const scopeActorUid = params.actorUid || params.product.ownerId;
   const duplicate = await checkDuplicateSubmission(
-    params.product.ownerId,
+    scopeActorUid,
     params.product.businessId,
     clientTxId,
     params.product.id,
@@ -802,7 +810,7 @@ export async function adjustProductStockOfflineFirst(params: {
         await withNetworkTimeout(params.liveCommitFn());
         await markTxApplied({
           clientTxId,
-          uid: params.product.ownerId,
+          uid: scopeActorUid,
           businessId: params.product.businessId,
           opType: 'stock_adjust',
           entityId: params.product.id,
@@ -824,8 +832,8 @@ export async function adjustProductStockOfflineFirst(params: {
     const queued = await queueAndNotify({
       id: `op_${clientTxId}`,
       clientTxId,
-      scopeKey: buildUserBusinessScope(params.product.ownerId, params.product.businessId),
-      uid: params.product.ownerId,
+      scopeKey: buildUserBusinessScope(scopeActorUid, params.product.businessId),
+      uid: scopeActorUid,
       businessId: params.product.businessId,
       module: 'inventory',
       opType: 'stock_adjust',
@@ -833,6 +841,7 @@ export async function adjustProductStockOfflineFirst(params: {
       summary: `Stock ${params.product.name}: ${params.product.quantity} → ${clampedQty}`,
       payload: {
         productId: params.product.id,
+        ownerId: params.product.ownerId,
         productName: params.product.name,
         sku: params.product.sku,
         unit: params.product.unit,
@@ -840,7 +849,7 @@ export async function adjustProductStockOfflineFirst(params: {
         newQuantity: clampedQty,
         quantityDelta: delta,
         reason: params.reason || 'Adjustment',
-        actorUid: params.actorUid,
+        actorUid: scopeActorUid,
       },
       baseSnapshot: {
         updatedAtMs: extractTimestampMs(params.product.updatedAt),
@@ -879,7 +888,8 @@ export async function createExpenseOfflineFirst(params: {
     ? `exp_${params.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 44)}`
     : generateEntityId('exp');
   const clientTxId = params.clientTxId || `tx_${expenseId}`;
-  const duplicate = await checkDuplicateSubmission(params.ownerId, params.businessId, clientTxId, expenseId);
+  const scopeActorUid = params.actorUid || params.ownerId;
+  const duplicate = await checkDuplicateSubmission(scopeActorUid, params.businessId, clientTxId, expenseId);
   if (duplicate) return duplicate;
   inFlightClientTxIds.add(clientTxId);
   const startedAtMs = Date.now();
@@ -890,7 +900,7 @@ export async function createExpenseOfflineFirst(params: {
         await withNetworkTimeout(params.liveCommitFn(expenseId));
         await markTxApplied({
           clientTxId,
-          uid: params.ownerId,
+          uid: scopeActorUid,
           businessId: params.businessId,
           opType: 'expense_create',
           entityId: expenseId,
@@ -908,11 +918,11 @@ export async function createExpenseOfflineFirst(params: {
 
     const safeAmount = Math.max(0.01, roundCurrency(params.amount));
     const nowMs = Date.now();
-    const queued = await queueAndNotify<OfflineExpensePayload>({
+    const queued = await queueAndNotify<OfflineExpensePayload & { ownerId?: string }>({
       id: `op_${clientTxId}`,
       clientTxId,
-      scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
-      uid: params.ownerId,
+      scopeKey: buildUserBusinessScope(scopeActorUid, params.businessId),
+      uid: scopeActorUid,
       businessId: params.businessId,
       module: 'expenses',
       opType: 'expense_create',
@@ -920,6 +930,7 @@ export async function createExpenseOfflineFirst(params: {
       summary: `Expense: ${params.title} (${safeAmount})`,
       payload: {
         expenseId,
+        ownerId: params.ownerId,
         title: clampStr(params.title, 140),
         category: params.category,
         amount: safeAmount,
@@ -929,7 +940,7 @@ export async function createExpenseOfflineFirst(params: {
         currency: params.currency,
         expenseDate: params.expenseDate,
         notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
-        actorUid: params.actorUid,
+        actorUid: scopeActorUid,
       },
       status: 'pending',
       attemptCount: 0,
@@ -963,8 +974,9 @@ export async function updateExpenseOfflineFirst(params: {
   const clientTxId =
     params.clientTxId ||
     `tx_uexp_${params.expense.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const scopeActorUid = params.actorUid || params.expense.ownerId;
   const duplicate = await checkDuplicateSubmission(
-    params.expense.ownerId,
+    scopeActorUid,
     params.expense.businessId,
     clientTxId,
     params.expense.id,
@@ -979,7 +991,7 @@ export async function updateExpenseOfflineFirst(params: {
         await withNetworkTimeout(params.liveCommitFn());
         await markTxApplied({
           clientTxId,
-          uid: params.expense.ownerId,
+          uid: scopeActorUid,
           businessId: params.expense.businessId,
           opType: 'expense_update',
           entityId: params.expense.id,
@@ -999,8 +1011,8 @@ export async function updateExpenseOfflineFirst(params: {
     const queued = await queueAndNotify({
       id: `op_${clientTxId}`,
       clientTxId,
-      scopeKey: buildUserBusinessScope(params.expense.ownerId, params.expense.businessId),
-      uid: params.expense.ownerId,
+      scopeKey: buildUserBusinessScope(scopeActorUid, params.expense.businessId),
+      uid: scopeActorUid,
       businessId: params.expense.businessId,
       module: 'expenses',
       opType: 'expense_update',
@@ -1008,11 +1020,12 @@ export async function updateExpenseOfflineFirst(params: {
       summary: `Update expense: ${params.updates.title}`,
       payload: {
         expenseId: params.expense.id,
+        ownerId: params.expense.ownerId,
         updates: {
           ...params.updates,
           amount: Math.max(0.01, roundCurrency(params.updates.amount)),
         },
-        actorUid: params.actorUid,
+        actorUid: scopeActorUid,
       },
       baseSnapshot: {
         updatedAtMs: extractTimestampMs(params.expense.updatedAt),
@@ -1046,7 +1059,8 @@ export async function createCustomerOfflineFirst(params: {
     ? `cust_${params.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 44)}`
     : generateEntityId('cust');
   const clientTxId = params.clientTxId || `tx_${customerId}`;
-  const duplicate = await checkDuplicateSubmission(params.ownerId, params.businessId, clientTxId, customerId);
+  const scopeActorUid = params.actorUid || params.ownerId;
+  const duplicate = await checkDuplicateSubmission(scopeActorUid, params.businessId, clientTxId, customerId);
   if (duplicate) return duplicate;
   inFlightClientTxIds.add(clientTxId);
   const startedAtMs = Date.now();
@@ -1057,7 +1071,7 @@ export async function createCustomerOfflineFirst(params: {
         await withNetworkTimeout(params.liveCommitFn(customerId));
         await markTxApplied({
           clientTxId,
-          uid: params.ownerId,
+          uid: scopeActorUid,
           businessId: params.businessId,
           opType: 'customer_create',
           entityId: customerId,
@@ -1077,8 +1091,8 @@ export async function createCustomerOfflineFirst(params: {
     const queued = await queueAndNotify({
       id: `op_${clientTxId}`,
       clientTxId,
-      scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
-      uid: params.ownerId,
+      scopeKey: buildUserBusinessScope(scopeActorUid, params.businessId),
+      uid: scopeActorUid,
       businessId: params.businessId,
       module: 'customers',
       opType: 'customer_create',
@@ -1088,7 +1102,7 @@ export async function createCustomerOfflineFirst(params: {
         id: customerId,
         businessId: params.businessId,
         ownerId: params.ownerId,
-        createdBy: params.actorUid,
+        createdBy: scopeActorUid,
         name: clampStr(params.name, 120),
         phone: params.phone?.trim() ? clampStr(params.phone, 40) : undefined,
         email: params.email?.trim() ? clampStr(params.email, 120) : undefined,
@@ -1111,14 +1125,16 @@ export async function createCustomerOfflineFirst(params: {
 export async function updateCustomerOfflineFirst(params: {
   customer: Customer;
   updates: { name: string; phone?: string; email?: string; location?: string; creditLimit: number };
+  actorUid?: string;
   clientTxId?: string;
   liveCommitFn: () => Promise<void>;
 }): Promise<OfflineMutationResult> {
   const clientTxId =
     params.clientTxId ||
     `tx_ucust_${params.customer.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const scopeActorUid = params.actorUid || params.customer.ownerId;
   const duplicate = await checkDuplicateSubmission(
-    params.customer.ownerId,
+    scopeActorUid,
     params.customer.businessId,
     clientTxId,
     params.customer.id,
@@ -1133,7 +1149,7 @@ export async function updateCustomerOfflineFirst(params: {
         await withNetworkTimeout(params.liveCommitFn());
         await markTxApplied({
           clientTxId,
-          uid: params.customer.ownerId,
+          uid: scopeActorUid,
           businessId: params.customer.businessId,
           opType: 'customer_update',
           entityId: params.customer.id,
@@ -1153,8 +1169,8 @@ export async function updateCustomerOfflineFirst(params: {
     const queued = await queueAndNotify({
       id: `op_${clientTxId}`,
       clientTxId,
-      scopeKey: buildUserBusinessScope(params.customer.ownerId, params.customer.businessId),
-      uid: params.customer.ownerId,
+      scopeKey: buildUserBusinessScope(scopeActorUid, params.customer.businessId),
+      uid: scopeActorUid,
       businessId: params.customer.businessId,
       module: 'customers',
       opType: 'customer_update',
@@ -1162,6 +1178,8 @@ export async function updateCustomerOfflineFirst(params: {
       summary: `Update customer: ${params.updates.name}`,
       payload: {
         customerId: params.customer.id,
+        ownerId: params.customer.ownerId,
+        actorUid: scopeActorUid,
         updates: params.updates,
       },
       baseSnapshot: {
@@ -1197,7 +1215,8 @@ export async function createMarketplaceOrderOfflineFirst(params: {
     : generateEntityId('ord');
   const orderNumber = generateInvoiceNumber('MKT');
   const clientTxId = params.clientTxId || `tx_${orderId}`;
-  const duplicate = await checkDuplicateSubmission(params.ownerId, params.businessId, clientTxId, orderId);
+  const scopeActorUid = params.actorUid || params.ownerId;
+  const duplicate = await checkDuplicateSubmission(scopeActorUid, params.businessId, clientTxId, orderId);
   if (duplicate) return duplicate;
   inFlightClientTxIds.add(clientTxId);
   const startedAtMs = Date.now();
@@ -1208,7 +1227,7 @@ export async function createMarketplaceOrderOfflineFirst(params: {
         await withNetworkTimeout(params.liveCommitFn(orderId, orderNumber));
         await markTxApplied({
           clientTxId,
-          uid: params.ownerId,
+          uid: scopeActorUid,
           businessId: params.businessId,
           opType: 'order_create',
           entityId: orderId,
@@ -1230,8 +1249,8 @@ export async function createMarketplaceOrderOfflineFirst(params: {
     const queued = await queueAndNotify({
       id: `op_${clientTxId}`,
       clientTxId,
-      scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
-      uid: params.ownerId,
+      scopeKey: buildUserBusinessScope(scopeActorUid, params.businessId),
+      uid: scopeActorUid,
       businessId: params.businessId,
       module: 'orders',
       opType: 'order_create',
@@ -1241,7 +1260,7 @@ export async function createMarketplaceOrderOfflineFirst(params: {
         id: orderId,
         businessId: params.businessId,
         ownerId: params.ownerId,
-        createdBy: params.actorUid,
+        createdBy: scopeActorUid,
         orderNumber,
         listingId: params.listing.id,
         productTitle: clampStr(params.listing.title, 140),
@@ -1281,8 +1300,9 @@ export async function updateMarketplaceOrderOfflineFirst(params: {
   const clientTxId =
     params.clientTxId ||
     `tx_uord_${params.order.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const scopeActorUid = params.actorUid || params.order.ownerId;
   const duplicate = await checkDuplicateSubmission(
-    params.order.ownerId,
+    scopeActorUid,
     params.order.businessId,
     clientTxId,
     params.order.id,
@@ -1297,7 +1317,7 @@ export async function updateMarketplaceOrderOfflineFirst(params: {
         await withNetworkTimeout(params.liveCommitFn());
         await markTxApplied({
           clientTxId,
-          uid: params.order.ownerId,
+          uid: scopeActorUid,
           businessId: params.order.businessId,
           opType: 'order_update',
           entityId: params.order.id,
@@ -1317,8 +1337,8 @@ export async function updateMarketplaceOrderOfflineFirst(params: {
     const queued = await queueAndNotify({
       id: `op_${clientTxId}`,
       clientTxId,
-      scopeKey: buildUserBusinessScope(params.order.ownerId, params.order.businessId),
-      uid: params.order.ownerId,
+      scopeKey: buildUserBusinessScope(scopeActorUid, params.order.businessId),
+      uid: scopeActorUid,
       businessId: params.order.businessId,
       module: 'orders',
       opType: 'order_update',
@@ -1326,10 +1346,11 @@ export async function updateMarketplaceOrderOfflineFirst(params: {
       summary: `Order ${params.order.orderNumber} → ${params.updates.orderStatus}`,
       payload: {
         orderId: params.order.id,
+        ownerId: params.order.ownerId,
         orderNumber: params.order.orderNumber,
         paymentStatus: params.updates.paymentStatus,
         orderStatus: params.updates.orderStatus,
-        actorUid: params.actorUid,
+        actorUid: scopeActorUid,
       },
       baseSnapshot: {
         updatedAtMs: extractTimestampMs(params.order.updatedAt),
@@ -1425,13 +1446,14 @@ export async function createShipmentOfflineFirst(params: {
   }
 
   const clientTxId = `tx_${shipmentId}`;
+  const scopeActorUid = params.actorUid || params.ownerId;
 
   if (!isNavigatorOffline()) {
     try {
       await withNetworkTimeout(params.liveCommitFn({ shipmentId, trackingCode }));
       await markTxApplied({
         clientTxId,
-        uid: params.ownerId,
+        uid: scopeActorUid,
         businessId: params.businessId,
         opType: 'shipment_create',
         entityId: shipmentId,
@@ -1449,7 +1471,7 @@ export async function createShipmentOfflineFirst(params: {
     id: shipmentId,
     businessId: params.businessId,
     ownerId: params.ownerId,
-    createdBy: params.actorUid,
+    createdBy: scopeActorUid,
     trackingCode,
     ...(params.shipmentName ? { shipmentName: clampStr(params.shipmentName, 120) } : {}),
     cargoDescription: clampStr(params.cargoDescription, 140),
@@ -1494,8 +1516,8 @@ export async function createShipmentOfflineFirst(params: {
   await queueAndNotify({
     id: `op_${clientTxId}`,
     clientTxId,
-    scopeKey: buildUserBusinessScope(params.ownerId, params.businessId),
-    uid: params.ownerId,
+    scopeKey: buildUserBusinessScope(scopeActorUid, params.businessId),
+    uid: scopeActorUid,
     businessId: params.businessId,
     module: 'logistics',
     opType: 'shipment_create',
@@ -1503,8 +1525,9 @@ export async function createShipmentOfflineFirst(params: {
     summary: `Shipment ${trackingCode}: ${params.origin} → ${params.destination}`,
     payload: {
       shipmentId,
+      ownerId: params.ownerId,
       trackingCode,
-      actorUid: params.actorUid,
+      actorUid: scopeActorUid,
       actorName: params.actorName,
       origin: params.origin,
       destination: params.destination,
@@ -1537,6 +1560,7 @@ export async function transitionShipmentStatusOfflineFirst(params: {
   liveCommitFn: () => Promise<void>;
 }): Promise<OfflineMutationResult> {
   const clientTxId = `tx_shpst_${params.shipment.id}_${params.nextStatus}_${Date.now()}`;
+  const scopeActorUid = params.actorUid || params.shipment.ownerId;
   if (!isNavigatorOffline()) {
     try {
       await withNetworkTimeout(params.liveCommitFn());
@@ -1550,8 +1574,8 @@ export async function transitionShipmentStatusOfflineFirst(params: {
   return queueAndNotify({
     id: `op_${clientTxId}`,
     clientTxId,
-    scopeKey: buildUserBusinessScope(params.shipment.ownerId, params.shipment.businessId),
-    uid: params.shipment.ownerId,
+    scopeKey: buildUserBusinessScope(scopeActorUid, params.shipment.businessId),
+    uid: scopeActorUid,
     businessId: params.shipment.businessId,
     module: 'logistics',
     opType: 'shipment_status_update',
@@ -1618,7 +1642,8 @@ export async function queueOfflineSocialPost(params: {
   const shareCode = `nx_${postId.slice(0, 10)}`;
   const clientTxId = `tx_${postId}`;
   const queueItemId = `op_${clientTxId}`;
-  const scopeKey = buildUserBusinessScope(params.ownerId, params.businessId);
+  const scopeActorUid = params.authorUid || params.ownerId;
+  const scopeKey = buildUserBusinessScope(scopeActorUid, params.businessId);
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
 
@@ -1641,7 +1666,7 @@ export async function queueOfflineSocialPost(params: {
     await storeOfflineMediaBlob({
       id: mediaBlobId,
       scopeKey,
-      uid: params.ownerId,
+      uid: scopeActorUid,
       businessId: params.businessId,
       queueItemId,
       role: 'media',
@@ -1690,7 +1715,7 @@ export async function queueOfflineSocialPost(params: {
         await storeOfflineMediaBlob({
           id: mediaBlobId,
           scopeKey,
-          uid: params.ownerId,
+          uid: scopeActorUid,
           businessId: params.businessId,
           queueItemId,
           role: 'media',
@@ -1710,7 +1735,7 @@ export async function queueOfflineSocialPost(params: {
       await storeOfflineMediaBlob({
         id: posterBlobId,
         scopeKey,
-        uid: params.ownerId,
+        uid: scopeActorUid,
         businessId: params.businessId,
         queueItemId,
         role: 'poster',
@@ -1729,7 +1754,7 @@ export async function queueOfflineSocialPost(params: {
     shareCode,
     businessId: params.businessId,
     ownerId: params.ownerId,
-    authorUid: params.authorUid,
+    authorUid: scopeActorUid,
     businessName: params.businessName,
     businessLogoUrl: params.businessLogoUrl,
     businessVerified: params.businessVerified,
@@ -1754,7 +1779,7 @@ export async function queueOfflineSocialPost(params: {
     id: queueItemId,
     clientTxId,
     scopeKey,
-    uid: params.ownerId,
+    uid: scopeActorUid,
     businessId: params.businessId,
     module: 'social',
     opType: 'social_post_create',
@@ -1795,7 +1820,8 @@ export async function queueOfflineSocialStatus(params: {
   const statusId = params.statusId?.trim() || generateEntityId('socs');
   const clientTxId = `tx_${statusId}`;
   const queueItemId = `op_${clientTxId}`;
-  const scopeKey = buildUserBusinessScope(params.ownerId, params.businessId);
+  const scopeActorUid = params.authorUid || params.ownerId;
+  const scopeKey = buildUserBusinessScope(scopeActorUid, params.businessId);
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
 
@@ -1813,7 +1839,7 @@ export async function queueOfflineSocialStatus(params: {
     await storeOfflineMediaBlob({
       id: mediaBlobId,
       scopeKey,
-      uid: params.ownerId,
+      uid: scopeActorUid,
       businessId: params.businessId,
       queueItemId,
       role: 'media',
@@ -1854,7 +1880,7 @@ export async function queueOfflineSocialStatus(params: {
       await storeOfflineMediaBlob({
         id: mediaBlobId,
         scopeKey,
-        uid: params.ownerId,
+        uid: scopeActorUid,
         businessId: params.businessId,
         queueItemId,
         role: 'media',
@@ -1873,7 +1899,7 @@ export async function queueOfflineSocialStatus(params: {
       await storeOfflineMediaBlob({
         id: posterBlobId,
         scopeKey,
-        uid: params.ownerId,
+        uid: scopeActorUid,
         businessId: params.businessId,
         queueItemId,
         role: 'poster',
@@ -1891,7 +1917,7 @@ export async function queueOfflineSocialStatus(params: {
     statusId,
     businessId: params.businessId,
     ownerId: params.ownerId,
-    authorUid: params.authorUid,
+    authorUid: scopeActorUid,
     businessName: params.businessName,
     businessLogoUrl: params.businessLogoUrl,
     statusType: params.statusType,
@@ -1909,7 +1935,7 @@ export async function queueOfflineSocialStatus(params: {
     id: queueItemId,
     clientTxId,
     scopeKey,
-    uid: params.ownerId,
+    uid: scopeActorUid,
     businessId: params.businessId,
     module: 'social',
     opType: 'social_status_create',
@@ -1999,6 +2025,8 @@ async function replaySingleOperationToFirestore(
   onMediaPct?: (pct: number) => void,
 ): Promise<'synced' | 'conflict'> {
   const p = (op.payload || {}) as Record<string, unknown>;
+  const resolvedOwnerId = String(p.ownerId || op.uid);
+  const resolvedActorUid = String(p.actorUid || p.createdBy || op.uid);
 
   switch (op.opType) {
     case 'product_create': {
@@ -2036,8 +2064,8 @@ async function replaySingleOperationToFirestore(
       const prodDoc = cleanObj({
         id: op.entityId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        createdBy: String(p.createdBy || op.uid),
+        ownerId: resolvedOwnerId,
+        createdBy: String(p.createdBy || resolvedActorUid),
         sku: clampStr(String(p.sku || ''), 64),
         name: clampStr(String(p.name || ''), 140),
         category: clampStr(String(p.category || 'General'), 80),
@@ -2057,8 +2085,8 @@ async function replaySingleOperationToFirestore(
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: resolvedOwnerId,
+        actorUid: resolvedActorUid,
         action: 'PRODUCT_CREATED',
         entityType: 'product',
         entityId: op.entityId,
@@ -2145,8 +2173,8 @@ async function replaySingleOperationToFirestore(
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: serverProd?.ownerId || resolvedOwnerId,
+        actorUid: resolvedActorUid,
         action: 'PRODUCT_UPDATED',
         entityType: 'product',
         entityId: op.entityId,
@@ -2194,8 +2222,8 @@ async function replaySingleOperationToFirestore(
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: serverProd?.ownerId || resolvedOwnerId,
+        actorUid: resolvedActorUid,
         action: 'STOCK_ADJUSTED',
         entityType: 'product',
         entityId: op.entityId,
@@ -2207,10 +2235,22 @@ async function replaySingleOperationToFirestore(
     }
 
     case 'sale_create': {
-      const existingSale = await getDocFromServer(doc(db, 'sales', op.entityId));
-      if (existingSale.exists()) return 'synced';
+      const subSaleRef = doc(db, 'businesses', op.businessId, 'sales', op.entityId);
+      const topSaleRef = doc(db, 'sales', op.entityId);
+      const [existingSale, existingSubSale] = await Promise.all([
+        getDocFromServer(topSaleRef),
+        getDocFromServer(subSaleRef).catch(() => null),
+      ]);
+      if (existingSale.exists() && existingSubSale?.exists()) return 'synced';
 
       const sp = p as unknown as OfflineSalePayload;
+      if (existingSale.exists() && !existingSubSale?.exists()) {
+        const backFillBatch = writeBatch(db);
+        backFillBatch.set(subSaleRef, existingSale.data());
+        await backFillBatch.commit();
+        return 'synced';
+      }
+
       const qtyByProduct = new Map<string, number>();
       for (const item of sp.lineItems || []) {
         qtyByProduct.set(item.productId, roundCurrency((qtyByProduct.get(item.productId) ?? 0) + item.quantity));
@@ -2270,8 +2310,8 @@ async function replaySingleOperationToFirestore(
       const salePayload = cleanObj({
         id: op.entityId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        createdBy: sp.actorUid || op.uid,
+        ownerId: resolvedOwnerId,
+        createdBy: sp.actorUid || resolvedActorUid,
         invoiceNumber: sp.invoiceNumber,
         customerName: clampStr(sp.customerName, 120),
         ...(sp.customerPhone ? { customerPhone: clampStr(sp.customerPhone, 40) } : {}),
@@ -2292,14 +2332,15 @@ async function replaySingleOperationToFirestore(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      batch.set(doc(db, 'sales', op.entityId), salePayload);
+      batch.set(topSaleRef, salePayload);
+      batch.set(subSaleRef, salePayload);
 
       const logId = generateEntityId('log');
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: resolvedOwnerId,
+        actorUid: resolvedActorUid,
         action: 'SALE_RECORDED',
         entityType: 'sale',
         entityId: op.entityId,
@@ -2314,7 +2355,12 @@ async function replaySingleOperationToFirestore(
     }
 
     case 'debt_payment': {
-      const saleSnap = await getDocFromServer(doc(db, 'sales', op.entityId));
+      const topSaleRef = doc(db, 'sales', op.entityId);
+      const subSaleRef = doc(db, 'businesses', op.businessId, 'sales', op.entityId);
+      const [saleSnap, subSaleSnap] = await Promise.all([
+        getDocFromServer(topSaleRef),
+        getDocFromServer(subSaleRef).catch(() => null),
+      ]);
       if (!saleSnap.exists()) {
         await createConflictFromOp({
           op,
@@ -2336,20 +2382,25 @@ async function replaySingleOperationToFirestore(
       const newBalance = Math.max(0, safeSubtractMoney(serverSale.totalAmount, newPaid));
       const newStatus: Sale['paymentStatus'] = newBalance === 0 ? 'paid' : 'partial';
 
-      const batch = writeBatch(db);
-      const logId = generateEntityId('log');
-      batch.update(doc(db, 'sales', op.entityId), {
+      const paymentPatch = {
         amountPaid: newPaid,
         balanceDue: newBalance,
         paymentStatus: newStatus,
         paymentMethod: (p.paymentMethod as PaymentMethod) || serverSale.paymentMethod,
         updatedAt: serverTimestamp(),
-      });
+      };
+
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      batch.update(topSaleRef, paymentPatch);
+      if (subSaleSnap?.exists()) {
+        batch.update(subSaleRef, paymentPatch);
+      }
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: serverSale.ownerId || resolvedOwnerId,
+        actorUid: resolvedActorUid,
         action: 'DEBT_PAYMENT_RECORDED',
         entityType: 'sale',
         entityId: op.entityId,
@@ -2372,8 +2423,8 @@ async function replaySingleOperationToFirestore(
         cleanObj({
           id: op.entityId,
           businessId: op.businessId,
-          ownerId: op.uid,
-          createdBy: ep.actorUid || op.uid,
+          ownerId: resolvedOwnerId,
+          createdBy: ep.actorUid || resolvedActorUid,
           title: clampStr(ep.title, 140),
           category: ep.category,
           amount: safeAmount,
@@ -2390,8 +2441,8 @@ async function replaySingleOperationToFirestore(
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: resolvedOwnerId,
+        actorUid: resolvedActorUid,
         action: 'EXPENSE_RECORDED',
         entityType: 'expense',
         entityId: op.entityId,
@@ -2442,8 +2493,8 @@ async function replaySingleOperationToFirestore(
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: serverExp?.ownerId || resolvedOwnerId,
+        actorUid: resolvedActorUid,
         action: 'EXPENSE_UPDATED',
         entityType: 'expense',
         entityId: op.entityId,
@@ -2464,8 +2515,8 @@ async function replaySingleOperationToFirestore(
         cleanObj({
           id: op.entityId,
           businessId: op.businessId,
-          ownerId: op.uid,
-          createdBy: String(p.createdBy || op.uid),
+          ownerId: resolvedOwnerId,
+          createdBy: String(p.createdBy || resolvedActorUid),
           name: clampStr(String(p.name || ''), 120),
           ...(p.phone ? { phone: clampStr(String(p.phone), 40) } : {}),
           ...(p.email ? { email: clampStr(String(p.email), 120) } : {}),
@@ -2478,8 +2529,8 @@ async function replaySingleOperationToFirestore(
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: resolvedOwnerId,
+        actorUid: resolvedActorUid,
         action: 'CUSTOMER_CREATED',
         entityType: 'customer',
         entityId: op.entityId,
@@ -2537,8 +2588,8 @@ async function replaySingleOperationToFirestore(
         cleanObj({
           id: op.entityId,
           businessId: op.businessId,
-          ownerId: op.uid,
-          createdBy: String(p.createdBy || op.uid),
+          ownerId: resolvedOwnerId,
+          createdBy: String(p.createdBy || resolvedActorUid),
           orderNumber: String(p.orderNumber),
           listingId: String(p.listingId),
           productTitle: clampStr(String(p.productTitle || ''), 140),
@@ -2558,8 +2609,8 @@ async function replaySingleOperationToFirestore(
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: resolvedOwnerId,
+        actorUid: resolvedActorUid,
         action: 'MARKETPLACE_ORDER_CREATED',
         entityType: 'order',
         entityId: op.entityId,
@@ -2602,8 +2653,8 @@ async function replaySingleOperationToFirestore(
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: serverOrder?.ownerId || resolvedOwnerId,
+        actorUid: resolvedActorUid,
         action: 'MARKETPLACE_ORDER_UPDATED',
         entityType: 'order',
         entityId: op.entityId,
@@ -2618,11 +2669,13 @@ async function replaySingleOperationToFirestore(
       const existingSnap = await getDocFromServer(doc(db, 'shipments', op.entityId));
       if (existingSnap.exists()) return 'synced';
       const shp = p.shipmentDoc as Shipment;
+      const shpOwnerId = String(shp.ownerId || resolvedOwnerId);
       const eventId = generateEntityId('ev');
       const logId = generateEntityId('log');
       const batch = writeBatch(db);
       const payload = cleanObj({
         ...shp,
+        ownerId: shpOwnerId,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -2630,7 +2683,7 @@ async function replaySingleOperationToFirestore(
       const initEv: ShipmentEvent = {
         id: eventId,
         businessId: op.businessId,
-        ownerId: op.uid,
+        ownerId: shpOwnerId,
         shipmentId: op.entityId,
         trackingCode: shp.trackingCode,
         ...getDriverScopeFields(shp),
@@ -2638,7 +2691,7 @@ async function replaySingleOperationToFirestore(
         location: shp.origin,
         description: clampStr(`Shipment ${shp.trackingCode} synced from offline record`, 400),
         source: 'manual',
-        actorUid: op.uid,
+        actorUid: resolvedActorUid,
         actorName: String(p.actorName || 'NEXORA User'),
         timestampIso: op.recordedOfflineAtIso,
       };
@@ -2653,8 +2706,8 @@ async function replaySingleOperationToFirestore(
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: shpOwnerId,
+        actorUid: resolvedActorUid,
         action: 'SHIPMENT_CREATED',
         entityType: 'shipment',
         entityId: op.entityId,
@@ -3160,8 +3213,8 @@ export async function resolveOfflineConflict(params: {
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
-        ownerId: op.uid,
-        actorUid: op.uid,
+        ownerId: String(p.ownerId || serverProd.ownerId || op.uid),
+        actorUid: String(p.actorUid || op.uid),
         action: 'STOCK_ADJUSTED',
         entityType: 'product',
         entityId: op.entityId,

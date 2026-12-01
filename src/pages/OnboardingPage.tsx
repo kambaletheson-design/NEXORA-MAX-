@@ -1,15 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
-import { Globe, LogOut, Sparkles } from 'lucide-react';
+import { Globe, ImagePlus, LogOut, MailCheck, MapPin, Phone, Sparkles, Upload } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { NexoraLogoMark } from '../components/layout/NexoraLogo';
+import { BusinessAvatar } from '../components/business/BusinessAvatar';
 import { CurrencySelector } from '../components/ui/CurrencySelector';
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
-import { createBusinessWorkspace, upsertUserProfile } from '../services/firestoreService';
+import {
+  createBusinessWorkspace,
+  uploadBusinessLogoFile,
+  upsertUserProfile,
+} from '../services/firestoreService';
 import { suggestCurrencyForCountry } from '../../shared/securityHardening';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
@@ -65,16 +70,32 @@ const onboardingSchema = z.object({
   numberFormat: z.enum(['en-US', 'de-DE', 'fr-FR', 'en-IN', 'ar-EG']),
   taxRate: z.number().min(0).max(100),
   lowStockThreshold: z.number().int().min(0).max(100000),
+  phone: z.string().max(40).optional(),
+  location: z.string().max(140).optional(),
+  logoUrl: z.string().max(1500).optional(),
 });
 
 type OnboardingFormValues = z.infer<typeof onboardingSchema>;
 
 export function OnboardingPage() {
   const { t } = useTranslation();
-  const { user, profile, businesses, language, changeLanguage, logout } = useAuth();
+  const {
+    user,
+    profile,
+    businesses,
+    pendingBusinessInvites,
+    acceptPendingInvite,
+    language,
+    changeLanguage,
+    logout,
+  } = useAuth();
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [logoUploading, setLogoUploading] = useState(false);
+  const [logoUploadPct, setLogoUploadPct] = useState(0);
+  const [acceptingInviteId, setAcceptingInviteId] = useState<string | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   const draftKey = user ? `onboarding_${user.uid}` : 'onboarding_guest';
   const savedDraft = loadFormDraft<Partial<OnboardingFormValues>>(draftKey);
@@ -101,14 +122,17 @@ export function OnboardingPage() {
       industry: savedDraft?.data?.industry || 'Retail & Wholesale Trade',
       country: savedDraft?.data?.country || 'Tanzania',
       currency: savedDraft?.data?.currency || 'TZS',
-      timezone: savedDraft?.data?.timezone || 'UTC',
+      timezone: savedDraft?.data?.timezone || 'Africa/Dar_es_Salaam',
       dateFormat: savedDraft?.data?.dateFormat || 'YYYY-MM-DD',
       numberFormat: savedDraft?.data?.numberFormat || 'en-US',
-      taxRate: typeof savedDraft?.data?.taxRate === 'number' ? savedDraft.data.taxRate : 18,
+      taxRate: typeof savedDraft?.data?.taxRate === 'number' ? savedDraft?.data.taxRate : 18,
       lowStockThreshold:
         typeof savedDraft?.data?.lowStockThreshold === 'number'
           ? savedDraft.data.lowStockThreshold
           : 10,
+      phone: savedDraft?.data?.phone || '',
+      location: savedDraft?.data?.location || '',
+      logoUrl: savedDraft?.data?.logoUrl || '',
     },
   });
 
@@ -128,6 +152,52 @@ export function OnboardingPage() {
     });
     return () => subscription.unsubscribe();
   }, [form, draftKey]);
+
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !user) return;
+    setError(null);
+    setLogoUploading(true);
+    setLogoUploadPct(0);
+    try {
+      const url = await uploadBusinessLogoFile({
+        uid: user.uid,
+        file,
+        onProgress: setLogoUploadPct,
+      });
+      form.setValue('logoUrl', url);
+    } catch (err) {
+      setError(getFriendlyErrorMessage(err));
+    } finally {
+      setLogoUploading(false);
+      if (logoInputRef.current) logoInputRef.current.value = '';
+    }
+  };
+
+  const handleAcceptInviteOnOnboarding = async (inv: (typeof pendingBusinessInvites)[number]) => {
+    if (!user) return;
+    setError(null);
+    setAcceptingInviteId(inv.id);
+    try {
+      if (!profile) {
+        await upsertUserProfile({
+          uid: user.uid,
+          displayName: form.getValues('displayName') || user.displayName || user.email?.split('@')[0] || 'User',
+          email: user.email || '',
+          role: 'employee',
+          language,
+          isNewUser: true,
+        });
+      }
+      await acceptPendingInvite(inv);
+      clearFormDraft(draftKey);
+      navigate('/dashboard');
+    } catch (err) {
+      setError(getFriendlyErrorMessage(err));
+    } finally {
+      setAcceptingInviteId(null);
+    }
+  };
 
   const onSubmit = async (values: OnboardingFormValues) => {
     if (!user) return;
@@ -159,6 +229,11 @@ export function OnboardingPage() {
         numberFormat: values.numberFormat as NumberFormatLocale,
         taxRate: values.taxRate,
         lowStockThreshold: values.lowStockThreshold,
+        phone: values.phone?.trim() || undefined,
+        location: values.location?.trim() || undefined,
+        logoUrl: values.logoUrl?.trim() || undefined,
+        status: 'active',
+        switchOnCreate: true,
       });
 
       clearFormDraft(draftKey);
@@ -242,6 +317,38 @@ export function OnboardingPage() {
           </div>
         </div>
 
+        {pendingBusinessInvites.length > 0 && (
+          <div className="mb-6 p-4 rounded-xl bg-gradient-to-r from-[#101B35] to-teal-900 text-white border border-teal-500/40 space-y-2.5">
+            <div className="flex items-center gap-2 text-xs font-bold text-teal-300">
+              <MailCheck className="w-4 h-4 shrink-0" />
+              <span>{t('multiBusiness.pendingInvitesBannerTitle')}</span>
+            </div>
+            <div className="space-y-2">
+              {pendingBusinessInvites.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-white/10"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-display font-bold truncate">{inv.businessName}</div>
+                    <div className="text-[11px] text-slate-300">
+                      {inv.invitedByName} · {t(`multiBusiness.roles.${inv.role}`)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={acceptingInviteId === inv.id}
+                    onClick={() => void handleAcceptInviteOnOnboarding(inv)}
+                    className="px-3.5 min-h-[38px] rounded-lg bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold disabled:opacity-50"
+                  >
+                    {acceptingInviteId === inv.id ? '...' : t('multiBusiness.acceptInviteBtn')}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {error && (
           <div className="mb-5 p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
             {error}
@@ -282,6 +389,57 @@ export function OnboardingPage() {
             </div>
           )}
 
+          {/* Optional Logo Picker */}
+          <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+            <BusinessAvatar
+              name={form.watch('businessName') || 'NX'}
+              logoUrl={form.watch('logoUrl')}
+              size="lg"
+            />
+            <div className="flex-1 min-w-0">
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                {t('multiBusiness.logoLabel')} ({t('common.optional')})
+              </div>
+              <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                <input
+                  ref={logoInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => void handleLogoFileChange(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={logoUploading}
+                  onClick={() => logoInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {logoUploading ? (
+                    <Upload className="w-3.5 h-3.5 animate-pulse text-[#079B87]" />
+                  ) : (
+                    <ImagePlus className="w-3.5 h-3.5 text-[#079B87]" />
+                  )}
+                  <span>
+                    {logoUploading
+                      ? `${logoUploadPct}%`
+                      : form.watch('logoUrl')
+                        ? t('multiBusiness.changeLogo')
+                        : t('multiBusiness.uploadLogo')}
+                  </span>
+                </button>
+                {form.watch('logoUrl') && (
+                  <button
+                    type="button"
+                    onClick={() => form.setValue('logoUrl', '')}
+                    className="px-2.5 min-h-[38px] rounded-lg text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                  >
+                    {t('common.delete')}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
               {t('onboarding.businessName')}
@@ -289,7 +447,7 @@ export function OnboardingPage() {
             <input
               type="text"
               {...form.register('businessName')}
-              placeholder="Rift Valley Agro Distributors Ltd"
+              placeholder={t('multiBusiness.businessNamePlaceholder')}
               className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
             />
             {form.formState.errors.businessName && (
@@ -330,6 +488,37 @@ export function OnboardingPage() {
               {form.formState.errors.country && (
                 <p className="text-xs text-red-600 mt-1">{form.formState.errors.country.message || t('common.required')}</p>
               )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t('multiBusiness.phoneLabel')} ({t('common.optional')})
+              </label>
+              <div className="relative">
+                <Phone className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="tel"
+                  {...form.register('phone')}
+                  placeholder={t('multiBusiness.phonePlaceholder')}
+                  className="w-full ps-9 pe-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t('multiBusiness.locationLabel')} ({t('common.optional')})
+              </label>
+              <div className="relative">
+                <MapPin className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  {...form.register('location')}
+                  placeholder={t('multiBusiness.locationPlaceholder')}
+                  className="w-full ps-9 pe-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+              </div>
             </div>
           </div>
 
@@ -446,7 +635,7 @@ export function OnboardingPage() {
           <div className="pt-2 flex justify-end">
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || logoUploading}
               className="px-6 py-2.5 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
             >
               {busy ? '...' : t('onboarding.createWorkspace')}

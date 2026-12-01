@@ -278,6 +278,7 @@ export const sendPushRequestSchema = z.object({
 
 export const securityEvaluateRequestSchema = z.object({
   ownerId: z.string().trim().min(1).max(128).optional(),
+  businessId: z.string().trim().min(1).max(128).optional(),
   products: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
   sales: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
   stockMovements: z.array(z.record(z.string(), z.unknown())).max(500).optional(),

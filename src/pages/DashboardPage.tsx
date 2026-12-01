@@ -4,15 +4,19 @@ import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   ArrowDownRight,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
   Bell,
   Bot,
   Boxes,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   Circle,
   FileText,
+  Layers,
+  MapPin,
   Package,
   Plus,
   Receipt,
@@ -28,6 +32,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { computeBusinessAnalytics } from '../lib/analytics';
 import { computeOnboardingChecklist } from '../../shared/securityHardening';
+import { computeSalesAggregation } from '../../shared/salesAggregation';
 import {
   buildGroundedGrowthInsights,
   buildRecentActivityFeed,
@@ -37,6 +42,10 @@ import {
 } from '../../shared/dashboardFeed';
 import { RightInfoRail } from '../components/dashboard/RightInfoRail';
 import { QuickActionsFab } from '../components/dashboard/QuickActionsFab';
+import { BusinessAvatar } from '../components/business/BusinessAvatar';
+import { BusinessSwitcherModal } from '../components/business/BusinessSwitcherModal';
+import { CreateBusinessModal } from '../components/business/CreateBusinessModal';
+import { MultiBusinessOverviewModal } from '../components/business/MultiBusinessOverviewModal';
 import { InvoiceModal } from '../components/ui/InvoiceModal';
 import { DashboardSkeleton } from '../components/ui/LoadingSkeleton';
 import { DataFreshnessBar } from '../components/offline/DataFreshnessBar';
@@ -47,7 +56,7 @@ import {
   StatusBadge,
 } from '../components/ui/ModuleChrome';
 import { getModuleTheme, type ModuleKey } from '../lib/moduleTheme';
-import type { DateRangePreset, Sale } from '../types/domain';
+import type { BusinessModulePermission, DateRangePreset, Sale } from '../types/domain';
 
 const RevenueTrendChart = lazy(() =>
   import('../components/ui/RevenueTrendChart').then((m) => ({ default: m.RevenueTrendChart })),
@@ -107,7 +116,11 @@ export function DashboardPage() {
     user,
     emailVerified,
     profile,
+    businesses,
     activeBusiness,
+    isActiveBusinessOwner,
+    activeBusinessRole,
+    canAccessModule,
     regionalFormat,
     fmtMoney,
     fmtNum,
@@ -115,8 +128,6 @@ export function DashboardPage() {
     todayBizDate,
     products,
     sales,
-    incomes,
-    purchases,
     expenses,
     customers,
     shipments,
@@ -137,6 +148,9 @@ export function DashboardPage() {
   const [showFullAiBrief, setShowFullAiBrief] = useState(false);
   const [checklistDismissed, setChecklistDismissed] = useState(false);
   const [analyticsExplored, setAnalyticsExplored] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [createBizOpen, setCreateBizOpen] = useState(false);
+  const [overviewOpen, setOverviewOpen] = useState(false);
 
   useEffect(() => {
     if (!activeBusiness?.id) return;
@@ -220,6 +234,15 @@ export function DashboardPage() {
       verifiedWorkspace.products,
       todayBizDate,
     ],
+  );
+
+  const salesAgg = useMemo(
+    () =>
+      computeSalesAggregation(sales, {
+        businessId: activeBusiness?.id,
+        timezone: activeBusiness?.timezone,
+      }),
+    [sales, activeBusiness?.id, activeBusiness?.timezone],
   );
 
   const growthInsights = useMemo(
@@ -313,12 +336,13 @@ export function DashboardPage() {
   const avgOrderValue =
     analytics.salesCount > 0 ? analytics.revenue / analytics.salesCount : 0;
 
-  const quickActions: Array<{
+  const quickActionItems: Array<{
     id: string;
     label: string;
     icon: typeof Plus;
     to: string;
     module: ModuleKey;
+    perm: BusinessModulePermission;
     primary?: boolean;
   }> = [
     {
@@ -327,6 +351,7 @@ export function DashboardPage() {
       icon: Plus,
       to: '/sales?new=1',
       module: 'sales',
+      perm: 'sales',
       primary: true,
     },
     {
@@ -335,6 +360,7 @@ export function DashboardPage() {
       icon: Package,
       to: '/inventory?new=1',
       module: 'inventory',
+      perm: 'inventory',
     },
     {
       id: 'add_customer',
@@ -342,6 +368,7 @@ export function DashboardPage() {
       icon: UserPlus,
       to: '/crm?new=1',
       module: 'customers',
+      perm: 'customers',
     },
     {
       id: 'create_invoice',
@@ -349,6 +376,7 @@ export function DashboardPage() {
       icon: FileText,
       to: '/sales?view=invoices&new=1',
       module: 'sales',
+      perm: 'sales',
     },
     {
       id: 'create_shipment',
@@ -356,6 +384,7 @@ export function DashboardPage() {
       icon: Truck,
       to: '/logistics?new=1',
       module: 'tracking',
+      perm: 'logistics',
     },
     {
       id: 'nexora_social',
@@ -363,13 +392,117 @@ export function DashboardPage() {
       icon: Sparkles,
       to: '/social',
       module: 'ai',
+      perm: 'ai',
     },
   ];
+  const quickActions = quickActionItems.filter((act) => canAccessModule(act.perm));
 
   const dashTheme = getModuleTheme('dashboard');
+  const bizStatus = activeBusiness.status || 'active';
 
   return (
     <div className="space-y-4">
+      {/* Multi-Business Switcher Header Card */}
+      <section
+        aria-label={t('multiBusiness.switchBtn')}
+        className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-[0_1px_3px_rgba(16,27,53,0.04)] flex flex-col lg:flex-row lg:items-center justify-between gap-3.5"
+      >
+        <div className="flex items-center gap-3.5 min-w-0">
+          <BusinessAvatar
+            name={activeBusiness.name}
+            logoUrl={activeBusiness.logoUrl}
+            size="md"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-sm sm:text-base font-display font-bold text-[#101B35] dark:text-white truncate">
+                {activeBusiness.name}
+              </span>
+              <StatusBadge
+                tone={
+                  bizStatus === 'active'
+                    ? 'success'
+                    : bizStatus === 'inactive'
+                      ? 'warning'
+                      : 'neutral'
+                }
+              >
+                {bizStatus === 'active'
+                  ? t('multiBusiness.statusActive')
+                  : bizStatus === 'inactive'
+                    ? t('multiBusiness.statusInactive')
+                    : t('multiBusiness.statusArchived')}
+              </StatusBadge>
+              <StatusBadge tone={isActiveBusinessOwner ? 'info' : 'neutral'}>
+                {isActiveBusinessOwner
+                  ? t('multiBusiness.ownedLabel')
+                  : activeBusinessRole
+                    ? t(`multiBusiness.roles.${activeBusinessRole}`)
+                    : t('multiBusiness.staffLabel')}
+              </StatusBadge>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                {activeBusiness.industry}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono font-semibold text-[#079B87] dark:text-teal-400">
+                {activeBusiness.currency}
+              </span>
+              {activeBusiness.location && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 truncate">
+                    <MapPin className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{activeBusiness.location}</span>
+                  </span>
+                </>
+              )}
+              {businesses.length > 1 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {fmtNum(businesses.length)} {t('multiBusiness.badgeActive')}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSwitcherOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-xs font-semibold transition-colors shadow-xs"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('multiBusiness.switchBtn')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCreateBizOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-xs font-semibold text-[#079B87] dark:text-teal-300 hover:bg-teal-100/80 dark:hover:bg-teal-900/40 transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('multiBusiness.addNewBtn')}</span>
+          </button>
+
+          {businesses.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setOverviewOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#079B87] shrink-0" />
+              <span>{t('multiBusiness.overviewBtn')}</span>
+            </button>
+          )}
+        </div>
+      </section>
+
       {/* Mode & Date Filter Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex items-center p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
@@ -443,23 +576,25 @@ export function DashboardPage() {
                     </p>
                   </div>
 
-                  {/* Today's Performance Inline Strip */}
-                  <div className="flex items-center gap-4 sm:gap-5 px-3.5 py-2.5 rounded-xl bg-white/95 dark:bg-slate-800/80 border border-teal-200/80 dark:border-teal-800/60 shadow-xs shrink-0">
-                    <div>
+                  {/* Today's Performance Inline Strip (Live from Saved Sales Records) */}
+                  <div className="flex items-center gap-4 sm:gap-5 px-3.5 py-2.5 rounded-xl bg-white/95 dark:bg-slate-800/80 border border-teal-200/80 dark:border-teal-800/60 shadow-xs shrink-0 max-w-full">
+                    <div className="min-w-0">
                       <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                        {t('homeFeed.todaySales')}
+                        {t('salesSummary.todayTotal')}
                       </div>
-                      <div className="text-sm sm:text-base font-display font-bold font-mono-tabular text-[#101B35] dark:text-slate-100">
-                        {fmtMoney(todaySummary.todaySalesRevenue)}
-                      </div>
+                      <MoneyText
+                        value={fmtMoney(salesAgg.todaySalesTotal)}
+                        size="card"
+                        className="text-[#101B35] dark:text-slate-100"
+                      />
                     </div>
-                    <div className="h-7 w-px bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
-                    <div>
+                    <div className="h-7 w-px bg-slate-200 dark:bg-slate-700 shrink-0" aria-hidden="true" />
+                    <div className="shrink-0">
                       <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                        {t('homeFeed.todayOrders')}
+                        {t('salesSummary.transactionsShort')}
                       </div>
                       <div className="text-sm sm:text-base font-display font-bold font-mono-tabular text-[#079B87] dark:text-teal-400">
-                        {fmtNum(todaySummary.todaySalesCount)}
+                        {fmtNum(salesAgg.todayTransactionsCount)}
                       </div>
                     </div>
                   </div>
@@ -572,7 +707,91 @@ export function DashboardPage() {
               </section>
             )}
 
-            {/* 2. Colorful Business Performance 4-Card Strip */}
+            {/* 2. Live Sales Period Totals (Calculated from Saved Individual Transactions) */}
+            {canAccessModule('sales') && (
+              <section aria-label={t('salesSummary.periodOverviewTitle')} className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {t('salesSummary.periodOverviewTitle')}
+                    </h2>
+                    <span className="text-[11px] text-slate-400 dark:text-slate-500 hidden sm:inline">
+                      · {t('salesSummary.recordedFromTransactions')}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/sales')}
+                    className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                  >
+                    {t('salesSummary.viewSalesHistory')}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                  <ModuleStatCard
+                    module="sales"
+                    label={t('salesSummary.todayTotal')}
+                    value={fmtMoney(salesAgg.todaySalesTotal)}
+                    isMoney
+                    icon={Receipt}
+                    subtext={`${t('salesSummary.transactionsShort')}: ${fmtNum(salesAgg.todayTransactionsCount)}`}
+                    onClick={() => navigate('/sales')}
+                  />
+                  <ModuleStatCard
+                    module="sales"
+                    label={t('salesSummary.weekTotal')}
+                    value={fmtMoney(salesAgg.weekSalesTotal)}
+                    isMoney
+                    icon={Calendar}
+                    subtext={`${t('salesSummary.transactionsShort')}: ${fmtNum(salesAgg.weekTransactionsCount)}`}
+                    onClick={() => navigate('/sales')}
+                  />
+                  <ModuleStatCard
+                    module="reports"
+                    label={t('salesSummary.monthTotal')}
+                    value={fmtMoney(salesAgg.monthSalesTotal)}
+                    isMoney
+                    icon={TrendingUp}
+                    subtext={`${t('salesSummary.transactionsShort')}: ${fmtNum(salesAgg.monthTransactionsCount)}`}
+                    onClick={() => navigate('/sales')}
+                  />
+                  <ModuleStatCard
+                    module="dashboard"
+                    label={t('salesSummary.yearTotal')}
+                    value={fmtMoney(salesAgg.yearSalesTotal)}
+                    isMoney
+                    icon={TrendingUp}
+                    subtext={`${t('salesSummary.transactionsShort')}: ${fmtNum(salesAgg.yearTransactionsCount)}`}
+                    onClick={() => navigate('/sales')}
+                  />
+                  <ModuleStatCard
+                    module="sales"
+                    label={t('salesSummary.transactionsLabel')}
+                    value={fmtNum(salesAgg.totalTransactionsCount)}
+                    icon={Receipt}
+                    subtext={`${t('salesSummary.todayTotal')}: ${fmtNum(salesAgg.todayTransactionsCount)}`}
+                    onClick={() => navigate('/sales')}
+                  />
+                  <ModuleStatCard
+                    module="tracking"
+                    label={t('salesSummary.outstandingPayments')}
+                    value={fmtMoney(salesAgg.totalOutstandingPayments)}
+                    isMoney
+                    icon={Wallet}
+                    valueClassName={
+                      salesAgg.totalOutstandingPayments > 0
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-[#101B35] dark:text-white'
+                    }
+                    subtext={`${fmtNum(salesAgg.unpaidTransactionsCount)} ${t('salesSummary.transactionsShort')}`}
+                    onClick={() => navigate('/sales')}
+                  />
+                </div>
+              </section>
+            )}
+
+            {/* 3. Colorful Business Performance 4-Card Strip */}
             <section aria-label={t('homeFeed.performanceHeading')} className="space-y-2.5">
               <div className="flex items-center justify-between px-1">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -1204,6 +1423,23 @@ export function DashboardPage() {
         sale={selectedSale}
         business={activeBusiness}
         onClose={() => setSelectedSale(null)}
+      />
+
+      <BusinessSwitcherModal
+        open={switcherOpen}
+        onClose={() => setSwitcherOpen(false)}
+        onOpenCreate={() => setCreateBizOpen(true)}
+        onOpenOverview={() => setOverviewOpen(true)}
+      />
+
+      <CreateBusinessModal
+        open={createBizOpen}
+        onClose={() => setCreateBizOpen(false)}
+      />
+
+      <MultiBusinessOverviewModal
+        open={overviewOpen}
+        onClose={() => setOverviewOpen(false)}
       />
 
       <QuickActionsFab />

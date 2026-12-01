@@ -1308,6 +1308,7 @@
     "/users/{userId}/private/info": { "schema": { "$ref": "#/entities/UserPrivate" }, "description": "Isolated PII document for user email and phone." },
     "/login_activity/{activityId}": { "schema": { "$ref": "#/entities/LoginActivity" }, "description": "Owner-only login & session activity history." },
     "/businesses/{businessId}": { "schema": { "$ref": "#/entities/Business" }, "description": "Private business workspace owned by a user." },
+    "/businesses/{businessId}/sales/{saleId}": { "schema": { "$ref": "#/entities/Sale" }, "description": "Per-business individual sales transactions subcollection." },
     "/business_members/{memberId}": { "schema": { "$ref": "#/entities/BusinessMember" }, "description": "Active staff access and module permission assignments per business." },
     "/business_invites/{inviteId}": { "schema": { "$ref": "#/entities/BusinessInvite" }, "description": "Email-based staff invitations per business." },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Business inventory product catalog and stock levels." },
