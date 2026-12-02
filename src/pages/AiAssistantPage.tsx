@@ -66,6 +66,7 @@ export function AiAssistantPage() {
     shipments,
     marketplaceOrders,
     aiReports,
+    smartAlertEvaluation,
     language,
   } = useAuth();
   const [searchParams] = useSearchParams();
@@ -169,7 +170,7 @@ export function AiAssistantPage() {
 
     try {
       const idToken = await user.getIdToken();
-      const businessContext = buildBusinessAiSnapshot(activeBusiness, analytics, range, {
+      const baseContext = buildBusinessAiSnapshot(activeBusiness, analytics, range, {
         farms,
         crops,
         harvests,
@@ -177,6 +178,45 @@ export function AiAssistantPage() {
         shipments,
         orders: marketplaceOrders,
       });
+
+      const smartAlertsSnapshot = smartAlertEvaluation
+        ? {
+            countsBySeverity: smartAlertEvaluation.countsBySeverity,
+            topAlerts: smartAlertEvaluation.alerts.slice(0, 6).map((a) => ({
+              category: a.category,
+              severity: a.severity,
+              title: a.title,
+              message: a.message,
+              metricValue: a.metricValue,
+              dueDate: a.dueDate,
+            })),
+            debtPortfolio: {
+              totalCustomerDebts: smartAlertEvaluation.debtPortfolio.totalCustomerDebts,
+              openDebtsCount: smartAlertEvaluation.debtPortfolio.openDebtsCount,
+              overdueAmount: smartAlertEvaluation.debtPortfolio.overdueAmount,
+              overdueCount: smartAlertEvaluation.debtPortfolio.overdueCount,
+              approachingAmount: smartAlertEvaluation.debtPortfolio.approachingAmount,
+              paidDebtsAmount: smartAlertEvaluation.debtPortfolio.paidDebtsAmount,
+              topDebtors: smartAlertEvaluation.debtPortfolio.debtors.slice(0, 5).map((d) => ({
+                customerName: d.customerName,
+                totalBalance: d.totalBalance,
+                overdueBalance: d.overdueBalance,
+                nextDueDate: d.nextDueDate,
+              })),
+            },
+            obligationsSummary: {
+              totalPayableAmount: smartAlertEvaluation.obligationsSummary.totalPayableAmount,
+              overdueCount: smartAlertEvaluation.obligationsSummary.overdueCount,
+              overdueAmount: smartAlertEvaluation.obligationsSummary.overdueAmount,
+              upcomingCount: smartAlertEvaluation.obligationsSummary.upcomingCount,
+              upcomingAmount: smartAlertEvaluation.obligationsSummary.upcomingAmount,
+            },
+            expiringProductsCount: smartAlertEvaluation.expiringProducts.length,
+            expiringProducts: smartAlertEvaluation.expiringProducts.slice(0, 5),
+            budgetStatus: smartAlertEvaluation.budgetStatus,
+            salesComparison: smartAlertEvaluation.salesComparison,
+          }
+        : undefined;
 
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
@@ -189,7 +229,8 @@ export function AiAssistantPage() {
           language: isSw ? 'sw' : 'en',
           history: nextHistory.slice(-6).map((m) => ({ role: m.role, text: m.text })),
           businessContext: {
-            ...businessContext,
+            ...baseContext,
+            smartAlertsSnapshot,
             intelligenceSummary: {
               restockCount: intelligence.inventory.restockQueue.length,
               forecastMid30d: intelligence.forecast.estimatedNext30DaysMid,
@@ -238,7 +279,7 @@ export function AiAssistantPage() {
     setLoading(true);
     try {
       const idToken = await user.getIdToken();
-      const businessContext = buildBusinessAiSnapshot(activeBusiness, analytics, range, {
+      const baseContext = buildBusinessAiSnapshot(activeBusiness, analytics, range, {
         farms,
         crops,
         harvests,
@@ -246,6 +287,27 @@ export function AiAssistantPage() {
         shipments,
         orders: marketplaceOrders,
       });
+
+      const businessContext = smartAlertEvaluation
+        ? {
+            ...baseContext,
+            smartAlertsSnapshot: {
+              countsBySeverity: smartAlertEvaluation.countsBySeverity,
+              debtPortfolio: {
+                totalCustomerDebts: smartAlertEvaluation.debtPortfolio.totalCustomerDebts,
+                overdueAmount: smartAlertEvaluation.debtPortfolio.overdueAmount,
+                paidDebtsAmount: smartAlertEvaluation.debtPortfolio.paidDebtsAmount,
+              },
+              obligationsSummary: {
+                totalPayableAmount: smartAlertEvaluation.obligationsSummary.totalPayableAmount,
+                overdueAmount: smartAlertEvaluation.obligationsSummary.overdueAmount,
+              },
+              expiringProductsCount: smartAlertEvaluation.expiringProducts.length,
+              budgetStatus: smartAlertEvaluation.budgetStatus,
+              salesComparison: smartAlertEvaluation.salesComparison,
+            },
+          }
+        : baseContext;
 
       const res = await fetch('/api/ai/analyze', {
         method: 'POST',

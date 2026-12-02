@@ -190,6 +190,21 @@ function ModuleRouteGuard({
   );
 }
 
+function AlertsRouteGuard({ children }: { children: ReactNode }) {
+  const { canAccessModule } = useAuth();
+  const hasAnyAlertAccess =
+    canAccessModule('reports') ||
+    canAccessModule('sales') ||
+    canAccessModule('inventory') ||
+    canAccessModule('finance') ||
+    canAccessModule('logistics');
+
+  if (hasAnyAlertAccess) {
+    return <>{children}</>;
+  }
+  return <ModuleRouteGuard perm="reports">{children}</ModuleRouteGuard>;
+}
+
 function AppRoutes() {
   const {
     user,
@@ -448,9 +463,19 @@ function AppRoutes() {
         path="/notifications"
         element={
           <AppShell>
-            <ModuleRouteGuard perm="reports">
+            <AlertsRouteGuard>
               <DailyNotificationsPage />
-            </ModuleRouteGuard>
+            </AlertsRouteGuard>
+          </AppShell>
+        }
+      />
+      <Route
+        path="/alerts"
+        element={
+          <AppShell>
+            <AlertsRouteGuard>
+              <DailyNotificationsPage />
+            </AlertsRouteGuard>
           </AppShell>
         }
       />

@@ -4,8 +4,10 @@ import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   Boxes,
+  Calendar,
   Camera,
   CheckCircle2,
+  Clock,
   Download,
   Edit3,
   Image as ImageIcon,
@@ -63,6 +65,7 @@ interface ProductFormState {
   minStockLevel: number | '';
   unit: string;
   supplierName: string;
+  expiryDate: string;
   imageUrl: string;
 }
 
@@ -85,13 +88,18 @@ export function InventoryPage() {
     todayBizDate,
     products,
     suppliers,
+    notificationPreferences,
     workspaceDataLoading,
     pendingRecordIds,
   } = useAuth();
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  const highlightId = searchParams.get('highlight') || '';
+
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [expiringOnly, setExpiringOnly] = useState(() => searchParams.get('filter') === 'expiring');
   const [inventoryPage, setInventoryPage] = useState(1);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -107,6 +115,7 @@ export function InventoryPage() {
     minStockLevel: '',
     unit: 'pcs',
     supplierName: '',
+    expiryDate: '',
     imageUrl: '',
   });
   const [fieldErrors, setFieldErrors] = useState<ProductFieldErrors>({});
@@ -176,12 +185,36 @@ export function InventoryPage() {
     return Array.from(set).sort();
   }, [products, t]);
 
+  const expiryWindowDays = Math.max(
+    1,
+    Math.min(365, Math.round(notificationPreferences?.expiryAlertDays || 30)),
+  );
+  const expiryCutoffIso = useMemo(() => {
+    const dt = new Date(`${todayBizDate}T12:00:00Z`);
+    if (Number.isNaN(dt.getTime())) return todayBizDate;
+    dt.setUTCDate(dt.getUTCDate() + expiryWindowDays);
+    return dt.toISOString().slice(0, 10);
+  }, [todayBizDate, expiryWindowDays]);
+
+  const getProductExpiryState = (p: Product): 'expired' | 'expiring_soon' | 'ok' | null => {
+    if (!p.expiryDate || p.expiryDate.trim().length < 8) return null;
+    const exp = p.expiryDate.slice(0, 10);
+    if (exp <= todayBizDate) return 'expired';
+    if (exp <= expiryCutoffIso) return 'expiring_soon';
+    return 'ok';
+  };
+
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
       if (p.status === 'archived') return false;
       if (categoryFilter !== 'all' && p.category !== categoryFilter) return false;
       if (lowStockOnly && p.quantity > p.minStockLevel) return false;
+      if (expiringOnly) {
+        if (!p.expiryDate || p.expiryDate.trim().length < 8) return false;
+        const exp = p.expiryDate.slice(0, 10);
+        if (exp > expiryCutoffIso) return false;
+      }
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -190,11 +223,20 @@ export function InventoryPage() {
         (p.supplierName || '').toLowerCase().includes(q)
       );
     });
-  }, [products, search, categoryFilter, lowStockOnly]);
+  }, [products, search, categoryFilter, lowStockOnly, expiringOnly, expiryCutoffIso]);
 
   useEffect(() => {
     setInventoryPage(1);
-  }, [search, categoryFilter, lowStockOnly]);
+  }, [search, categoryFilter, lowStockOnly, expiringOnly]);
+
+  useEffect(() => {
+    if (!highlightId) return;
+    const idx = filteredProducts.findIndex((p) => p.id === highlightId);
+    if (idx >= 0) {
+      const targetPage = Math.floor(idx / INVENTORY_PAGE_SIZE) + 1;
+      setInventoryPage(targetPage);
+    }
+  }, [highlightId, filteredProducts]);
 
   const totalInventoryPages = Math.max(1, Math.ceil(filteredProducts.length / INVENTORY_PAGE_SIZE));
   const safeInventoryPage = Math.min(inventoryPage, totalInventoryPages);
@@ -216,13 +258,12 @@ export function InventoryPage() {
       minStockLevel: formState.minStockLevel,
       unit: formState.unit,
       supplierName: formState.supplierName,
+      expiryDate: formState.expiryDate,
     });
   }, [modalOpen, editingProduct, productDraftKey, formState]);
 
   const totals = useMemo(() => computeInventoryTotals(products), [products]);
   const activeProducts = useMemo(() => products.filter((p) => p.status !== 'archived'), [products]);
-
-  const [searchParams, setSearchParams] = useSearchParams();
 
   const initCreateForm = (useDraft: boolean) => {
     const nextCode = generateNextProductCode(products, pendingProductSkus);
@@ -249,10 +290,17 @@ export function InventoryPage() {
         typeof saved?.data?.minStockLevel === 'number' ? saved.data.minStockLevel : '',
       unit: saved?.data?.unit || 'pcs',
       supplierName: saved?.data?.supplierName || '',
+      expiryDate: saved?.data?.expiryDate || '',
       imageUrl: '',
     });
     setModalOpen(true);
   };
+
+  useEffect(() => {
+    if (searchParams.get('filter') === 'expiring') {
+      setExpiringOnly(true);
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     if (!activeBusiness || !user) return;
@@ -291,6 +339,7 @@ export function InventoryPage() {
       minStockLevel: product.minStockLevel,
       unit: product.unit || 'pcs',
       supplierName: product.supplierName || '',
+      expiryDate: product.expiryDate || '',
       imageUrl: product.imageUrl || '',
     });
     setModalOpen(true);
@@ -424,6 +473,7 @@ export function InventoryPage() {
             quantity: resolvedQuantity,
             minStockLevel: resolvedMinStock,
             supplierName: formState.supplierName.trim() || undefined,
+            expiryDate: formState.expiryDate.trim(),
             imageUrl: selectedImageFile ? undefined : formState.imageUrl,
             status: 'active',
           },
@@ -454,6 +504,7 @@ export function InventoryPage() {
           quantity: resolvedQuantity,
           minStockLevel: resolvedMinStock,
           supplierName: formState.supplierName.trim() || undefined,
+          expiryDate: formState.expiryDate.trim() || undefined,
           imageFile: selectedImageFile,
           dateAdded: todayBizDate,
           onUploadProgress: (pct) => setUploadPct(pct),
@@ -550,6 +601,7 @@ export function InventoryPage() {
         t('inventory.sellingPrice'),
         t('inventory.stockCostTotal'),
         t('inventory.dateAdded'),
+        t('smartAlerts.expiry.fieldLabel'),
       ],
       filteredProducts.map((p) => [
         p.sku,
@@ -562,6 +614,7 @@ export function InventoryPage() {
         p.sellingPrice,
         safeMultiplyMoney(p.quantity, p.costPrice),
         p.dateAdded || '',
+        p.expiryDate || '',
       ]),
     );
   };
@@ -734,6 +787,19 @@ export function InventoryPage() {
           >
             {t('inventory.lowStockFilter')}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setExpiringOnly((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3.5 min-h-[44px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+              expiringOnly
+                ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-300'
+                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>{t('smartAlerts.expiry.filterExpiring')}</span>
+          </button>
         </div>
       </div>
 
@@ -759,10 +825,16 @@ export function InventoryPage() {
             {pagedProducts.map((p) => {
               const isOut = p.quantity <= 0;
               const isLow = p.quantity > 0 && p.quantity <= p.minStockLevel;
+              const expiryState = getProductExpiryState(p);
+              const isHighlighted = Boolean(highlightId && p.id === highlightId);
               return (
                 <div
                   key={p.id}
-                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3"
+                  className={`bg-white dark:bg-slate-900 border rounded-xl p-4 space-y-3 ${
+                    isHighlighted
+                      ? 'border-[#2563EB] ring-2 ring-[#2563EB]/30'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
                 >
                   <div className="flex items-start gap-3">
                     {p.imageUrl ? (
@@ -806,6 +878,24 @@ export function InventoryPage() {
                           <StatusBadge tone="success">
                             {t('inventory.healthy')}
                           </StatusBadge>
+                        )}
+                        {expiryState === 'expired' && (
+                          <StatusBadge tone="danger">
+                            <Clock className="w-3 h-3" />
+                            {t('smartAlerts.expiry.expiredBadge')} ({fmtDate(p.expiryDate!)})
+                          </StatusBadge>
+                        )}
+                        {expiryState === 'expiring_soon' && (
+                          <StatusBadge tone="warning">
+                            <Clock className="w-3 h-3" />
+                            {t('smartAlerts.expiry.expiringSoonBadge')} ({fmtDate(p.expiryDate!)})
+                          </StatusBadge>
+                        )}
+                        {expiryState === 'ok' && p.expiryDate && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono-tabular text-slate-500">
+                            <Calendar className="w-3 h-3" />
+                            {fmtDate(p.expiryDate)}
+                          </span>
                         )}
                         {p.dateAdded && (
                           <span className="text-[11px] text-slate-400">
@@ -903,8 +993,17 @@ export function InventoryPage() {
                   {pagedProducts.map((p) => {
                     const isOut = p.quantity <= 0;
                     const isLow = p.quantity > 0 && p.quantity <= p.minStockLevel;
+                    const expiryState = getProductExpiryState(p);
+                    const isHighlighted = Boolean(highlightId && p.id === highlightId);
                     return (
-                      <tr key={p.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <tr
+                        key={p.id}
+                        className={
+                          isHighlighted
+                            ? 'bg-blue-50/70 dark:bg-blue-950/30 ring-1 ring-inset ring-[#2563EB]/40'
+                            : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                        }
+                      >
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-3">
                             {p.imageUrl ? (
@@ -947,21 +1046,40 @@ export function InventoryPage() {
                           {fmtNum(p.quantity)} {p.unit}
                         </td>
                         <td className="py-3 px-4">
-                          {isOut ? (
-                            <StatusBadge tone="danger">
-                              <AlertTriangle className="w-3 h-3" />
-                              {t('inventory.outOfStock')}
-                            </StatusBadge>
-                          ) : isLow ? (
-                            <StatusBadge tone="warning">
-                              <AlertTriangle className="w-3 h-3" />
-                              {t('inventory.lowStock')}
-                            </StatusBadge>
-                          ) : (
-                            <StatusBadge tone="success">
-                              {t('inventory.healthy')}
-                            </StatusBadge>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isOut ? (
+                              <StatusBadge tone="danger">
+                                <AlertTriangle className="w-3 h-3" />
+                                {t('inventory.outOfStock')}
+                              </StatusBadge>
+                            ) : isLow ? (
+                              <StatusBadge tone="warning">
+                                <AlertTriangle className="w-3 h-3" />
+                                {t('inventory.lowStock')}
+                              </StatusBadge>
+                            ) : (
+                              <StatusBadge tone="success">
+                                {t('inventory.healthy')}
+                              </StatusBadge>
+                            )}
+                            {expiryState === 'expired' && (
+                              <StatusBadge tone="danger">
+                                <Clock className="w-3 h-3" />
+                                {t('smartAlerts.expiry.expiredBadge')}
+                              </StatusBadge>
+                            )}
+                            {expiryState === 'expiring_soon' && (
+                              <StatusBadge tone="warning">
+                                <Clock className="w-3 h-3" />
+                                {t('smartAlerts.expiry.expiringSoonBadge')} · {fmtDate(p.expiryDate!)}
+                              </StatusBadge>
+                            )}
+                            {expiryState === 'ok' && p.expiryDate && (
+                              <span className="text-[11px] font-mono-tabular text-slate-500">
+                                {fmtDate(p.expiryDate)}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 px-4 text-end">
                           <div className="inline-flex items-center gap-1">
@@ -1342,6 +1460,21 @@ export function InventoryPage() {
                       ))}
                     </datalist>
                   </div>
+                </div>
+
+                {/* Tarehe ya Kuisha Muda (Optional Expiry Date) */}
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    {t('smartAlerts.expiry.fieldLabel')}
+                  </label>
+                  <input
+                    type="date"
+                    value={formState.expiryDate}
+                    onChange={(e) =>
+                      setFormState((prev) => ({ ...prev, expiryDate: e.target.value }))
+                    }
+                    className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  />
                 </div>
               </div>
 

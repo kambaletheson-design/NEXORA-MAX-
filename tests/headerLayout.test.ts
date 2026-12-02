@@ -22,8 +22,8 @@ async function runHeaderLayoutTests() {
     const html = renderToStaticMarkup(React.createElement(NexoraLogoMark));
     assert.ok(html.includes('<svg'), 'Expected SVG logo mark');
     assert.ok(html.includes('viewBox="0 0 64 64"'), 'Expected fixed viewBox');
-    assert.ok(html.includes('#0F172A'), 'Expected NEXORA navy surface');
-    assert.ok(html.includes('#14B8A6'), 'Expected NEXORA teal emblem');
+    assert.ok(html.includes('#101B35'), 'Expected NEXORA navy surface');
+    assert.ok(html.includes('#079B87'), 'Expected NEXORA teal emblem');
     assert.ok(html.includes('shrink-0'), 'Expected shrink-0 on SVG emblem');
   });
 

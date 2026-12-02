@@ -171,7 +171,7 @@ service cloud.firestore {
 
     function isValidBusiness(data, businessId) {
       return data.keys().hasAll(['id', 'name', 'industry', 'country', 'currency', 'taxRate', 'lowStockThreshold', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'registeredAt', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'registeredAt', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == businessId && isValidId(data.id)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
         && data.industry is string && data.industry.size() >= 2 && data.industry.size() <= 80
@@ -183,6 +183,7 @@ service cloud.firestore {
         && (!('numberFormat' in data) || (data.numberFormat is string && data.numberFormat in ['en-US', 'de-DE', 'fr-FR', 'en-IN', 'ar-EG']))
         && (data.taxRate is int || data.taxRate is float) && data.taxRate >= 0 && data.taxRate <= 100
         && data.lowStockThreshold is int && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 100000
+        && (!('monthlyExpenseBudget' in data) || isNum(data.monthlyExpenseBudget))
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
         && (!('location' in data) || (data.location is string && data.location.size() <= 140))
         && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 1500))
@@ -254,7 +255,7 @@ service cloud.firestore {
 
     function isValidProduct(data, productId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'status', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == productId && isValidId(data.id)
         && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy)
         && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
@@ -266,6 +267,7 @@ service cloud.firestore {
         && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 120))
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1500))
         && (!('dateAdded' in data) || isValidTimestampString(data.dateAdded))
+        && (!('expiryDate' in data) || isValidTimestampString(data.expiryDate))
         && data.status is string && data.status in ['active', 'archived']
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
@@ -294,7 +296,7 @@ service cloud.firestore {
 
     function isValidPurchase(data, purchaseId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'orderNumber', 'supplierName', 'productId', 'productName', 'quantity', 'unitCost', 'totalCost', 'paymentStatus', 'status', 'purchaseDate', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'orderNumber', 'supplierName', 'productId', 'productName', 'quantity', 'unitCost', 'totalCost', 'paymentStatus', 'status', 'currency', 'purchaseDate', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'orderNumber', 'supplierName', 'productId', 'productName', 'quantity', 'unitCost', 'totalCost', 'paymentStatus', 'status', 'currency', 'purchaseDate', 'dueDate', 'notes', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == purchaseId && isValidId(data.id)
         && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy) && isRefId(data.productId)
         && data.orderNumber is string && data.orderNumber.size() >= 2 && data.orderNumber.size() <= 64
@@ -305,6 +307,7 @@ service cloud.firestore {
         && data.status is string && data.status in ['ordered', 'received']
         && (!('currency' in data) || isSupportedCurrency(data.currency))
         && isValidTimestampString(data.purchaseDate)
+        && (!('dueDate' in data) || isValidTimestampString(data.dueDate))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
@@ -327,7 +330,7 @@ service cloud.firestore {
 
     function isValidExpense(data, expenseId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'amount', 'paymentMethod', 'expenseDate', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'currency', 'expenseDate', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'currency', 'expenseDate', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == expenseId && isValidId(data.id)
         && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
@@ -338,6 +341,9 @@ service cloud.firestore {
         && (!('reference' in data) || (data.reference is string && data.reference.size() <= 80))
         && (!('currency' in data) || isSupportedCurrency(data.currency))
         && isValidTimestampString(data.expenseDate)
+        && (!('dueDate' in data) || isValidTimestampString(data.dueDate))
+        && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['paid', 'pending', 'unpaid']))
+        && (!('obligationType' in data) || (data.obligationType is string && data.obligationType in ['rent', 'loan', 'supplier', 'tax', 'utility', 'other']))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
@@ -602,7 +608,7 @@ service cloud.firestore {
 
     function isValidNotificationPreferences(data, prefId) {
       return data.keys().hasAll(['id', 'ownerId', 'businessId', 'businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'lastSentDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'monthlyExpenseBudget', 'expiryAlertDays', 'paymentReminderDays', 'salesDropThresholdPct', 'lastSentDate', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == prefId && isValidCompositeId(data.id)
         && isRefId(data.ownerId) && isRefId(data.businessId)
         && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
@@ -614,12 +620,20 @@ service cloud.firestore {
         && data.pushEnabled is bool
         && data.categories is map
         && data.categories.keys().hasAll(['dailySummary', 'salesReports', 'lowStock', 'expenseAlerts', 'payments'])
-        && data.categories.keys().hasOnly(['dailySummary', 'salesReports', 'lowStock', 'expenseAlerts', 'payments'])
+        && data.categories.keys().hasOnly(['dailySummary', 'salesReports', 'lowStock', 'expenseAlerts', 'payments', 'expiringStock', 'salesPerformance', 'expenseBudget', 'keyActivities'])
         && data.categories.dailySummary is bool
         && data.categories.salesReports is bool
         && data.categories.lowStock is bool
         && data.categories.expenseAlerts is bool
         && data.categories.payments is bool
+        && (!('expiringStock' in data.categories) || data.categories.expiringStock is bool)
+        && (!('salesPerformance' in data.categories) || data.categories.salesPerformance is bool)
+        && (!('expenseBudget' in data.categories) || data.categories.expenseBudget is bool)
+        && (!('keyActivities' in data.categories) || data.categories.keyActivities is bool)
+        && (!('monthlyExpenseBudget' in data) || isNum(data.monthlyExpenseBudget))
+        && (!('expiryAlertDays' in data) || (data.expiryAlertDays is int && data.expiryAlertDays >= 1 && data.expiryAlertDays <= 365))
+        && (!('paymentReminderDays' in data) || (data.paymentReminderDays is int && data.paymentReminderDays >= 1 && data.paymentReminderDays <= 90))
+        && (!('salesDropThresholdPct' in data) || ((data.salesDropThresholdPct is int || data.salesDropThresholdPct is float) && data.salesDropThresholdPct >= 5 && data.salesDropThresholdPct <= 95))
         && (!('lastSentDate' in data) || (data.lastSentDate is string && data.lastSentDate.size() <= 16))
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
@@ -678,16 +692,28 @@ service cloud.firestore {
 
     function isValidBusinessNotification(data, notifId) {
       return data.keys().hasAll(['id', 'ownerId', 'businessId', 'reportId', 'reportDate', 'category', 'severity', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'shipmentId', 'reportId', 'reportDate', 'reportPeriod', 'category', 'severity', 'priority', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'shipmentId', 'reportId', 'reportDate', 'reportPeriod', 'category', 'severity', 'priority', 'status', 'resolvedAtIso', 'resolvedBy', 'relatedEntityType', 'relatedEntityId', 'businessName', 'recommendedAction', 'aiExplanation', 'fingerprint', 'metricValue', 'currency', 'dueDate', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == notifId && isValidCompositeId(data.id)
         && isRefId(data.ownerId) && isRefId(data.businessId)
         && (!('shipmentId' in data) || isRefId(data.shipmentId))
         && isRefId(data.reportId)
         && data.reportDate is string && data.reportDate.size() == 10
         && (!('reportPeriod' in data) || (data.reportPeriod is string && data.reportPeriod.size() <= 64))
-        && data.category is string && data.category in ['daily_summary', 'sales_report', 'low_stock', 'stock_forecast', 'expense_alert', 'payment_alert', 'debt_alert', 'shipment_update']
-        && data.severity is string && data.severity in ['info', 'warning', 'critical']
+        && data.category is string && data.category in ['daily_summary', 'sales_report', 'low_stock', 'stock_forecast', 'expense_alert', 'payment_alert', 'debt_alert', 'shipment_update', 'customer_debt', 'payable_debt', 'expiring_stock', 'sales_performance', 'expense_budget', 'upcoming_payment', 'business_report', 'key_activity']
+        && data.severity is string && data.severity in ['critical', 'warning', 'upcoming', 'info', 'success']
         && (!('priority' in data) || (data.priority is string && data.priority in ['high', 'medium', 'low']))
+        && (!('status' in data) || (data.status is string && data.status in ['active', 'resolved', 'dismissed']))
+        && (!('resolvedAtIso' in data) || (data.resolvedAtIso is string && data.resolvedAtIso.size() <= 40))
+        && (!('resolvedBy' in data) || (data.resolvedBy is string && data.resolvedBy.size() <= 128))
+        && (!('relatedEntityType' in data) || (data.relatedEntityType is string && data.relatedEntityType in ['customer', 'sale', 'product', 'purchase', 'expense', 'shipment', 'report', 'business']))
+        && (!('relatedEntityId' in data) || (data.relatedEntityId is string && data.relatedEntityId.size() <= 160))
+        && (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 120))
+        && (!('recommendedAction' in data) || (data.recommendedAction is string && data.recommendedAction.size() <= 400))
+        && (!('aiExplanation' in data) || (data.aiExplanation is string && data.aiExplanation.size() <= 1200))
+        && (!('fingerprint' in data) || (data.fingerprint is string && data.fingerprint.size() <= 200))
+        && (!('metricValue' in data) || ((data.metricValue is int || data.metricValue is float) && data.metricValue >= -1000000000000 && data.metricValue <= 1000000000000))
+        && (!('currency' in data) || isSupportedCurrency(data.currency))
+        && (!('dueDate' in data) || isValidTimestampString(data.dueDate))
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 600
         && data.route is string && data.route.size() >= 1 && data.route.size() <= 200
@@ -994,7 +1020,7 @@ service cloud.firestore {
             && incoming().id == existing().id && incoming().ownerId == existing().ownerId
             && incoming().subscriptionPlan == existing().subscriptionPlan && incoming().subscriptionStatus == existing().subscriptionStatus
             && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'updatedAt'])
           )
         );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
@@ -1101,7 +1127,7 @@ service cloud.firestore {
                 && incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt'])
               ) || (
                 (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'inventory'))
-                && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'status', 'updatedAt'])
+                && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'status', 'updatedAt'])
               )
             )
           )
@@ -1127,7 +1153,7 @@ service cloud.firestore {
     match /purchases/{purchaseId} {
       allow read: if canBizRead('inventory') || canBizRead('finance');
       allow create: if isVerifiedUser() && isValidPurchase(incoming(), purchaseId) && canBizCreate('inventory');
-      allow update: if isVerifiedUser() && isValidPurchase(incoming(), purchaseId) && canBizUpdate('inventory', ['paymentStatus', 'status', 'updatedAt']);
+      allow update: if isVerifiedUser() && isValidPurchase(incoming(), purchaseId) && canBizUpdate('inventory', ['paymentStatus', 'status', 'dueDate', 'updatedAt']);
       allow delete: if canBizDelete();
     }
 
@@ -1141,7 +1167,7 @@ service cloud.firestore {
     match /expenses/{expenseId} {
       allow read: if canBizRead('finance') || canBizRead('reports');
       allow create: if isVerifiedUser() && isValidExpense(incoming(), expenseId) && canBizCreate('finance');
-      allow update: if isVerifiedUser() && isValidExpense(incoming(), expenseId) && canBizUpdate('finance', ['title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'expenseDate', 'notes', 'updatedAt']);
+      allow update: if isVerifiedUser() && isValidExpense(incoming(), expenseId) && canBizUpdate('finance', ['title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'expenseDate', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'updatedAt']);
       allow delete: if canBizDelete();
     }
 
@@ -1535,7 +1561,7 @@ service cloud.firestore {
             && incoming().id == existing().id && incoming().ownerId == existing().ownerId
             && incoming().businessId == existing().businessId && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'lastSentDate', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'monthlyExpenseBudget', 'expiryAlertDays', 'paymentReminderDays', 'salesDropThresholdPct', 'lastSentDate', 'updatedAt'])
           )
         );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
@@ -1562,7 +1588,16 @@ service cloud.firestore {
     }
 
     match /business_notifications/{notificationId} {
-      allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'reports') || isAdmin());
+      allow read: if isSignedIn() && (
+        resource == null
+        || resource.data.ownerId == request.auth.uid
+        || hasMemberPerm(resource.data.businessId, 'reports')
+        || hasMemberPerm(resource.data.businessId, 'sales')
+        || hasMemberPerm(resource.data.businessId, 'inventory')
+        || hasMemberPerm(resource.data.businessId, 'finance')
+        || hasMemberPerm(resource.data.businessId, 'logistics')
+        || isAdmin()
+      );
       allow create: if isVerifiedUser()
         && isValidBusinessNotification(incoming(), notificationId)
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
@@ -1574,6 +1609,7 @@ service cloud.firestore {
               || hasMemberPerm(incoming().businessId, 'reports')
               || hasMemberPerm(incoming().businessId, 'sales')
               || hasMemberPerm(incoming().businessId, 'inventory')
+              || hasMemberPerm(incoming().businessId, 'finance')
               || hasMemberPerm(incoming().businessId, 'logistics')
             )
           ) || (
@@ -1588,12 +1624,19 @@ service cloud.firestore {
         && isValidBusinessNotification(incoming(), notificationId)
         && (
           isAdmin() || (
-            (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'reports'))
+            (
+              existing().ownerId == request.auth.uid
+              || hasMemberPerm(existing().businessId, 'reports')
+              || hasMemberPerm(existing().businessId, 'sales')
+              || hasMemberPerm(existing().businessId, 'inventory')
+              || hasMemberPerm(existing().businessId, 'finance')
+              || hasMemberPerm(existing().businessId, 'logistics')
+            )
             && incoming().id == existing().id && incoming().ownerId == existing().ownerId
             && incoming().businessId == existing().businessId && incoming().reportId == existing().reportId
             && incoming().reportDate == existing().reportDate && incoming().createdAt == existing().createdAt
             && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'pushDelivered', 'title', 'message', 'severity', 'priority', 'reportPeriod', 'route', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'pushDelivered', 'status', 'resolvedAtIso', 'resolvedBy', 'title', 'message', 'severity', 'priority', 'reportPeriod', 'route', 'recommendedAction', 'aiExplanation', 'fingerprint', 'metricValue', 'currency', 'dueDate', 'businessName', 'relatedEntityType', 'relatedEntityId', 'updatedAt'])
           )
         );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());

@@ -4,7 +4,20 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
-import { Download, Edit3, Plus, Receipt, Search, Trash2, TrendingDown, Layers, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Download,
+  Edit3,
+  Layers,
+  Plus,
+  Receipt,
+  Search,
+  Trash2,
+  TrendingDown,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
@@ -29,7 +42,9 @@ import {
   EXPENSE_CATEGORIES,
   type Expense,
   type ExpenseCategory,
+  type ExpenseObligationType,
   type ExpensePaymentMethod,
+  type ExpensePaymentStatus,
 } from '../types/domain';
 
 const expenseSchema = z.object({
@@ -48,6 +63,9 @@ const expenseSchema = z.object({
   amount: z.number().positive().max(MAX_FINANCIAL_AMOUNT),
   vendor: z.string().max(120).optional(),
   paymentMethod: z.enum(['cash', 'mobile_money', 'bank_transfer', 'card']),
+  paymentStatus: z.enum(['paid', 'pending', 'unpaid']).optional(),
+  obligationType: z.enum(['rent', 'loan', 'supplier', 'tax', 'utility', 'other']).optional(),
+  dueDate: z.string().max(32).optional(),
   reference: z.string().max(80).optional(),
   expenseDate: z.string().min(8).max(32),
   notes: z.string().max(500).optional(),
@@ -67,9 +85,13 @@ export function ExpensesPage() {
     todayBizDate,
     expenses,
     suppliers,
+    smartAlertEvaluation,
     workspaceDataLoading,
     pendingRecordIds,
   } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const highlightId = searchParams.get('highlight') || '';
+
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExpenseCategory>('all');
   const [expensesPage, setExpensesPage] = useState(1);
@@ -90,6 +112,9 @@ export function ExpensesPage() {
       amount: 0,
       vendor: '',
       paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      obligationType: 'other',
+      dueDate: '',
       reference: '',
       expenseDate: todayBizDate,
       notes: '',
@@ -154,14 +179,20 @@ export function ExpensesPage() {
     setExpensesPage(1);
   }, [search, categoryFilter]);
 
+  useEffect(() => {
+    if (!highlightId) return;
+    const idx = filteredExpenses.findIndex((e) => e.id === highlightId);
+    if (idx >= 0) {
+      setExpensesPage(Math.floor(idx / EXPENSES_PAGE_SIZE) + 1);
+    }
+  }, [highlightId, filteredExpenses]);
+
   const totalExpensePages = Math.max(1, Math.ceil(filteredExpenses.length / EXPENSES_PAGE_SIZE));
   const safeExpensePage = Math.min(expensesPage, totalExpensePages);
   const pagedExpenses = useMemo(() => {
     const start = (safeExpensePage - 1) * EXPENSES_PAGE_SIZE;
     return filteredExpenses.slice(start, start + EXPENSES_PAGE_SIZE);
   }, [filteredExpenses, safeExpensePage]);
-
-  const [searchParams, setSearchParams] = useSearchParams();
 
   useEffect(() => {
     if (!activeBusiness || !user) return;
@@ -175,6 +206,9 @@ export function ExpensesPage() {
       amount: 0,
       vendor: '',
       paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      obligationType: 'other',
+      dueDate: '',
       reference: '',
       expenseDate: todayBizDate,
       notes: '',
@@ -199,6 +233,9 @@ export function ExpensesPage() {
       amount: 0,
       vendor: '',
       paymentMethod: 'cash',
+      paymentStatus: 'paid',
+      obligationType: 'other',
+      dueDate: '',
       reference: '',
       expenseDate: todayBizDate,
       notes: '',
@@ -216,6 +253,9 @@ export function ExpensesPage() {
       amount: exp.amount,
       vendor: exp.vendor || '',
       paymentMethod: exp.paymentMethod,
+      paymentStatus: exp.paymentStatus || 'paid',
+      obligationType: exp.obligationType || 'other',
+      dueDate: exp.dueDate || '',
       reference: exp.reference || '',
       expenseDate: exp.expenseDate,
       notes: exp.notes || '',
@@ -231,11 +271,17 @@ export function ExpensesPage() {
     setBusy(true);
     mutation.setSaving();
     try {
+      const cleanDueDate = values.dueDate?.trim() || '';
+      const resolvedPayStatus: ExpensePaymentStatus = values.paymentStatus || 'paid';
+      const resolvedObligationType: ExpenseObligationType = values.obligationType || 'other';
       const res = editingExpense
         ? await updateExpense(
             editingExpense,
             {
               ...values,
+              dueDate: cleanDueDate,
+              paymentStatus: resolvedPayStatus,
+              obligationType: resolvedObligationType,
               category: values.category as ExpenseCategory,
               paymentMethod: values.paymentMethod as ExpensePaymentMethod,
             },
@@ -247,6 +293,9 @@ export function ExpensesPage() {
             ownerId: activeBusiness.ownerId,
             actorUid: user.uid,
             ...values,
+            dueDate: cleanDueDate || undefined,
+            paymentStatus: resolvedPayStatus,
+            obligationType: resolvedObligationType,
             currency: activeBusiness.currency,
             category: values.category as ExpenseCategory,
             paymentMethod: values.paymentMethod as ExpensePaymentMethod,
@@ -265,6 +314,48 @@ export function ExpensesPage() {
     } catch (err) {
       const msg = getFriendlyErrorMessage(err);
       setFormError(msg);
+      mutation.setFailed(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickMarkPaid = async (exp: Expense) => {
+    if (busy) return;
+    setPageError(null);
+    const txId = generateEntityId('txuexp');
+    setBusy(true);
+    mutation.setSaving();
+    try {
+      const res = await updateExpense(
+        exp,
+        {
+          title: exp.title,
+          category: exp.category,
+          amount: exp.amount,
+          vendor: exp.vendor,
+          paymentMethod: exp.paymentMethod,
+          reference: exp.reference,
+          expenseDate: exp.expenseDate,
+          dueDate: exp.dueDate,
+          paymentStatus: 'paid',
+          obligationType: exp.obligationType,
+          notes: exp.notes,
+        },
+        user.uid,
+        txId,
+      );
+      mutation.applyOutcome(
+        res.mode,
+        {
+          saved: `${exp.title} marked as paid.`,
+          pending: `${exp.title} payment update queued offline.`,
+        },
+        res.entityId,
+      );
+    } catch (err) {
+      const msg = getFriendlyErrorMessage(err);
+      setPageError(msg);
       mutation.setFailed(msg);
     } finally {
       setBusy(false);
@@ -386,6 +477,58 @@ export function ExpensesPage() {
         />
       </div>
 
+      {/* Monthly Expense Budget Tracker (shown when monthly budget is configured) */}
+      {smartAlertEvaluation?.budgetStatus.monthlyBudget &&
+        smartAlertEvaluation.budgetStatus.monthlyBudget > 0 && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {smartAlertEvaluation.budgetStatus.isBudgetExceeded ? (
+                  <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+                )}
+                <span className="text-xs font-semibold text-[#101B35] dark:text-slate-100">
+                  {t('smartAlerts.obligations.monthlyBudgetTitle')} ({smartAlertEvaluation.budgetStatus.monthKey})
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-xs font-mono-tabular">
+                <span className="font-semibold text-[#101B35] dark:text-slate-100">
+                  {fmtMoney(smartAlertEvaluation.budgetStatus.currentMonthExpenses)} /{' '}
+                  {fmtMoney(smartAlertEvaluation.budgetStatus.monthlyBudget)}
+                </span>
+                <StatusBadge
+                  tone={
+                    smartAlertEvaluation.budgetStatus.isBudgetExceeded
+                      ? 'danger'
+                      : smartAlertEvaluation.budgetStatus.isBudgetApproaching
+                        ? 'warning'
+                        : 'purple'
+                  }
+                >
+                  {t('smartAlerts.obligations.budgetUsed', {
+                    pct: (smartAlertEvaluation.budgetStatus.budgetUtilizationPct ?? 0).toFixed(0),
+                  })}
+                </StatusBadge>
+              </div>
+            </div>
+            <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full transition-all ${
+                  smartAlertEvaluation.budgetStatus.isBudgetExceeded
+                    ? 'bg-rose-600'
+                    : smartAlertEvaluation.budgetStatus.isBudgetApproaching
+                      ? 'bg-amber-500'
+                      : 'bg-[#8B5CF6]'
+                }`}
+                style={{
+                  width: `${Math.min(100, Math.max(0, smartAlertEvaluation.budgetStatus.budgetUtilizationPct ?? 0))}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
       {/* Category & Outflow Trend Charts */}
       {!workspaceDataLoading && filteredExpenses.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -463,65 +606,120 @@ export function ExpensesPage() {
                   <th className="text-start py-3 px-4 font-semibold">{t('common.date')}</th>
                   <th className="text-start py-3 px-4 font-semibold">{t('expenses.expenseTitle')}</th>
                   <th className="text-start py-3 px-4 font-semibold">{t('expenses.category')}</th>
-                  <th className="text-start py-3 px-4 font-semibold">{t('sales.paymentMethod')}</th>
+                  <th className="text-start py-3 px-4 font-semibold">{t('smartAlerts.obligations.paymentStatusLabel')}</th>
                   <th className="text-end py-3 px-4 font-semibold">{t('common.amount')}</th>
                   <th className="text-end py-3 px-4 font-semibold">{t('common.actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {pagedExpenses.map((e) => (
-                  <tr key={e.id} className="hover:bg-violet-50/30 dark:hover:bg-slate-800/40 transition-colors">
-                    <td className="py-3 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                      {fmtDate(e.expenseDate)}
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="font-medium text-[#101B35] dark:text-slate-100 flex items-center gap-2">
-                        <span>{e.title}</span>
-                        {pendingRecordIds.has(e.id) && (
-                          <StatusBadge tone="warning">
-                            {t('offline.pendingSyncBadge')}
-                          </StatusBadge>
+                {pagedExpenses.map((e) => {
+                  const payStatus = e.paymentStatus || 'paid';
+                  const isOverdue =
+                    payStatus !== 'paid' && Boolean(e.dueDate && e.dueDate.slice(0, 10) < todayBizDate);
+                  const isHighlighted = Boolean(highlightId && e.id === highlightId);
+                  return (
+                    <tr
+                      key={e.id}
+                      className={`transition-colors ${
+                        isHighlighted
+                          ? 'bg-violet-50/80 dark:bg-violet-950/30 ring-1 ring-inset ring-[#8B5CF6]/40'
+                          : 'hover:bg-violet-50/30 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="py-3 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        <div>{fmtDate(e.expenseDate)}</div>
+                        {e.dueDate && (
+                          <div className="text-[11px] font-mono-tabular text-slate-400">
+                            {t('smartAlerts.obligations.dueDateLabel')}: {fmtDate(e.dueDate)}
+                          </div>
                         )}
-                      </div>
-                      {(e.vendor || e.reference) && (
-                        <div className="text-xs text-slate-500">
-                          {[e.vendor, e.reference].filter(Boolean).join(' · ')}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-[#101B35] dark:text-slate-100 flex flex-wrap items-center gap-2">
+                          <span>{e.title}</span>
+                          {pendingRecordIds.has(e.id) && (
+                            <StatusBadge tone="warning">
+                              {t('offline.pendingSyncBadge')}
+                            </StatusBadge>
+                          )}
                         </div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4">
-                      <StatusBadge tone="purple">
-                        {t(`expenses.categories.${e.category}`)}
-                      </StatusBadge>
-                    </td>
-                    <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
-                      {t(`sales.methods.${e.paymentMethod}`)}
-                    </td>
-                    <td className="py-3 px-4 text-end font-mono-tabular font-semibold text-[#101B35] dark:text-slate-100">
-                      {fmtMoney(e.amount, e.currency)}
-                    </td>
-                    <td className="py-3 px-4 text-end">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEdit(e)}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-violet-700 dark:hover:text-violet-300 hover:bg-violet-50 dark:hover:bg-slate-800 transition-colors"
-                          title={t('common.edit')}
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(e)}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 transition-colors"
-                          title={t('common.delete')}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                        {(e.vendor || e.reference) && (
+                          <div className="text-xs text-slate-500">
+                            {[e.vendor, e.reference].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        <StatusBadge tone="purple">
+                          {t(`expenses.categories.${e.category}`)}
+                        </StatusBadge>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge
+                            tone={
+                              payStatus === 'paid'
+                                ? 'success'
+                                : isOverdue
+                                  ? 'danger'
+                                  : 'warning'
+                            }
+                          >
+                            {isOverdue ? (
+                              <AlertTriangle className="w-3 h-3" />
+                            ) : payStatus === 'paid' ? (
+                              <CheckCircle2 className="w-3 h-3" />
+                            ) : (
+                              <Clock className="w-3 h-3" />
+                            )}
+                            {payStatus === 'paid'
+                              ? t('smartAlerts.obligations.statusPaid')
+                              : payStatus === 'pending'
+                                ? t('smartAlerts.obligations.statusPending')
+                                : t('smartAlerts.obligations.statusUnpaid')}
+                          </StatusBadge>
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            · {t(`sales.methods.${e.paymentMethod}`)}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-end font-mono-tabular font-semibold text-[#101B35] dark:text-slate-100">
+                        {fmtMoney(e.amount, e.currency)}
+                      </td>
+                      <td className="py-3 px-4 text-end">
+                        <div className="inline-flex items-center gap-1">
+                          {payStatus !== 'paid' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleQuickMarkPaid(e)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>{t('smartAlerts.debtMonitor.markPaidBtn')}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openEdit(e)}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-violet-700 dark:hover:text-violet-300 hover:bg-violet-50 dark:hover:bg-slate-800 transition-colors"
+                            title={t('common.edit')}
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(e)}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800 transition-colors"
+                            title={t('common.delete')}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -673,6 +871,48 @@ export function ExpensesPage() {
                     <input
                       type="text"
                       {...form.register('reference')}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('smartAlerts.obligations.paymentStatusLabel')}
+                    </label>
+                    <select
+                      {...form.register('paymentStatus')}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                    >
+                      <option value="paid">{t('smartAlerts.obligations.statusPaid')}</option>
+                      <option value="pending">{t('smartAlerts.obligations.statusPending')}</option>
+                      <option value="unpaid">{t('smartAlerts.obligations.statusUnpaid')}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('smartAlerts.obligations.typeLabel')}
+                    </label>
+                    <select
+                      {...form.register('obligationType')}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                    >
+                      <option value="other">{t('smartAlerts.obligations.types.other')}</option>
+                      <option value="rent">{t('smartAlerts.obligations.types.rent')}</option>
+                      <option value="loan">{t('smartAlerts.obligations.types.loan')}</option>
+                      <option value="supplier">{t('smartAlerts.obligations.types.supplier')}</option>
+                      <option value="tax">{t('smartAlerts.obligations.types.tax')}</option>
+                      <option value="utility">{t('smartAlerts.obligations.types.utility')}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('smartAlerts.obligations.dueDateLabel')} ({t('common.optional')})
+                    </label>
+                    <input
+                      type="date"
+                      {...form.register('dueDate')}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
                     />
                   </div>

@@ -4,7 +4,9 @@ import type {
   DailyBusinessReport,
   Expense,
   ExpenseCategory,
+  ExpenseObligationType,
   ExpensePaymentMethod,
+  ExpensePaymentStatus,
   MarketplaceOrder,
   NxShipmentStatus,
   PaymentMethod,
@@ -525,6 +527,9 @@ export interface OfflineExpensePayload {
   reference?: string;
   currency?: SupportedCurrency;
   expenseDate: string;
+  dueDate?: string;
+  paymentStatus?: ExpensePaymentStatus;
+  obligationType?: ExpenseObligationType;
   notes?: string;
   actorUid?: string;
   updates?: Partial<Expense>;
@@ -647,12 +652,16 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
         const existing = productsMap.get(op.entityId);
         const updates = (p.updates || {}) as Partial<Product>;
         if (existing) {
-          productsMap.set(op.entityId, {
+          const nextProd: Product = {
             ...existing,
             ...updates,
             imageUrl: updates.imageUrl ?? existing.imageUrl,
             dateAdded: updates.dateAdded ?? existing.dateAdded,
-          });
+          };
+          if (updates.expiryDate === '') {
+            delete nextProd.expiryDate;
+          }
+          productsMap.set(op.entityId, nextProd);
         }
         summary.pendingInventoryOps += 1;
         break;
@@ -737,6 +746,9 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
           reference: ep.reference,
           currency: ep.currency,
           expenseDate: ep.expenseDate,
+          ...(ep.dueDate ? { dueDate: ep.dueDate } : {}),
+          ...(ep.paymentStatus ? { paymentStatus: ep.paymentStatus } : {}),
+          ...(ep.obligationType ? { obligationType: ep.obligationType } : {}),
           notes: ep.notes,
           createdAt: op.recordedOfflineAtIso,
           updatedAt: op.recordedOfflineAtIso,
@@ -752,7 +764,11 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
         const existing = expensesMap.get(op.entityId);
         const updates = (p.updates || {}) as Partial<Expense>;
         if (existing) {
-          expensesMap.set(op.entityId, { ...existing, ...updates });
+          const nextExp: Expense = { ...existing, ...updates };
+          if (updates.dueDate === '') {
+            delete nextExp.dueDate;
+          }
+          expensesMap.set(op.entityId, nextExp);
         }
         break;
       }

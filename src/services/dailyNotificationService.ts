@@ -98,6 +98,7 @@ const ALLOWED_DAILY_REPORT_KEYS = new Set([
 const ALLOWED_NOTIFICATION_PREF_KEYS = new Set([
   'id', 'ownerId', 'businessId', 'businessName', 'timezone', 'language',
   'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories',
+  'monthlyExpenseBudget', 'expiryAlertDays', 'paymentReminderDays', 'salesDropThresholdPct',
   'lastSentDate', 'createdAt', 'updatedAt',
 ]);
 
@@ -203,6 +204,10 @@ export async function upsertNotificationPreferences(params: {
   preferredTime: string;
   pushEnabled: boolean;
   categories: NotificationCategoriesConfig;
+  monthlyExpenseBudget?: number;
+  expiryAlertDays?: number;
+  paymentReminderDays?: number;
+  salesDropThresholdPct?: number;
   lastSentDate?: string;
 }): Promise<NotificationPreferences> {
   assertVerifiedUser();
@@ -215,6 +220,18 @@ export async function upsertNotificationPreferences(params: {
     ? params.preferredTime.trim()
     : DEFAULT_DAILY_NOTIFICATION_TIME;
 
+  const normalizedCategories: NotificationCategoriesConfig = {
+    dailySummary: Boolean(params.categories.dailySummary),
+    salesReports: Boolean(params.categories.salesReports),
+    lowStock: Boolean(params.categories.lowStock),
+    expenseAlerts: Boolean(params.categories.expenseAlerts),
+    payments: Boolean(params.categories.payments),
+    expiringStock: params.categories.expiringStock !== false,
+    salesPerformance: params.categories.salesPerformance !== false,
+    expenseBudget: params.categories.expenseBudget !== false,
+    keyActivities: params.categories.keyActivities !== false,
+  };
+
   const basePayload: Record<string, unknown> = {
     id,
     ownerId: params.ownerId,
@@ -226,15 +243,46 @@ export async function upsertNotificationPreferences(params: {
     enabled: Boolean(params.enabled),
     preferredTime: cleanTime,
     pushEnabled: Boolean(params.pushEnabled),
-    categories: {
-      dailySummary: Boolean(params.categories.dailySummary),
-      salesReports: Boolean(params.categories.salesReports),
-      lowStock: Boolean(params.categories.lowStock),
-      expenseAlerts: Boolean(params.categories.expenseAlerts),
-      payments: Boolean(params.categories.payments),
-    },
+    categories: normalizedCategories,
     updatedAt: serverTimestamp(),
   };
+
+  const existingData = existing?.exists()
+    ? (existing.data() as Record<string, unknown> | undefined)
+    : undefined;
+
+  if (
+    typeof params.monthlyExpenseBudget === 'number' &&
+    Number.isFinite(params.monthlyExpenseBudget)
+  ) {
+    basePayload.monthlyExpenseBudget = safeBoundedNumber(params.monthlyExpenseBudget, 0, 1e12, 0);
+  } else if (typeof existingData?.monthlyExpenseBudget === 'number') {
+    basePayload.monthlyExpenseBudget = safeBoundedNumber(existingData.monthlyExpenseBudget, 0, 1e12, 0);
+  }
+
+  if (typeof params.expiryAlertDays === 'number' && Number.isFinite(params.expiryAlertDays)) {
+    basePayload.expiryAlertDays = safeBoundedInt(params.expiryAlertDays, 1, 365, 30);
+  } else if (typeof existingData?.expiryAlertDays === 'number') {
+    basePayload.expiryAlertDays = safeBoundedInt(existingData.expiryAlertDays, 1, 365, 30);
+  }
+
+  if (
+    typeof params.paymentReminderDays === 'number' &&
+    Number.isFinite(params.paymentReminderDays)
+  ) {
+    basePayload.paymentReminderDays = safeBoundedInt(params.paymentReminderDays, 1, 90, 7);
+  } else if (typeof existingData?.paymentReminderDays === 'number') {
+    basePayload.paymentReminderDays = safeBoundedInt(existingData.paymentReminderDays, 1, 90, 7);
+  }
+
+  if (
+    typeof params.salesDropThresholdPct === 'number' &&
+    Number.isFinite(params.salesDropThresholdPct)
+  ) {
+    basePayload.salesDropThresholdPct = safeBoundedNumber(params.salesDropThresholdPct, 5, 95, 25);
+  } else if (typeof existingData?.salesDropThresholdPct === 'number') {
+    basePayload.salesDropThresholdPct = safeBoundedNumber(existingData.salesDropThresholdPct, 5, 95, 25);
+  }
 
   if (params.lastSentDate) {
     basePayload.lastSentDate = params.lastSentDate.slice(0, 16);
@@ -251,6 +299,18 @@ export async function upsertNotificationPreferences(params: {
     categories: basePayload.categories,
     updatedAt: serverTimestamp(),
   };
+  if ('monthlyExpenseBudget' in basePayload) {
+    updatePayload.monthlyExpenseBudget = basePayload.monthlyExpenseBudget;
+  }
+  if ('expiryAlertDays' in basePayload) {
+    updatePayload.expiryAlertDays = basePayload.expiryAlertDays;
+  }
+  if ('paymentReminderDays' in basePayload) {
+    updatePayload.paymentReminderDays = basePayload.paymentReminderDays;
+  }
+  if ('salesDropThresholdPct' in basePayload) {
+    updatePayload.salesDropThresholdPct = basePayload.salesDropThresholdPct;
+  }
   if (params.lastSentDate) {
     updatePayload.lastSentDate = params.lastSentDate.slice(0, 16);
   }

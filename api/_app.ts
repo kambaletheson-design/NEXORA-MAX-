@@ -27,6 +27,26 @@ import {
   type SecurityRole,
 } from '../shared/securityEngine.js';
 import {
+  evaluateSmartBusinessAlerts,
+  reconcileSmartAlerts,
+} from '../shared/smartAlertsEngine.js';
+import { mergeSalesRecords } from '../shared/salesAggregation.js';
+import type {
+  Business,
+  BusinessNotification,
+  Customer,
+  DailyBusinessReport,
+  Expense,
+  Income,
+  NotificationPreferences,
+  Product,
+  Purchase,
+  Sale,
+  Shipment,
+  SupportedCurrency,
+  SupportedLanguage,
+} from '../src/types/domain';
+import {
   adminUserStatusSchema,
   aiChatRequestSchema,
   analyzeRequestSchema,
@@ -41,6 +61,7 @@ import {
   securityValidateActionRequestSchema,
   sendPushRequestSchema,
   SlidingWindowRateLimiter,
+  smartAlertAdviseSchema,
   timingSafeSecretEqual,
   trackingCodeIssueRequestSchema,
 } from './_securityMiddleware.js';
@@ -774,6 +795,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   app.use('/api/admin', sensitiveRateLimiter.middleware());
   app.use('/api/security', sensitiveRateLimiter.middleware());
   app.use('/api/notifications', sensitiveRateLimiter.middleware());
+  app.use('/api/alerts/advise', aiRateLimiter.middleware());
+  app.use('/api/alerts/cron', sensitiveRateLimiter.middleware());
   app.use('/api/logistics', sensitiveRateLimiter.middleware());
 
   const resolveServerRoutingConfig = () => {
@@ -1994,6 +2017,196 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     }
   });
 
+  app.post('/api/alerts/advise', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required for Smart Alert advice.' });
+        return;
+      }
+
+      const token = authHeader.slice(7).trim();
+      const verifiedAccount = await verifyFirebaseIdToken(token);
+      if (!verifiedAccount) {
+        res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        return;
+      }
+      if (verifiedAccount.disabled || !verifiedAccount.emailVerified) {
+        res.status(403).json({ error: 'Verified active account required.' });
+        return;
+      }
+
+      const parsedBody = smartAlertAdviseSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Invalid Smart Alert analysis payload.' });
+        return;
+      }
+
+      const body = parsedBody.data;
+      if (body.ownerId !== verifiedAccount.uid) {
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+        const memberAccess = await verifyBusinessMemberPermission(
+          firestoreBase,
+          token,
+          verifiedAccount.uid,
+          body.businessId,
+        );
+        if (memberAccess.ok === false || memberAccess.ownerId !== body.ownerId) {
+          res.status(403).json({ error: 'Forbidden: Alert advisor can only analyze an authorized business.' });
+          return;
+        }
+      }
+
+      const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : 'en';
+      const isSw = langCode === 'sw';
+      const currency = (body.currency || 'TZS').trim().slice(0, 8);
+      const snapshot = body.snapshot as Record<string, unknown>;
+      const counts = (snapshot.countsBySeverity || {}) as Record<string, number>;
+      const debtPortfolio = (snapshot.debtPortfolio || {}) as Record<string, unknown>;
+      const obligations = (snapshot.obligationsSummary || {}) as Record<string, unknown>;
+      const lowStockCount = Number(snapshot.lowStockCount || 0);
+      const expiringCount = Number(snapshot.expiringCount || 0);
+      const overdueDebtAmt = Number(debtPortfolio.overdueAmount || 0);
+      const totalDebtAmt = Number(debtPortfolio.totalCustomerDebts || 0);
+      const overdueObligAmt = Number(obligations.overdueAmount || 0);
+
+      const deterministicFallback = () => {
+        const criticalCount = Number(counts.critical || 0);
+        const warningCount = Number(counts.warning || 0);
+        const riskLevel: 'high' | 'medium' | 'low' =
+          criticalCount > 0 || overdueDebtAmt > 0 || overdueObligAmt > 0
+            ? 'high'
+            : warningCount > 0 || lowStockCount > 0 || expiringCount > 0
+              ? 'medium'
+              : 'low';
+
+        const actions: string[] = [];
+        if (overdueDebtAmt > 0) {
+          actions.push(
+            isSw
+              ? `Fuatilia madeni yaliyochelewa ya wateja (${overdueDebtAmt.toLocaleString()} ${currency}) leo.`
+              : `Follow up overdue customer receivables (${overdueDebtAmt.toLocaleString()} ${currency}) today.`,
+          );
+        }
+        if (overdueObligAmt > 0) {
+          actions.push(
+            isSw
+              ? `Kagua madeni ya kulipa yaliyochelewa (${overdueObligAmt.toLocaleString()} ${currency}) kuepuka faini.`
+              : `Settle or reschedule overdue payables (${overdueObligAmt.toLocaleString()} ${currency}) to avoid penalties.`,
+          );
+        }
+        if (expiringCount > 0) {
+          actions.push(
+            isSw
+              ? `Panga ofa au mauzo ya haraka kwa bidhaa ${expiringCount} zinazokaribia kuisha muda.`
+              : `Run targeted discounts or bundle offers for ${expiringCount} expiring product(s).`,
+          );
+        }
+        if (lowStockCount > 0) {
+          actions.push(
+            isSw
+              ? `Agiza stoo mpya kwa bidhaa ${lowStockCount} zenye akiba ndogo.`
+              : `Create replenishment purchase orders for ${lowStockCount} low-stock item(s).`,
+          );
+        }
+        if (actions.length === 0) {
+          actions.push(
+            isSw
+              ? 'Endelea kufuatilia mauzo ya kila siku, stoo, na makusanyo ya wateja.'
+              : 'Continue logging daily sales, inventory checks, and customer collections consistently.',
+          );
+        }
+
+        const summary = body.focusAlert
+          ? isSw
+            ? `${body.focusAlert.title}: ${body.focusAlert.message} Kagua kumbukumbu za ${body.businessName} na utekeleze hatua za kipaumbele hapa chini.`
+            : `${body.focusAlert.title}: ${body.focusAlert.message} Review ${body.businessName} records and execute the prioritized actions below.`
+          : isSw
+            ? `Kwa ${body.businessName}: Kuna tahadhari ${criticalCount} za dharura na madeni ya wateja ya ${totalDebtAmt.toLocaleString()} ${currency}. Zingatia vipaumbele vifuatavyo kulinda mzunguko wa fedha.`
+            : `For ${body.businessName}: There are ${criticalCount} critical alert(s) and ${totalDebtAmt.toLocaleString()} ${currency} in total customer receivables. Prioritize cash collection and urgent stock actions.`;
+
+        return {
+          summary,
+          immediateActions: actions.slice(0, 4),
+          riskLevel,
+          model: 'deterministic-smart-alerts-engine',
+        };
+      };
+
+      if (getResolvedGeminiApiKeys().length === 0) {
+        res.json(deterministicFallback());
+        return;
+      }
+
+      const targetLangName = LANGUAGE_NAMES[langCode] || 'English';
+      const systemInstruction = [
+        'You are NEXORA AI Smart Business Alerts Advisor.',
+        `Respond strictly in ${targetLangName}.`,
+        'RULES:',
+        '1. Use ONLY exact numbers, product names, customer names, and dates present in the provided JSON snapshot.',
+        '2. NEVER invent missing values, fake bills, or unverified metrics.',
+        '3. Provide clear, practical, executive actions prioritized by cashflow and operational urgency.',
+        '4. Output strictly valid JSON matching the requested schema.',
+      ].join('\n');
+
+      const prompt = [
+        `Business: ${body.businessName} (${currency})`,
+        body.focusAlert ? `Focused Alert:\n${JSON.stringify(body.focusAlert)}` : '',
+        `Verified Snapshot:\n${JSON.stringify(snapshot).slice(0, 9000)}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      try {
+        const aiRes = await runGeminiGenerateContent({
+          model: 'gemini-4-hydrogen',
+          contents: prompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                summary: { type: Type.STRING },
+                immediateActions: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                riskLevel: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
+              },
+              required: ['summary', 'immediateActions', 'riskLevel'],
+            },
+          },
+        });
+        const parsed = JSON.parse((aiRes.text || '').trim()) as {
+          summary?: string;
+          immediateActions?: string[];
+          riskLevel?: string;
+        };
+        if (!parsed.summary || !Array.isArray(parsed.immediateActions) || parsed.immediateActions.length === 0) {
+          res.json(deterministicFallback());
+          return;
+        }
+        const riskLevel =
+          parsed.riskLevel === 'high' || parsed.riskLevel === 'low' ? parsed.riskLevel : 'medium';
+        res.json({
+          summary: String(parsed.summary).slice(0, 1200),
+          immediateActions: parsed.immediateActions.map((s) => String(s).slice(0, 300)).slice(0, 5),
+          riskLevel,
+          model: 'gemini-4-hydrogen',
+        });
+      } catch {
+        res.json(deterministicFallback());
+      }
+    } catch (error) {
+      console.error('Smart Alert AI Advisor Error:', error);
+      res.status(500).json({ error: 'Unable to analyze smart alert right now.' });
+    }
+  });
+
   const handleCronRun = async (req: Request, res: Response) => {
     const cronSecret = process.env.CRON_SECRET?.trim();
     const authHeader = req.headers.authorization || '';
@@ -2036,10 +2249,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     try {
       const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
       const baseDocPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId || '(default)'}/documents`;
-      const queryUrl = `https://firestore.googleapis.com/v1/${baseDocPath}:runQuery`;
 
-      const runStructuredQuery = async (structuredQuery: Record<string, unknown>) => {
-        const r = await fetch(queryUrl, {
+      const runStructuredQuery = async (
+        structuredQuery: Record<string, unknown>,
+        parentSubpath = '',
+      ) => {
+        const cleanParent = parentSubpath ? `/${parentSubpath.replace(/^\/+/, '')}` : '';
+        const targetQueryUrl = `https://firestore.googleapis.com/v1/${baseDocPath}${cleanParent}:runQuery`;
+        const r = await fetch(targetQueryUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -2072,6 +2289,26 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         if (!r.ok) return null;
         const docJson = (await r.json()) as { fields?: Record<string, Record<string, unknown>> };
         return decodeFirestoreFields(docJson.fields);
+      };
+
+      const commitWritesChunked = async (allWrites: Array<Record<string, unknown>>) => {
+        if (allWrites.length === 0) return true;
+        for (let i = 0; i < allWrites.length; i += 450) {
+          const chunk = allWrites.slice(i, i + 450);
+          const commitRes = await fetch(
+            `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents:commit`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${accessToken}`,
+              },
+              body: JSON.stringify({ writes: chunk }),
+            },
+          );
+          if (!commitRes.ok) return false;
+        }
+        return true;
       };
 
       const prefsDocs = await runStructuredQuery({
@@ -2113,8 +2350,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         }
 
         const effectiveTimezone = String(bizDoc.timezone || timezone || 'UTC');
-        const effectiveCurrency = String(bizDoc.currency || pref.currency || 'USD');
-        const effectiveLang = String(bizDoc.language || pref.language || 'en');
+        const effectiveCurrency = String(bizDoc.currency || pref.currency || 'USD') as SupportedCurrency;
+        const effectiveLang = (String(bizDoc.language || pref.language || 'en') === 'sw' ? 'sw' : 'en') as SupportedLanguage;
         const effectiveBizName = String(bizDoc.name || pref.businessName || 'NEXORA Business');
 
         const ownerFilter = {
@@ -2127,15 +2364,37 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           },
         };
 
-        const [productsDocs, salesDocs, expensesDocs, incomesDocs, purchasesDocs, shipmentsDocs, cropsDocs] = await Promise.all([
+        const [
+          productsDocs,
+          subSalesDocs,
+          topSalesDocs,
+          expensesDocs,
+          incomesDocs,
+          purchasesDocs,
+          shipmentsDocs,
+          cropsDocs,
+          customersDocs,
+          existingNotifDocs,
+        ] = await Promise.all([
           runStructuredQuery({ from: [{ collectionId: 'products' }], where: ownerFilter }),
+          runStructuredQuery(
+            { from: [{ collectionId: 'sales' }] },
+            `businesses/${encodeURIComponent(businessId)}`,
+          ),
           runStructuredQuery({ from: [{ collectionId: 'sales' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'expenses' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'incomes' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'purchases' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'shipments' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'crops' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'customers' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'business_notifications' }], where: ownerFilter }),
         ]);
+
+        const mergedSales = mergeSalesRecords(
+          subSalesDocs.map((d) => d.data as unknown as Sale),
+          topSalesDocs.map((d) => d.data as unknown as Sale),
+        );
 
         const metrics = computeDailyBusinessMetrics({
           businessId,
@@ -2144,7 +2403,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           currency: effectiveCurrency,
           timezone: effectiveTimezone,
           products: productsDocs.map((d) => d.data as unknown as Parameters<typeof computeDailyBusinessMetrics>[0]['products'][number]),
-          sales: salesDocs.map((d) => d.data as unknown as Parameters<typeof computeDailyBusinessMetrics>[0]['sales'][number]),
+          sales: mergedSales as unknown as Parameters<typeof computeDailyBusinessMetrics>[0]['sales'],
           expenses: expensesDocs.map((d) => d.data as unknown as Parameters<typeof computeDailyBusinessMetrics>[0]['expenses'][number]),
           incomes: incomesDocs.map((d) => d.data as unknown as NonNullable<Parameters<typeof computeDailyBusinessMetrics>[0]['incomes']>[number]),
           purchases: purchasesDocs.map((d) => d.data as unknown as NonNullable<Parameters<typeof computeDailyBusinessMetrics>[0]['purchases']>[number]),
@@ -2156,28 +2415,77 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         const dateCompact = metrics.reportDate.replace(/-/g, '');
         const reportId = `rep_${businessId}_${dateCompact}`;
 
-        const categories = (pref.categories as {
-          dailySummary: boolean;
-          salesReports: boolean;
-          lowStock: boolean;
-          expenseAlerts: boolean;
-          payments: boolean;
-        }) || {
-          dailySummary: true,
-          salesReports: true,
-          lowStock: true,
-          expenseAlerts: true,
-          payments: true,
+        const latestReportObj: DailyBusinessReport = {
+          id: reportId,
+          businessId,
+          ownerId,
+          reportDate: metrics.reportDate,
+          reportPeriod: metrics.reportPeriod,
+          timezone: metrics.timezone,
+          currency: effectiveCurrency,
+          totalDailySales: metrics.totalDailySales,
+          salesCount: metrics.salesCount,
+          otherDailyIncome: metrics.otherDailyIncome,
+          dailyCogs: metrics.dailyCogs,
+          totalDailyExpenses: metrics.totalDailyExpenses,
+          expensesCount: metrics.expensesCount,
+          dailyProfitOrLoss: metrics.dailyProfitOrLoss,
+          previousDaySummary: metrics.previousDaySummary,
+          productsSold: metrics.productsSold.slice(0, 50),
+          lowStockProducts: metrics.lowStockProducts.slice(0, 50),
+          totalRemainingStockUnits: metrics.totalRemainingStockUnits,
+          availableStockValue: metrics.availableStockValue,
+          productsWithCostCount: metrics.productsWithCostCount,
+          hasReliableStockCostData: metrics.hasReliableStockCostData,
+          activeProductCount: metrics.activeProductCount,
+          outOfStockCount: metrics.outOfStockCount,
+          baselineDailyExpenseAvg: metrics.baselineDailyExpenseAvg,
+          expenseChangePct: metrics.expenseChangePct,
+          outstandingDebts: metrics.outstandingDebts,
+          unpaidSalesCount: metrics.unpaidSalesCount,
+          stockForecastSummary: metrics.stockForecastSummary,
+          importantChanges: metrics.importantChanges.slice(0, 15),
+          aiInsights,
+          model,
+          generationSource: 'scheduled_cron',
         };
 
-        const notifCandidates = buildNotificationPayloadsFromReport(
-          metrics,
-          reportId,
-          categories,
-          effectiveLang,
+        const smartEval = evaluateSmartBusinessAlerts({
+          business: {
+            ...(bizDoc as unknown as Business),
+            id: businessId,
+            ownerId,
+            name: effectiveBizName,
+            currency: effectiveCurrency,
+            timezone: effectiveTimezone,
+          },
+          ownerId,
+          products: productsDocs.map((d) => d.data as unknown as Product),
+          sales: mergedSales,
+          purchases: purchasesDocs.map((d) => d.data as unknown as Purchase),
+          expenses: expensesDocs.map((d) => d.data as unknown as Expense),
+          incomes: incomesDocs.map((d) => d.data as unknown as Income),
+          shipments: shipmentsDocs.map((d) => d.data as unknown as Shipment),
+          customers: customersDocs.map((d) => d.data as unknown as Customer),
+          latestReport: latestReportObj,
+          preferences: pref as unknown as NotificationPreferences,
+          language: effectiveLang,
           now,
-        );
+        });
 
+        const existingNotifs = existingNotifDocs.map((d) => ({
+          ...(d.data as unknown as BusinessNotification),
+          id: String(d.data.id || d.id),
+        }));
+
+        const reconcilePlan = reconcileSmartAlerts({
+          businessId,
+          candidates: smartEval.alerts,
+          existing: existingNotifs,
+          nowIso: now.toISOString(),
+        });
+
+        const existingNotifMap = new Map(existingNotifs.map((n) => [n.id, n]));
         const writes: Array<Record<string, unknown>> = [
           {
             update: {
@@ -2242,7 +2550,95 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           },
         ];
 
-        for (const notif of notifCandidates) {
+        const appendSmartNotifWrite = (item: BusinessNotification, isNew: boolean) => {
+          const payload: Record<string, unknown> = {
+            id: item.id,
+            ownerId,
+            businessId,
+            reportId: item.reportId,
+            reportDate: item.reportDate,
+            category: item.category,
+            severity: item.severity,
+            priority: item.priority,
+            status: item.status || 'active',
+            title: item.title.slice(0, 180),
+            message: item.message.slice(0, 600),
+            route: item.route,
+            isRead: Boolean(item.isRead),
+            pushDelivered: Boolean(item.pushDelivered),
+          };
+          if (item.shipmentId) payload.shipmentId = item.shipmentId;
+          if (item.reportPeriod) payload.reportPeriod = item.reportPeriod;
+          if (item.relatedEntityType) payload.relatedEntityType = item.relatedEntityType;
+          if (item.relatedEntityId) payload.relatedEntityId = item.relatedEntityId;
+          if (item.businessName) payload.businessName = item.businessName;
+          if (item.recommendedAction) payload.recommendedAction = item.recommendedAction.slice(0, 400);
+          if (item.fingerprint) payload.fingerprint = item.fingerprint.slice(0, 200);
+          if (typeof item.metricValue === 'number' && Number.isFinite(item.metricValue)) {
+            payload.metricValue = item.metricValue;
+          }
+          if (item.currency) payload.currency = item.currency;
+          if (item.dueDate && item.dueDate.length >= 8) payload.dueDate = item.dueDate;
+
+          writes.push({
+            update: {
+              name: `${baseDocPath}/business_notifications/${item.id}`,
+              fields: (toFirestoreValue(payload).mapValue as { fields: Record<string, unknown> }).fields,
+            },
+            updateTransforms: [
+              ...(isNew ? [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }] : []),
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          });
+        };
+
+        for (const item of reconcilePlan.toCreate) {
+          appendSmartNotifWrite(item, true);
+        }
+        for (const item of reconcilePlan.toUpdate) {
+          appendSmartNotifWrite(item, false);
+        }
+        for (const item of reconcilePlan.toResolve) {
+          writes.push({
+            update: {
+              name: `${baseDocPath}/business_notifications/${item.id}`,
+              fields: (
+                toFirestoreValue({
+                  status: 'resolved',
+                  resolvedAtIso: (item.resolvedAtIso || now.toISOString()).slice(0, 40),
+                  resolvedBy: 'system_auto',
+                }).mapValue as { fields: Record<string, unknown> }
+              ).fields,
+            },
+            updateMask: { fieldPaths: ['status', 'resolvedAtIso', 'resolvedBy'] },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+
+        // Also reconcile daily report summary notifications preserving prior isRead & pushDelivered
+        const categories = (pref.categories as {
+          dailySummary: boolean;
+          salesReports: boolean;
+          lowStock: boolean;
+          expenseAlerts: boolean;
+          payments: boolean;
+        }) || {
+          dailySummary: true,
+          salesReports: true,
+          lowStock: true,
+          expenseAlerts: true,
+          payments: true,
+        };
+        const dailyNotifs = buildNotificationPayloadsFromReport(
+          metrics,
+          reportId,
+          categories,
+          effectiveLang,
+          now,
+        ).filter((n) => n.category === 'daily_summary');
+
+        for (const notif of dailyNotifs) {
+          const prev = existingNotifMap.get(notif.id);
           writes.push({
             update: {
               name: `${baseDocPath}/business_notifications/${notif.id}`,
@@ -2257,36 +2653,52 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                   category: notif.category,
                   severity: notif.severity,
                   priority: notif.priority,
+                  status: prev?.status || 'active',
                   title: notif.title.slice(0, 180),
                   message: notif.message.slice(0, 600),
                   route: notif.route,
-                  isRead: false,
-                  pushDelivered: Boolean(pref.pushEnabled),
+                  isRead: Boolean(prev?.isRead),
+                  pushDelivered: Boolean(prev?.pushDelivered),
                 }).mapValue as { fields: Record<string, unknown> }
               ).fields,
             },
             updateTransforms: [
-              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              ...(!prev ? [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }] : []),
               { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
             ],
           });
         }
 
-        const commitRes = await fetch(
-          `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents:commit`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${accessToken}`,
-            },
-            body: JSON.stringify({ writes }),
-          },
-        );
+        const commitOk = await commitWritesChunked(writes);
 
-        if (commitRes.ok) {
+        if (commitOk) {
           processed += 1;
-          if (pref.pushEnabled && notifCandidates[0]) {
+          const pushCandidates = [...reconcilePlan.toCreate, ...reconcilePlan.toUpdate]
+            .filter((n) => !n.isRead && !n.pushDelivered && (n.severity === 'critical' || n.severity === 'warning' || n.severity === 'upcoming'))
+            .slice(0, 2);
+
+          if (pushCandidates.length === 0 && dailyNotifs[0]) {
+            const prevDaily = existingNotifMap.get(dailyNotifs[0].id);
+            if (!prevDaily?.pushDelivered && !prevDaily?.isRead) {
+              pushCandidates.push({
+                id: dailyNotifs[0].id,
+                ownerId,
+                businessId,
+                reportId,
+                reportDate: metrics.reportDate,
+                category: dailyNotifs[0].category,
+                severity: dailyNotifs[0].severity,
+                priority: dailyNotifs[0].priority,
+                title: dailyNotifs[0].title,
+                message: dailyNotifs[0].message,
+                route: dailyNotifs[0].route,
+                isRead: false,
+                pushDelivered: false,
+              });
+            }
+          }
+
+          if (pref.pushEnabled && pushCandidates.length > 0) {
             const tokenDocs = await runStructuredQuery({
               from: [{ collectionId: 'fcm_tokens' }],
               where: {
@@ -2300,7 +2712,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               },
             });
 
-            const leadNotif = notifCandidates[0];
+            const leadNotif = pushCandidates[0];
+            let deliveredThisBusiness = false;
             for (const tokDoc of tokenDocs) {
               const fcmToken = String(tokDoc.data.token || '');
               if (fcmToken.length < 10) continue;
@@ -2329,7 +2742,25 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                   }),
                 },
               );
-              if (fcmRes.ok) pushesSent += 1;
+              if (fcmRes.ok) {
+                pushesSent += 1;
+                deliveredThisBusiness = true;
+              }
+            }
+
+            if (deliveredThisBusiness) {
+              await commitWritesChunked([
+                {
+                  update: {
+                    name: `${baseDocPath}/business_notifications/${leadNotif.id}`,
+                    fields: {
+                      pushDelivered: { booleanValue: true },
+                    },
+                  },
+                  updateMask: { fieldPaths: ['pushDelivered'] },
+                  updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+                },
+              ]);
             }
           }
         }
@@ -2349,6 +2780,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
   app.get('/api/notifications/cron', handleCronRun);
   app.post('/api/notifications/cron', handleCronRun);
+  app.get('/api/alerts/cron', handleCronRun);
+  app.post('/api/alerts/cron', handleCronRun);
 
   app.get('/api/notifications/push-status', async (req: Request, res: Response) => {
     try {

@@ -7,6 +7,7 @@ import {
   CreditCard,
   Download,
   FileBarChart2,
+  Search,
   TrendingUp,
   Wallet,
   X,
@@ -39,8 +40,10 @@ export function ReportsPage() {
     verifiedWorkspace,
     offlinePendingSummary,
   } = useAuth();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const focusSection = searchParams.get('section');
+  const urlCustomer = searchParams.get('customer') || '';
+  const [debtCustomerFilter, setDebtCustomerFilter] = useState(urlCustomer);
   const [range, setRange] = useState<DateRangePreset>('30d');
   const [settlingSale, setSettlingSale] = useState<Sale | null>(null);
   const [payAmount, setPayAmount] = useState<number | ''>('');
@@ -51,6 +54,10 @@ export function ReportsPage() {
   const mutation = useMutationStatus();
 
   useEffect(() => {
+    setDebtCustomerFilter(urlCustomer);
+  }, [urlCustomer]);
+
+  useEffect(() => {
     if (!focusSection) return;
     const id = focusSection === 'debts' ? 'section-debts' : focusSection === 'pnl' ? 'section-pnl' : '';
     if (!id) return;
@@ -58,7 +65,7 @@ export function ReportsPage() {
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-  }, [focusSection]);
+  }, [focusSection, urlCustomer]);
 
   const analytics = useMemo(
     () =>
@@ -86,6 +93,17 @@ export function ReportsPage() {
     () => verifiedWorkspace.sales.filter((s) => s.balanceDue > 0),
     [verifiedWorkspace.sales],
   );
+
+  const filteredOpenDebts = useMemo(() => {
+    const q = debtCustomerFilter.trim().toLowerCase();
+    if (!q) return openDebts;
+    return openDebts.filter(
+      (s) =>
+        s.customerName.toLowerCase().includes(q) ||
+        (s.customerPhone || '').toLowerCase().includes(q) ||
+        s.invoiceNumber.toLowerCase().includes(q),
+    );
+  }, [openDebts, debtCustomerFilter]);
 
   if (!activeBusiness || !user) return null;
   const cur = activeBusiness.currency;
@@ -369,21 +387,51 @@ export function ReportsPage() {
             : 'border-slate-200/90 dark:border-slate-800'
         }`}
       >
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-indigo-50/30 dark:bg-indigo-950/15">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-indigo-50/30 dark:bg-indigo-950/15">
           <div className="flex items-center gap-2">
             <h2 className="text-base font-display font-bold text-[#101B35] dark:text-white">
               {t('reports.debtLedgerTitle')}
             </h2>
-            <StatusBadge tone={openDebts.length > 0 ? 'warning' : 'success'}>
-              {openDebts.length}
+            <StatusBadge tone={filteredOpenDebts.length > 0 ? 'warning' : 'success'}>
+              {filteredOpenDebts.length}
             </StatusBadge>
           </div>
-          <span className="text-xs font-mono-tabular font-semibold text-amber-700 dark:text-amber-400 break-words">
-            {t('sales.balanceDue')}: {fmtMoney(analytics.outstandingDebts)}
-          </span>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={debtCustomerFilter}
+                onChange={(e) => setDebtCustomerFilter(e.target.value)}
+                placeholder={t('sales.customerName')}
+                className="ps-8 pe-7 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-[#6366F1]/40"
+              />
+              {debtCustomerFilter && (
+                <button
+                  type="button"
+                  aria-label={t('common.cancel')}
+                  onClick={() => {
+                    setDebtCustomerFilter('');
+                    if (searchParams.has('customer')) {
+                      const next = new URLSearchParams(searchParams);
+                      next.delete('customer');
+                      setSearchParams(next, { replace: true });
+                    }
+                  }}
+                  className="absolute end-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <span className="text-xs font-mono-tabular font-semibold text-amber-700 dark:text-amber-400 break-words">
+              {t('sales.balanceDue')}: {fmtMoney(analytics.outstandingDebts)}
+            </span>
+          </div>
         </div>
 
-        {openDebts.length === 0 ? (
+        {filteredOpenDebts.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
             {t('reports.noDebts')}
           </div>
@@ -401,7 +449,7 @@ export function ReportsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {openDebts.map((s) => (
+                {filteredOpenDebts.map((s) => (
                   <tr key={s.id} className="hover:bg-indigo-50/30 dark:hover:bg-slate-800/40 transition-colors">
                     <td className="py-3 px-5 font-mono-tabular font-semibold text-[#101B35] dark:text-white">
                       {s.invoiceNumber}

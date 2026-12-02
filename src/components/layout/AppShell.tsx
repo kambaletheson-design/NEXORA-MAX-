@@ -96,6 +96,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     logout,
     foregroundPushToast,
     dismissForegroundPushToast,
+    smartAlertEvaluation,
+    unreadBusinessNotifCount,
   } = useAuth();
   const {
     connectionState,
@@ -177,6 +179,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     icon: typeof Home;
     module: ModuleKey;
     perm?: BusinessModulePermission;
+    anyPerm?: BusinessModulePermission[];
+    badgeCount?: number;
+    badgeCritical?: boolean;
     isActive: boolean;
   }> = [
     {
@@ -267,6 +272,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       isActive: location.pathname.startsWith('/reports'),
     },
     {
+      id: 'alerts',
+      to: '/alerts',
+      label: t('smartAlerts.navTitle'),
+      icon: Bell,
+      module: 'reports',
+      anyPerm: ['reports', 'sales', 'inventory', 'finance', 'logistics'],
+      badgeCount:
+        unreadBusinessNotifCount > 0
+          ? unreadBusinessNotifCount
+          : (smartAlertEvaluation?.countsBySeverity.critical || 0) +
+            (smartAlertEvaluation?.countsBySeverity.warning || 0),
+      badgeCritical: (smartAlertEvaluation?.countsBySeverity.critical || 0) > 0,
+      isActive:
+        location.pathname.startsWith('/alerts') ||
+        location.pathname.startsWith('/notifications'),
+    },
+    {
       id: 'settings',
       to: '/settings',
       label: t('homeFeed.nav.settings'),
@@ -291,16 +313,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { to: '/partners', label: t('nav.partners'), icon: Users, module: 'customers', perm: 'customers' },
     { to: '/agriculture', label: t('nav.agriculture'), icon: Sprout, module: 'agriculture', perm: 'inventory' },
     { to: '/community', label: t('nav.community'), icon: Globe, module: 'social' },
-    { to: '/notifications', label: t('nav.notifications'), icon: Bell, module: 'reports', perm: 'reports' },
     { to: '/security', label: t('guard.brand'), icon: ShieldCheck, module: 'settings', perm: 'settings' },
     { to: '/plans', label: t('nav.plans'), icon: CreditCard, module: 'finance', perm: 'finance' },
     { to: '/audit', label: t('nav.audit'), icon: Boxes, module: 'reports', perm: 'reports' },
     ...(isAdmin ? [{ to: '/admin', label: t('nav.admin'), icon: ShieldCheck, module: 'admin' as ModuleKey }] : []),
   ];
 
-  const visiblePrimarySidebarItems = primarySidebarItems.filter(
-    (item) => !item.perm || canAccessModule(item.perm),
-  );
+  const visiblePrimarySidebarItems = primarySidebarItems.filter((item) => {
+    if (item.anyPerm && item.anyPerm.length > 0) {
+      return item.anyPerm.some((p) => canAccessModule(p));
+    }
+    return !item.perm || canAccessModule(item.perm);
+  });
   const visibleSecondaryModules = secondaryModules.filter(
     (item) => !item.perm || canAccessModule(item.perm),
   );
@@ -531,7 +555,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   item.isActive ? themeCfg.navIconActive : themeCfg.navIconIdle
                 }`}
               />
-              {!compact && <span className="truncate">{item.label}</span>}
+              {!compact && (
+                <>
+                  <span className="truncate flex-1 text-start">{item.label}</span>
+                  {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular font-bold shrink-0 ${
+                        item.badgeCritical
+                          ? 'bg-red-600 text-white'
+                          : 'bg-orange-500 text-white'
+                      }`}
+                    >
+                      {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                    </span>
+                  )}
+                </>
+              )}
             </button>
           );
         })}

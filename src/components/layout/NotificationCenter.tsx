@@ -4,77 +4,92 @@ import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
   AlertTriangle,
+  BarChart3,
   Bell,
   CalendarClock,
   Check,
   CheckCheck,
-  ExternalLink,
+  CheckCircle2,
+  Clock,
+  Info,
   Package,
   Settings,
   Sparkles,
-  Sprout,
-  Truck,
+  TrendingDown,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import {
-  DEFAULT_BUSINESS_NOTIFICATIONS,
-  type BusinessAlertPriority,
-  type BusinessNotification,
+import { normalizeSmartAlertCategory } from '../../../shared/smartAlertsEngine';
+import type {
+  BusinessNotification,
+  BusinessNotificationSeverity,
+  SmartAlertCategory,
 } from '../../types/domain';
-import { severityToPriority } from '../../../shared/dailyReportCalculator';
 
-type AlertCategory = 'inventory' | 'payments' | 'operations';
-type AlertFilterTab = 'all' | 'daily' | AlertCategory;
-type AlertSeverity = 'critical' | 'warning' | 'upcoming';
+type AlertFilterTab = 'all' | 'critical' | 'debts' | 'stock' | 'finance';
 
-interface OperationalAlert {
-  id: string;
-  category: AlertCategory;
-  severity: AlertSeverity;
-  priority: BusinessAlertPriority;
-  title: string;
-  detail: string;
-  route: string;
-  dateLabel?: string;
-  sortRank: number;
+function severityConfig(severity: BusinessNotificationSeverity) {
+  switch (severity) {
+    case 'critical':
+      return {
+        icon: AlertCircle,
+        surface: 'bg-red-50/75 dark:bg-red-950/35 border-red-200/90 dark:border-red-900/70',
+        iconBox: 'bg-red-100 dark:bg-red-950/80 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800',
+        labelText: 'text-red-700 dark:text-red-300',
+      };
+    case 'warning':
+      return {
+        icon: AlertTriangle,
+        surface: 'bg-orange-50/75 dark:bg-orange-950/30 border-orange-200/90 dark:border-orange-900/70',
+        iconBox: 'bg-orange-100 dark:bg-orange-950/80 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-800',
+        labelText: 'text-orange-700 dark:text-orange-300',
+      };
+    case 'upcoming':
+      return {
+        icon: Clock,
+        surface: 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200/90 dark:border-amber-900/60',
+        iconBox: 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+        labelText: 'text-amber-800 dark:text-amber-300',
+      };
+    case 'success':
+      return {
+        icon: CheckCircle2,
+        surface: 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200/90 dark:border-emerald-900/60',
+        iconBox: 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+        labelText: 'text-emerald-700 dark:text-emerald-300',
+      };
+    case 'info':
+    default:
+      return {
+        icon: Info,
+        surface: 'bg-sky-50/70 dark:bg-sky-950/25 border-sky-200/90 dark:border-sky-900/60',
+        iconBox: 'bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800',
+        labelText: 'text-sky-700 dark:text-sky-300',
+      };
+  }
 }
 
-interface StoredNotificationState {
-  readIds: string[];
-  dismissedIds: string[];
-}
-
-function addDaysIso(isoDate: string, days: number): string {
-  const d = new Date(`${isoDate}T12:00:00Z`);
-  if (Number.isNaN(d.getTime())) return isoDate;
-  d.setUTCDate(d.getUTCDate() + days);
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(d.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-function daysBetweenIso(earlierIso: string, laterIso: string): number {
-  const a = new Date(`${earlierIso.slice(0, 10)}T12:00:00Z`).getTime();
-  const b = new Date(`${laterIso.slice(0, 10)}T12:00:00Z`).getTime();
-  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
-  return Math.round((b - a) / 86_400_000);
-}
-
-function readStoredState(key: string): StoredNotificationState {
-  if (typeof window === 'undefined' || !key) return { readIds: [], dismissedIds: [] };
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return { readIds: [], dismissedIds: [] };
-    const parsed = JSON.parse(raw) as Partial<StoredNotificationState>;
-    return {
-      readIds: Array.isArray(parsed.readIds) ? parsed.readIds : [],
-      dismissedIds: Array.isArray(parsed.dismissedIds) ? parsed.dismissedIds : [],
-    };
-  } catch {
-    return { readIds: [], dismissedIds: [] };
+function categoryIcon(category: SmartAlertCategory) {
+  switch (category) {
+    case 'customer_debt':
+      return Users;
+    case 'payable_debt':
+    case 'upcoming_payment':
+      return CalendarClock;
+    case 'low_stock':
+    case 'expiring_stock':
+      return Package;
+    case 'sales_performance':
+      return TrendingDown;
+    case 'expense_budget':
+      return Wallet;
+    case 'business_report':
+      return BarChart3;
+    case 'key_activity':
+    default:
+      return Sparkles;
   }
 }
 
@@ -84,52 +99,62 @@ export function NotificationCenter() {
   const {
     user,
     activeBusiness,
-    todayBizDate,
-    fmtMoney,
     fmtNum,
     fmtDate,
-    fmtDateTime,
-    products,
-    sales,
-    purchases,
-    shipments,
-    marketplaceOrders,
-    crops,
     businessNotifications,
-    unreadBusinessNotifCount,
+    smartAlertEvaluation,
     markBusinessNotificationRead,
     markAllBusinessNotificationsRead,
+    resolveAlert,
+    dismissAlert,
   } = useAuth();
 
   const [open, setOpen] = useState(false);
   const [filterTab, setFilterTab] = useState<AlertFilterTab>('all');
+  const [localReadIds, setLocalReadIds] = useState<string[]>([]);
+  const [localDismissedIds, setLocalDismissedIds] = useState<string[]>([]);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const storageKey = useMemo(() => {
     if (!user || !activeBusiness) return '';
-    return `nexora_notif_state_v1:${activeBusiness.id}:${user.uid}`;
+    return `nexora_smart_bell_v2:${activeBusiness.id}:${user.uid}`;
   }, [user, activeBusiness]);
 
-  const [storedState, setStoredState] = useState<StoredNotificationState>(() =>
-    readStoredState(storageKey),
-  );
-
   useEffect(() => {
-    setStoredState(readStoredState(storageKey));
+    if (!storageKey || typeof window === 'undefined') {
+      setLocalReadIds([]);
+      setLocalDismissedIds([]);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) {
+        setLocalReadIds([]);
+        setLocalDismissedIds([]);
+        return;
+      }
+      const parsed = JSON.parse(raw) as { readIds?: string[]; dismissedIds?: string[] };
+      setLocalReadIds(Array.isArray(parsed.readIds) ? parsed.readIds : []);
+      setLocalDismissedIds(Array.isArray(parsed.dismissedIds) ? parsed.dismissedIds : []);
+    } catch {
+      setLocalReadIds([]);
+      setLocalDismissedIds([]);
+    }
   }, [storageKey]);
 
-  const updateStoredState = (updater: (prev: StoredNotificationState) => StoredNotificationState) => {
-    setStoredState((prev) => {
-      const next = updater(prev);
-      if (typeof window !== 'undefined' && storageKey) {
-        try {
-          localStorage.setItem(storageKey, JSON.stringify(next));
-        } catch {
-          // Ignore quota errors
-        }
-      }
-      return next;
-    });
+  const persistLocalState = (readIds: string[], dismissedIds: string[]) => {
+    if (!storageKey || typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          readIds: readIds.slice(-200),
+          dismissedIds: dismissedIds.slice(-200),
+        }),
+      );
+    } catch {
+      // Ignore quota failure
+    }
   };
 
   useEffect(() => {
@@ -150,304 +175,118 @@ export function NotificationCenter() {
     };
   }, [open]);
 
-  const prefs = activeBusiness?.notifications || DEFAULT_BUSINESS_NOTIFICATIONS;
-
-  const allAlerts = useMemo<OperationalAlert[]>(() => {
-    if (!activeBusiness) return [];
-    const list: OperationalAlert[] = [];
-
-    // 1. Inventory Alerts (Out of stock & Low stock)
-    if (prefs.lowStock) {
-      for (const product of products) {
-        if (product.status === 'archived') continue;
-        if (product.quantity <= 0) {
-          list.push({
-            id: `inv_out:${product.id}:${product.quantity}`,
-            category: 'inventory',
-            severity: 'critical',
-            priority: 'high',
-            title: t('notificationCenter.outOfStockTitle', { name: product.name }),
-            detail: t('notificationCenter.outOfStockDetail', {
-              sku: product.sku,
-              unit: product.unit,
-              min: fmtNum(product.minStockLevel),
-            }),
-            route: '/inventory',
-            sortRank: 1,
-          });
-        } else if (product.quantity <= product.minStockLevel) {
-          list.push({
-            id: `inv_low:${product.id}:${product.quantity}:${product.minStockLevel}`,
-            category: 'inventory',
-            severity: 'warning',
-            priority: 'medium',
-            title: t('notificationCenter.lowStockTitle', { name: product.name }),
-            detail: t('notificationCenter.lowStockDetail', {
-              sku: product.sku,
-              qty: fmtNum(product.quantity),
-              unit: product.unit,
-              min: fmtNum(product.minStockLevel),
-            }),
-            route: '/inventory',
-            sortRank: 2,
-          });
-        }
-      }
-    }
-
-    // 2. Payment Deadlines (Customer unpaid/partial invoices + Supplier unpaid purchases + B2B pending orders)
-    if (prefs.debts) {
-      for (const sale of sales) {
-        if (sale.balanceDue > 0) {
-          const hasDueDate = Boolean(sale.dueDate && /^\d{4}-\d{2}-\d{2}/.test(sale.dueDate));
-          let severity: AlertSeverity = 'warning';
-          let priority: BusinessAlertPriority = 'medium';
-          let sortRank = 2;
-          let dateLabel = fmtDate(sale.saleDate);
-
-          if (hasDueDate && sale.dueDate) {
-            const dueIso = sale.dueDate.slice(0, 10);
-            const daysDelta = daysBetweenIso(dueIso, todayBizDate);
-            dateLabel = fmtDate(dueIso);
-            if (daysDelta >= 0) {
-              severity = 'critical';
-              priority = 'high';
-              sortRank = 1;
-            } else if (daysDelta >= -7) {
-              severity = 'warning';
-              priority = 'medium';
-              sortRank = 2;
-            } else {
-              severity = 'upcoming';
-              priority = 'low';
-              sortRank = 3;
-            }
-          } else {
-            const ageDays = daysBetweenIso(sale.saleDate, todayBizDate);
-            const isOverdue = ageDays >= 14;
-            severity = isOverdue ? 'critical' : 'warning';
-            priority = isOverdue ? 'high' : 'medium';
-            sortRank = isOverdue ? 1 : 2;
-          }
-
-          list.push({
-            id: `pay_sale:${sale.id}:${sale.balanceDue}:${sale.dueDate || ''}`,
-            category: 'payments',
-            severity,
-            priority,
-            title: t('notificationCenter.customerPaymentTitle', {
-              invoice: sale.invoiceNumber,
-              customer: sale.customerName,
-            }),
-            detail: t('notificationCenter.customerPaymentDetail', {
-              amount: fmtMoney(sale.balanceDue, sale.currency),
-              date: dateLabel,
-            }),
-            route: '/reports?section=debts',
-            dateLabel,
-            sortRank,
-          });
-        }
-      }
-
-      for (const purchase of purchases) {
-        if (purchase.paymentStatus === 'unpaid') {
-          const ageDays = daysBetweenIso(purchase.purchaseDate, todayBizDate);
-          const isOverdue = ageDays >= 14;
-          list.push({
-            id: `pay_purchase:${purchase.id}:${purchase.totalCost}`,
-            category: 'payments',
-            severity: isOverdue ? 'critical' : 'upcoming',
-            priority: isOverdue ? 'high' : 'low',
-            title: t('notificationCenter.purchasePaymentTitle', {
-              order: purchase.orderNumber,
-              supplier: purchase.supplierName,
-            }),
-            detail: t('notificationCenter.purchasePaymentDetail', {
-              amount: fmtMoney(purchase.totalCost, purchase.currency),
-              product: purchase.productName,
-            }),
-            route: '/purchases',
-            dateLabel: fmtDate(purchase.purchaseDate),
-            sortRank: isOverdue ? 2 : 3,
-          });
-        }
-      }
-    }
-
-    // 3. Operations & Order/Delivery/Harvest Schedules
-    if (prefs.orders) {
-      for (const order of marketplaceOrders) {
-        if (order.orderStatus !== 'cancelled' && order.paymentStatus === 'pending') {
-          list.push({
-            id: `pay_mkt:${order.id}:${order.paymentStatus}:${order.orderStatus}`,
-            category: 'payments',
-            severity: 'upcoming',
-            priority: 'low',
-            title: t('notificationCenter.marketplacePaymentTitle', {
-              order: order.orderNumber,
-            }),
-            detail: t('notificationCenter.marketplacePaymentDetail', {
-              amount: fmtMoney(order.totalAmount, order.currency),
-              product: order.productTitle,
-            }),
-            route: '/marketplace',
-            dateLabel: fmtDate(order.orderDate),
-            sortRank: 3,
-          });
-        }
-      }
-
-      const soonDate = addDaysIso(todayBizDate, 3);
-      for (const shipment of shipments) {
-        if (
-          (shipment.status === 'pending' || shipment.status === 'in_transit') &&
-          shipment.scheduledDate <= soonDate
-        ) {
-          const isDueOrLate = shipment.scheduledDate <= todayBizDate;
-          list.push({
-            id: `ops_ship:${shipment.id}:${shipment.status}:${shipment.scheduledDate}`,
-            category: 'operations',
-            severity: isDueOrLate ? 'warning' : 'upcoming',
-            priority: isDueOrLate ? 'medium' : 'low',
-            title: t('notificationCenter.shipmentDueTitle', {
-              code: shipment.trackingCode,
-            }),
-            detail: t('notificationCenter.shipmentDueDetail', {
-              origin: shipment.origin,
-              destination: shipment.destination,
-              date: fmtDate(shipment.scheduledDate),
-            }),
-            route: '/logistics',
-            dateLabel: fmtDate(shipment.scheduledDate),
-            sortRank: isDueOrLate ? 2 : 4,
-          });
-        }
-      }
-
-      const harvestSoonDate = addDaysIso(todayBizDate, 7);
-      for (const crop of crops) {
-        if (
-          crop.status === 'ready' ||
-          (crop.status === 'growing' && crop.expectedHarvestDate <= harvestSoonDate)
-        ) {
-          list.push({
-            id: `ops_crop:${crop.id}:${crop.status}:${crop.expectedHarvestDate}`,
-            category: 'operations',
-            severity: crop.status === 'ready' ? 'warning' : 'upcoming',
-            priority: crop.status === 'ready' ? 'medium' : 'low',
-            title: t('notificationCenter.cropHarvestTitle', { crop: crop.cropName }),
-            detail: t('notificationCenter.cropHarvestDetail', {
-              farm: crop.farmName,
-              date: fmtDate(crop.expectedHarvestDate),
-            }),
-            route: '/agriculture',
-            dateLabel: fmtDate(crop.expectedHarvestDate),
-            sortRank: crop.status === 'ready' ? 3 : 4,
-          });
-        }
-      }
-    }
-
-    list.sort((a, b) => a.sortRank - b.sortRank || a.title.localeCompare(b.title));
-    return list;
-  }, [
-    activeBusiness,
-    crops,
-    fmtDate,
-    fmtMoney,
-    fmtNum,
-    marketplaceOrders,
-    prefs.debts,
-    prefs.lowStock,
-    prefs.orders,
-    products,
-    purchases,
-    sales,
-    shipments,
-    t,
-    todayBizDate,
-  ]);
-
-  const dismissedSet = useMemo(() => new Set(storedState.dismissedIds), [storedState.dismissedIds]);
-  const readSet = useMemo(() => new Set(storedState.readIds), [storedState.readIds]);
-
-  const activeAlerts = useMemo(
-    () => allAlerts.filter((a) => !dismissedSet.has(a.id)),
-    [allAlerts, dismissedSet],
-  );
-
-  const unreadAlerts = useMemo(
-    () => activeAlerts.filter((a) => !readSet.has(a.id)),
-    [activeAlerts, readSet],
-  );
-
-  const filteredAlerts = useMemo(() => {
-    if (filterTab === 'all') return activeAlerts;
-    if (filterTab === 'daily') return [];
-    return activeAlerts.filter((a) => a.category === filterTab);
-  }, [activeAlerts, filterTab]);
-
-  const recentDailyNotifications = useMemo<BusinessNotification[]>(
-    () => businessNotifications.slice(0, 20),
+  const persistedMap = useMemo(
+    () => new Map(businessNotifications.map((n) => [n.id, n])),
     [businessNotifications],
   );
+  const localReadSet = useMemo(() => new Set(localReadIds), [localReadIds]);
+  const localDismissedSet = useMemo(() => new Set(localDismissedIds), [localDismissedIds]);
 
-  const countsByTab = useMemo(
-    () => ({
-      all: activeAlerts.length + recentDailyNotifications.length,
-      daily: recentDailyNotifications.length,
-      inventory: activeAlerts.filter((a) => a.category === 'inventory').length,
-      payments: activeAlerts.filter((a) => a.category === 'payments').length,
-      operations: activeAlerts.filter((a) => a.category === 'operations').length,
-    }),
-    [activeAlerts, recentDailyNotifications.length],
+  const mergedAlerts = useMemo<BusinessNotification[]>(() => {
+    const map = new Map<string, BusinessNotification>();
+    for (const live of smartAlertEvaluation?.alerts || []) {
+      const persisted = persistedMap.get(live.id);
+      if (persisted?.status === 'resolved' || persisted?.status === 'dismissed') {
+        if (persisted.fingerprint === live.fingerprint) {
+          continue;
+        }
+      }
+      map.set(live.id, {
+        ...live,
+        isRead: Boolean(persisted?.isRead || localReadSet.has(live.id)),
+      });
+    }
+
+    for (const stored of businessNotifications) {
+      if (stored.status === 'resolved' || stored.status === 'dismissed') continue;
+      if (!map.has(stored.id)) {
+        map.set(stored.id, {
+          ...stored,
+          isRead: Boolean(stored.isRead || localReadSet.has(stored.id)),
+        });
+      }
+    }
+
+    return Array.from(map.values()).filter((a) => !localDismissedSet.has(a.id));
+  }, [smartAlertEvaluation, persistedMap, businessNotifications, localReadSet, localDismissedSet]);
+
+  const filteredAlerts = useMemo(() => {
+    if (filterTab === 'all') return mergedAlerts;
+    if (filterTab === 'critical') {
+      return mergedAlerts.filter((a) => a.severity === 'critical' || a.severity === 'warning');
+    }
+    if (filterTab === 'debts') {
+      return mergedAlerts.filter((a) => {
+        const cat = normalizeSmartAlertCategory(a.category);
+        return cat === 'customer_debt' || cat === 'payable_debt' || cat === 'upcoming_payment';
+      });
+    }
+    if (filterTab === 'stock') {
+      return mergedAlerts.filter((a) => {
+        const cat = normalizeSmartAlertCategory(a.category);
+        return cat === 'low_stock' || cat === 'expiring_stock';
+      });
+    }
+    return mergedAlerts.filter((a) => {
+      const cat = normalizeSmartAlertCategory(a.category);
+      return cat === 'sales_performance' || cat === 'expense_budget' || cat === 'business_report';
+    });
+  }, [mergedAlerts, filterTab]);
+
+  const unreadCount = useMemo(
+    () => mergedAlerts.filter((a) => !a.isRead).length,
+    [mergedAlerts],
+  );
+  const criticalCount = useMemo(
+    () => mergedAlerts.filter((a) => a.severity === 'critical').length,
+    [mergedAlerts],
   );
 
-  const markRead = (id: string) => {
-    updateStoredState((prev) =>
-      prev.readIds.includes(id)
-        ? prev
-        : { ...prev, readIds: [...prev.readIds.slice(-199), id] },
-    );
-  };
-
-  const dismissAlert = (id: string) => {
-    updateStoredState((prev) => ({
-      readIds: prev.readIds.includes(id) ? prev.readIds : [...prev.readIds.slice(-199), id],
-      dismissedIds: prev.dismissedIds.includes(id)
-        ? prev.dismissedIds
-        : [...prev.dismissedIds.slice(-199), id],
-    }));
-  };
-
-  const markAllRead = () => {
-    const activeIds = activeAlerts.map((a) => a.id);
-    updateStoredState((prev) => ({
-      ...prev,
-      readIds: Array.from(new Set([...prev.readIds, ...activeIds])).slice(-250),
-    }));
-    if (unreadBusinessNotifCount > 0) {
-      void markAllBusinessNotificationsRead();
+  const handleMarkRead = (alert: BusinessNotification) => {
+    const nextRead = Array.from(new Set([...localReadIds, alert.id]));
+    setLocalReadIds(nextRead);
+    persistLocalState(nextRead, localDismissedIds);
+    if (persistedMap.has(alert.id) && !persistedMap.get(alert.id)?.isRead) {
+      void markBusinessNotificationRead(persistedMap.get(alert.id)!);
     }
   };
 
-  const restoreDismissed = () => {
-    updateStoredState((prev) => ({
-      ...prev,
-      dismissedIds: [],
-    }));
+  const handleResolveOrDismiss = (alert: BusinessNotification) => {
+    const nextRead = Array.from(new Set([...localReadIds, alert.id]));
+    const nextDismissed = Array.from(new Set([...localDismissedIds, alert.id]));
+    setLocalReadIds(nextRead);
+    setLocalDismissedIds(nextDismissed);
+    persistLocalState(nextRead, nextDismissed);
+    if (persistedMap.has(alert.id)) {
+      void resolveAlert(alert.id);
+    }
   };
 
-  const dismissedActiveCount = allAlerts.length - activeAlerts.length;
-  const unreadCount = unreadAlerts.length + unreadBusinessNotifCount;
+  const handleDismiss = (alert: BusinessNotification) => {
+    const nextRead = Array.from(new Set([...localReadIds, alert.id]));
+    const nextDismissed = Array.from(new Set([...localDismissedIds, alert.id]));
+    setLocalReadIds(nextRead);
+    setLocalDismissedIds(nextDismissed);
+    persistLocalState(nextRead, nextDismissed);
+    if (persistedMap.has(alert.id)) {
+      void dismissAlert(alert.id);
+    }
+  };
+
+  const handleMarkAllRead = () => {
+    const allIds = mergedAlerts.map((a) => a.id);
+    const nextRead = Array.from(new Set([...localReadIds, ...allIds]));
+    setLocalReadIds(nextRead);
+    persistLocalState(nextRead, localDismissedIds);
+    void markAllBusinessNotificationsRead();
+  };
 
   return (
     <div ref={containerRef} className="relative">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        aria-label={t('notificationCenter.ariaLabel')}
+        aria-label={t('smartAlerts.headerTitle')}
         aria-expanded={open}
         aria-haspopup="dialog"
         className="relative w-9 h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
@@ -456,7 +295,9 @@ export function NotificationCenter() {
         {unreadCount > 0 && (
           <span
             aria-label={`${unreadCount} ${t('notificationCenter.unreadLabel')}`}
-            className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-mono-tabular font-semibold leading-[18px] text-center ring-2 ring-white dark:ring-slate-900"
+            className={`absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-mono-tabular font-semibold leading-[18px] text-center ring-2 ring-white dark:ring-slate-900 ${
+              criticalCount > 0 ? 'bg-red-600' : 'bg-orange-500'
+            }`}
           >
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
@@ -466,18 +307,18 @@ export function NotificationCenter() {
       {open && (
         <div
           role="dialog"
-          aria-label={t('notificationCenter.title')}
-          className="fixed inset-x-3 top-[60px] sm:absolute sm:inset-auto sm:end-0 sm:top-full sm:mt-2 sm:w-[400px] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg overflow-hidden"
+          aria-label={t('smartAlerts.headerTitle')}
+          className="fixed inset-x-3 top-[60px] sm:absolute sm:inset-auto sm:end-0 sm:top-full sm:mt-2 sm:w-[420px] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl overflow-hidden"
         >
           {/* Header */}
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-[#101B35] text-white">
             <div className="min-w-0">
-              <h2 className="text-sm font-display font-semibold text-slate-900 dark:text-slate-100">
-                {t('notificationCenter.title')}
+              <h2 className="text-xs font-display font-bold tracking-wide truncate">
+                {t('smartAlerts.navTitle')}
               </h2>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+              <div className="mt-0.5 text-[11px] text-slate-300 font-mono-tabular">
                 {fmtNum(unreadCount)} {t('notificationCenter.unreadLabel')} ·{' '}
-                {fmtNum(activeAlerts.length + recentDailyNotifications.length)} {t('notificationCenter.activeLabel')}
+                {fmtNum(mergedAlerts.length)} {t('notificationCenter.activeLabel')}
               </div>
             </div>
 
@@ -485,8 +326,8 @@ export function NotificationCenter() {
               {unreadCount > 0 && (
                 <button
                   type="button"
-                  onClick={markAllRead}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                  onClick={handleMarkAllRead}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-teal-200 hover:bg-white/10 whitespace-nowrap"
                 >
                   <CheckCheck className="w-3.5 h-3.5" />
                   <span>{t('notificationCenter.markAllRead')}</span>
@@ -496,11 +337,11 @@ export function NotificationCenter() {
                 type="button"
                 onClick={() => {
                   setOpen(false);
-                  navigate('/notifications?tab=settings');
+                  navigate('/alerts?tab=settings');
                 }}
                 aria-label={t('notificationCenter.settingsLink')}
                 title={t('notificationCenter.settingsLink')}
-                className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100"
+                className="p-1.5 rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
               >
                 <Settings className="w-4 h-4" />
               </button>
@@ -510,246 +351,133 @@ export function NotificationCenter() {
           {/* Filter Tabs */}
           <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
             <div className="flex items-center gap-1 overflow-x-auto p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg">
-              {(['all', 'daily', 'inventory', 'payments', 'operations'] as AlertFilterTab[]).map((tab) => (
+              {(
+                [
+                  { id: 'all', label: t('smartAlerts.categories.all') },
+                  { id: 'critical', label: t('smartAlerts.severities.critical').split(' ')[0] },
+                  { id: 'debts', label: t('smartAlerts.categories.customer_debt').split(' ')[0] },
+                  { id: 'stock', label: t('smartAlerts.categories.low_stock') },
+                  { id: 'finance', label: t('smartAlerts.categories.expense_budget').split(' ')[0] },
+                ] as const
+              ).map((tab) => (
                 <button
-                  key={tab}
+                  key={tab.id}
                   type="button"
-                  onClick={() => setFilterTab(tab)}
-                  className={`flex-1 min-w-fit px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
-                    filterTab === tab
+                  onClick={() => setFilterTab(tab.id)}
+                  className={`flex-1 min-w-fit px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    filterTab === tab.id
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
-                  {t(`notificationCenter.tabs.${tab}`)} ({countsByTab[tab]})
+                  {tab.label}
                 </button>
               ))}
             </div>
           </div>
 
           {/* Alert List */}
-          {((filterTab === 'daily' && recentDailyNotifications.length === 0) ||
-            (filterTab === 'all' &&
-              filteredAlerts.length === 0 &&
-              recentDailyNotifications.length === 0) ||
-            (filterTab !== 'daily' && filterTab !== 'all' && filteredAlerts.length === 0)) ? (
+          {filteredAlerts.length === 0 ? (
             <div className="px-5 py-8 text-center space-y-2">
+              <div className="w-10 h-10 mx-auto rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
               <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                {t('notificationCenter.emptyTitle')}
+                {t('smartAlerts.noAlertsTitle')}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {t('notificationCenter.emptySubtitle')}
+                {t('smartAlerts.noAlertsBody')}
               </p>
-              {dismissedActiveCount > 0 && (
-                <button
-                  type="button"
-                  onClick={restoreDismissed}
-                  className="mt-2 inline-flex items-center px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  {t('notificationCenter.restoreDismissed')} ({dismissedActiveCount})
-                </button>
-              )}
             </div>
           ) : (
-            <div className="max-h-[360px] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-              {/* Saved AI Daily Business Notifications */}
-              {(filterTab === 'daily' || filterTab === 'all') &&
-                (filterTab === 'all'
-                  ? recentDailyNotifications.slice(0, 4)
-                  : recentDailyNotifications
-                ).map((notif) => {
-                  const priority: BusinessAlertPriority =
-                    notif.priority ?? severityToPriority(notif.severity);
-                  const priorityBadgeClass =
-                    priority === 'high'
-                      ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                      : priority === 'medium'
-                        ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+            <div className="max-h-[360px] overflow-y-auto p-2.5 space-y-2">
+              {filteredAlerts.slice(0, 15).map((alert) => {
+                const normCat = normalizeSmartAlertCategory(alert.category);
+                const sevCfg = severityConfig(alert.severity);
+                const SevIcon = sevCfg.icon;
+                const CatIcon = categoryIcon(normCat);
 
-                  return (
-                    <div
-                      key={notif.id}
-                      className={`group px-4 py-3 flex items-start gap-2.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
-                        notif.isRead ? 'opacity-70' : ''
-                      }`}
-                    >
+                return (
+                  <div
+                    key={alert.id}
+                    className={`rounded-xl border p-3 transition-colors ${sevCfg.surface} ${
+                      alert.isRead ? 'opacity-70' : ''
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
                       <button
                         type="button"
                         onClick={() => {
-                          if (!notif.isRead) {
-                            void markBusinessNotificationRead(notif);
-                          }
+                          handleMarkRead(alert);
                           setOpen(false);
-                          navigate(
-                            notif.reportId
-                              ? `/notifications?tab=reports&report=${notif.reportId}`
-                              : notif.route || '/notifications',
-                          );
+                          navigate(alert.route || '/alerts');
                         }}
-                        className="flex-1 flex items-start gap-3 text-start min-w-0"
+                        className="flex-1 flex items-start gap-2.5 text-start min-w-0"
                       >
-                        <div className="mt-0.5 w-7 h-7 rounded-lg bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 flex items-center justify-center shrink-0 text-teal-700 dark:text-teal-400">
-                          <Sparkles className="w-3.5 h-3.5" />
+                        <div
+                          className={`mt-0.5 w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${sevCfg.iconBox}`}
+                        >
+                          <CatIcon className="w-3.5 h-3.5" />
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                            <span
-                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide ${priorityBadgeClass}`}
-                            >
-                              {t(`notificationCenter.priority.${priority}`)}
+                            <span className={`inline-flex items-center gap-1 font-semibold ${sevCfg.labelText}`}>
+                              <SevIcon className="w-3 h-3 shrink-0" />
+                              <span>{t(`smartAlerts.severities.${alert.severity}`)}</span>
                             </span>
-                            <span className="font-medium text-slate-700 dark:text-slate-200">
-                              {t(`dailyNotifications.categoryLabels.${notif.category}`)}
+                            <span aria-hidden="true" className="text-slate-400">·</span>
+                            <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
+                              {t(`smartAlerts.categories.${normCat}`)}
                             </span>
-                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
-                              ·
-                            </span>
-                            <span className="text-slate-500 dark:text-slate-400 font-mono-tabular">
-                              {notif.reportPeriod || fmtDate(notif.reportDate)}
-                            </span>
-                            {!notif.isRead && (
-                              <span className="font-semibold text-teal-700 dark:text-teal-400">
-                                · New
-                              </span>
+                            {alert.dueDate && (
+                              <>
+                                <span aria-hidden="true" className="text-slate-400">·</span>
+                                <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+                                  {fmtDate(alert.dueDate)}
+                                </span>
+                              </>
                             )}
                           </div>
-                          <div className="mt-0.5 text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {notif.title}
+                          <div className="mt-1 text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-1">
+                            {alert.title}
                           </div>
-                          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-                            {notif.message}
-                          </div>
-                          <div className="mt-1 text-[10px] text-slate-400 dark:text-slate-500 font-mono-tabular">
-                            {fmtDateTime(notif.createdAt)}
+                          <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">
+                            {alert.message}
                           </div>
                         </div>
                       </button>
 
                       <div className="flex flex-col items-end gap-1 shrink-0">
-                        {notif.route && (
+                        {!alert.isRead && (
                           <button
                             type="button"
-                            onClick={() => {
-                              if (!notif.isRead) {
-                                void markBusinessNotificationRead(notif);
-                              }
-                              setOpen(false);
-                              navigate(notif.route);
-                            }}
-                            aria-label={t('notificationCenter.openRecord')}
-                            title={t('notificationCenter.openRecord')}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {!notif.isRead && (
-                          <button
-                            type="button"
-                            onClick={() => void markBusinessNotificationRead(notif)}
-                            aria-label={t('notificationCenter.markRead')}
-                            title={t('notificationCenter.markRead')}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            onClick={() => handleMarkRead(alert)}
+                            aria-label={t('smartAlerts.actions.markRead')}
+                            title={t('smartAlerts.actions.markRead')}
+                            className="p-1 rounded-md text-slate-500 hover:text-teal-700 dark:hover:text-teal-300 hover:bg-white/70 dark:hover:bg-slate-800"
                           >
                             <Check className="w-3.5 h-3.5" />
                           </button>
                         )}
-                      </div>
-                    </div>
-                  );
-                })}
-
-              {/* Real-time Operational Alerts */}
-              {filteredAlerts.map((alert) => {
-                const isRead = readSet.has(alert.id);
-                const CategoryIcon =
-                  alert.category === 'inventory'
-                    ? Package
-                    : alert.category === 'payments'
-                      ? Wallet
-                      : alert.route === '/agriculture'
-                        ? Sprout
-                        : Truck;
-                const SeverityIcon =
-                  alert.severity === 'critical'
-                    ? AlertCircle
-                    : alert.severity === 'warning'
-                      ? AlertTriangle
-                      : CalendarClock;
-                const priorityBadgeClass =
-                  alert.priority === 'high'
-                    ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                    : alert.priority === 'medium'
-                      ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
-
-                return (
-                  <div
-                    key={alert.id}
-                    className={`group px-4 py-3 flex items-start gap-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60 ${
-                      isRead ? 'opacity-65' : ''
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        markRead(alert.id);
-                        setOpen(false);
-                        navigate(alert.route);
-                      }}
-                      className="flex-1 flex items-start gap-3 text-start min-w-0"
-                    >
-                      <div className="mt-0.5 w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 text-slate-700 dark:text-slate-300">
-                        <CategoryIcon className="w-3.5 h-3.5" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                          <span
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide ${priorityBadgeClass}`}
-                          >
-                            <SeverityIcon className="w-3 h-3 shrink-0" />
-                            <span>{t(`notificationCenter.priority.${alert.priority}`)}</span>
-                          </span>
-                          <span className="text-slate-500 dark:text-slate-400">
-                            {t(`notificationCenter.tabs.${alert.category}`)}
-                          </span>
-                          {!isRead && (
-                            <span className="font-semibold text-teal-700 dark:text-teal-400">
-                              · New
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {alert.title}
-                        </div>
-                        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono-tabular line-clamp-2">
-                          {alert.detail}
-                        </div>
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      {!isRead && (
                         <button
                           type="button"
-                          onClick={() => markRead(alert.id)}
-                          aria-label={t('notificationCenter.markRead')}
-                          title={t('notificationCenter.markRead')}
-                          className="p-1.5 rounded-md text-slate-400 hover:text-teal-700 dark:hover:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          onClick={() => handleResolveOrDismiss(alert)}
+                          aria-label={t('smartAlerts.actions.resolve')}
+                          title={t('smartAlerts.actions.resolve')}
+                          className="p-1 rounded-md text-slate-500 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-white/70 dark:hover:bg-slate-800"
                         >
-                          <Check className="w-3.5 h-3.5" />
+                          <CheckCircle2 className="w-3.5 h-3.5" />
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => dismissAlert(alert.id)}
-                        aria-label={t('notificationCenter.dismiss')}
-                        title={t('notificationCenter.dismiss')}
-                        className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDismiss(alert)}
+                          aria-label={t('smartAlerts.actions.dismiss')}
+                          title={t('smartAlerts.actions.dismiss')}
+                          className="p-1 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-white/70 dark:hover:bg-slate-800"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -757,39 +485,18 @@ export function NotificationCenter() {
             </div>
           )}
 
-          {/* Footer */}
-          <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex items-center justify-between gap-2 text-xs">
+          {/* Footer CTA */}
+          <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => {
                 setOpen(false);
-                navigate('/notifications');
+                navigate('/alerts');
               }}
-              className="font-medium text-teal-700 dark:text-teal-400 hover:underline truncate"
+              className="w-full py-2 px-3 rounded-xl bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold text-center transition-colors whitespace-nowrap"
             >
-              {t('notificationCenter.viewAllHistory')}
+              {t('smartAlerts.openCenterBtn')}
             </button>
-            <div className="flex items-center gap-3 shrink-0">
-              {dismissedActiveCount > 0 && (
-                <button
-                  type="button"
-                  onClick={restoreDismissed}
-                  className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 underline"
-                >
-                  {t('notificationCenter.restoreDismissed')} ({dismissedActiveCount})
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  navigate('/notifications?tab=settings');
-                }}
-                className="font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:underline"
-              >
-                {t('notificationCenter.settingsLink')}
-              </button>
-            </div>
           </div>
         </div>
       )}

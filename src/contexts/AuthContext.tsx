@@ -42,6 +42,13 @@ import {
   type EnablePushResult,
 } from '../services/dailyNotificationService';
 import { DEFAULT_DAILY_NOTIFICATION_TIME, isScheduleDue } from '../../shared/dailyReportCalculator';
+import { evaluateSmartBusinessAlerts } from '../../shared/smartAlertsEngine';
+import {
+  dismissBusinessNotification,
+  markNotificationPushDelivered,
+  reconcileAndPersistSmartAlerts,
+  resolveBusinessNotification,
+} from '../services/smartAlertsService';
 import {
   clearAllNexoraDrafts,
 } from '../lib/draftStorage';
@@ -77,6 +84,7 @@ import {
   BusinessModulePermission,
   BusinessNotification,
   BusinessNotifications,
+  BusinessSmartAlertEvaluation,
   BusinessStatus,
   Crop,
   Customer,
@@ -184,6 +192,7 @@ interface AuthContextValue {
   notificationPreferences: NotificationPreferences | null;
   dailyReports: DailyBusinessReport[];
   businessNotifications: BusinessNotification[];
+  smartAlertEvaluation: BusinessSmartAlertEvaluation | null;
   fcmTokens: FcmDeviceToken[];
   unreadBusinessNotifCount: number;
   generatingDailyReport: boolean;
@@ -194,6 +203,10 @@ interface AuthContextValue {
     preferredTime: string;
     pushEnabled: boolean;
     categories: NotificationCategoriesConfig;
+    monthlyExpenseBudget?: number;
+    expiryAlertDays?: number;
+    paymentReminderDays?: number;
+    salesDropThresholdPct?: number;
     timezone?: string;
   }) => Promise<void>;
   generateDailyReportNow: (
@@ -201,6 +214,8 @@ interface AuthContextValue {
   ) => Promise<{ report: DailyBusinessReport; notifications: BusinessNotification[] } | null>;
   markBusinessNotificationRead: (notif: BusinessNotification) => Promise<void>;
   markAllBusinessNotificationsRead: () => Promise<void>;
+  resolveAlert: (notifId: string) => Promise<void>;
+  dismissAlert: (notifId: string) => Promise<void>;
   enablePushNotifications: () => Promise<EnablePushResult>;
   disablePushNotifications: () => Promise<void>;
   dismissForegroundPushToast: () => void;
@@ -221,6 +236,7 @@ interface AuthContextValue {
       numberFormat: NumberFormatLocale;
       taxRate: number;
       lowStockThreshold: number;
+      monthlyExpenseBudget: number;
       phone: string;
       location: string;
       logoUrl: string;
@@ -1054,7 +1070,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       (a, b) => b.reportDate.localeCompare(a.reportDate) || b.id.localeCompare(a.id),
       150,
       true,
-      hasPerm('reports'),
+      hasPerm('reports', 'sales', 'inventory', 'finance', 'logistics'),
     );
 
     if (hasPerm('reports')) {
@@ -1422,15 +1438,164 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   const unreadBusinessNotifCount = useMemo(
-    () => businessNotifications.filter((n) => !n.isRead).length,
+    () =>
+      businessNotifications.filter(
+        (n) => !n.isRead && n.status !== 'resolved' && n.status !== 'dismissed',
+      ).length,
     [businessNotifications],
   );
+
+  const smartAlertEvaluation = useMemo<BusinessSmartAlertEvaluation | null>(() => {
+    if (!activeBusiness) return null;
+    const latestReport = dailyReports[0] || null;
+    return evaluateSmartBusinessAlerts({
+      business: activeBusiness,
+      ownerId: activeBusiness.ownerId,
+      products: verifiedWorkspace.products,
+      sales: verifiedWorkspace.sales,
+      purchases: verifiedWorkspace.purchases,
+      expenses: verifiedWorkspace.expenses,
+      incomes: verifiedWorkspace.incomes,
+      shipments: verifiedWorkspace.shipments,
+      customers: verifiedWorkspace.customers,
+      latestReport,
+      preferences: notificationPreferences,
+      language,
+    });
+  }, [
+    activeBusiness,
+    dailyReports,
+    verifiedWorkspace.products,
+    verifiedWorkspace.sales,
+    verifiedWorkspace.purchases,
+    verifiedWorkspace.expenses,
+    verifiedWorkspace.incomes,
+    verifiedWorkspace.shipments,
+    verifiedWorkspace.customers,
+    notificationPreferences,
+    language,
+  ]);
+
+  const lastSmartReconcileSigRef = useRef<string>('');
+  const notifiedPushKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !emailVerified ||
+      !activeBusiness ||
+      workspaceDataLoading ||
+      !smartAlertEvaluation ||
+      !isOnline ||
+      profile?.accountStatus === 'suspended'
+    ) {
+      return;
+    }
+
+    const canWriteAlerts =
+      isActiveBusinessOwner ||
+      isAdmin ||
+      canAccessModule('reports') ||
+      canAccessModule('sales') ||
+      canAccessModule('inventory') ||
+      canAccessModule('finance') ||
+      canAccessModule('logistics');
+    if (!canWriteAlerts) return;
+
+    const sig = [
+      activeBusiness.id,
+      smartAlertEvaluation.reportDate,
+      smartAlertEvaluation.alerts
+        .map((a) => `${a.id}:${a.fingerprint || ''}:${a.severity}`)
+        .join(','),
+      businessNotifications
+        .filter((n) => n.id.startsWith(`smart_${activeBusiness.id}_`) && n.status !== 'resolved' && n.status !== 'dismissed')
+        .map((n) => `${n.id}:${n.status || 'active'}:${n.fingerprint || ''}`)
+        .join(','),
+    ].join('|');
+
+    if (lastSmartReconcileSigRef.current === sig) return;
+
+    const timer = window.setTimeout(() => {
+      lastSmartReconcileSigRef.current = sig;
+      void reconcileAndPersistSmartAlerts({
+        businessId: activeBusiness.id,
+        candidates: smartAlertEvaluation.alerts,
+        existing: businessNotifications.filter((n) => n.businessId === activeBusiness.id),
+      });
+    }, 1800);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    authReady,
+    user?.uid,
+    emailVerified,
+    activeBusiness?.id,
+    workspaceDataLoading,
+    smartAlertEvaluation,
+    businessNotifications,
+    isOnline,
+    profile?.accountStatus,
+    isActiveBusinessOwner,
+    isAdmin,
+    canAccessModule,
+  ]);
+
+  // Trigger browser notification once per newly persisted unread critical/warning smart alert
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !emailVerified ||
+      !activeBusiness ||
+      !notificationPreferences?.pushEnabled ||
+      typeof Notification === 'undefined' ||
+      Notification.permission !== 'granted'
+    ) {
+      return;
+    }
+
+    const pendingPush = businessNotifications.find(
+      (n) =>
+        n.businessId === activeBusiness.id &&
+        n.status !== 'resolved' &&
+        n.status !== 'dismissed' &&
+        !n.isRead &&
+        !n.pushDelivered &&
+        (n.severity === 'critical' || n.severity === 'warning'),
+    );
+    if (!pendingPush) return;
+
+    const memKey = `${pendingPush.id}:${pendingPush.fingerprint || pendingPush.reportDate}`;
+    if (notifiedPushKeysRef.current.has(memKey)) return;
+    notifiedPushKeysRef.current.add(memKey);
+
+    showBrowserNotificationSafe(pendingPush.title, pendingPush.message, pendingPush.route);
+    setForegroundPushToast({
+      title: pendingPush.title,
+      body: pendingPush.message,
+      route: pendingPush.route,
+    });
+    void markNotificationPushDelivered(pendingPush.id);
+  }, [
+    authReady,
+    user?.uid,
+    emailVerified,
+    activeBusiness?.id,
+    notificationPreferences?.pushEnabled,
+    businessNotifications,
+  ]);
 
   const saveNotificationPreferences = async (patch: {
     enabled: boolean;
     preferredTime: string;
     pushEnabled: boolean;
     categories: NotificationCategoriesConfig;
+    monthlyExpenseBudget?: number;
+    expiryAlertDays?: number;
+    paymentReminderDays?: number;
+    salesDropThresholdPct?: number;
     timezone?: string;
   }) => {
     if (!user || !activeBusiness) return;
@@ -1446,6 +1611,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       preferredTime: patch.preferredTime,
       pushEnabled: patch.pushEnabled,
       categories: patch.categories,
+      monthlyExpenseBudget: patch.monthlyExpenseBudget,
+      expiryAlertDays: patch.expiryAlertDays,
+      paymentReminderDays: patch.paymentReminderDays,
+      salesDropThresholdPct: patch.salesDropThresholdPct,
       lastSentDate: notificationPreferences?.lastSentDate,
     });
   };
@@ -1701,6 +1870,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await markAllBusinessNotificationsAsRead(businessNotifications);
   };
 
+  const resolveAlert = async (notifId: string) => {
+    await resolveBusinessNotification(notifId, user?.uid);
+  };
+
+  const dismissAlert = async (notifId: string) => {
+    await dismissBusinessNotification(notifId, user?.uid);
+  };
+
   const enablePushNotifications = async () => {
     if (!user || !activeBusiness) {
       return {
@@ -1918,6 +2095,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       numberFormat: NumberFormatLocale;
       taxRate: number;
       lowStockThreshold: number;
+      monthlyExpenseBudget: number;
       phone: string;
       location: string;
       logoUrl: string;
@@ -2099,6 +2277,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       notificationPreferences,
       dailyReports,
       businessNotifications,
+      smartAlertEvaluation,
       fcmTokens,
       unreadBusinessNotifCount,
       generatingDailyReport,
@@ -2108,6 +2287,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       generateDailyReportNow,
       markBusinessNotificationRead,
       markAllBusinessNotificationsRead,
+      resolveAlert,
+      dismissAlert,
       enablePushNotifications,
       disablePushNotifications,
       dismissForegroundPushToast,
@@ -2171,6 +2352,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       notificationPreferences,
       dailyReports,
       businessNotifications,
+      smartAlertEvaluation,
       fcmTokens,
       unreadBusinessNotifCount,
       generatingDailyReport,

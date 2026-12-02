@@ -1,4 +1,5 @@
 import {
+  deleteField,
   doc,
   getDoc,
   getDocFromServer,
@@ -533,6 +534,7 @@ export async function createProductOfflineFirst(params: {
   imageUrl?: string;
   imageFile?: File | null;
   dateAdded?: string;
+  expiryDate?: string;
   onUploadProgress?: (pct: number) => void;
   clientTxId?: string;
   liveCommitFn: (productId: string, resolvedImageUrl?: string) => Promise<void>;
@@ -641,6 +643,9 @@ export async function createProductOfflineFirst(params: {
         ...(uploadedUrl ? { imageUrl: uploadedUrl, uploadedImageUrl: uploadedUrl } : {}),
         ...(imageBlobId ? { imageBlobId } : {}),
         dateAdded: resolvedDateAdded,
+        ...(params.expiryDate && params.expiryDate.trim().length >= 8
+          ? { expiryDate: clampStr(params.expiryDate, 32) }
+          : {}),
         status: 'active',
       },
       status: 'pending',
@@ -670,6 +675,7 @@ export async function updateProductOfflineFirst(params: {
     minStockLevel: number;
     supplierName?: string;
     imageUrl?: string;
+    expiryDate?: string;
     status: 'active' | 'archived';
   };
   imageFile?: File | null;
@@ -903,6 +909,9 @@ export async function createExpenseOfflineFirst(params: {
   reference?: string;
   currency?: SupportedCurrency;
   expenseDate: string;
+  dueDate?: string;
+  paymentStatus?: Expense['paymentStatus'];
+  obligationType?: Expense['obligationType'];
   notes?: string;
   clientTxId?: string;
   liveCommitFn: (expenseId: string) => Promise<void>;
@@ -962,6 +971,12 @@ export async function createExpenseOfflineFirst(params: {
         reference: params.reference?.trim() ? clampStr(params.reference, 80) : undefined,
         currency: params.currency,
         expenseDate: params.expenseDate,
+        dueDate:
+          params.dueDate && params.dueDate.trim().length >= 8
+            ? clampStr(params.dueDate, 32)
+            : undefined,
+        paymentStatus: params.paymentStatus,
+        obligationType: params.obligationType,
         notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
         actorUid: scopeActorUid,
       },
@@ -988,6 +1003,9 @@ export async function updateExpenseOfflineFirst(params: {
     paymentMethod: Expense['paymentMethod'];
     reference?: string;
     expenseDate: string;
+    dueDate?: string;
+    paymentStatus?: Expense['paymentStatus'];
+    obligationType?: Expense['obligationType'];
     notes?: string;
   };
   actorUid: string;
@@ -2100,6 +2118,9 @@ async function replaySingleOperationToFirestore(
         ...(p.supplierName ? { supplierName: clampStr(String(p.supplierName), 120) } : {}),
         ...(resolvedImageUrl ? { imageUrl: clampStr(resolvedImageUrl, 1500) } : {}),
         dateAdded: clampStr(String(p.dateAdded || op.recordedOfflineAtIso.slice(0, 10)), 32),
+        ...(typeof p.expiryDate === 'string' && p.expiryDate.trim().length >= 8
+          ? { expiryDate: clampStr(p.expiryDate, 32) }
+          : {}),
         status: 'active',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -2189,6 +2210,14 @@ async function replaySingleOperationToFirestore(
           minStockLevel: Math.max(0, roundCurrency(updates.minStockLevel)),
           ...(updates.supplierName !== undefined ? { supplierName: clampStr(updates.supplierName, 120) } : {}),
           ...(resolvedImageUrl !== undefined ? { imageUrl: clampStr(resolvedImageUrl, 1500) } : {}),
+          ...(updates.expiryDate !== undefined
+            ? {
+                expiryDate:
+                  updates.expiryDate.trim().length >= 8
+                    ? clampStr(updates.expiryDate, 32)
+                    : deleteField(),
+              }
+            : {}),
           status: updates.status || 'active',
           updatedAt: serverTimestamp(),
         }),
@@ -2521,6 +2550,9 @@ async function replaySingleOperationToFirestore(
           ...(ep.reference ? { reference: clampStr(ep.reference, 80) } : {}),
           ...(ep.currency ? { currency: ep.currency } : {}),
           expenseDate: ep.expenseDate,
+          ...(ep.dueDate && ep.dueDate.trim().length >= 8 ? { dueDate: clampStr(ep.dueDate, 32) } : {}),
+          ...(ep.paymentStatus ? { paymentStatus: ep.paymentStatus } : {}),
+          ...(ep.obligationType ? { obligationType: ep.obligationType } : {}),
           ...(ep.notes ? { notes: clampStr(ep.notes, 500) } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -2574,6 +2606,16 @@ async function replaySingleOperationToFirestore(
           paymentMethod: updates.paymentMethod,
           ...(updates.reference !== undefined ? { reference: clampStr(updates.reference, 80) } : {}),
           expenseDate: updates.expenseDate,
+          ...(updates.dueDate !== undefined
+            ? {
+                dueDate:
+                  updates.dueDate.trim().length >= 8
+                    ? clampStr(updates.dueDate, 32)
+                    : deleteField(),
+              }
+            : {}),
+          ...(updates.paymentStatus !== undefined ? { paymentStatus: updates.paymentStatus } : {}),
+          ...(updates.obligationType !== undefined ? { obligationType: updates.obligationType } : {}),
           ...(updates.notes !== undefined ? { notes: clampStr(updates.notes, 500) } : {}),
           updatedAt: serverTimestamp(),
         }),

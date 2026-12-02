@@ -10,6 +10,7 @@ import {
   BellOff,
   BellRing,
   Bot,
+  Building2,
   Calendar,
   Check,
   CheckCheck,
@@ -21,42 +22,143 @@ import {
   Info,
   Package,
   RefreshCw,
+  Search,
   Settings,
+  ShieldAlert,
   Smartphone,
   Sparkles,
   TrendingUp,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
-  ModuleBarDistributionChart,
   ModuleHeader,
   StatusBadge,
 } from '../components/ui/ModuleChrome';
+import { CurrencyInput } from '../components/ui/CurrencyInput';
+import { MoneyText } from '../components/ui/MoneyText';
 import { getResolvedVapidPublicKey } from '../lib/firebase';
-import { formatLiveTimezoneClock } from '../lib/format';
+import { formatLiveTimezoneClock, MAX_FINANCIAL_AMOUNT } from '../lib/format';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { removePushToken } from '../services/dailyNotificationService';
-import { MoneyText } from '../components/ui/MoneyText';
+import {
+  fetchAllBusinessesSmartAlertsPortfolio,
+  requestSmartAlertAiAdvice,
+  type SmartAlertAiAdviceResult,
+} from '../services/smartAlertsService';
 import {
   DEFAULT_DAILY_NOTIFICATION_TIME,
-  severityToPriority,
 } from '../../shared/dailyReportCalculator';
+import {
+  DEFAULT_EXPIRY_ALERT_DAYS,
+  DEFAULT_PAYMENT_REMINDER_DAYS,
+  DEFAULT_SALES_DROP_THRESHOLD_PCT,
+  normalizeSmartAlertCategory,
+} from '../../shared/smartAlertsEngine';
 import {
   DEFAULT_NOTIFICATION_CATEGORIES,
   type BusinessAlertPriority,
+  type BusinessNotification,
   type BusinessNotificationCategory,
+  type BusinessNotificationSeverity,
+  type BusinessNotificationStatus,
+  type MultiBusinessSmartAlertPortfolio,
   type NotificationCategoriesConfig,
+  type SmartAlertCategory,
 } from '../types/domain';
 
-type PageTab = 'reports' | 'history' | 'settings';
+type PageTab = 'alerts' | 'all_businesses' | 'debts' | 'reports' | 'history' | 'settings';
+
+const SMART_ALERT_CATEGORIES: readonly SmartAlertCategory[] = [
+  'customer_debt',
+  'payable_debt',
+  'low_stock',
+  'sales_performance',
+  'expense_budget',
+  'expiring_stock',
+  'upcoming_payment',
+  'business_report',
+  'key_activity',
+];
+
+const SEVERITIES_ORDER: readonly BusinessNotificationSeverity[] = [
+  'critical',
+  'warning',
+  'upcoming',
+  'info',
+  'success',
+];
+
+const SEVERITY_RANK: Record<BusinessNotificationSeverity, number> = {
+  critical: 5,
+  warning: 4,
+  upcoming: 3,
+  info: 2,
+  success: 1,
+};
+
+function getSeverityVisual(severity: BusinessNotificationSeverity) {
+  switch (severity) {
+    case 'critical':
+      return {
+        icon: AlertCircle,
+        cardBg: 'bg-red-50/75 dark:bg-red-950/30 border-red-200 dark:border-red-900/70',
+        activeRing: 'ring-2 ring-red-500 border-red-400 dark:border-red-600',
+        iconBox: 'bg-red-100 dark:bg-red-950/70 text-red-600 dark:text-red-400 border-red-200 dark:border-red-800',
+        badge: 'bg-red-50 dark:bg-red-950/70 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800',
+        countText: 'text-red-700 dark:text-red-300',
+      };
+    case 'warning':
+      return {
+        icon: AlertTriangle,
+        cardBg: 'bg-orange-50/75 dark:bg-orange-950/30 border-orange-200 dark:border-orange-900/70',
+        activeRing: 'ring-2 ring-orange-500 border-orange-400 dark:border-orange-600',
+        iconBox: 'bg-orange-100 dark:bg-orange-950/70 text-orange-600 dark:text-orange-400 border-orange-200 dark:border-orange-800',
+        badge: 'bg-orange-50 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-800',
+        countText: 'text-orange-700 dark:text-orange-300',
+      };
+    case 'upcoming':
+      return {
+        icon: Clock,
+        cardBg: 'bg-amber-50/75 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/70',
+        activeRing: 'ring-2 ring-amber-500 border-amber-400 dark:border-amber-600',
+        iconBox: 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800',
+        badge: 'bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+        countText: 'text-amber-700 dark:text-amber-300',
+      };
+    case 'success':
+      return {
+        icon: CheckCircle2,
+        cardBg: 'bg-emerald-50/75 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/70',
+        activeRing: 'ring-2 ring-emerald-500 border-emerald-400 dark:border-emerald-600',
+        iconBox: 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800',
+        badge: 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+        countText: 'text-emerald-700 dark:text-emerald-300',
+      };
+    case 'info':
+    default:
+      return {
+        icon: Info,
+        cardBg: 'bg-blue-50/75 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900/70',
+        activeRing: 'ring-2 ring-blue-500 border-blue-400 dark:border-blue-600',
+        iconBox: 'bg-blue-100 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-800',
+        badge: 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800',
+        countText: 'text-blue-700 dark:text-blue-300',
+      };
+  }
+}
 
 export function DailyNotificationsPage() {
   const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
   const {
+    user,
+    businesses,
+    switchBusiness,
     activeBusiness,
+    language,
     fmtMoney,
     fmtNum,
     fmtDate,
@@ -64,33 +166,74 @@ export function DailyNotificationsPage() {
     notificationPreferences,
     dailyReports,
     businessNotifications,
+    smartAlertEvaluation,
     fcmTokens,
     unreadBusinessNotifCount,
     generatingDailyReport,
     pushPermissionState,
     saveNotificationPreferences,
+    updateActiveBusinessSettings,
     generateDailyReportNow,
     markBusinessNotificationRead,
     markAllBusinessNotificationsRead,
+    resolveAlert,
+    dismissAlert,
     enablePushNotifications,
     disablePushNotifications,
   } = useAuth();
 
   const urlParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const initialTab = ((): PageTab => {
+    if (urlParams.get('report')) return 'reports';
     const param = urlParams.get('tab');
-    if (param === 'history' || param === 'settings' || param === 'reports') return param;
-    return 'reports';
+    if (
+      param === 'alerts' ||
+      param === 'all_businesses' ||
+      param === 'debts' ||
+      param === 'reports' ||
+      param === 'history' ||
+      param === 'settings'
+    ) {
+      return param;
+    }
+    return 'alerts';
   })();
 
   const [activeTab, setActiveTab] = useState<PageTab>(initialTab);
   const [selectedReportId, setSelectedReportId] = useState<string>(urlParams.get('report') || '');
   const [filterDate, setFilterDate] = useState<string>('');
+
+  // Smart Alerts tab filters & state
+  const [severityFilter, setSeverityFilter] = useState<'all' | BusinessNotificationSeverity>('all');
+  const [alertCategoryFilter, setAlertCategoryFilter] = useState<'all' | SmartAlertCategory>('all');
+  const [alertSearch, setAlertSearch] = useState('');
+  const [localClosedIds, setLocalClosedIds] = useState<Record<string, 'resolved' | 'dismissed'>>({});
+  const [localReadIds, setLocalReadIds] = useState<Record<string, boolean>>({});
+  const [alertBusyId, setAlertBusyId] = useState<string | null>(null);
+
+  // AI Alert Advisor state
+  const [aiPortfolioAdvice, setAiPortfolioAdvice] = useState<SmartAlertAiAdviceResult | null>(null);
+  const [aiPortfolioBusy, setAiPortfolioBusy] = useState(false);
+  const [aiAdviceByAlertId, setAiAdviceByAlertId] = useState<Record<string, SmartAlertAiAdviceResult>>({});
+  const [aiAlertBusyId, setAiAlertBusyId] = useState<string | null>(null);
+  const [aiErrorMsg, setAiErrorMsg] = useState<string | null>(null);
+
+  // Multi-business portfolio state
+  const [multiPortfolio, setMultiPortfolio] = useState<MultiBusinessSmartAlertPortfolio | null>(null);
+  const [multiLoading, setMultiLoading] = useState(false);
+  const [multiError, setMultiError] = useState<string | null>(null);
+  const [switchingBizId, setSwitchingBizId] = useState<string | null>(null);
+
+  // History filters
   const [historyCategoryFilter, setHistoryCategoryFilter] = useState<
     'all' | BusinessNotificationCategory
   >('all');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<
+    'all' | BusinessNotificationStatus
+  >('all');
   const [unreadOnly, setUnreadOnly] = useState(false);
 
+  // Preferences & notifications state
   const [prefSaving, setPrefSaving] = useState(false);
   const [prefSavedNotice, setPrefSavedNotice] = useState(false);
   const [reportSavedNotice, setReportSavedNotice] = useState(false);
@@ -103,7 +246,14 @@ export function DailyNotificationsPage() {
 
   useEffect(() => {
     const tabParam = urlParams.get('tab');
-    if (tabParam === 'history' || tabParam === 'settings' || tabParam === 'reports') {
+    if (
+      tabParam === 'alerts' ||
+      tabParam === 'all_businesses' ||
+      tabParam === 'debts' ||
+      tabParam === 'reports' ||
+      tabParam === 'history' ||
+      tabParam === 'settings'
+    ) {
       setActiveTab(tabParam);
     }
     const repParam = urlParams.get('report');
@@ -114,6 +264,14 @@ export function DailyNotificationsPage() {
   }, [urlParams]);
 
   useEffect(() => {
+    setLocalClosedIds({});
+    setLocalReadIds({});
+    setAiPortfolioAdvice(null);
+    setAiAdviceByAlertId({});
+    setAiErrorMsg(null);
+  }, [activeBusiness?.id]);
+
+  useEffect(() => {
     const tz = activeBusiness?.timezone || 'UTC';
     const nf = activeBusiness?.numberFormat || 'en-US';
     setLiveClock(formatLiveTimezoneClock(tz, nf));
@@ -122,6 +280,122 @@ export function DailyNotificationsPage() {
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [activeBusiness?.timezone, activeBusiness?.numberFormat]);
+
+  // Load multi-business smart alerts portfolio on demand
+  const loadMultiBusinessPortfolio = async () => {
+    if (!user || businesses.length === 0) return;
+    setMultiLoading(true);
+    setMultiError(null);
+    try {
+      const result = await fetchAllBusinessesSmartAlertsPortfolio({
+        businesses,
+        uid: user.uid,
+        language,
+        activeEvaluation: smartAlertEvaluation,
+      });
+      setMultiPortfolio(result);
+    } catch (err) {
+      setMultiError(getFriendlyErrorMessage(err));
+    } finally {
+      setMultiLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'all_businesses') {
+      void loadMultiBusinessPortfolio();
+    }
+  }, [activeTab, businesses, activeBusiness?.id, language, smartAlertEvaluation]);
+
+  // Merge deterministic live alerts with persisted notification statuses
+  const persistedById = useMemo(() => {
+    const map = new Map<string, BusinessNotification>();
+    for (const item of businessNotifications) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [businessNotifications]);
+
+  const activeAlerts = useMemo(() => {
+    const live = smartAlertEvaluation?.alerts || [];
+    const merged: BusinessNotification[] = [];
+    const seen = new Set<string>();
+
+    for (const candidate of live) {
+      const persisted = persistedById.get(candidate.id);
+      const effectiveStatus = localClosedIds[candidate.id] || persisted?.status || candidate.status || 'active';
+      if (effectiveStatus === 'resolved' || effectiveStatus === 'dismissed') {
+        seen.add(candidate.id);
+        continue;
+      }
+      merged.push({
+        ...candidate,
+        isRead: localReadIds[candidate.id] ?? persisted?.isRead ?? candidate.isRead,
+        status: effectiveStatus,
+        aiExplanation: persisted?.aiExplanation || candidate.aiExplanation,
+      });
+      seen.add(candidate.id);
+    }
+
+    for (const persisted of businessNotifications) {
+      if (seen.has(persisted.id)) continue;
+      const effectiveStatus = localClosedIds[persisted.id] || persisted.status || 'active';
+      if (effectiveStatus === 'resolved' || effectiveStatus === 'dismissed') continue;
+      merged.push({
+        ...persisted,
+        isRead: localReadIds[persisted.id] ?? persisted.isRead,
+        status: effectiveStatus,
+      });
+      seen.add(persisted.id);
+    }
+
+    return merged.sort((a, b) => {
+      const sevDiff = (SEVERITY_RANK[b.severity] || 0) - (SEVERITY_RANK[a.severity] || 0);
+      if (sevDiff !== 0) return sevDiff;
+      if (a.isRead !== b.isRead) return a.isRead ? 1 : -1;
+      return (b.reportDate || '').localeCompare(a.reportDate || '');
+    });
+  }, [smartAlertEvaluation?.alerts, businessNotifications, persistedById, localClosedIds, localReadIds]);
+
+  const activeCountsBySeverity = useMemo(() => {
+    const counts: Record<BusinessNotificationSeverity, number> = {
+      critical: 0,
+      warning: 0,
+      upcoming: 0,
+      info: 0,
+      success: 0,
+    };
+    for (const item of activeAlerts) {
+      counts[item.severity] = (counts[item.severity] || 0) + 1;
+    }
+    return counts;
+  }, [activeAlerts]);
+
+  const filteredActiveAlerts = useMemo(() => {
+    const q = alertSearch.trim().toLowerCase();
+    return activeAlerts.filter((item) => {
+      if (severityFilter !== 'all' && item.severity !== severityFilter) return false;
+      if (
+        alertCategoryFilter !== 'all' &&
+        normalizeSmartAlertCategory(item.category) !== alertCategoryFilter
+      ) {
+        return false;
+      }
+      if (q) {
+        const haystack = [
+          item.title,
+          item.message,
+          item.recommendedAction || '',
+          item.dueDate || '',
+          item.businessName || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [activeAlerts, severityFilter, alertCategoryFilter, alertSearch]);
 
   const activeReport = useMemo(() => {
     if (dailyReports.length === 0) return null;
@@ -137,46 +411,112 @@ export function DailyNotificationsPage() {
 
   const filteredNotifications = useMemo(() => {
     return businessNotifications.filter((n) => {
-      if (historyCategoryFilter !== 'all' && n.category !== historyCategoryFilter) return false;
+      if (historyCategoryFilter !== 'all') {
+        const normalizedFilter = normalizeSmartAlertCategory(historyCategoryFilter);
+        const normalizedItem = normalizeSmartAlertCategory(n.category);
+        if (n.category !== historyCategoryFilter && normalizedItem !== normalizedFilter) {
+          return false;
+        }
+      }
+      if (historyStatusFilter !== 'all') {
+        const itemStatus = n.status || 'active';
+        if (itemStatus !== historyStatusFilter) return false;
+      }
       if (unreadOnly && n.isRead) return false;
       return true;
     });
-  }, [businessNotifications, historyCategoryFilter, unreadOnly]);
+  }, [businessNotifications, historyCategoryFilter, historyStatusFilter, unreadOnly]);
 
   const currentPrefs = {
     enabled: notificationPreferences?.enabled ?? true,
     preferredTime: notificationPreferences?.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME,
     pushEnabled: notificationPreferences?.pushEnabled ?? false,
-    categories: notificationPreferences?.categories || DEFAULT_NOTIFICATION_CATEGORIES,
+    categories: {
+      ...DEFAULT_NOTIFICATION_CATEGORIES,
+      ...(notificationPreferences?.categories || {}),
+    },
+    monthlyExpenseBudget:
+      notificationPreferences?.monthlyExpenseBudget ?? activeBusiness?.monthlyExpenseBudget ?? 0,
+    expiryAlertDays: notificationPreferences?.expiryAlertDays ?? DEFAULT_EXPIRY_ALERT_DAYS,
+    paymentReminderDays: notificationPreferences?.paymentReminderDays ?? DEFAULT_PAYMENT_REMINDER_DAYS,
+    salesDropThresholdPct:
+      notificationPreferences?.salesDropThresholdPct ?? DEFAULT_SALES_DROP_THRESHOLD_PCT,
   };
 
   const [draftEnabled, setDraftEnabled] = useState(currentPrefs.enabled);
   const [draftTime, setDraftTime] = useState(currentPrefs.preferredTime);
   const [draftPush, setDraftPush] = useState(currentPrefs.pushEnabled);
   const [draftCats, setDraftCats] = useState<NotificationCategoriesConfig>(currentPrefs.categories);
+  const [draftBudget, setDraftBudget] = useState<number | ''>(currentPrefs.monthlyExpenseBudget);
+  const [draftExpiryDays, setDraftExpiryDays] = useState<number>(currentPrefs.expiryAlertDays);
+  const [draftPaymentDays, setDraftPaymentDays] = useState<number>(currentPrefs.paymentReminderDays);
+  const [draftSalesDropPct, setDraftSalesDropPct] = useState<number>(
+    currentPrefs.salesDropThresholdPct,
+  );
 
   useEffect(() => {
     setDraftEnabled(currentPrefs.enabled);
     setDraftTime(currentPrefs.preferredTime);
     setDraftPush(currentPrefs.pushEnabled);
     setDraftCats(currentPrefs.categories);
+    setDraftBudget(currentPrefs.monthlyExpenseBudget);
+    setDraftExpiryDays(currentPrefs.expiryAlertDays);
+    setDraftPaymentDays(currentPrefs.paymentReminderDays);
+    setDraftSalesDropPct(currentPrefs.salesDropThresholdPct);
   }, [
     notificationPreferences?.enabled,
     notificationPreferences?.preferredTime,
     notificationPreferences?.pushEnabled,
     notificationPreferences?.categories,
+    notificationPreferences?.monthlyExpenseBudget,
+    notificationPreferences?.expiryAlertDays,
+    notificationPreferences?.paymentReminderDays,
+    notificationPreferences?.salesDropThresholdPct,
+    activeBusiness?.monthlyExpenseBudget,
   ]);
 
-  const handleSavePrefs = async (next: {
-    enabled: boolean;
-    preferredTime: string;
-    pushEnabled: boolean;
-    categories: NotificationCategoriesConfig;
-  }) => {
+  const buildThresholdsPatch = () => ({
+    monthlyExpenseBudget:
+      draftBudget === '' || !Number.isFinite(Number(draftBudget))
+        ? 0
+        : Math.max(0, Math.min(MAX_FINANCIAL_AMOUNT, Number(draftBudget))),
+    expiryAlertDays: Math.max(
+      1,
+      Math.min(365, Math.round(Number(draftExpiryDays) || DEFAULT_EXPIRY_ALERT_DAYS)),
+    ),
+    paymentReminderDays: Math.max(
+      1,
+      Math.min(90, Math.round(Number(draftPaymentDays) || DEFAULT_PAYMENT_REMINDER_DAYS)),
+    ),
+    salesDropThresholdPct: Math.max(
+      5,
+      Math.min(95, Math.round(Number(draftSalesDropPct) || DEFAULT_SALES_DROP_THRESHOLD_PCT)),
+    ),
+  });
+
+  const handleSavePrefs = async (
+    next: {
+      enabled: boolean;
+      preferredTime: string;
+      pushEnabled: boolean;
+      categories: NotificationCategoriesConfig;
+    },
+    syncBusinessBudget = false,
+  ) => {
     setPrefSaving(true);
     setActionError(null);
     try {
-      await saveNotificationPreferences(next);
+      const thresholds = buildThresholdsPatch();
+      await saveNotificationPreferences({
+        ...next,
+        ...thresholds,
+        timezone: activeBusiness?.timezone || 'UTC',
+      });
+      if (syncBusinessBudget) {
+        await updateActiveBusinessSettings({
+          monthlyExpenseBudget: thresholds.monthlyExpenseBudget,
+        });
+      }
       setPrefSavedNotice(true);
       window.setTimeout(() => setPrefSavedNotice(false), 2500);
     } catch (err) {
@@ -235,21 +575,152 @@ export function DailyNotificationsPage() {
     }
   };
 
+  const handleMarkAlertRead = async (alert: BusinessNotification) => {
+    setLocalReadIds((prev) => ({ ...prev, [alert.id]: true }));
+    if (persistedById.has(alert.id) && !alert.isRead) {
+      try {
+        await markBusinessNotificationRead(alert);
+      } catch (err) {
+        setActionError(getFriendlyErrorMessage(err));
+      }
+    }
+  };
+
+  const handleResolveAlert = async (alert: BusinessNotification) => {
+    setAlertBusyId(alert.id);
+    setActionError(null);
+    setLocalClosedIds((prev) => ({ ...prev, [alert.id]: 'resolved' }));
+    try {
+      if (persistedById.has(alert.id)) {
+        await resolveAlert(alert.id);
+      }
+    } catch (err) {
+      setLocalClosedIds((prev) => {
+        const copy = { ...prev };
+        delete copy[alert.id];
+        return copy;
+      });
+      setActionError(getFriendlyErrorMessage(err));
+    } finally {
+      setAlertBusyId(null);
+    }
+  };
+
+  const handleDismissAlert = async (alert: BusinessNotification) => {
+    setAlertBusyId(alert.id);
+    setActionError(null);
+    setLocalClosedIds((prev) => ({ ...prev, [alert.id]: 'dismissed' }));
+    try {
+      if (persistedById.has(alert.id)) {
+        await dismissAlert(alert.id);
+      }
+    } catch (err) {
+      setLocalClosedIds((prev) => {
+        const copy = { ...prev };
+        delete copy[alert.id];
+        return copy;
+      });
+      setActionError(getFriendlyErrorMessage(err));
+    } finally {
+      setAlertBusyId(null);
+    }
+  };
+
+  const handleAnalyzePortfolioWithAi = async () => {
+    if (!user || !activeBusiness || !smartAlertEvaluation) return;
+    setAiPortfolioBusy(true);
+    setAiErrorMsg(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await requestSmartAlertAiAdvice({
+        idToken,
+        businessId: activeBusiness.id,
+        businessName: activeBusiness.name,
+        ownerId: activeBusiness.ownerId,
+        language,
+        currency: activeBusiness.currency,
+        evaluation: smartAlertEvaluation,
+      });
+      setAiPortfolioAdvice(res);
+    } catch (err) {
+      setAiErrorMsg(getFriendlyErrorMessage(err));
+    } finally {
+      setAiPortfolioBusy(false);
+    }
+  };
+
+  const handleExplainSingleAlertWithAi = async (alert: BusinessNotification) => {
+    if (!user || !activeBusiness || !smartAlertEvaluation) return;
+    if (aiAdviceByAlertId[alert.id]) {
+      setAiAdviceByAlertId((prev) => {
+        const next = { ...prev };
+        delete next[alert.id];
+        return next;
+      });
+      return;
+    }
+    setAiAlertBusyId(alert.id);
+    setAiErrorMsg(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await requestSmartAlertAiAdvice({
+        idToken,
+        businessId: activeBusiness.id,
+        businessName: activeBusiness.name,
+        ownerId: activeBusiness.ownerId,
+        language,
+        currency: activeBusiness.currency,
+        evaluation: smartAlertEvaluation,
+        focusAlert: alert,
+      });
+      setAiAdviceByAlertId((prev) => ({ ...prev, [alert.id]: res }));
+    } catch (err) {
+      setAiErrorMsg(getFriendlyErrorMessage(err));
+    } finally {
+      setAiAlertBusyId(null);
+    }
+  };
+
+  const formatAlertMetric = (alert: BusinessNotification): string | null => {
+    if (typeof alert.metricValue !== 'number' || !Number.isFinite(alert.metricValue)) return null;
+    const normCat = normalizeSmartAlertCategory(alert.category);
+    if (normCat === 'sales_performance') {
+      return `${alert.metricValue > 0 ? '+' : ''}${Math.round(alert.metricValue)}%`;
+    }
+    if (normCat === 'expiring_stock') {
+      return `${fmtNum(alert.metricValue)}d`;
+    }
+    if (normCat === 'low_stock') {
+      return fmtNum(alert.metricValue);
+    }
+    if (normCat === 'key_activity' && !alert.currency) {
+      return fmtNum(alert.metricValue);
+    }
+    return fmtMoney(alert.metricValue, alert.currency || activeBusiness?.currency || 'TZS');
+  };
+
   const resolvedVapidKey = getResolvedVapidPublicKey();
   const vapidConfigured = Boolean(resolvedVapidKey);
   const activeTokens = fcmTokens.filter((tok) => tok.enabled);
 
   if (!activeBusiness) return null;
 
+  const debtPortfolio = smartAlertEvaluation?.debtPortfolio;
+  const obligationsSummary = smartAlertEvaluation?.obligationsSummary;
+
   return (
     <div className="space-y-6 max-w-6xl overflow-x-hidden">
       <ModuleHeader
         module="reports"
         icon={BellRing}
-        title={t('dailyNotifications.title')}
-        subtitle={t('dailyNotifications.subtitle')}
+        title={t('smartAlerts.headerTitle')}
+        subtitle={t('smartAlerts.headerSubtitle')}
         badge={
-          unreadBusinessNotifCount > 0 ? (
+          activeCountsBySeverity.critical > 0 ? (
+            <StatusBadge tone="danger">
+              {activeCountsBySeverity.critical} {t('smartAlerts.severities.critical')}
+            </StatusBadge>
+          ) : unreadBusinessNotifCount > 0 ? (
             <StatusBadge tone="indigo">
               {unreadBusinessNotifCount} {t('notificationCenter.unreadLabel')}
             </StatusBadge>
@@ -292,24 +763,45 @@ export function DailyNotificationsPage() {
         </div>
       )}
 
-      {/* Top Navigation Tabs */}
+      {/* Top Navigation Tabs (6 sections) */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         {[
           {
+            id: 'alerts' as PageTab,
+            label: t('smartAlerts.tabs.alerts'),
+            icon: ShieldAlert,
+            count: activeAlerts.length > 0 ? activeAlerts.length : undefined,
+          },
+          {
+            id: 'all_businesses' as PageTab,
+            label: t('smartAlerts.tabs.allBusinesses'),
+            icon: Building2,
+            count: businesses.length > 1 ? businesses.length : undefined,
+          },
+          {
+            id: 'debts' as PageTab,
+            label: t('smartAlerts.tabs.debts'),
+            icon: Wallet,
+            count:
+              debtPortfolio && debtPortfolio.openDebtsCount > 0
+                ? debtPortfolio.openDebtsCount
+                : undefined,
+          },
+          {
             id: 'reports' as PageTab,
-            label: t('dailyNotifications.tabs.reports'),
+            label: t('smartAlerts.tabs.reports'),
             icon: FileBarChart,
             count: dailyReports.length,
           },
           {
             id: 'history' as PageTab,
-            label: t('dailyNotifications.tabs.history'),
+            label: t('smartAlerts.tabs.history'),
             icon: History,
             count: unreadBusinessNotifCount > 0 ? unreadBusinessNotifCount : undefined,
           },
           {
             id: 'settings' as PageTab,
-            label: t('dailyNotifications.tabs.settings'),
+            label: t('smartAlerts.tabs.settings'),
             icon: Settings,
           },
         ].map((tab) => {
@@ -320,13 +812,13 @@ export function DailyNotificationsPage() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-2 px-4 min-h-[42px] rounded-lg border text-xs font-semibold transition-colors ${
+              className={`inline-flex items-center gap-2 px-3.5 min-h-[42px] rounded-lg border text-xs font-semibold transition-colors ${
                 isActive
                   ? 'bg-[#4F46E5] text-white border-[#4F46E5] shadow-xs'
                   : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-indigo-50/40 dark:hover:bg-slate-800'
               }`}
             >
-              <Icon className="w-4 h-4" />
+              <Icon className="w-4 h-4 shrink-0" />
               <span>{tab.label}</span>
               {typeof tab.count === 'number' && tab.count > 0 && (
                 <span
@@ -344,7 +836,866 @@ export function DailyNotificationsPage() {
         })}
       </div>
 
-      {/* TAB 1: DAILY REPORTS */}
+      {/* TAB 1: SMART BUSINESS ALERT CENTER */}
+      {activeTab === 'alerts' && (
+        <div className="space-y-6">
+          {/* 5 Color-Coded Semantic Severity Cards (Icon + Label + Count) */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {SEVERITIES_ORDER.map((sev) => {
+              const vis = getSeverityVisual(sev);
+              const Icon = vis.icon;
+              const isSelected = severityFilter === sev;
+              return (
+                <button
+                  key={sev}
+                  type="button"
+                  onClick={() => setSeverityFilter(isSelected ? 'all' : sev)}
+                  className={`text-start rounded-xl border p-3.5 transition-all nx-card-hover ${vis.cardBg} ${
+                    isSelected ? vis.activeRing : ''
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${vis.iconBox}`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </span>
+                    <span className={`text-xl font-display font-bold font-mono-tabular ${vis.countText}`}>
+                      {fmtNum(activeCountsBySeverity[sev])}
+                    </span>
+                  </div>
+                  <div className="mt-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 leading-snug">
+                    {t(`smartAlerts.severities.${sev}`)}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Search & 9-Category Filter Bar */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-3.5 flex flex-col md:flex-row md:items-center gap-3">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={alertSearch}
+                onChange={(e) => setAlertSearch(e.target.value)}
+                placeholder={t('smartAlerts.searchPlaceholder')}
+                className="w-full ps-9 pe-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30 focus:border-[#4F46E5]"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <select
+                value={alertCategoryFilter}
+                onChange={(e) =>
+                  setAlertCategoryFilter(e.target.value as 'all' | SmartAlertCategory)
+                }
+                aria-label={t('smartAlerts.categories.all')}
+                className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
+              >
+                <option value="all">{t('smartAlerts.categories.all')}</option>
+                {SMART_ALERT_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {t(`smartAlerts.categories.${cat}`)}
+                  </option>
+                ))}
+              </select>
+
+              {(severityFilter !== 'all' || alertCategoryFilter !== 'all' || alertSearch.trim()) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSeverityFilter('all');
+                    setAlertCategoryFilter('all');
+                    setAlertSearch('');
+                  }}
+                  className="inline-flex items-center gap-1 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>{t('smartAlerts.severities.all')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Smart AI Risk Advisor */}
+          <div className="bg-white dark:bg-slate-900 border border-cyan-200/90 dark:border-cyan-900/60 rounded-xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#06B6D4] to-[#079B87] text-white flex items-center justify-center shrink-0">
+                  <Bot className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm sm:text-base font-display font-bold text-[#101B35] dark:text-slate-100">
+                    {t('smartAlerts.aiAdvisor.title')}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {activeBusiness.name} · {fmtNum(activeAlerts.length)} {t('smartAlerts.tabs.alerts')}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={aiPortfolioBusy || !smartAlertEvaluation}
+                onClick={() => void handleAnalyzePortfolioWithAi()}
+                className="inline-flex items-center justify-center gap-2 px-4 min-h-[40px] rounded-xl bg-[#079B87] hover:bg-teal-700 text-white text-xs font-semibold transition-colors disabled:opacity-60 shrink-0"
+              >
+                <Sparkles className={`w-4 h-4 ${aiPortfolioBusy ? 'animate-spin' : ''}`} />
+                <span>
+                  {aiPortfolioBusy
+                    ? t('smartAlerts.aiAdvisor.analyzing')
+                    : t('smartAlerts.aiAdvisor.analyzeAllBtn')}
+                </span>
+              </button>
+            </div>
+
+            {aiErrorMsg && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{aiErrorMsg}</span>
+              </div>
+            )}
+
+            {aiPortfolioAdvice && (
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <StatusBadge
+                    tone={
+                      aiPortfolioAdvice.riskLevel === 'high'
+                        ? 'danger'
+                        : aiPortfolioAdvice.riskLevel === 'medium'
+                          ? 'warning'
+                          : 'success'
+                    }
+                  >
+                    {aiPortfolioAdvice.riskLevel === 'high'
+                      ? t('smartAlerts.aiAdvisor.riskHigh')
+                      : aiPortfolioAdvice.riskLevel === 'medium'
+                        ? t('smartAlerts.aiAdvisor.riskMedium')
+                        : t('smartAlerts.aiAdvisor.riskLow')}
+                  </StatusBadge>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    {aiPortfolioAdvice.model}
+                  </span>
+                </div>
+
+                <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                  {aiPortfolioAdvice.summary}
+                </p>
+
+                {aiPortfolioAdvice.immediateActions.length > 0 && (
+                  <ul className="space-y-1.5 pt-1">
+                    {aiPortfolioAdvice.immediateActions.map((act, idx) => (
+                      <li
+                        key={idx}
+                        className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-200"
+                      >
+                        <CheckCircle2 className="w-4 h-4 text-[#079B87] shrink-0 mt-0.5" />
+                        <span>{act}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Actionable Alerts List */}
+          {filteredActiveAlerts.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-10 text-center space-y-3">
+              <div className="w-12 h-12 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <h3 className="text-base font-display font-semibold text-[#101B35] dark:text-slate-100">
+                {t('smartAlerts.noAlertsTitle')}
+              </h3>
+              <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                {t('smartAlerts.noAlertsBody')}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredActiveAlerts.map((alert) => {
+                const vis = getSeverityVisual(alert.severity);
+                const SevIcon = vis.icon;
+                const normCat = normalizeSmartAlertCategory(alert.category);
+                const formattedMetric = formatAlertMetric(alert);
+                const singleAdvice = aiAdviceByAlertId[alert.id];
+                const isExplaining = aiAlertBusyId === alert.id;
+                const isBusy = alertBusyId === alert.id;
+
+                return (
+                  <div
+                    key={alert.id}
+                    className={`rounded-xl border p-4 sm:p-5 transition-colors space-y-3 ${vis.cardBg}`}
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        <div
+                          className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${vis.iconBox}`}
+                        >
+                          <SevIcon className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${vis.badge}`}
+                            >
+                              <SevIcon className="w-3 h-3" />
+                              <span>{t(`smartAlerts.severities.${alert.severity}`)}</span>
+                            </span>
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              {t(`smartAlerts.categories.${normCat}`)}
+                            </span>
+                            {alert.dueDate && (
+                              <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+                                · {fmtDate(alert.dueDate)}
+                              </span>
+                            )}
+                            {!alert.isRead && (
+                              <span className="text-[11px] font-semibold text-[#4F46E5] dark:text-indigo-400">
+                                · {t('notificationCenter.unreadLabel')}
+                              </span>
+                            )}
+                          </div>
+
+                          <h3 className="text-sm sm:text-base font-display font-bold text-[#101B35] dark:text-slate-100">
+                            {alert.title}
+                          </h3>
+
+                          <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                            {alert.message}
+                          </p>
+
+                          {alert.recommendedAction && (
+                            <div className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 text-xs text-slate-700 dark:text-slate-200">
+                              <span className="font-semibold text-[#101B35] dark:text-slate-100">
+                                {t('smartAlerts.aiAdvisor.recommendedAction')}:{' '}
+                              </span>
+                              <span>{alert.recommendedAction}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {formattedMetric && (
+                        <div className="lg:text-end shrink-0 ps-13 lg:ps-0">
+                          <div className="text-base sm:text-lg font-display font-bold font-mono-tabular text-[#101B35] dark:text-slate-100">
+                            {formattedMetric}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {singleAdvice && (
+                      <div className="p-3.5 rounded-lg bg-white dark:bg-slate-900 border border-cyan-200 dark:border-cyan-900/70 space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#079B87] dark:text-cyan-400">
+                            <Bot className="w-4 h-4" />
+                            <span>{t('smartAlerts.aiAdvisor.title')}</span>
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            {singleAdvice.model}
+                          </span>
+                        </div>
+                        <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                          {singleAdvice.summary}
+                        </p>
+                        {singleAdvice.immediateActions.length > 0 && (
+                          <ul className="space-y-1">
+                            {singleAdvice.immediateActions.map((act, idx) => (
+                              <li
+                                key={idx}
+                                className="flex items-start gap-1.5 text-xs text-slate-600 dark:text-slate-300"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5 text-[#079B87] shrink-0 mt-0.5" />
+                                <span>{act}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={isExplaining}
+                        onClick={() => void handleExplainSingleAlertWithAi(alert)}
+                        className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-white dark:bg-slate-900 border border-cyan-200 dark:border-cyan-800 text-xs font-semibold text-[#079B87] dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        <Sparkles className={`w-3.5 h-3.5 ${isExplaining ? 'animate-spin' : ''}`} />
+                        <span>
+                          {isExplaining
+                            ? t('smartAlerts.aiAdvisor.analyzing')
+                            : t('smartAlerts.aiAdvisor.explainBtn')}
+                        </span>
+                      </button>
+
+                      {alert.route && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleMarkAlertRead(alert);
+                            navigate(alert.route);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#101B35] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          <span>{t('smartAlerts.actions.openModule')}</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
+                      {!alert.isRead && (
+                        <button
+                          type="button"
+                          onClick={() => void handleMarkAlertRead(alert)}
+                          className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{t('smartAlerts.actions.markRead')}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleResolveAlert(alert)}
+                        className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        <span>{t('smartAlerts.actions.resolve')}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleDismissAlert(alert)}
+                        className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>{t('smartAlerts.actions.dismiss')}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: MULTI-BUSINESS SMART ALERTS PORTFOLIO */}
+      {activeTab === 'all_businesses' && (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-display font-bold text-[#101B35] dark:text-slate-100">
+                {t('smartAlerts.allBusinessesTitle')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {t('smartAlerts.allBusinessesSubtitle')}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={multiLoading}
+              onClick={() => void loadMultiBusinessPortfolio()}
+              className="inline-flex items-center gap-2 px-3.5 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 self-start sm:self-center"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${multiLoading ? 'animate-spin' : ''}`} />
+              <span>{t('common.refresh', { defaultValue: 'Refresh' })}</span>
+            </button>
+          </div>
+
+          {multiError && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{multiError}</span>
+            </div>
+          )}
+
+          {multiLoading && !multiPortfolio ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-3">
+              <RefreshCw className="w-6 h-6 text-[#4F46E5] animate-spin mx-auto" />
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                {t('smartAlerts.loadingMultiBiz')}
+              </p>
+            </div>
+          ) : multiPortfolio ? (
+            <>
+              {/* Currency-Separated Portfolio Groups */}
+              <div className="space-y-3">
+                {multiPortfolio.currencyGroups.map((grp) => (
+                  <div
+                    key={grp.currency}
+                    className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+                      <h3 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100">
+                        {t('smartAlerts.currencyGroupLabel', { currency: grp.currency })}
+                      </h3>
+                      <StatusBadge tone="indigo">
+                        {t('smartAlerts.businessesCount', { count: grp.businessCount })}
+                      </StatusBadge>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                      <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          {t('smartAlerts.debtMonitor.totalCustomerDebts')}
+                        </div>
+                        <MoneyText
+                          value={fmtMoney(grp.totalCustomerDebts, grp.currency)}
+                          size="card"
+                          className="mt-1 text-[#101B35] dark:text-slate-100"
+                        />
+                      </div>
+
+                      <div className="p-3 rounded-lg bg-red-50/70 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60">
+                        <div className="text-[11px] font-medium text-red-700 dark:text-red-400">
+                          {t('smartAlerts.debtMonitor.overdueDebts')}
+                        </div>
+                        <MoneyText
+                          value={fmtMoney(grp.overdueCustomerDebts, grp.currency)}
+                          size="card"
+                          className="mt-1 text-red-700 dark:text-red-300"
+                        />
+                      </div>
+
+                      <div className="p-3 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60">
+                        <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                          {t('smartAlerts.debtMonitor.paidDebts')}
+                        </div>
+                        <MoneyText
+                          value={fmtMoney(grp.paidCustomerDebts, grp.currency)}
+                          size="card"
+                          className="mt-1 text-emerald-700 dark:text-emerald-300"
+                        />
+                      </div>
+
+                      <div className="p-3 rounded-lg bg-orange-50/70 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-900/60">
+                        <div className="text-[11px] font-medium text-orange-700 dark:text-orange-400">
+                          {t('smartAlerts.categories.payable_debt')}
+                        </div>
+                        <MoneyText
+                          value={fmtMoney(grp.totalPayablesAndObligations, grp.currency)}
+                          size="card"
+                          className="mt-1 text-orange-700 dark:text-orange-300"
+                        />
+                      </div>
+
+                      <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          {t('smartAlerts.categories.expense_budget')}
+                        </div>
+                        <MoneyText
+                          value={fmtMoney(grp.currentMonthExpenses, grp.currency)}
+                          size="card"
+                          className="mt-1 text-[#101B35] dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Per-Business Breakdown Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {multiPortfolio.evaluations.map((ev) => {
+                  const isCurrent = ev.businessId === activeBusiness.id;
+                  return (
+                    <div
+                      key={ev.businessId}
+                      className={`bg-white dark:bg-slate-900 border rounded-xl p-5 space-y-4 nx-card-hover ${
+                        isCurrent
+                          ? 'border-[#079B87] dark:border-teal-600'
+                          : 'border-slate-200/90 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-display font-bold text-[#101B35] dark:text-slate-100 truncate">
+                              {ev.businessName}
+                            </h3>
+                            <StatusBadge tone="neutral">{ev.currency}</StatusBadge>
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono-tabular">
+                            {fmtDate(ev.reportDate)} · {ev.timezone}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={switchingBizId === ev.businessId}
+                          onClick={async () => {
+                            if (!isCurrent) {
+                              setSwitchingBizId(ev.businessId);
+                              try {
+                                await switchBusiness(ev.businessId);
+                              } finally {
+                                setSwitchingBizId(null);
+                              }
+                            }
+                            setActiveTab('alerts');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-teal-700 text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+                        >
+                          <span>{t('smartAlerts.actions.switchBusiness')}</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 text-xs">
+                        <div className="p-2.5 rounded-lg bg-red-50/80 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60">
+                          <div className="text-[11px] text-red-700 dark:text-red-400 font-medium">
+                            {t('smartAlerts.severities.critical')}
+                          </div>
+                          <div className="text-base font-display font-bold font-mono-tabular text-red-700 dark:text-red-300 mt-0.5">
+                            {fmtNum(ev.countsBySeverity.critical)}
+                          </div>
+                        </div>
+
+                        <div className="p-2.5 rounded-lg bg-orange-50/80 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-900/60">
+                          <div className="text-[11px] text-orange-700 dark:text-orange-400 font-medium">
+                            {t('smartAlerts.severities.warning')}
+                          </div>
+                          <div className="text-base font-display font-bold font-mono-tabular text-orange-700 dark:text-orange-300 mt-0.5">
+                            {fmtNum(ev.countsBySeverity.warning)}
+                          </div>
+                        </div>
+
+                        <div className="p-2.5 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60">
+                          <div className="text-[11px] text-amber-800 dark:text-amber-400 font-medium">
+                            {t('smartAlerts.severities.upcoming')}
+                          </div>
+                          <div className="text-base font-display font-bold font-mono-tabular text-amber-800 dark:text-amber-300 mt-0.5">
+                            {fmtNum(ev.countsBySeverity.upcoming)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 pt-1 text-xs border-t border-slate-100 dark:border-slate-800">
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">
+                            {t('smartAlerts.debtMonitor.totalCustomerDebts')}
+                          </div>
+                          <div className="font-mono-tabular font-semibold text-[#101B35] dark:text-slate-100 mt-0.5">
+                            {fmtMoney(ev.debtPortfolio.totalCustomerDebts, ev.currency)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-slate-500 dark:text-slate-400">
+                            {t('smartAlerts.categories.payable_debt')}
+                          </div>
+                          <div className="font-mono-tabular font-semibold text-[#101B35] dark:text-slate-100 mt-0.5">
+                            {fmtMoney(ev.obligationsSummary.totalPayableAmount, ev.currency)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+
+      {/* TAB 3: DEBT & PAYABLES MONITORING */}
+      {activeTab === 'debts' && (
+        <div className="space-y-6">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-display font-bold text-[#101B35] dark:text-slate-100">
+                {t('smartAlerts.debtMonitor.title')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {t('smartAlerts.debtMonitor.subtitle')}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => navigate('/reports?section=debts')}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#4F46E5] dark:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 self-start sm:self-center"
+            >
+              <span>{t('smartAlerts.debtMonitor.openLedgerBtn')}</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* 4 Debt KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 space-y-1.5 nx-card-hover">
+              <div className="text-xs font-semibold text-[#101B35] dark:text-slate-300">
+                {t('smartAlerts.debtMonitor.totalCustomerDebts')}
+              </div>
+              <MoneyText
+                value={fmtMoney(debtPortfolio?.totalCustomerDebts ?? 0, activeBusiness.currency)}
+                size="kpi"
+                className="text-[#101B35] dark:text-slate-100"
+              />
+              <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+                {t('dailyNotifications.kpis.invoicesCount', {
+                  count: debtPortfolio?.openDebtsCount ?? 0,
+                })}
+              </div>
+            </div>
+
+            <div className="bg-red-50/70 dark:bg-red-950/30 border border-red-200 dark:border-red-900/70 rounded-xl p-4 space-y-1.5 nx-card-hover">
+              <div className="text-xs font-semibold text-red-700 dark:text-red-400">
+                {t('smartAlerts.debtMonitor.overdueDebts')}
+              </div>
+              <MoneyText
+                value={fmtMoney(debtPortfolio?.overdueAmount ?? 0, activeBusiness.currency)}
+                size="kpi"
+                className="text-red-700 dark:text-red-300"
+              />
+              <div className="text-xs text-red-600/80 dark:text-red-400 font-mono-tabular">
+                {t('dailyNotifications.kpis.invoicesCount', {
+                  count: debtPortfolio?.overdueCount ?? 0,
+                })}
+              </div>
+            </div>
+
+            <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/70 rounded-xl p-4 space-y-1.5 nx-card-hover">
+              <div className="text-xs font-semibold text-amber-800 dark:text-amber-400">
+                {t('smartAlerts.debtMonitor.approachingDebts')}
+              </div>
+              <MoneyText
+                value={fmtMoney(
+                  (debtPortfolio?.dueTodayAmount ?? 0) + (debtPortfolio?.approachingAmount ?? 0),
+                  activeBusiness.currency,
+                )}
+                size="kpi"
+                className="text-amber-800 dark:text-amber-300"
+              />
+              <div className="text-xs text-amber-700/80 dark:text-amber-400 font-mono-tabular">
+                {t('dailyNotifications.kpis.invoicesCount', {
+                  count:
+                    (debtPortfolio?.dueTodayCount ?? 0) + (debtPortfolio?.approachingCount ?? 0),
+                })}
+              </div>
+            </div>
+
+            <div className="bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/70 rounded-xl p-4 space-y-1.5 nx-card-hover">
+              <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                {t('smartAlerts.debtMonitor.paidDebts')}
+              </div>
+              <MoneyText
+                value={fmtMoney(debtPortfolio?.paidDebtsAmount ?? 0, activeBusiness.currency)}
+                size="kpi"
+                className="text-emerald-700 dark:text-emerald-300"
+              />
+              <div className="text-xs text-emerald-700/80 dark:text-emerald-400 font-mono-tabular">
+                {t('dailyNotifications.kpis.invoicesCount', {
+                  count: debtPortfolio?.paidInvoicesCount ?? 0,
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Orodha ya Wateja Wanaodaiwa */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100">
+                {t('smartAlerts.debtMonitor.debtorsListTitle')}
+              </h3>
+              <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+                {fmtNum(debtPortfolio?.debtors.length ?? 0)}
+              </span>
+            </div>
+
+            {!debtPortfolio || debtPortfolio.debtors.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                {t('smartAlerts.debtMonitor.debtorsEmpty')}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-500 dark:text-slate-400">
+                    <tr>
+                      <th className="text-start px-5 py-3 font-medium">
+                        {t('smartAlerts.debtMonitor.customerCol')}
+                      </th>
+                      <th className="text-end px-4 py-3 font-medium">
+                        {t('smartAlerts.debtMonitor.invoicesCol')}
+                      </th>
+                      <th className="text-end px-4 py-3 font-medium">
+                        {t('smartAlerts.debtMonitor.balanceCol')}
+                      </th>
+                      <th className="text-end px-4 py-3 font-medium">
+                        {t('smartAlerts.debtMonitor.overdueCol')}
+                      </th>
+                      <th className="text-end px-4 py-3 font-medium">
+                        {t('smartAlerts.debtMonitor.nextDueCol')}
+                      </th>
+                      <th className="text-end px-5 py-3 font-medium">
+                        {t('smartAlerts.debtMonitor.actionCol')}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {debtPortfolio.debtors.map((row) => (
+                      <tr key={row.customerKey} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                        <td className="px-5 py-3.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-[#101B35] dark:text-slate-100">
+                              {row.customerName}
+                            </span>
+                            <StatusBadge
+                              tone={
+                                row.status === 'overdue'
+                                  ? 'danger'
+                                  : row.status === 'due_today' || row.status === 'approaching'
+                                    ? 'warning'
+                                    : 'neutral'
+                              }
+                            >
+                              {row.status === 'overdue'
+                                ? t('smartAlerts.debtMonitor.overdueDebts')
+                                : row.status === 'due_today'
+                                  ? t('dailyNotifications.debtAlertsSection.dueTodayLabel')
+                                  : row.status === 'approaching'
+                                    ? t('smartAlerts.debtMonitor.approachingDebts')
+                                    : t('dailyNotifications.debtAlertsSection.noDueDateLabel')}
+                            </StatusBadge>
+                          </div>
+                          {row.customerPhone && (
+                            <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular mt-0.5">
+                              {row.customerPhone}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 text-end font-mono-tabular">
+                          {fmtNum(row.invoiceCount)}
+                        </td>
+                        <td className="px-4 py-3.5 text-end font-mono-tabular font-bold text-[#101B35] dark:text-slate-100 whitespace-nowrap">
+                          {fmtMoney(row.totalBalance, activeBusiness.currency)}
+                        </td>
+                        <td className="px-4 py-3.5 text-end font-mono-tabular font-semibold text-red-600 dark:text-red-400 whitespace-nowrap">
+                          {row.overdueBalance > 0
+                            ? fmtMoney(row.overdueBalance, activeBusiness.currency)
+                            : '—'}
+                        </td>
+                        <td className="px-4 py-3.5 text-end font-mono-tabular text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {row.nextDueDate
+                            ? fmtDate(row.nextDueDate)
+                            : t('dailyNotifications.debtAlertsSection.notSet')}
+                        </td>
+                        <td className="px-5 py-3.5 text-end whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate(
+                                `/reports?section=debts&customer=${encodeURIComponent(row.customerName)}`,
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#4F46E5] dark:text-indigo-400 hover:bg-indigo-50/50 dark:hover:bg-slate-800"
+                          >
+                            <span>{t('smartAlerts.debtMonitor.openLedgerBtn')}</span>
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Madeni ya Kulipa & Malipo Yanayokaribia */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100">
+                  {t('smartAlerts.debtMonitor.payablesTitle')}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t('smartAlerts.debtMonitor.payablesSubtitle')}
+                </p>
+              </div>
+              <div className="text-sm font-display font-bold font-mono-tabular text-[#101B35] dark:text-slate-100">
+                {fmtMoney(obligationsSummary?.totalPayableAmount ?? 0, activeBusiness.currency)}
+              </div>
+            </div>
+
+            {!obligationsSummary || obligationsSummary.items.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                {t('smartAlerts.debtMonitor.payablesEmpty')}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                {obligationsSummary.items.map((item) => (
+                  <div
+                    key={`${item.sourceType}_${item.id}`}
+                    className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <StatusBadge
+                          tone={
+                            item.status === 'overdue'
+                              ? 'danger'
+                              : item.status === 'due_today' || item.status === 'upcoming'
+                                ? 'warning'
+                                : 'neutral'
+                          }
+                        >
+                          {item.status === 'overdue'
+                            ? t('smartAlerts.debtMonitor.overdueDebts')
+                            : item.status === 'due_today'
+                              ? t('dailyNotifications.debtAlertsSection.dueTodayLabel')
+                              : item.status === 'upcoming'
+                                ? t('smartAlerts.categories.upcoming_payment')
+                                : t('smartAlerts.obligations.statusUnpaid')}
+                        </StatusBadge>
+                        <span className="font-semibold text-[#101B35] dark:text-slate-100">
+                          {item.title}
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          · {t(`smartAlerts.obligations.types.${item.obligationType}`)}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
+                        {item.counterparty}
+                        {item.dueDate ? ` · ${fmtDate(item.dueDate)}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                      <div className="text-sm font-display font-bold font-mono-tabular text-[#101B35] dark:text-slate-100">
+                        {fmtMoney(item.amount, activeBusiness.currency)}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => navigate(item.route)}
+                        className="inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#101B35] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        <span>{t('smartAlerts.actions.openModule')}</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: DAILY REPORTS (Preserved Intact) */}
       {activeTab === 'reports' && (
         <div className="space-y-6">
           {dailyReports.length === 0 ? (
@@ -490,7 +1841,7 @@ export function DailyNotificationsPage() {
                 </div>
               </div>
 
-              {/* 6 Business Performance Summary KPIs (Today vs Prev Day, Debts, Stock Value & Units) */}
+              {/* 6 Business Performance Summary KPIs */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 space-y-1.5 nx-card-hover hover:border-emerald-300 dark:hover:border-emerald-700">
                   <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
@@ -1246,7 +2597,7 @@ export function DailyNotificationsPage() {
         </div>
       )}
 
-      {/* TAB 2: NOTIFICATION HISTORY */}
+      {/* TAB 5: NOTIFICATION HISTORY */}
       {activeTab === 'history' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -1268,30 +2619,30 @@ export function DailyNotificationsPage() {
                 className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium"
               >
                 <option value="all">{t('dailyNotifications.allCategories')}</option>
-                <option value="daily_summary">
-                  {t('dailyNotifications.categoryLabels.daily_summary')}
-                </option>
-                <option value="sales_report">
-                  {t('dailyNotifications.categoryLabels.sales_report')}
-                </option>
-                <option value="low_stock">
-                  {t('dailyNotifications.categoryLabels.low_stock')}
-                </option>
+                {SMART_ALERT_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {t(`smartAlerts.categories.${cat}`)}
+                  </option>
+                ))}
                 <option value="stock_forecast">
                   {t('dailyNotifications.categoryLabels.stock_forecast')}
-                </option>
-                <option value="expense_alert">
-                  {t('dailyNotifications.categoryLabels.expense_alert')}
-                </option>
-                <option value="payment_alert">
-                  {t('dailyNotifications.categoryLabels.payment_alert')}
-                </option>
-                <option value="debt_alert">
-                  {t('dailyNotifications.categoryLabels.debt_alert')}
                 </option>
                 <option value="shipment_update">
                   {t('dailyNotifications.categoryLabels.shipment_update')}
                 </option>
+              </select>
+
+              <select
+                value={historyStatusFilter}
+                onChange={(e) =>
+                  setHistoryStatusFilter(e.target.value as 'all' | BusinessNotificationStatus)
+                }
+                className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium"
+              >
+                <option value="all">{t('smartAlerts.severities.all')}</option>
+                <option value="active">Active</option>
+                <option value="resolved">{t('smartAlerts.actions.resolve')}</option>
+                <option value="dismissed">{t('smartAlerts.actions.dismiss')}</option>
               </select>
 
               <label className="inline-flex items-center gap-2 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer">
@@ -1328,72 +2679,76 @@ export function DailyNotificationsPage() {
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
               {filteredNotifications.map((notif) => {
                 const priority: BusinessAlertPriority =
-                  notif.priority ?? severityToPriority(notif.severity);
-                const priorityBadgeClass =
-                  priority === 'high'
-                    ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                    : priority === 'medium'
-                      ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+                  notif.priority ??
+                  (notif.severity === 'critical'
+                    ? 'high'
+                    : notif.severity === 'warning' || notif.severity === 'upcoming'
+                      ? 'medium'
+                      : 'low');
+                const vis = getSeverityVisual(notif.severity);
+                const SevIcon = vis.icon;
+                const normCat = normalizeSmartAlertCategory(notif.category);
+                const catLabel = t(`dailyNotifications.categoryLabels.${notif.category}`, {
+                  defaultValue: t(`smartAlerts.categories.${normCat}`),
+                });
 
                 return (
-                    <div
-                      key={notif.id}
-                      className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                        notif.isRead
-                          ? 'bg-white dark:bg-slate-900'
-                          : 'bg-indigo-50/45 dark:bg-indigo-950/20'
-                      }`}
+                  <div
+                    key={notif.id}
+                    className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                      notif.isRead
+                        ? 'bg-white dark:bg-slate-900'
+                        : 'bg-indigo-50/45 dark:bg-indigo-950/20'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!notif.isRead) {
+                          void markBusinessNotificationRead(notif);
+                        }
+                        navigate(
+                          notif.reportId && !notif.route
+                            ? `/alerts?tab=reports&report=${notif.reportId}`
+                            : notif.route || '/alerts',
+                        );
+                      }}
+                      className="flex-1 text-start flex items-start gap-3 min-w-0"
                     >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!notif.isRead) {
-                            void markBusinessNotificationRead(notif);
-                          }
-                          navigate(
-                            notif.reportId
-                              ? `/notifications?tab=reports&report=${notif.reportId}`
-                              : notif.route || '/notifications',
-                          );
-                        }}
-                        className="flex-1 text-start flex items-start gap-3 min-w-0"
+                      <div
+                        className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${vis.iconBox}`}
                       >
-                        <div
-                          className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                            priority === 'high'
-                              ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400'
-                              : priority === 'medium'
-                                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400'
-                                : 'bg-indigo-50 dark:bg-indigo-950/50 text-[#6366F1] dark:text-indigo-400'
-                          }`}
-                        >
-                          <BellRing className="w-4 h-4" />
+                        <SevIcon className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide ${vis.badge}`}
+                          >
+                            {t(`dailyNotifications.priorityLabels.${priority}`)}
+                          </span>
+                          <span className="font-semibold text-[#101B35] dark:text-slate-100 text-sm">
+                            {notif.title}
+                          </span>
+                          {notif.status && notif.status !== 'active' && (
+                            <StatusBadge tone={notif.status === 'resolved' ? 'success' : 'neutral'}>
+                              {notif.status === 'resolved'
+                                ? t('smartAlerts.actions.resolve')
+                                : t('smartAlerts.actions.dismiss')}
+                            </StatusBadge>
+                          )}
+                          {!notif.isRead && (
+                            <span className="text-[11px] font-semibold text-[#4F46E5] dark:text-indigo-400">
+                              · {t('notificationCenter.unreadLabel')}
+                            </span>
+                          )}
                         </div>
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <span
-                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide ${priorityBadgeClass}`}
-                            >
-                              {t(`dailyNotifications.priorityLabels.${priority}`)}
-                            </span>
-                            <span className="font-semibold text-[#101B35] dark:text-slate-100 text-sm">
-                              {notif.title}
-                            </span>
-                            {!notif.isRead && (
-                              <span className="text-[11px] font-semibold text-[#4F46E5] dark:text-indigo-400">
-                                · {t('notificationCenter.unreadLabel')}
-                              </span>
-                            )}
-                          </div>
                         <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                           {notif.message}
                         </p>
                         <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
-                          <span>{t(`dailyNotifications.categoryLabels.${notif.category}`)}</span>
-                          <span>
-                            · {notif.reportPeriod || fmtDate(notif.reportDate)}
-                          </span>
+                          <span>{catLabel}</span>
+                          <span>· {notif.reportPeriod || fmtDate(notif.reportDate)}</span>
                           {Boolean(notif.updatedAt || notif.createdAt) && (
                             <span>· {fmtDateTime(notif.updatedAt || notif.createdAt)}</span>
                           )}
@@ -1436,10 +2791,10 @@ export function DailyNotificationsPage() {
         </div>
       )}
 
-      {/* TAB 3: SETTINGS & PUSH */}
+      {/* TAB 6: SETTINGS, THRESHOLDS & PUSH */}
       {activeTab === 'settings' && (
         <div className="space-y-6">
-          {/* Schedule & Categories */}
+          {/* Schedule, Thresholds & Categories */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
               <div>
@@ -1540,7 +2895,114 @@ export function DailyNotificationsPage() {
               </div>
             </div>
 
-            {/* Category Toggles */}
+            {/* Smart Alert Thresholds */}
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  {t('smartAlerts.settings.thresholdsHeading')}
+                </h3>
+                <button
+                  type="button"
+                  disabled={prefSaving}
+                  onClick={() =>
+                    void handleSavePrefs(
+                      {
+                        enabled: draftEnabled,
+                        preferredTime: draftTime,
+                        pushEnabled: draftPush,
+                        categories: draftCats,
+                      },
+                      true,
+                    )
+                  }
+                  className="px-4 min-h-[38px] rounded-lg bg-[#4F46E5] hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {t('common.save')}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {t('smartAlerts.settings.monthlyBudgetLabel')} ({activeBusiness.currency})
+                  </label>
+                  <CurrencyInput
+                    allowZero
+                    allowDecimals={false}
+                    currencyPrefix={activeBusiness.currency}
+                    value={draftBudget}
+                    onValueChange={(val) => setDraftBudget(val)}
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {t('smartAlerts.settings.monthlyBudgetHint')}
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="alert-expiry-days"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    {t('smartAlerts.settings.expiryDaysLabel')}
+                  </label>
+                  <input
+                    id="alert-expiry-days"
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={draftExpiryDays}
+                    onChange={(e) =>
+                      setDraftExpiryDays(Number(e.target.value) || DEFAULT_EXPIRY_ALERT_DAYS)
+                    }
+                    className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular focus:outline-none focus:ring-2 focus:ring-[#6366F1]/30 focus:border-[#6366F1]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="alert-payment-days"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    {t('smartAlerts.settings.paymentDaysLabel')}
+                  </label>
+                  <input
+                    id="alert-payment-days"
+                    type="number"
+                    min={1}
+                    max={90}
+                    value={draftPaymentDays}
+                    onChange={(e) =>
+                      setDraftPaymentDays(Number(e.target.value) || DEFAULT_PAYMENT_REMINDER_DAYS)
+                    }
+                    className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular focus:outline-none focus:ring-2 focus:ring-[#6366F1]/30 focus:border-[#6366F1]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="alert-sales-drop-pct"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    {t('smartAlerts.settings.salesDropPctLabel')}
+                  </label>
+                  <input
+                    id="alert-sales-drop-pct"
+                    type="number"
+                    min={5}
+                    max={95}
+                    value={draftSalesDropPct}
+                    onChange={(e) =>
+                      setDraftSalesDropPct(
+                        Number(e.target.value) || DEFAULT_SALES_DROP_THRESHOLD_PCT,
+                      )
+                    }
+                    className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular focus:outline-none focus:ring-2 focus:ring-[#6366F1]/30 focus:border-[#6366F1]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Category Toggles (All 9 Smart Alert Switches) */}
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 {t('dailyNotifications.categoriesHeading')}
@@ -1554,9 +3016,9 @@ export function DailyNotificationsPage() {
                       desc: t('dailyNotifications.catDailySummaryDesc'),
                     },
                     {
-                      key: 'salesReports',
-                      label: t('dailyNotifications.catSalesReports'),
-                      desc: t('dailyNotifications.catSalesReportsDesc'),
+                      key: 'payments',
+                      label: t('dailyNotifications.catPayments'),
+                      desc: t('dailyNotifications.catPaymentsDesc'),
                     },
                     {
                       key: 'lowStock',
@@ -1564,14 +3026,34 @@ export function DailyNotificationsPage() {
                       desc: t('dailyNotifications.catLowStockDesc'),
                     },
                     {
+                      key: 'expiringStock',
+                      label: t('smartAlerts.settings.catExpiringStock'),
+                      desc: t('smartAlerts.settings.catExpiringStockDesc'),
+                    },
+                    {
+                      key: 'salesReports',
+                      label: t('dailyNotifications.catSalesReports'),
+                      desc: t('dailyNotifications.catSalesReportsDesc'),
+                    },
+                    {
+                      key: 'salesPerformance',
+                      label: t('smartAlerts.settings.catSalesPerformance'),
+                      desc: t('smartAlerts.settings.catSalesPerformanceDesc'),
+                    },
+                    {
                       key: 'expenseAlerts',
                       label: t('dailyNotifications.catExpenseAlerts'),
                       desc: t('dailyNotifications.catExpenseAlertsDesc'),
                     },
                     {
-                      key: 'payments',
-                      label: t('dailyNotifications.catPayments'),
-                      desc: t('dailyNotifications.catPaymentsDesc'),
+                      key: 'expenseBudget',
+                      label: t('smartAlerts.settings.catExpenseBudget'),
+                      desc: t('smartAlerts.settings.catExpenseBudgetDesc'),
+                    },
+                    {
+                      key: 'keyActivities',
+                      label: t('smartAlerts.settings.catKeyActivities'),
+                      desc: t('smartAlerts.settings.catKeyActivitiesDesc'),
                     },
                   ] as Array<{
                     key: keyof NotificationCategoriesConfig;
@@ -1579,7 +3061,7 @@ export function DailyNotificationsPage() {
                     desc: string;
                   }>
                 ).map((cat) => {
-                  const checked = draftCats[cat.key];
+                  const checked = draftCats[cat.key] !== false;
                   return (
                     <div
                       key={cat.key}

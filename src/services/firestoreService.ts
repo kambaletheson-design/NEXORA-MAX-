@@ -1,5 +1,6 @@
 import {
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   runTransaction,
@@ -51,7 +52,9 @@ import {
   type Employee,
   type Expense,
   type ExpenseCategory,
+  type ExpenseObligationType,
   type ExpensePaymentMethod,
+  type ExpensePaymentStatus,
   type Farm,
   type Harvest,
   type Income,
@@ -294,6 +297,7 @@ export async function updateBusinessWorkspace(
     numberFormat?: NumberFormatLocale;
     taxRate: number;
     lowStockThreshold: number;
+    monthlyExpenseBudget?: number;
     phone?: string;
     location?: string;
     logoUrl?: string;
@@ -314,6 +318,10 @@ export async function updateBusinessWorkspace(
     lowStockThreshold: Math.max(0, Math.min(100000, Math.round(updates.lowStockThreshold))),
     updatedAt: serverTimestamp(),
   };
+
+  if (typeof updates.monthlyExpenseBudget === 'number' && Number.isFinite(updates.monthlyExpenseBudget)) {
+    bizUpdate.monthlyExpenseBudget = Math.max(0, roundCurrency(updates.monthlyExpenseBudget));
+  }
 
   if (updates.language) {
     bizUpdate.language = updates.language;
@@ -382,6 +390,7 @@ export async function updateBusinessSettingsPartial(
     numberFormat: NumberFormatLocale;
     taxRate: number;
     lowStockThreshold: number;
+    monthlyExpenseBudget?: number;
     phone: string;
     location: string;
     logoUrl: string;
@@ -415,6 +424,9 @@ export async function updateBusinessSettingsPartial(
   }
   if (patch.lowStockThreshold !== undefined) {
     bizUpdate.lowStockThreshold = Math.max(0, Math.min(100000, Math.round(patch.lowStockThreshold)));
+  }
+  if (patch.monthlyExpenseBudget !== undefined && Number.isFinite(patch.monthlyExpenseBudget)) {
+    bizUpdate.monthlyExpenseBudget = Math.max(0, roundCurrency(patch.monthlyExpenseBudget));
   }
   if (patch.notifications !== undefined) {
     bizUpdate.notifications = {
@@ -466,14 +478,20 @@ export async function createProduct(params: {
   imageUrl?: string;
   imageFile?: File | null;
   dateAdded?: string;
+  expiryDate?: string;
   onUploadProgress?: (pct: number) => void;
   clientTxId?: string;
 }): Promise<OfflineMutationResult> {
   const resolvedDateAdded = (params.dateAdded || todayIsoDate()).slice(0, 32);
+  const cleanExpiryDate =
+    params.expiryDate && params.expiryDate.trim().length >= 8
+      ? clampStr(params.expiryDate, 32)
+      : undefined;
   try {
     return await createProductOfflineFirst({
       ...params,
       dateAdded: resolvedDateAdded,
+      expiryDate: cleanExpiryDate,
       liveCommitFn: async (productId, resolvedImageUrl) => {
         const logId = generateEntityId('log');
         const batch = writeBatch(db);
@@ -495,6 +513,9 @@ export async function createProduct(params: {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
+        if (cleanExpiryDate) {
+          payload.expiryDate = cleanExpiryDate;
+        }
         if (params.supplierName && params.supplierName.trim()) {
           payload.supplierName = clampStr(params.supplierName, FIELD_LIMITS.SUPPLIER_NAME_MAX);
         }
@@ -534,6 +555,7 @@ export async function updateProduct(
     minStockLevel: number;
     supplierName?: string;
     imageUrl?: string;
+    expiryDate?: string;
     status: 'active' | 'archived';
   },
   actorUid: string,
@@ -569,6 +591,11 @@ export async function updateProduct(
         }
         if (resolvedImageUrl !== undefined) {
           updatePayload.imageUrl = clampStr(resolvedImageUrl, 1500);
+        }
+        if (updates.expiryDate !== undefined) {
+          const cleanExp = updates.expiryDate.trim();
+          updatePayload.expiryDate =
+            cleanExp.length >= 8 ? clampStr(cleanExp, 32) : deleteField();
         }
         batch.update(doc(db, 'products', product.id), updatePayload);
         batch.set(doc(db, 'audit_logs', logId), {
@@ -934,6 +961,7 @@ export async function createPurchase(params: {
   paymentStatus: 'paid' | 'unpaid';
   currency?: SupportedCurrency;
   purchaseDate: string;
+  dueDate?: string;
   notes?: string;
 }): Promise<string> {
   const purchaseId = generateEntityId('po');
@@ -966,6 +994,9 @@ export async function createPurchase(params: {
 
   if (params.currency) {
     payload.currency = params.currency;
+  }
+  if (params.dueDate && params.dueDate.trim().length >= 8) {
+    payload.dueDate = clampStr(params.dueDate, 32);
   }
   if (params.notes && params.notes.trim()) {
     payload.notes = clampStr(params.notes, FIELD_LIMITS.NOTES_MAX);
@@ -1226,12 +1257,20 @@ export async function createExpense(params: {
   reference?: string;
   currency?: SupportedCurrency;
   expenseDate: string;
+  dueDate?: string;
+  paymentStatus?: ExpensePaymentStatus;
+  obligationType?: ExpenseObligationType;
   notes?: string;
   clientTxId?: string;
 }): Promise<OfflineMutationResult> {
+  const cleanDueDate =
+    params.dueDate && params.dueDate.trim().length >= 8
+      ? clampStr(params.dueDate, 32)
+      : undefined;
   try {
     return await createExpenseOfflineFirst({
       ...params,
+      dueDate: cleanDueDate,
       liveCommitFn: async (expenseId) => {
         const logId = generateEntityId('log');
         const batch = writeBatch(db);
@@ -1254,6 +1293,9 @@ export async function createExpense(params: {
         if (params.reference && params.reference.trim()) {
           payload.reference = clampStr(params.reference, FIELD_LIMITS.REFERENCE_MAX);
         }
+        if (cleanDueDate) payload.dueDate = cleanDueDate;
+        if (params.paymentStatus) payload.paymentStatus = params.paymentStatus;
+        if (params.obligationType) payload.obligationType = params.obligationType;
         if (params.notes && params.notes.trim()) payload.notes = clampStr(params.notes, FIELD_LIMITS.NOTES_MAX);
 
         batch.set(doc(db, 'expenses', expenseId), payload);
@@ -1286,6 +1328,9 @@ export async function updateExpense(
     paymentMethod: ExpensePaymentMethod;
     reference?: string;
     expenseDate: string;
+    dueDate?: string;
+    paymentStatus?: ExpensePaymentStatus;
+    obligationType?: ExpenseObligationType;
     notes?: string;
   },
   actorUid: string,
@@ -1312,6 +1357,16 @@ export async function updateExpense(
         if (updates.vendor !== undefined) payload.vendor = clampStr(updates.vendor, FIELD_LIMITS.VENDOR_MAX);
         if (updates.reference !== undefined) {
           payload.reference = clampStr(updates.reference, FIELD_LIMITS.REFERENCE_MAX);
+        }
+        if (updates.dueDate !== undefined) {
+          const cleanDue = updates.dueDate.trim();
+          payload.dueDate = cleanDue.length >= 8 ? clampStr(cleanDue, 32) : deleteField();
+        }
+        if (updates.paymentStatus !== undefined) {
+          payload.paymentStatus = updates.paymentStatus;
+        }
+        if (updates.obligationType !== undefined) {
+          payload.obligationType = updates.obligationType;
         }
         if (updates.notes !== undefined) payload.notes = clampStr(updates.notes, FIELD_LIMITS.NOTES_MAX);
 

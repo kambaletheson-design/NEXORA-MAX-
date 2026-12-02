@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { CheckCircle2, Clock, CreditCard, Download, PackageCheck, Plus, Search, ShoppingBag, Trash2, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, CreditCard, Download, PackageCheck, Plus, Search, ShoppingBag, Trash2, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createPurchase,
@@ -39,6 +40,7 @@ const purchaseSchema = z.object({
   unitCost: z.number().min(0).max(MAX_FINANCIAL_AMOUNT),
   paymentStatus: z.enum(['paid', 'unpaid']),
   purchaseDate: z.string().min(8).max(32),
+  dueDate: z.string().max(32).optional(),
   notes: z.string().max(500).optional(),
 });
 
@@ -60,6 +62,9 @@ export function PurchasesPage() {
     todayBizDate,
   } = useAuth();
 
+  const [searchParams] = useSearchParams();
+  const highlightId = searchParams.get('highlight') || '';
+
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'ordered' | 'received'>('all');
   const [purchasesPage, setPurchasesPage] = useState(1);
@@ -80,6 +85,7 @@ export function PurchasesPage() {
       unitCost: 0,
       paymentStatus: 'unpaid',
       purchaseDate: todayBizDate,
+      dueDate: '',
       notes: '',
     },
   });
@@ -104,6 +110,14 @@ export function PurchasesPage() {
   useEffect(() => {
     setPurchasesPage(1);
   }, [search, statusFilter]);
+
+  useEffect(() => {
+    if (!highlightId) return;
+    const idx = filteredPurchases.findIndex((p) => p.id === highlightId);
+    if (idx >= 0) {
+      setPurchasesPage(Math.floor(idx / PURCHASES_PAGE_SIZE) + 1);
+    }
+  }, [highlightId, filteredPurchases]);
 
   const totalPurchasesPages = Math.max(1, Math.ceil(filteredPurchases.length / PURCHASES_PAGE_SIZE));
   const safePurchasesPage = Math.min(purchasesPage, totalPurchasesPages);
@@ -147,6 +161,7 @@ export function PurchasesPage() {
       unitCost: firstProd?.costPrice ?? 0,
       paymentStatus: 'unpaid',
       purchaseDate: todayBizDate,
+      dueDate: '',
       notes: '',
     });
     setErrorMsg(null);
@@ -182,6 +197,7 @@ export function PurchasesPage() {
         paymentStatus: values.paymentStatus,
         currency: activeBusiness.currency,
         purchaseDate: values.purchaseDate,
+        dueDate: values.dueDate?.trim() || undefined,
         notes: values.notes,
       });
       setModalOpen(false);
@@ -246,6 +262,7 @@ export function PurchasesPage() {
         t('purchases.unitCost'),
         t('purchases.totalCost'),
         t('sales.paymentStatus'),
+        t('smartAlerts.obligations.dueDateLabel'),
         t('common.status'),
       ],
       filteredPurchases.map((p) => [
@@ -258,6 +275,7 @@ export function PurchasesPage() {
         p.unitCost,
         p.totalCost,
         p.paymentStatus,
+        p.dueDate || '',
         p.status,
       ]),
     );
@@ -395,13 +413,34 @@ export function PurchasesPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-              {pagedPurchases.map((po) => (
-                <tr key={po.id} className="hover:bg-violet-50/30 dark:hover:bg-slate-800/40 transition-colors">
+              {pagedPurchases.map((po) => {
+                const isOverdue =
+                  po.paymentStatus === 'unpaid' &&
+                  Boolean(po.dueDate && po.dueDate.slice(0, 10) < todayBizDate);
+                const isHighlighted = Boolean(highlightId && po.id === highlightId);
+                return (
+                <tr
+                  key={po.id}
+                  className={`transition-colors ${
+                    isHighlighted
+                      ? 'bg-violet-50/80 dark:bg-violet-950/30 ring-1 ring-inset ring-[#8B5CF6]/40'
+                      : 'hover:bg-violet-50/30 dark:hover:bg-slate-800/40'
+                  }`}
+                >
                   <td className="py-3 px-4 font-mono text-xs font-semibold text-[#101B35] dark:text-slate-100">
                     {po.orderNumber}
                   </td>
                   <td className="py-3 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                    {fmtDate(po.purchaseDate)}
+                    <div>{fmtDate(po.purchaseDate)}</div>
+                    {po.dueDate && (
+                      <div
+                        className={`text-[11px] font-mono-tabular ${
+                          isOverdue ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-slate-400'
+                        }`}
+                      >
+                        {t('smartAlerts.obligations.dueDateLabel')}: {fmtDate(po.dueDate)}
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 px-4 font-medium text-[#101B35] dark:text-slate-100">
                     {po.supplierName}
@@ -420,7 +459,16 @@ export function PurchasesPage() {
                       onClick={() => void handleTogglePaymentStatus(po)}
                       className="disabled:opacity-50 hover:opacity-85 transition-opacity"
                     >
-                      <StatusBadge tone={po.paymentStatus === 'paid' ? 'success' : 'warning'}>
+                      <StatusBadge
+                        tone={
+                          po.paymentStatus === 'paid'
+                            ? 'success'
+                            : isOverdue
+                              ? 'danger'
+                              : 'warning'
+                        }
+                      >
+                        {isOverdue && <AlertTriangle className="w-3 h-3" />}
                         {t(`sales.${po.paymentStatus}`)}
                       </StatusBadge>
                     </button>
@@ -458,7 +506,8 @@ export function PurchasesPage() {
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
           {totalPurchasesPages > 1 && (
@@ -626,15 +675,27 @@ export function PurchasesPage() {
                   </span>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t('common.notes')}
-                  </label>
-                  <input
-                    type="text"
-                    {...form.register('notes')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('smartAlerts.obligations.dueDateLabel')} ({t('common.optional')})
+                    </label>
+                    <input
+                      type="date"
+                      {...form.register('dueDate')}
+                      className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t('common.notes')}
+                    </label>
+                    <input
+                      type="text"
+                      {...form.register('notes')}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
                 </div>
 
                 <div className="flex justify-end gap-2 pt-2">

@@ -3,9 +3,15 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, ArrowUpRight, Bell, CheckCircle2, Clock } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { CurrencyInput } from './CurrencyInput';
 import { TimezoneSelector } from './TimezoneSelector';
-import { formatLiveTimezoneClock } from '../../lib/format';
+import { formatLiveTimezoneClock, MAX_FINANCIAL_AMOUNT } from '../../lib/format';
 import { getFriendlyErrorMessage } from '../../lib/friendlyError';
+import {
+  DEFAULT_EXPIRY_ALERT_DAYS,
+  DEFAULT_PAYMENT_REMINDER_DAYS,
+  DEFAULT_SALES_DROP_THRESHOLD_PCT,
+} from '../../../shared/smartAlertsEngine';
 import {
   DEFAULT_DAILY_NOTIFICATION_TIME,
   isValidPreferredTime,
@@ -54,6 +60,20 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
   const [preferredTime, setPreferredTime] = useState(resolvedTime);
   const [categories, setCategories] = useState<NotificationCategoriesConfig>(resolvedCategories);
   const [opsNotifs, setOpsNotifs] = useState<BusinessNotifications>(resolvedOpsNotifs);
+
+  const initialBudget =
+    notificationPreferences?.monthlyExpenseBudget ?? activeBusiness?.monthlyExpenseBudget ?? 0;
+  const initialExpiryDays = notificationPreferences?.expiryAlertDays ?? DEFAULT_EXPIRY_ALERT_DAYS;
+  const initialPaymentDays =
+    notificationPreferences?.paymentReminderDays ?? DEFAULT_PAYMENT_REMINDER_DAYS;
+  const initialSalesDropPct =
+    notificationPreferences?.salesDropThresholdPct ?? DEFAULT_SALES_DROP_THRESHOLD_PCT;
+
+  const [monthlyBudget, setMonthlyBudget] = useState<number | ''>(initialBudget);
+  const [expiryAlertDays, setExpiryAlertDays] = useState<number>(initialExpiryDays);
+  const [paymentReminderDays, setPaymentReminderDays] = useState<number>(initialPaymentDays);
+  const [salesDropThresholdPct, setSalesDropThresholdPct] = useState<number>(initialSalesDropPct);
+
   const [busy, setBusy] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -65,10 +85,25 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
     setEnabled(resolvedEnabled);
     setPreferredTime(resolvedTime);
     setCategories(resolvedCategories);
+    setMonthlyBudget(
+      notificationPreferences?.monthlyExpenseBudget ?? activeBusiness?.monthlyExpenseBudget ?? 0,
+    );
+    setExpiryAlertDays(notificationPreferences?.expiryAlertDays ?? DEFAULT_EXPIRY_ALERT_DAYS);
+    setPaymentReminderDays(
+      notificationPreferences?.paymentReminderDays ?? DEFAULT_PAYMENT_REMINDER_DAYS,
+    );
+    setSalesDropThresholdPct(
+      notificationPreferences?.salesDropThresholdPct ?? DEFAULT_SALES_DROP_THRESHOLD_PCT,
+    );
   }, [
     notificationPreferences?.enabled,
     notificationPreferences?.preferredTime,
     notificationPreferences?.categories,
+    notificationPreferences?.monthlyExpenseBudget,
+    notificationPreferences?.expiryAlertDays,
+    notificationPreferences?.paymentReminderDays,
+    notificationPreferences?.salesDropThresholdPct,
+    activeBusiness?.monthlyExpenseBudget,
   ]);
 
   useEffect(() => {
@@ -94,33 +129,59 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
     window.setTimeout(() => setSavedNotice(null), 2500);
   };
 
+  const normalizedThresholds = () => ({
+    monthlyExpenseBudget:
+      monthlyBudget === '' || !Number.isFinite(Number(monthlyBudget))
+        ? 0
+        : Math.max(0, Math.min(MAX_FINANCIAL_AMOUNT, Number(monthlyBudget))),
+    expiryAlertDays: Math.max(1, Math.min(365, Math.round(Number(expiryAlertDays) || DEFAULT_EXPIRY_ALERT_DAYS))),
+    paymentReminderDays: Math.max(
+      1,
+      Math.min(90, Math.round(Number(paymentReminderDays) || DEFAULT_PAYMENT_REMINDER_DAYS)),
+    ),
+    salesDropThresholdPct: Math.max(
+      5,
+      Math.min(95, Math.round(Number(salesDropThresholdPct) || DEFAULT_SALES_DROP_THRESHOLD_PCT)),
+    ),
+  });
+
   const persistDailyPrefs = async (next: {
     enabled: boolean;
     preferredTime: string;
     categories: NotificationCategoriesConfig;
     timezone?: string;
     opsPatch?: Partial<BusinessNotifications>;
+    syncBusinessBudget?: boolean;
   }) => {
     if (busy) return;
     setErrorMsg(null);
     setSavedNotice(null);
     setBusy(true);
     try {
+      const thresholds = normalizedThresholds();
       await saveNotificationPreferences({
         enabled: next.enabled,
         preferredTime: next.preferredTime,
         pushEnabled: resolvedPush,
         categories: next.categories,
         timezone: next.timezone || activeTimezone,
+        ...thresholds,
       });
 
-      if (next.opsPatch) {
-        const mergedOps: BusinessNotifications = {
-          ...opsNotifs,
-          ...next.opsPatch,
-        };
-        setOpsNotifs(mergedOps);
-        await updateActiveBusinessSettings({ notifications: mergedOps });
+      if (next.opsPatch || next.syncBusinessBudget) {
+        const settingsPatch: Parameters<typeof updateActiveBusinessSettings>[0] = {};
+        if (next.opsPatch) {
+          const mergedOps: BusinessNotifications = {
+            ...opsNotifs,
+            ...next.opsPatch,
+          };
+          setOpsNotifs(mergedOps);
+          settingsPatch.notifications = mergedOps;
+        }
+        if (next.syncBusinessBudget) {
+          settingsPatch.monthlyExpenseBudget = thresholds.monthlyExpenseBudget;
+        }
+        await updateActiveBusinessSettings(settingsPatch);
       }
       showSaved();
     } catch (err) {
@@ -154,12 +215,25 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
     });
   };
 
+  const handleSaveThresholds = () => {
+    const clean = isValidPreferredTime(preferredTime.trim())
+      ? preferredTime.trim()
+      : DEFAULT_DAILY_NOTIFICATION_TIME;
+    void persistDailyPrefs({
+      enabled,
+      preferredTime: clean,
+      categories,
+      syncBusinessBudget: true,
+    });
+  };
+
   const handleTimezoneChange = async (nextTz: string) => {
     if (busy) return;
     setErrorMsg(null);
     setSavedNotice(null);
     setBusy(true);
     try {
+      const thresholds = normalizedThresholds();
       await updateActiveBusinessSettings({ timezone: nextTz });
       await saveNotificationPreferences({
         enabled,
@@ -169,6 +243,7 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
         pushEnabled: resolvedPush,
         categories,
         timezone: nextTz,
+        ...thresholds,
       });
       showSaved(`${t('settings.instantSaved')} (${nextTz})`);
     } catch (err) {
@@ -179,7 +254,7 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
   };
 
   const handleToggleCategory = (key: keyof NotificationCategoriesConfig) => {
-    const nextVal = !categories[key];
+    const nextVal = !(categories[key] !== false);
     const nextCategories: NotificationCategoriesConfig = {
       ...categories,
       [key]: nextVal,
@@ -242,14 +317,34 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
       desc: t('dailyNotifications.catLowStockDesc'),
     },
     {
+      key: 'expiringStock',
+      label: t('smartAlerts.settings.catExpiringStock'),
+      desc: t('smartAlerts.settings.catExpiringStockDesc'),
+    },
+    {
       key: 'salesReports',
       label: t('settings.notificationPreferences.salesReportsLabel'),
       desc: t('dailyNotifications.catSalesReportsDesc'),
     },
     {
+      key: 'salesPerformance',
+      label: t('smartAlerts.settings.catSalesPerformance'),
+      desc: t('smartAlerts.settings.catSalesPerformanceDesc'),
+    },
+    {
       key: 'expenseAlerts',
       label: t('settings.notificationPreferences.expenseAlertsLabel'),
       desc: t('dailyNotifications.catExpenseAlertsDesc'),
+    },
+    {
+      key: 'expenseBudget',
+      label: t('smartAlerts.settings.catExpenseBudget'),
+      desc: t('smartAlerts.settings.catExpenseBudgetDesc'),
+    },
+    {
+      key: 'keyActivities',
+      label: t('smartAlerts.settings.catKeyActivities'),
+      desc: t('smartAlerts.settings.catKeyActivitiesDesc'),
     },
   ];
 
@@ -287,7 +382,7 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
           )}
           <button
             type="button"
-            onClick={() => navigate('/notifications?tab=settings')}
+            onClick={() => navigate('/alerts?tab=settings')}
             className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
           >
             <span>{t('settings.notificationPreferences.openAlertsCenter')}</span>
@@ -433,7 +528,7 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
 
         <div className="divide-y divide-slate-100 dark:divide-slate-800">
           {categoryRows.map((cat) => {
-            const checked = categories[cat.key];
+            const checked = categories[cat.key] !== false;
             return (
               <div
                 key={cat.key}
@@ -499,6 +594,99 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
                 }`}
               />
             </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Smart Alert Thresholds */}
+      <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400 uppercase">
+            {t('smartAlerts.settings.thresholdsHeading')}
+          </h3>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleSaveThresholds}
+            className="px-4 min-h-[38px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-95 transition-opacity disabled:opacity-50"
+          >
+            {t('common.save')}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              {t('smartAlerts.settings.monthlyBudgetLabel')} ({activeBusiness.currency})
+            </label>
+            <CurrencyInput
+              allowZero
+              allowDecimals={false}
+              currencyPrefix={activeBusiness.currency}
+              value={monthlyBudget}
+              onValueChange={(val) => setMonthlyBudget(val)}
+            />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {t('smartAlerts.settings.monthlyBudgetHint')}
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="pref-expiry-days"
+              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              {t('smartAlerts.settings.expiryDaysLabel')}
+            </label>
+            <input
+              id="pref-expiry-days"
+              type="number"
+              min={1}
+              max={365}
+              value={expiryAlertDays}
+              onChange={(e) => setExpiryAlertDays(Number(e.target.value) || DEFAULT_EXPIRY_ALERT_DAYS)}
+              className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="pref-payment-days"
+              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              {t('smartAlerts.settings.paymentDaysLabel')}
+            </label>
+            <input
+              id="pref-payment-days"
+              type="number"
+              min={1}
+              max={90}
+              value={paymentReminderDays}
+              onChange={(e) =>
+                setPaymentReminderDays(Number(e.target.value) || DEFAULT_PAYMENT_REMINDER_DAYS)
+              }
+              className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="pref-sales-drop-pct"
+              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              {t('smartAlerts.settings.salesDropPctLabel')}
+            </label>
+            <input
+              id="pref-sales-drop-pct"
+              type="number"
+              min={5}
+              max={95}
+              value={salesDropThresholdPct}
+              onChange={(e) =>
+                setSalesDropThresholdPct(Number(e.target.value) || DEFAULT_SALES_DROP_THRESHOLD_PCT)
+              }
+              className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+            />
           </div>
         </div>
       </div>

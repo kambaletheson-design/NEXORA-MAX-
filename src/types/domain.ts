@@ -208,6 +208,10 @@ export type PaymentMethod = 'cash' | 'mobile_money' | 'bank_transfer' | 'card' |
 
 export type ExpensePaymentMethod = 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
 
+export type ExpensePaymentStatus = 'paid' | 'pending' | 'unpaid';
+
+export type ExpenseObligationType = 'rent' | 'loan' | 'supplier' | 'tax' | 'utility' | 'other';
+
 export type ExpenseCategory =
   | 'inventory_purchase'
   | 'rent'
@@ -395,6 +399,7 @@ export interface Business {
   numberFormat?: NumberFormatLocale;
   taxRate: number;
   lowStockThreshold: number;
+  monthlyExpenseBudget?: number;
   phone?: string;
   location?: string;
   logoUrl?: string;
@@ -424,6 +429,7 @@ export interface Product {
   supplierName?: string;
   imageUrl?: string;
   dateAdded?: string;
+  expiryDate?: string;
   status: 'active' | 'archived';
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -482,6 +488,7 @@ export interface Purchase {
   status: 'ordered' | 'received';
   currency?: SupportedCurrency;
   purchaseDate: string;
+  dueDate?: string;
   notes?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -517,6 +524,9 @@ export interface Expense {
   reference?: string;
   currency?: SupportedCurrency;
   expenseDate: string;
+  dueDate?: string;
+  paymentStatus?: ExpensePaymentStatus;
+  obligationType?: ExpenseObligationType;
   notes?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -1083,6 +1093,10 @@ export interface NotificationCategoriesConfig {
   lowStock: boolean;
   expenseAlerts: boolean;
   payments: boolean;
+  expiringStock?: boolean;
+  salesPerformance?: boolean;
+  expenseBudget?: boolean;
+  keyActivities?: boolean;
 }
 
 export const DEFAULT_NOTIFICATION_CATEGORIES: NotificationCategoriesConfig = {
@@ -1091,6 +1105,10 @@ export const DEFAULT_NOTIFICATION_CATEGORIES: NotificationCategoriesConfig = {
   lowStock: true,
   expenseAlerts: true,
   payments: true,
+  expiringStock: true,
+  salesPerformance: true,
+  expenseBudget: true,
+  keyActivities: true,
 };
 
 export interface NotificationPreferences {
@@ -1105,6 +1123,10 @@ export interface NotificationPreferences {
   preferredTime: string; // HH:MM 24h in business timezone
   pushEnabled: boolean;
   categories: NotificationCategoriesConfig;
+  monthlyExpenseBudget?: number;
+  expiryAlertDays?: number;
+  paymentReminderDays?: number;
+  salesDropThresholdPct?: number;
   lastSentDate?: string; // YYYY-MM-DD in business timezone
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -1269,17 +1291,45 @@ export interface DailyBusinessReport {
   updatedAt?: unknown;
 }
 
+export type SmartAlertCategory =
+  | 'customer_debt'
+  | 'payable_debt'
+  | 'low_stock'
+  | 'sales_performance'
+  | 'expense_budget'
+  | 'expiring_stock'
+  | 'upcoming_payment'
+  | 'business_report'
+  | 'key_activity';
+
 export type BusinessNotificationCategory =
+  | SmartAlertCategory
   | 'daily_summary'
   | 'sales_report'
-  | 'low_stock'
   | 'stock_forecast'
   | 'expense_alert'
   | 'payment_alert'
   | 'debt_alert'
   | 'shipment_update';
 
-export type BusinessNotificationSeverity = 'info' | 'warning' | 'critical';
+export type BusinessNotificationSeverity =
+  | 'critical'
+  | 'warning'
+  | 'upcoming'
+  | 'info'
+  | 'success';
+
+export type BusinessNotificationStatus = 'active' | 'resolved' | 'dismissed';
+
+export type BusinessNotificationEntityType =
+  | 'customer'
+  | 'sale'
+  | 'product'
+  | 'purchase'
+  | 'expense'
+  | 'shipment'
+  | 'report'
+  | 'business';
 
 export interface BusinessNotification {
   id: string;
@@ -1292,6 +1342,18 @@ export interface BusinessNotification {
   category: BusinessNotificationCategory;
   severity: BusinessNotificationSeverity;
   priority?: BusinessAlertPriority;
+  status?: BusinessNotificationStatus;
+  resolvedAtIso?: string;
+  resolvedBy?: string;
+  relatedEntityType?: BusinessNotificationEntityType;
+  relatedEntityId?: string;
+  businessName?: string;
+  recommendedAction?: string;
+  aiExplanation?: string;
+  fingerprint?: string;
+  metricValue?: number;
+  currency?: SupportedCurrency;
+  dueDate?: string;
   title: string;
   message: string;
   route: string;
@@ -1299,6 +1361,125 @@ export interface BusinessNotification {
   pushDelivered: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface SmartAlertDebtorRow {
+  customerKey: string;
+  customerName: string;
+  customerPhone?: string;
+  totalBalance: number;
+  overdueBalance: number;
+  dueSoonBalance: number;
+  noDueDateBalance: number;
+  invoiceCount: number;
+  overdueInvoicesCount: number;
+  nextDueDate: string | null;
+  oldestDueDate: string | null;
+  invoiceIds: string[];
+  status: 'overdue' | 'due_today' | 'approaching' | 'no_due_date';
+  route: string;
+}
+
+export interface CustomerDebtPortfolio {
+  totalCustomerDebts: number;
+  openDebtsCount: number;
+  overdueAmount: number;
+  overdueCount: number;
+  dueTodayAmount: number;
+  dueTodayCount: number;
+  approachingAmount: number;
+  approachingCount: number;
+  noDueDateAmount: number;
+  noDueDateCount: number;
+  paidDebtsAmount: number;
+  paidInvoicesCount: number;
+  debtors: SmartAlertDebtorRow[];
+}
+
+export interface ObligationReminderItem {
+  id: string;
+  sourceType: 'purchase' | 'expense';
+  obligationType: ExpenseObligationType;
+  title: string;
+  counterparty: string;
+  amount: number;
+  dueDate: string | null;
+  daysDelta: number | null;
+  status: 'overdue' | 'due_today' | 'upcoming' | 'unscheduled_unpaid';
+  route: string;
+}
+
+export interface ExpiringProductItem {
+  productId: string;
+  name: string;
+  sku: string;
+  quantity: number;
+  unit: string;
+  expiryDate: string;
+  daysRemaining: number;
+  status: 'expired' | 'expiring_critical' | 'expiring_soon';
+  route: string;
+}
+
+export interface ExpenseBudgetStatus {
+  monthKey: string;
+  currentMonthExpenses: number;
+  monthlyBudget: number | null;
+  budgetUtilizationPct: number | null;
+  baselineDailyAvg: number;
+  todayExpenses: number;
+  isBudgetExceeded: boolean;
+  isBudgetApproaching: boolean;
+}
+
+export interface BusinessSmartAlertEvaluation {
+  businessId: string;
+  businessName: string;
+  currency: SupportedCurrency;
+  timezone: string;
+  reportDate: string;
+  alerts: BusinessNotification[];
+  debtPortfolio: CustomerDebtPortfolio;
+  obligationsSummary: {
+    totalPayableAmount: number;
+    overdueCount: number;
+    overdueAmount: number;
+    upcomingCount: number;
+    upcomingAmount: number;
+    items: ObligationReminderItem[];
+  };
+  expiringProducts: ExpiringProductItem[];
+  lowStockProducts: DailyLowStockItem[];
+  budgetStatus: ExpenseBudgetStatus;
+  salesComparison: {
+    hasSufficientHistory: boolean;
+    recentWindowRevenue: number;
+    previousWindowRevenue: number;
+    changePct: number | null;
+    activeSaleDays: number;
+  };
+  countsBySeverity: Record<BusinessNotificationSeverity, number>;
+  evaluatedAtIso: string;
+}
+
+export interface MultiBusinessCurrencyAlertGroup {
+  currency: SupportedCurrency;
+  businessCount: number;
+  totalCustomerDebts: number;
+  overdueCustomerDebts: number;
+  paidCustomerDebts: number;
+  totalPayablesAndObligations: number;
+  currentMonthExpenses: number;
+}
+
+export interface MultiBusinessSmartAlertPortfolio {
+  evaluations: BusinessSmartAlertEvaluation[];
+  allAlerts: BusinessNotification[];
+  currencyGroups: MultiBusinessCurrencyAlertGroup[];
+  countsBySeverity: Record<BusinessNotificationSeverity, number>;
+  totalBusinesses: number;
+  businessesWithCriticalAlerts: number;
+  generatedAtIso: string;
 }
 
 export interface FcmDeviceToken {

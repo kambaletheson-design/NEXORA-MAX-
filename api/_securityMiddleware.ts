@@ -263,6 +263,26 @@ export const generateDailyRequestSchema = z.object({
     .passthrough(),
 });
 
+export const smartAlertAdviseSchema = z.object({
+  businessId: z.string().trim().min(1).max(128),
+  businessName: z.string().trim().min(1).max(160),
+  ownerId: z.string().trim().min(1).max(128),
+  language: z.string().max(16).optional(),
+  currency: z.string().max(12).optional(),
+  focusAlert: z
+    .object({
+      id: z.string().max(260),
+      category: z.string().max(64),
+      severity: z.enum(['critical', 'warning', 'upcoming', 'info', 'success']),
+      title: z.string().max(220),
+      message: z.string().max(700),
+      metricValue: z.number().finite().optional(),
+      dueDate: z.string().max(32).optional(),
+    })
+    .optional(),
+  snapshot: z.record(z.string(), z.unknown()),
+});
+
 const pushTokenObjectSchema = z.object({
   id: z.string().max(160).optional(),
   token: z.string().trim().min(10).max(512),
