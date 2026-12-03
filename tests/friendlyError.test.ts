@@ -64,6 +64,21 @@ async function runTests() {
       { language: 'en' },
     );
     assert.equal(enMsg, 'You do not have permission to view this information.');
+
+    assert.equal(
+      getFriendlyErrorMessage(
+        { code: 'permission-denied', message: 'Missing or insufficient permissions.' },
+        { language: 'sw', operation: 'write' },
+      ),
+      'Huna ruhusa ya kuhifadhi au kubadilisha taarifa hizi.',
+    );
+    assert.equal(
+      getFriendlyErrorMessage(
+        { code: 'permission-denied', message: 'Missing or insufficient permissions.' },
+        { language: 'en', operation: 'write' },
+      ),
+      'You do not have permission to save or update this information.',
+    );
   });
 
   await test('getFriendlyErrorMessage maps auth-required, missing report, and general errors to Swahili/English', () => {

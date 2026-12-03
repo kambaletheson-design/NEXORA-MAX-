@@ -64,6 +64,10 @@ import {
   type OfflinePendingSummary,
   type OfflineQueuedOperation,
 } from '../../shared/offlineSyncEngine';
+import {
+  computeDebtDashboardMetrics,
+  generateDebtReminders,
+} from '../../shared/debtEngine';
 import { performanceMonitor } from '../lib/performanceMonitor';
 import { clearDriverOfflineStorage } from '../services/nexoraTrackService';
 import {
@@ -91,6 +95,10 @@ import {
   DailyBusinessReport,
   DailyReportGenerationSource,
   DateFormatOption,
+  DebtDashboardMetrics,
+  DebtPaymentRecord,
+  DebtRecord,
+  DebtReminderItem,
   Driver,
   Employee,
   Expense,
@@ -161,6 +169,10 @@ interface AuthContextValue {
   todayBizDate: string;
   products: Product[];
   sales: Sale[];
+  debts: DebtRecord[];
+  debtPayments: DebtPaymentRecord[];
+  debtMetrics: DebtDashboardMetrics;
+  debtReminders: DebtReminderItem[];
   purchases: Purchase[];
   incomes: Income[];
   expenses: Expense[];
@@ -180,6 +192,8 @@ interface AuthContextValue {
   verifiedWorkspace: {
     products: Product[];
     sales: Sale[];
+    debts: DebtRecord[];
+    debtPayments: DebtPaymentRecord[];
     expenses: Expense[];
     customers: Customer[];
     incomes: Income[];
@@ -288,6 +302,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [debts, setDebts] = useState<DebtRecord[]>([]);
+  const [debtPayments, setDebtPayments] = useState<DebtPaymentRecord[]>([]);
   const [incomes, setIncomes] = useState<Income[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -412,6 +428,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setBusinessesSynced(false);
         setProducts([]);
         setSales([]);
+        setDebts([]);
+        setDebtPayments([]);
         setPurchases([]);
         setIncomes([]);
         setExpenses([]);
@@ -824,6 +842,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!authReady || !user || !emailVerified || !activeBusiness) {
       setProducts([]);
       setSales([]);
+      setDebts([]);
+      setDebtPayments([]);
       setPurchases([]);
       setIncomes([]);
       setExpenses([]);
@@ -857,7 +877,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setWorkspaceDataLoading(true);
     setNotificationPrefLoaded(false);
     // Tier 1 core business streams unlock the interactive workspace immediately
-    let pendingTier1 = 7;
+    let pendingTier1 = 8;
     const markTier1Loaded = () => {
       pendingTier1 -= 1;
       if (pendingTier1 <= 0) {
@@ -892,6 +912,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       setProducts((prev) => (prev.length === 0 ? snap.data.products || [] : prev));
       setSales((prev) => (prev.length === 0 ? snap.data.sales || [] : prev));
+      setDebts((prev) => (prev.length === 0 ? snap.data.debts || [] : prev));
+      setDebtPayments((prev) => (prev.length === 0 ? snap.data.debtPayments || [] : prev));
       setExpenses((prev) => (prev.length === 0 ? snap.data.expenses || [] : prev));
       setCustomers((prev) => (prev.length === 0 ? snap.data.customers || [] : prev));
       setMarketplaceOrders((prev) => (prev.length === 0 ? snap.data.marketplaceOrders || [] : prev));
@@ -1040,6 +1062,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       markTier1Loaded();
     }
 
+    listenBizCollection<DebtRecord>(
+      'debts',
+      setDebts,
+      (a, b) => a.dueDate.localeCompare(b.dueDate) || b.debtDate.localeCompare(a.debtDate),
+      400,
+      true,
+      hasPerm('finance', 'sales', 'customers', 'reports', 'ai'),
+    );
     listenBizCollection<Expense>(
       'expenses',
       setExpenses,
@@ -1099,6 +1129,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Tier 2: Deferred secondary operational modules to avoid listener congestion on low-end Android startup
     const attachTier2Listeners = () => {
       if (cancelled) return;
+      listenBizCollection<DebtPaymentRecord>(
+        'debt_payments',
+        setDebtPayments,
+        (a, b) => b.paymentDate.localeCompare(a.paymentDate) || b.id.localeCompare(a.id),
+        500,
+        false,
+        hasPerm('finance', 'sales', 'customers', 'reports'),
+      );
       listenBizCollection<Purchase>(
         'purchases',
         setPurchases,
@@ -1287,6 +1325,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (
       products.length === 0 &&
       sales.length === 0 &&
+      debts.length === 0 &&
       expenses.length === 0 &&
       customers.length === 0 &&
       shipments.length === 0 &&
@@ -1302,6 +1341,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           business: activeBusiness,
           products,
           sales,
+          debts,
+          debtPayments,
           expenses,
           customers,
           marketplaceOrders,
@@ -1321,6 +1362,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isOnline,
     products,
     sales,
+    debts,
+    debtPayments,
     expenses,
     customers,
     marketplaceOrders,
@@ -1332,6 +1375,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const verifiedWorkspace = useMemo(() => {
     const pRes = dedupeRecordsById(products);
     const sRes = dedupeRecordsById(sales);
+    const dRes = dedupeRecordsById(debts);
+    const dpRes = dedupeRecordsById(debtPayments);
     const eRes = dedupeRecordsById(expenses);
     const cRes = dedupeRecordsById(customers);
     const iRes = dedupeRecordsById(incomes);
@@ -1341,6 +1386,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const duplicateCount =
       pRes.duplicateCount +
       sRes.duplicateCount +
+      dRes.duplicateCount +
+      dpRes.duplicateCount +
       eRes.duplicateCount +
       cRes.duplicateCount +
       iRes.duplicateCount +
@@ -1353,6 +1400,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return {
       products: pRes.items,
       sales: sRes.items,
+      debts: dRes.items,
+      debtPayments: dpRes.items,
       expenses: eRes.items,
       customers: cRes.items,
       incomes: iRes.items,
@@ -1361,13 +1410,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       marketplaceOrders: ordRes.items,
       duplicateCount,
     };
-  }, [products, sales, expenses, customers, incomes, purchases, shipments, marketplaceOrders]);
+  }, [products, sales, debts, debtPayments, expenses, customers, incomes, purchases, shipments, marketplaceOrders]);
 
   const overlaidWorkspace = useMemo(
     () =>
       overlayPendingOperationsOnWorkspaceData({
         products: verifiedWorkspace.products,
         sales: verifiedWorkspace.sales,
+        debts: verifiedWorkspace.debts,
+        debtPayments: verifiedWorkspace.debtPayments,
         expenses: verifiedWorkspace.expenses,
         customers: verifiedWorkspace.customers,
         marketplaceOrders: verifiedWorkspace.marketplaceOrders,
@@ -1379,6 +1430,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [
       verifiedWorkspace.products,
       verifiedWorkspace.sales,
+      verifiedWorkspace.debts,
+      verifiedWorkspace.debtPayments,
       verifiedWorkspace.expenses,
       verifiedWorkspace.customers,
       verifiedWorkspace.marketplaceOrders,
@@ -1387,6 +1440,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user?.uid,
       activeBusiness?.id,
     ],
+  );
+
+  const debtMetrics = useMemo(
+    () =>
+      computeDebtDashboardMetrics(overlaidWorkspace.debts, overlaidWorkspace.debtPayments, {
+        todayIso: todayBizDate,
+        businessId: activeBusiness?.id,
+      }),
+    [overlaidWorkspace.debts, overlaidWorkspace.debtPayments, todayBizDate, activeBusiness?.id],
+  );
+
+  const debtReminders = useMemo(
+    () =>
+      generateDebtReminders(overlaidWorkspace.debts, {
+        todayIso: todayBizDate,
+        currency: activeBusiness?.currency || 'TZS',
+        language,
+        businessId: activeBusiness?.id,
+      }),
+    [overlaidWorkspace.debts, todayBizDate, activeBusiness?.currency, activeBusiness?.id, language],
   );
 
   // Listen for FCM foreground messages
@@ -1453,6 +1526,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ownerId: activeBusiness.ownerId,
       products: verifiedWorkspace.products,
       sales: verifiedWorkspace.sales,
+      debts: verifiedWorkspace.debts,
+      debtPayments: verifiedWorkspace.debtPayments,
       purchases: verifiedWorkspace.purchases,
       expenses: verifiedWorkspace.expenses,
       incomes: verifiedWorkspace.incomes,
@@ -1467,6 +1542,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     dailyReports,
     verifiedWorkspace.products,
     verifiedWorkspace.sales,
+    verifiedWorkspace.debts,
+    verifiedWorkspace.debtPayments,
     verifiedWorkspace.purchases,
     verifiedWorkspace.expenses,
     verifiedWorkspace.incomes,
@@ -2256,6 +2333,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       todayBizDate,
       products: overlaidWorkspace.products,
       sales: overlaidWorkspace.sales,
+      debts: overlaidWorkspace.debts,
+      debtPayments: overlaidWorkspace.debtPayments,
+      debtMetrics,
+      debtReminders,
       purchases: verifiedWorkspace.purchases,
       incomes: verifiedWorkspace.incomes,
       expenses: overlaidWorkspace.expenses,
@@ -2337,6 +2418,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       fmtDateTime,
       todayBizDate,
       overlaidWorkspace,
+      debtMetrics,
+      debtReminders,
       verifiedWorkspace,
       suppliers,
       employees,

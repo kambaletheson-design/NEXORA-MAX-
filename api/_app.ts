@@ -36,6 +36,8 @@ import type {
   BusinessNotification,
   Customer,
   DailyBusinessReport,
+  DebtPaymentRecord,
+  DebtRecord,
   Expense,
   Income,
   NotificationPreferences,
@@ -2065,11 +2067,16 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       const snapshot = body.snapshot as Record<string, unknown>;
       const counts = (snapshot.countsBySeverity || {}) as Record<string, number>;
       const debtPortfolio = (snapshot.debtPortfolio || {}) as Record<string, unknown>;
+      const unifiedDebtMetrics = (snapshot.unifiedDebtMetrics || {}) as Record<string, unknown>;
+      const debtReminders = Array.isArray(snapshot.debtReminders)
+        ? (snapshot.debtReminders as Array<Record<string, unknown>>)
+        : [];
       const obligations = (snapshot.obligationsSummary || {}) as Record<string, unknown>;
       const lowStockCount = Number(snapshot.lowStockCount || 0);
       const expiringCount = Number(snapshot.expiringCount || 0);
-      const overdueDebtAmt = Number(debtPortfolio.overdueAmount || 0);
-      const totalDebtAmt = Number(debtPortfolio.totalCustomerDebts || 0);
+      const overdueDebtAmt = Number(unifiedDebtMetrics.overdueAmount ?? debtPortfolio.overdueAmount ?? 0);
+      const totalDebtAmt = Number(unifiedDebtMetrics.totalCustomerDebts ?? debtPortfolio.totalCustomerDebts ?? 0);
+      const totalBusinessDebtAmt = Number(unifiedDebtMetrics.totalBusinessDebts || 0);
       const overdueObligAmt = Number(obligations.overdueAmount || 0);
 
       const deterministicFallback = () => {
@@ -2078,23 +2085,28 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         const riskLevel: 'high' | 'medium' | 'low' =
           criticalCount > 0 || overdueDebtAmt > 0 || overdueObligAmt > 0
             ? 'high'
-            : warningCount > 0 || lowStockCount > 0 || expiringCount > 0
+            : warningCount > 0 || lowStockCount > 0 || expiringCount > 0 || totalBusinessDebtAmt > 0
               ? 'medium'
               : 'low';
 
         const actions: string[] = [];
-        if (overdueDebtAmt > 0) {
+        for (const rem of debtReminders.slice(0, 2)) {
+          const msg = typeof rem.message === 'string' ? rem.message.trim() : '';
+          if (msg) actions.push(msg);
+        }
+        if (overdueDebtAmt > 0 && actions.length === 0) {
           actions.push(
             isSw
               ? `Fuatilia madeni yaliyochelewa ya wateja (${overdueDebtAmt.toLocaleString()} ${currency}) leo.`
               : `Follow up overdue customer receivables (${overdueDebtAmt.toLocaleString()} ${currency}) today.`,
           );
         }
-        if (overdueObligAmt > 0) {
+        if (overdueObligAmt > 0 || totalBusinessDebtAmt > 0) {
+          const payAmt = overdueObligAmt > 0 ? overdueObligAmt : totalBusinessDebtAmt;
           actions.push(
             isSw
-              ? `Kagua madeni ya kulipa yaliyochelewa (${overdueObligAmt.toLocaleString()} ${currency}) kuepuka faini.`
-              : `Settle or reschedule overdue payables (${overdueObligAmt.toLocaleString()} ${currency}) to avoid penalties.`,
+              ? `Kagua madeni ya biashara yanayopaswa kulipwa (${payAmt.toLocaleString()} ${currency}) kuepuka faini.`
+              : `Review business debt obligations (${payAmt.toLocaleString()} ${currency}) to avoid late penalties.`,
           );
         }
         if (expiringCount > 0) {
@@ -2124,8 +2136,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             ? `${body.focusAlert.title}: ${body.focusAlert.message} Kagua kumbukumbu za ${body.businessName} na utekeleze hatua za kipaumbele hapa chini.`
             : `${body.focusAlert.title}: ${body.focusAlert.message} Review ${body.businessName} records and execute the prioritized actions below.`
           : isSw
-            ? `Kwa ${body.businessName}: Kuna tahadhari ${criticalCount} za dharura na madeni ya wateja ya ${totalDebtAmt.toLocaleString()} ${currency}. Zingatia vipaumbele vifuatavyo kulinda mzunguko wa fedha.`
-            : `For ${body.businessName}: There are ${criticalCount} critical alert(s) and ${totalDebtAmt.toLocaleString()} ${currency} in total customer receivables. Prioritize cash collection and urgent stock actions.`;
+            ? `Kwa ${body.businessName}: Kuna tahadhari ${criticalCount} za dharura, madeni ya wateja ya ${totalDebtAmt.toLocaleString()} ${currency}, na madeni ya biashara ya ${totalBusinessDebtAmt.toLocaleString()} ${currency}. Zingatia vipaumbele vifuatavyo.`
+            : `For ${body.businessName}: There are ${criticalCount} critical alert(s), ${totalDebtAmt.toLocaleString()} ${currency} in customer receivables, and ${totalBusinessDebtAmt.toLocaleString()} ${currency} in business debts.`;
 
         return {
           summary,
@@ -2374,6 +2386,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           shipmentsDocs,
           cropsDocs,
           customersDocs,
+          debtsDocs,
+          debtPaymentsDocs,
           existingNotifDocs,
         ] = await Promise.all([
           runStructuredQuery({ from: [{ collectionId: 'products' }], where: ownerFilter }),
@@ -2388,6 +2402,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           runStructuredQuery({ from: [{ collectionId: 'shipments' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'crops' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'customers' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'debts' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'debt_payments' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'business_notifications' }], where: ownerFilter }),
         ]);
 
@@ -2462,6 +2478,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           ownerId,
           products: productsDocs.map((d) => d.data as unknown as Product),
           sales: mergedSales,
+          debts: debtsDocs.map((d) => d.data as unknown as DebtRecord),
+          debtPayments: debtPaymentsDocs.map((d) => d.data as unknown as DebtPaymentRecord),
           purchases: purchasesDocs.map((d) => d.data as unknown as Purchase),
           expenses: expensesDocs.map((d) => d.data as unknown as Expense),
           incomes: incomesDocs.map((d) => d.data as unknown as Income),
@@ -3168,14 +3186,26 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         const exp = Number(fin.expensesTotal || 0);
         const profit = Number(fin.netProfit || 0);
         const cur = String((businessContext.business as Record<string, unknown> | undefined)?.currency || '');
+        const alertsSnap = (businessContext.smartAlertsSnapshot || {}) as Record<string, unknown>;
+        const unifiedDebts = (alertsSnap.unifiedDebtMetrics || {}) as Record<string, unknown>;
+        const custDebts = Number(unifiedDebts.totalCustomerDebts || 0);
+        const bizDebts = Number(unifiedDebts.totalBusinessDebts || 0);
+        const debtNoteSw =
+          custDebts > 0 || bizDebts > 0
+            ? ` Madeni ya wateja: ${custDebts.toLocaleString()} ${cur}; madeni ya biashara: ${bizDebts.toLocaleString()} ${cur}.`
+            : '';
+        const debtNoteEn =
+          custDebts > 0 || bizDebts > 0
+            ? ` Customer debts: ${custDebts.toLocaleString()} ${cur}; business debts: ${bizDebts.toLocaleString()} ${cur}.`
+            : '';
         if (langCode === 'sw') {
           return rev === 0
-            ? `Kulingana na rekodi zako halisi za biashara, mauzo yaliyorekodiwa ni 0 ${cur} na matumizi ni ${exp.toLocaleString()} ${cur}. Anza kwa kurekodi mauzo na stoo yako ya kila siku ili nipate kukupa uchambuzi wa kina zaidi. Kumbuka mabadiliko yoyote ya kifedha au stoo yanahitaji idhini yako.`
-            : `Kulingana na rekodi zako halisi: Mapato ya mauzo ni ${rev.toLocaleString()} ${cur}, matumizi ni ${exp.toLocaleString()} ${cur}, na faida halisi ni ${profit.toLocaleString()} ${cur}. Tafadhali kagua sehemu ya Stoo na NEXORA GUARD kwa hatua za haraka — hakuna mabadiliko yanayofanywa bila idhini yako.`;
+            ? `Kulingana na rekodi zako halisi za biashara, mauzo yaliyorekodiwa ni 0 ${cur} na matumizi ni ${exp.toLocaleString()} ${cur}.${debtNoteSw} Anza kwa kurekodi mauzo na stoo yako ya kila siku ili nipate kukupa uchambuzi wa kina zaidi. Kumbuka mabadiliko yoyote ya kifedha au stoo yanahitaji idhini yako.`
+            : `Kulingana na rekodi zako halisi: Mapato ya mauzo ni ${rev.toLocaleString()} ${cur}, matumizi ni ${exp.toLocaleString()} ${cur}, na faida halisi ni ${profit.toLocaleString()} ${cur}.${debtNoteSw} Tafadhali kagua sehemu ya Stoo, Madeni, na NEXORA GUARD kwa hatua za haraka — hakuna mabadiliko yanayofanywa bila idhini yako.`;
         }
         return rev === 0
-          ? `Based on your actual business records, recorded sales are 0 ${cur} and expenses are ${exp.toLocaleString()} ${cur}. Start logging daily sales and inventory to unlock deeper trend analysis. All financial and stock changes require your explicit approval.`
-          : `Based on your actual records: Sales revenue is ${rev.toLocaleString()} ${cur}, expenses are ${exp.toLocaleString()} ${cur}, and net profit is ${profit.toLocaleString()} ${cur}. Review Smart Inventory and NEXORA GUARD for prioritized actions — no changes are made without your approval.`;
+          ? `Based on your actual business records, recorded sales are 0 ${cur} and expenses are ${exp.toLocaleString()} ${cur}.${debtNoteEn} Start logging daily sales and inventory to unlock deeper trend analysis. All financial and stock changes require your explicit approval.`
+          : `Based on your actual records: Sales revenue is ${rev.toLocaleString()} ${cur}, expenses are ${exp.toLocaleString()} ${cur}, and net profit is ${profit.toLocaleString()} ${cur}.${debtNoteEn} Review Smart Inventory, Debts, and NEXORA GUARD for prioritized actions — no changes are made without your approval.`;
       };
 
       if (getResolvedGeminiApiKeys().length === 0) {

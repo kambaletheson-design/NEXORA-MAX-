@@ -2,6 +2,10 @@ import type {
   Business,
   Customer,
   DailyBusinessReport,
+  DebtPaymentMethod,
+  DebtPaymentRecord,
+  DebtRecord,
+  DebtType,
   Expense,
   ExpenseCategory,
   ExpenseObligationType,
@@ -25,6 +29,11 @@ import type {
   SupportedCurrency,
 } from '../src/types/domain';
 import {
+  applyDebtPaymentMath,
+  classifyDebtStatus,
+  getLinkedSaleDebtId,
+} from './debtEngine';
+import {
   MAX_FINANCIAL_AMOUNT,
   safeAddMoney,
   safeRoundCurrency,
@@ -34,6 +43,8 @@ import {
 export type OfflineOpType =
   | 'sale_create'
   | 'debt_payment'
+  | 'debt_create'
+  | 'debt_entry_payment'
   | 'product_create'
   | 'product_update'
   | 'stock_adjust'
@@ -53,6 +64,7 @@ export type OfflineQueueStatus = 'pending' | 'syncing' | 'failed' | 'conflict' |
 
 export type OfflineModuleKey =
   | 'sales'
+  | 'debts'
   | 'inventory'
   | 'expenses'
   | 'customers'
@@ -132,6 +144,8 @@ export interface WorkspaceOfflineSnapshot {
     marketplaceOrders: MarketplaceOrder[];
     shipments: Shipment[];
     dailyReports: DailyBusinessReport[];
+    debts?: DebtRecord[];
+    debtPayments?: DebtPaymentRecord[];
     socialPosts?: SocialPost[];
     socialProfiles?: SocialBusinessProfile[];
   };
@@ -141,6 +155,8 @@ export interface OfflinePendingSummary {
   totalPending: number;
   pendingSalesCount: number;
   pendingSalesRevenue: number;
+  pendingDebtsCount: number;
+  pendingDebtPaymentsCount: number;
   pendingExpensesCount: number;
   pendingExpensesTotal: number;
   pendingInventoryOps: number;
@@ -224,8 +240,33 @@ export function isLikelyNetworkFailure(err: unknown): boolean {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return true;
   }
+  const code =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code.toLowerCase()
+      : '';
+  if (
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    code === 'invalid-argument' ||
+    code === 'failed-precondition' ||
+    code === 'already-exists' ||
+    code === 'resource-exhausted'
+  ) {
+    return false;
+  }
   const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  if (
+    msg.includes('permission_denied') ||
+    msg.includes('permission-denied') ||
+    msg.includes('insufficient permissions') ||
+    msg.includes('insufficient stock')
+  ) {
+    return false;
+  }
   return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    code === 'auth/network-request-failed' ||
     msg.includes('offline') ||
     msg.includes('unavailable') ||
     msg.includes('network') ||
@@ -250,7 +291,12 @@ export function validateQueuedOperation(
 
   switch (op.opType) {
     case 'sale_create': {
-      const items = Array.isArray(p.items) ? p.items : [];
+      const items =
+        Array.isArray(p.items) && p.items.length > 0
+          ? p.items
+          : Array.isArray(p.lineItems)
+            ? p.lineItems
+            : [];
       if (items.length === 0) return { valid: false, reason: 'Sale requires at least one item.' };
       if (typeof p.customerName !== 'string' || !p.customerName.trim()) {
         return { valid: false, reason: 'Sale requires a customer name.' };
@@ -261,6 +307,32 @@ export function validateQueuedOperation(
       const amt = Number(p.paymentAmount);
       if (!Number.isFinite(amt) || amt <= 0) {
         return { valid: false, reason: 'Debt payment amount must be positive.' };
+      }
+      return { valid: true };
+    }
+    case 'debt_create': {
+      const amt = Number(p.originalAmount);
+      if (typeof p.counterpartyName !== 'string' || !p.counterpartyName.trim()) {
+        return { valid: false, reason: 'Counterparty name is required for a debt record.' };
+      }
+      if (p.debtType !== 'customer' && p.debtType !== 'business') {
+        return { valid: false, reason: 'Debt type must be customer or business.' };
+      }
+      if (!Number.isFinite(amt) || amt <= 0 || amt > MAX_FINANCIAL_AMOUNT) {
+        return { valid: false, reason: 'Debt amount must be greater than zero.' };
+      }
+      if (typeof p.debtDate !== 'string' || p.debtDate.trim().length < 8 || typeof p.dueDate !== 'string' || p.dueDate.trim().length < 8) {
+        return { valid: false, reason: 'Debt date and due date are required.' };
+      }
+      return { valid: true };
+    }
+    case 'debt_entry_payment': {
+      const amt = Number(p.amountPaid);
+      if (typeof p.debtId !== 'string' || !p.debtId.trim()) {
+        return { valid: false, reason: 'Debt ID is required for a debt payment.' };
+      }
+      if (!Number.isFinite(amt) || amt <= 0 || amt > MAX_FINANCIAL_AMOUNT) {
+        return { valid: false, reason: 'Debt payment amount must be greater than zero.' };
       }
       return { valid: true };
     }
@@ -579,6 +651,37 @@ export interface OfflineSocialStatusPayload {
   uploadedPosterUrl?: string;
 }
 
+export interface OfflineDebtCreatePayload {
+  debtId: string;
+  ownerId: string;
+  actorUid: string;
+  debtType: DebtType;
+  counterpartyName: string;
+  phone?: string;
+  originalAmount: number;
+  currency?: SupportedCurrency;
+  debtDate: string;
+  dueDate: string;
+  notes?: string;
+  registeredAtIso: string;
+}
+
+export interface OfflineDebtEntryPaymentPayload {
+  paymentId: string;
+  debtId: string;
+  ownerId: string;
+  actorUid: string;
+  debtType: DebtType;
+  counterpartyName: string;
+  amountPaid: number;
+  currency?: SupportedCurrency;
+  paymentDate: string;
+  paymentMethod: DebtPaymentMethod;
+  saleId?: string;
+  notes?: string;
+  recordedAtIso: string;
+}
+
 export function overlayPendingOperationsOnWorkspaceData(params: {
   products: Product[];
   sales: Sale[];
@@ -586,6 +689,8 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
   customers: Customer[];
   marketplaceOrders: MarketplaceOrder[];
   shipments: Shipment[];
+  debts?: DebtRecord[];
+  debtPayments?: DebtPaymentRecord[];
   queue: OfflineQueuedOperation[];
   activeUid: string | null | undefined;
   activeBusinessId: string | null | undefined;
@@ -596,6 +701,8 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
   customers: Customer[];
   marketplaceOrders: MarketplaceOrder[];
   shipments: Shipment[];
+  debts: DebtRecord[];
+  debtPayments: DebtPaymentRecord[];
   pendingRecordIds: Set<string>;
   summary: OfflinePendingSummary;
 } {
@@ -606,11 +713,15 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
   const customersMap = new Map(params.customers.map((c) => [c.id, { ...c }]));
   const ordersMap = new Map(params.marketplaceOrders.map((o) => [o.id, { ...o }]));
   const shipmentsMap = new Map(params.shipments.map((s) => [s.id, { ...s }]));
+  const debtsMap = new Map((params.debts || []).map((d) => [d.id, { ...d }]));
+  const debtPaymentsMap = new Map((params.debtPayments || []).map((dp) => [dp.id, { ...dp }]));
 
   const summary: OfflinePendingSummary = {
     totalPending: 0,
     pendingSalesCount: 0,
     pendingSalesRevenue: 0,
+    pendingDebtsCount: 0,
+    pendingDebtPaymentsCount: 0,
     pendingExpensesCount: 0,
     pendingExpensesTotal: 0,
     pendingInventoryOps: 0,
@@ -677,15 +788,27 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
       }
       case 'sale_create': {
         const sp = p as unknown as OfflineSalePayload;
+        const resolvedLineItems: SaleLineItem[] =
+          Array.isArray(sp.lineItems) && sp.lineItems.length > 0
+            ? sp.lineItems
+            : Array.isArray(p.items)
+              ? (p.items as SaleLineItem[])
+              : [];
+        const hasCreditBalance = Number(sp.balanceDue) > 0;
+        const linkedDebtId = hasCreditBalance ? getLinkedSaleDebtId(op.entityId) : undefined;
+        const resolvedOwner =
+          typeof p.ownerId === 'string' && p.ownerId.trim() ? p.ownerId : op.uid;
+        const resolvedActor =
+          typeof sp.actorUid === 'string' && sp.actorUid.trim() ? sp.actorUid : op.uid;
         const saleDoc: Sale = {
           id: op.entityId,
           businessId: op.businessId,
-          ownerId: op.uid,
-          createdBy: op.uid,
+          ownerId: resolvedOwner,
+          createdBy: resolvedActor,
           invoiceNumber: sp.invoiceNumber,
           customerName: sp.customerName,
           ...(sp.customerPhone ? { customerPhone: sp.customerPhone } : {}),
-          items: sp.lineItems,
+          items: resolvedLineItems,
           subtotal: sp.subtotal,
           taxAmount: sp.taxAmount,
           discountAmount: sp.discountAmount,
@@ -698,13 +821,14 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
           currency: sp.currency,
           saleDate: sp.saleDate,
           ...(sp.dueDate ? { dueDate: sp.dueDate } : {}),
+          ...(linkedDebtId ? { linkedDebtId } : {}),
           ...(sp.notes ? { notes: sp.notes } : {}),
           createdAt: op.recordedOfflineAtIso,
           updatedAt: op.recordedOfflineAtIso,
         };
         if (!salesMap.has(op.entityId)) {
           salesMap.set(op.entityId, saleDoc);
-          for (const item of sp.lineItems || []) {
+          for (const item of resolvedLineItems) {
             const target = productsMap.get(item.productId);
             if (target) {
               target.quantity = Math.max(0, safeSubtractMoney(target.quantity, item.quantity));
@@ -712,6 +836,69 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
           }
           summary.pendingSalesCount += 1;
           summary.pendingSalesRevenue = safeAddMoney(summary.pendingSalesRevenue, sp.totalAmount);
+
+          if (linkedDebtId && !debtsMap.has(linkedDebtId)) {
+            const todayIso = op.recordedOfflineAtIso.slice(0, 10);
+            const resolvedDueDate = sp.dueDate || sp.saleDate;
+            const initialPayMethod: DebtPaymentMethod =
+              sp.paymentMethod === 'credit' ? 'cash' : sp.paymentMethod;
+            debtsMap.set(linkedDebtId, {
+              id: linkedDebtId,
+              businessId: op.businessId,
+              ownerId: resolvedOwner,
+              createdBy: resolvedActor,
+              debtType: 'customer',
+              counterpartyName: sp.customerName,
+              ...(sp.customerPhone ? { phone: sp.customerPhone } : {}),
+              originalAmount: sp.totalAmount,
+              amountPaid: sp.amountPaid,
+              remainingBalance: sp.balanceDue,
+              ...(sp.currency ? { currency: sp.currency } : {}),
+              debtDate: sp.saleDate,
+              dueDate: resolvedDueDate,
+              status: classifyDebtStatus({
+                originalAmount: sp.totalAmount,
+                amountPaid: sp.amountPaid,
+                remainingBalance: sp.balanceDue,
+                debtDate: sp.saleDate,
+                dueDate: resolvedDueDate,
+                todayIso,
+              }),
+              saleId: op.entityId,
+              invoiceNumber: sp.invoiceNumber,
+              ...(sp.notes ? { notes: sp.notes } : {}),
+              registeredAtIso: op.recordedOfflineAtIso,
+              ...(sp.amountPaid > 0
+                ? { lastPaymentDate: sp.saleDate, lastPaymentMethod: initialPayMethod }
+                : {}),
+              createdAt: op.recordedOfflineAtIso,
+              updatedAt: op.recordedOfflineAtIso,
+            });
+            pendingRecordIds.add(linkedDebtId);
+
+            if (sp.amountPaid > 0) {
+              const initPayId = `pay_init_${op.entityId}`;
+              if (!debtPaymentsMap.has(initPayId)) {
+                debtPaymentsMap.set(initPayId, {
+                  id: initPayId,
+                  debtId: linkedDebtId,
+                  businessId: op.businessId,
+                  ownerId: resolvedOwner,
+                  createdBy: resolvedActor,
+                  debtType: 'customer',
+                  counterpartyName: sp.customerName,
+                  amountPaid: sp.amountPaid,
+                  ...(sp.currency ? { currency: sp.currency } : {}),
+                  paymentDate: sp.saleDate,
+                  paymentMethod: initialPayMethod,
+                  remainingBalanceAfter: sp.balanceDue,
+                  saleId: op.entityId,
+                  recordedAtIso: op.recordedOfflineAtIso,
+                  createdAt: op.recordedOfflineAtIso,
+                });
+              }
+            }
+          }
         }
         break;
       }
@@ -721,13 +908,164 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
         if (existing && Number.isFinite(amt) && amt > 0) {
           const newPaid = Math.min(existing.totalAmount, safeAddMoney(existing.amountPaid, amt));
           const newBal = Math.max(0, safeSubtractMoney(existing.totalAmount, newPaid));
+          const nextMethod = (p.paymentMethod as PaymentMethod) || existing.paymentMethod;
           salesMap.set(op.entityId, {
             ...existing,
             amountPaid: newPaid,
             balanceDue: newBal,
             paymentStatus: newBal === 0 ? 'paid' : 'partial',
-            paymentMethod: (p.paymentMethod as PaymentMethod) || existing.paymentMethod,
+            paymentMethod: nextMethod,
           });
+          const linkedDebtId = existing.linkedDebtId || getLinkedSaleDebtId(op.entityId);
+          const existingDebt = debtsMap.get(linkedDebtId);
+          if (existingDebt && existingDebt.remainingBalance > 0) {
+            const math = applyDebtPaymentMath(
+              existingDebt.originalAmount,
+              existingDebt.amountPaid,
+              amt,
+            );
+            if (math.valid) {
+              const todayIso = op.recordedOfflineAtIso.slice(0, 10);
+              const payMethod: DebtPaymentMethod =
+                nextMethod === 'credit' ? 'cash' : nextMethod;
+              debtsMap.set(linkedDebtId, {
+                ...existingDebt,
+                amountPaid: math.nextAmountPaid,
+                remainingBalance: math.nextRemainingBalance,
+                status: classifyDebtStatus({
+                  originalAmount: existingDebt.originalAmount,
+                  amountPaid: math.nextAmountPaid,
+                  remainingBalance: math.nextRemainingBalance,
+                  debtDate: existingDebt.debtDate,
+                  dueDate: existingDebt.dueDate,
+                  todayIso,
+                }),
+                lastPaymentDate: todayIso,
+                lastPaymentMethod: payMethod,
+              });
+              const payId = `dpay_${op.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}`;
+              if (!debtPaymentsMap.has(payId)) {
+                debtPaymentsMap.set(payId, {
+                  id: payId,
+                  debtId: linkedDebtId,
+                  businessId: op.businessId,
+                  ownerId: existingDebt.ownerId,
+                  createdBy: op.uid,
+                  debtType: existingDebt.debtType,
+                  counterpartyName: existingDebt.counterpartyName,
+                  amountPaid: amt,
+                  ...(existingDebt.currency ? { currency: existingDebt.currency } : {}),
+                  paymentDate: todayIso,
+                  paymentMethod: payMethod,
+                  remainingBalanceAfter: math.nextRemainingBalance,
+                  saleId: op.entityId,
+                  recordedAtIso: op.recordedOfflineAtIso,
+                  createdAt: op.recordedOfflineAtIso,
+                });
+              }
+            }
+          }
+        }
+        break;
+      }
+      case 'debt_create': {
+        const dp = p as unknown as OfflineDebtCreatePayload;
+        if (!debtsMap.has(op.entityId)) {
+          const todayIso = op.recordedOfflineAtIso.slice(0, 10);
+          const safeOrig = Math.max(0.01, roundOfflineMoney(Number(dp.originalAmount) || 0));
+          debtsMap.set(op.entityId, {
+            id: op.entityId,
+            businessId: op.businessId,
+            ownerId: dp.ownerId || op.uid,
+            createdBy: dp.actorUid || op.uid,
+            debtType: dp.debtType,
+            counterpartyName: dp.counterpartyName,
+            ...(dp.phone ? { phone: dp.phone } : {}),
+            originalAmount: safeOrig,
+            amountPaid: 0,
+            remainingBalance: safeOrig,
+            ...(dp.currency ? { currency: dp.currency } : {}),
+            debtDate: dp.debtDate,
+            dueDate: dp.dueDate,
+            status: classifyDebtStatus({
+              originalAmount: safeOrig,
+              amountPaid: 0,
+              remainingBalance: safeOrig,
+              debtDate: dp.debtDate,
+              dueDate: dp.dueDate,
+              todayIso,
+            }),
+            ...(dp.notes ? { notes: dp.notes } : {}),
+            registeredAtIso: dp.registeredAtIso || op.recordedOfflineAtIso,
+            createdAt: op.recordedOfflineAtIso,
+            updatedAt: op.recordedOfflineAtIso,
+          });
+          summary.pendingDebtsCount += 1;
+        }
+        break;
+      }
+      case 'debt_entry_payment': {
+        const dpp = p as unknown as OfflineDebtEntryPaymentPayload;
+        const targetDebtId = dpp.debtId || op.entityId;
+        const payId = dpp.paymentId || op.entityId;
+        const targetDebt = debtsMap.get(targetDebtId);
+        const amt = Number(dpp.amountPaid);
+        if (targetDebt && Number.isFinite(amt) && amt > 0 && !debtPaymentsMap.has(payId)) {
+          const math = applyDebtPaymentMath(
+            targetDebt.originalAmount,
+            targetDebt.amountPaid,
+            amt,
+          );
+          if (math.valid) {
+            const todayIso = op.recordedOfflineAtIso.slice(0, 10);
+            debtsMap.set(targetDebtId, {
+              ...targetDebt,
+              amountPaid: math.nextAmountPaid,
+              remainingBalance: math.nextRemainingBalance,
+              status: classifyDebtStatus({
+                originalAmount: targetDebt.originalAmount,
+                amountPaid: math.nextAmountPaid,
+                remainingBalance: math.nextRemainingBalance,
+                debtDate: targetDebt.debtDate,
+                dueDate: targetDebt.dueDate,
+                todayIso,
+              }),
+              lastPaymentDate: dpp.paymentDate || todayIso,
+              lastPaymentMethod: dpp.paymentMethod,
+            });
+            pendingRecordIds.add(targetDebtId);
+            debtPaymentsMap.set(payId, {
+              id: payId,
+              debtId: targetDebtId,
+              businessId: op.businessId,
+              ownerId: dpp.ownerId || targetDebt.ownerId,
+              createdBy: dpp.actorUid || op.uid,
+              debtType: targetDebt.debtType,
+              counterpartyName: targetDebt.counterpartyName,
+              amountPaid: roundOfflineMoney(amt),
+              ...(targetDebt.currency ? { currency: targetDebt.currency } : {}),
+              paymentDate: dpp.paymentDate || todayIso,
+              paymentMethod: dpp.paymentMethod,
+              remainingBalanceAfter: math.nextRemainingBalance,
+              ...(targetDebt.saleId ? { saleId: targetDebt.saleId } : {}),
+              ...(dpp.notes ? { notes: dpp.notes } : {}),
+              recordedAtIso: dpp.recordedAtIso || op.recordedOfflineAtIso,
+              createdAt: op.recordedOfflineAtIso,
+            });
+            if (targetDebt.saleId) {
+              const linkedSale = salesMap.get(targetDebt.saleId);
+              if (linkedSale) {
+                salesMap.set(targetDebt.saleId, {
+                  ...linkedSale,
+                  amountPaid: math.nextAmountPaid,
+                  balanceDue: math.nextRemainingBalance,
+                  paymentStatus: math.isFullyPaid ? 'paid' : 'partial',
+                  paymentMethod: dpp.paymentMethod,
+                });
+              }
+            }
+            summary.pendingDebtPaymentsCount += 1;
+          }
         }
         break;
       }
@@ -866,6 +1204,12 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
     ),
     shipments: Array.from(shipmentsMap.values()).sort((a, b) =>
       b.scheduledDate.localeCompare(a.scheduledDate),
+    ),
+    debts: Array.from(debtsMap.values()).sort(
+      (a, b) => a.dueDate.localeCompare(b.dueDate) || b.debtDate.localeCompare(a.debtDate),
+    ),
+    debtPayments: Array.from(debtPaymentsMap.values()).sort(
+      (a, b) => b.paymentDate.localeCompare(a.paymentDate) || b.id.localeCompare(a.id),
     ),
     pendingRecordIds,
     summary,

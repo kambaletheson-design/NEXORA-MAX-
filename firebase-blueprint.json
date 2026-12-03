@@ -158,6 +158,7 @@
         "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
         "saleDate": { "type": "string", "minLength": 8, "maxLength": 32 },
         "dueDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "linkedDebtId": { "type": "string", "maxLength": 128 },
         "notes": { "type": "string", "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -552,7 +553,7 @@
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "action": { "type": "string", "minLength": 2, "maxLength": 80 },
-        "entityType": { "type": "string", "enum": ["business", "product", "sale", "purchase", "income", "expense", "customer", "supplier", "employee", "farm", "crop", "harvest", "vehicle", "driver", "shipment", "shipment_event", "delivery_assignment", "carrier_integration", "tracking_settings", "tracking_plan", "listing", "order", "ai_report", "user"] },
+        "entityType": { "type": "string", "enum": ["business", "product", "sale", "debt", "debt_payment", "purchase", "income", "expense", "customer", "supplier", "employee", "farm", "crop", "harvest", "vehicle", "driver", "shipment", "shipment_event", "delivery_assignment", "carrier_integration", "tracking_settings", "tracking_plan", "listing", "order", "ai_report", "user"] },
         "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "details": { "type": "string", "minLength": 1, "maxLength": 500 },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -876,7 +877,7 @@
         "status": { "type": "string", "enum": ["active", "resolved", "dismissed"] },
         "resolvedAtIso": { "type": "string", "maxLength": 40 },
         "resolvedBy": { "type": "string", "maxLength": 128 },
-        "relatedEntityType": { "type": "string", "enum": ["customer", "sale", "product", "purchase", "expense", "shipment", "report", "business"] },
+        "relatedEntityType": { "type": "string", "enum": ["customer", "sale", "debt", "product", "purchase", "expense", "shipment", "report", "business"] },
         "relatedEntityId": { "type": "string", "maxLength": 160 },
         "businessName": { "type": "string", "maxLength": 120 },
         "recommendedAction": { "type": "string", "maxLength": 400 },
@@ -1322,6 +1323,60 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "scanId", "businessId", "ownerId", "createdBy", "detectedCategory", "targetForm", "title", "documentDate", "summaryText", "totalAmount", "paymentStatus", "paymentEvidenceFound", "itemCount", "confirmedBy", "confirmedAtIso", "createdAt"]
+    },
+    "Debt": {
+      "title": "Debt",
+      "description": "Tracked customer receivable or business payable debt scoped to a business.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "debtType": { "type": "string", "enum": ["customer", "business"] },
+        "counterpartyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "originalAmount": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "remainingBalance": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "debtDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "dueDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["new", "pending", "due_soon", "overdue", "partial", "paid"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "saleId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 64 },
+        "registeredAtIso": { "type": "string", "maxLength": 40 },
+        "lastPaymentDate": { "type": "string", "maxLength": 32 },
+        "lastPaymentMethod": { "type": "string", "enum": ["cash", "mobile_money", "bank_transfer", "card"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "createdBy", "debtType", "counterpartyName", "originalAmount", "amountPaid", "remainingBalance", "debtDate", "dueDate", "status", "createdAt", "updatedAt"]
+    },
+    "DebtPayment": {
+      "title": "DebtPayment",
+      "description": "Immutable individual payment transaction applied toward a debt.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "debtId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "debtType": { "type": "string", "enum": ["customer", "business"] },
+        "counterpartyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amountPaid": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "paymentDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "paymentMethod": { "type": "string", "enum": ["cash", "mobile_money", "bank_transfer", "card"] },
+        "remainingBalanceAfter": { "type": "number" },
+        "saleId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "recordedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "debtId", "businessId", "ownerId", "createdBy", "debtType", "counterpartyName", "amountPaid", "paymentDate", "paymentMethod", "remainingBalanceAfter", "createdAt"]
     }
   },
   "firestore": {
@@ -1335,6 +1390,8 @@
     "/business_invites/{inviteId}": { "schema": { "$ref": "#/entities/BusinessInvite" }, "description": "Email-based staff invitations per business." },
     "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Business inventory product catalog and stock levels." },
     "/sales/{saleId}": { "schema": { "$ref": "#/entities/Sale" }, "description": "Business sales invoices, line items, and debt balances." },
+    "/debts/{debtId}": { "schema": { "$ref": "#/entities/Debt" }, "description": "Business customer receivables and payable debt obligations." },
+    "/debt_payments/{paymentId}": { "schema": { "$ref": "#/entities/DebtPayment" }, "description": "Immutable individual payment records against debts." },
     "/purchases/{purchaseId}": { "schema": { "$ref": "#/entities/Purchase" }, "description": "Supplier purchase orders and stock intake." },
     "/incomes/{incomeId}": { "schema": { "$ref": "#/entities/Income" }, "description": "Non-sale business income ledger." },
     "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/Expense" }, "description": "Business operating and procurement expenses." },

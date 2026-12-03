@@ -441,8 +441,8 @@ export function DashboardPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => navigate('/reports?section=debts')}
-            className="text-xs font-semibold text-[#4F46E5] dark:text-indigo-400 hover:underline whitespace-nowrap"
+            onClick={() => navigate('/debts')}
+            className="text-xs font-semibold text-orange-700 dark:text-orange-400 hover:underline whitespace-nowrap"
           >
             {t('smartAlerts.debtMonitor.openLedgerBtn')}
           </button>
@@ -1310,13 +1310,13 @@ export function DashboardPage() {
               onClick={() => navigate('/sales')}
             />
             <ModuleStatCard
-              module="tracking"
+              module="debts"
               label={t('dashboard.kpis.debts')}
               value={fmtMoney(analytics.outstandingDebts)}
               isMoney
               icon={Wallet}
               subtext={`${fmtNum(verifiedWorkspace.sales.filter((s) => s.balanceDue > 0).length)} · ${t('reports.debtLedgerTitle')}`}
-              onClick={() => navigate('/sales')}
+              onClick={() => navigate('/debts')}
             />
             <ModuleStatCard
               module="inventory"

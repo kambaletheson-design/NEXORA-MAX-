@@ -33,6 +33,9 @@ const InventoryPage = lazy(() =>
 const SalesPage = lazy(() =>
   import('./pages/SalesPage').then((m) => ({ default: m.SalesPage })),
 );
+const DebtsPage = lazy(() =>
+  import('./pages/DebtsPage').then((m) => ({ default: m.DebtsPage })),
+);
 const PurchasesPage = lazy(() =>
   import('./pages/PurchasesPage').then((m) => ({ default: m.PurchasesPage })),
 );
@@ -205,6 +208,20 @@ function AlertsRouteGuard({ children }: { children: ReactNode }) {
   return <ModuleRouteGuard perm="reports">{children}</ModuleRouteGuard>;
 }
 
+function DebtsRouteGuard({ children }: { children: ReactNode }) {
+  const { canAccessModule } = useAuth();
+  const hasDebtAccess =
+    canAccessModule('sales') ||
+    canAccessModule('finance') ||
+    canAccessModule('reports') ||
+    canAccessModule('customers');
+
+  if (hasDebtAccess) {
+    return <>{children}</>;
+  }
+  return <ModuleRouteGuard perm="sales">{children}</ModuleRouteGuard>;
+}
+
 function AppRoutes() {
   const {
     user,
@@ -330,6 +347,16 @@ function AppRoutes() {
             <ModuleRouteGuard perm="sales">
               <SalesPage />
             </ModuleRouteGuard>
+          </AppShell>
+        }
+      />
+      <Route
+        path="/debts"
+        element={
+          <AppShell>
+            <DebtsRouteGuard>
+              <DebtsPage />
+            </DebtsRouteGuard>
           </AppShell>
         }
       />

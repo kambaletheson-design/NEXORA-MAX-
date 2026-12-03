@@ -56,6 +56,7 @@ interface MoreItem {
   icon: React.ComponentType<{ className?: string }>;
   module: ModuleKey;
   perm?: BusinessModulePermission;
+  anyPerm?: BusinessModulePermission[];
 }
 
 interface MoreCategory {
@@ -88,7 +89,7 @@ export function MorePage() {
           { id: 'receipts', label: t('more.items.receipts'), to: '/sales?view=receipts', icon: FileCheck, module: 'sales', perm: 'sales' },
           { id: 'income', label: t('more.items.income'), to: '/income', icon: TrendingUp, module: 'finance', perm: 'finance' },
           { id: 'financialReports', label: t('more.items.financialReports'), to: '/reports?section=pnl', icon: BarChart3, module: 'reports', perm: 'reports' },
-          { id: 'debtManagement', label: t('more.items.debtManagement'), to: '/reports?section=debts', icon: Wallet, module: 'reports', perm: 'reports' },
+          { id: 'debtManagement', label: t('more.items.debtManagement'), to: '/debts', icon: Wallet, module: 'debts', anyPerm: ['sales', 'finance', 'reports', 'customers'] },
         ],
       },
       {
@@ -163,6 +164,7 @@ export function MorePage() {
       .map((cat) => ({
         ...cat,
         items: cat.items.filter((item) => {
+          if (item.anyPerm && !item.anyPerm.some((p) => canAccessModule(p))) return false;
           if (item.perm && !canAccessModule(item.perm)) return false;
           if (!q) return true;
           return item.label.toLowerCase().includes(q) || cat.title.toLowerCase().includes(q);

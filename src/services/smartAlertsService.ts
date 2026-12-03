@@ -24,6 +24,8 @@ import type {
   BusinessSmartAlertEvaluation,
   Customer,
   DailyBusinessReport,
+  DebtPaymentRecord,
+  DebtRecord,
   Expense,
   Income,
   MultiBusinessSmartAlertPortfolio,
@@ -288,6 +290,15 @@ export async function requestSmartAlertAiAdvice(params: {
         budgetStatus: params.evaluation.budgetStatus,
         salesComparison: params.evaluation.salesComparison,
         countsBySeverity: params.evaluation.countsBySeverity,
+        unifiedDebtMetrics: params.evaluation.unifiedDebtMetrics,
+        debtReminders: (params.evaluation.debtReminders || []).slice(0, 8).map((r) => ({
+          debtType: r.debtType,
+          counterpartyName: r.counterpartyName,
+          remainingBalance: r.remainingBalance,
+          dueDate: r.dueDate,
+          urgency: r.urgency,
+          message: r.message,
+        })),
         topAlerts: params.evaluation.alerts.slice(0, 8).map((a) => ({
           category: a.category,
           severity: a.severity,
@@ -338,6 +349,7 @@ export async function fetchAllBusinessesSmartAlertsPortfolio(params: {
       const canCustomers = isOwner || Boolean(perms?.customers || perms?.sales);
       const canReports = isOwner || Boolean(perms?.reports);
 
+      const canDebts = isOwner || Boolean(perms?.finance || perms?.sales || perms?.customers || perms?.reports);
       const [
         subSalesSnap,
         topSalesSnap,
@@ -349,6 +361,8 @@ export async function fetchAllBusinessesSmartAlertsPortfolio(params: {
         custSnap,
         repSnap,
         prefSnap,
+        debtSnap,
+        debtPaySnap,
       ] = await Promise.all([
         canSales
           ? getDocs(query(collection(db, 'businesses', biz.id, 'sales'), limit(400))).catch(() => null)
@@ -380,6 +394,12 @@ export async function fetchAllBusinessesSmartAlertsPortfolio(params: {
         canReports
           ? getDocs(query(collection(db, 'notification_preferences'), where('businessId', '==', biz.id), limit(1))).catch(() => null)
           : Promise.resolve(null),
+        canDebts
+          ? getDocs(query(collection(db, 'debts'), where('businessId', '==', biz.id), limit(400))).catch(() => null)
+          : Promise.resolve(null),
+        canDebts
+          ? getDocs(query(collection(db, 'debt_payments'), where('businessId', '==', biz.id), limit(500))).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       const subSales = subSalesSnap ? subSalesSnap.docs.map((d) => d.data() as Sale) : [];
@@ -391,6 +411,8 @@ export async function fetchAllBusinessesSmartAlertsPortfolio(params: {
       const purchases = purSnap ? purSnap.docs.map((d) => d.data() as Purchase) : [];
       const shipments = shpSnap ? shpSnap.docs.map((d) => d.data() as Shipment) : [];
       const customers = custSnap ? custSnap.docs.map((d) => d.data() as Customer) : [];
+      const debts = debtSnap ? debtSnap.docs.map((d) => d.data() as DebtRecord) : [];
+      const debtPayments = debtPaySnap ? debtPaySnap.docs.map((d) => d.data() as DebtPaymentRecord) : [];
       const reports = repSnap
         ? repSnap.docs
             .map((d) => d.data() as DailyBusinessReport)
@@ -408,6 +430,8 @@ export async function fetchAllBusinessesSmartAlertsPortfolio(params: {
           sales,
           purchases,
           expenses,
+          debts,
+          debtPayments,
           incomes,
           shipments,
           customers,

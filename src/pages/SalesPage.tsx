@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Calendar,
@@ -31,6 +31,7 @@ import {
 import { downloadCsv, generateEntityId, roundCurrency } from '../lib/format';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
+  computeSaleAmounts,
   MAX_FINANCIAL_AMOUNT,
   numberToEditableFormatted,
   parseFormattedMoneyInput,
@@ -67,6 +68,7 @@ export function SalesPage() {
     workspaceDataLoading,
     pendingRecordIds,
   } = useAuth();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const viewParam = searchParams.get('view');
   const [viewMode, setViewMode] = useState<'all' | 'invoices' | 'receipts'>(
@@ -113,6 +115,7 @@ export function SalesPage() {
   const [saleError, setSaleError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const saleErrorRef = useRef<HTMLDivElement | null>(null);
+  const isSubmittingSaleRef = useRef(false);
 
   const [invoiceSale, setInvoiceSale] = useState<Sale | null>(null);
   const [paymentSale, setPaymentSale] = useState<Sale | null>(null);
@@ -126,6 +129,11 @@ export function SalesPage() {
   const activeProducts = useMemo(
     () => products.filter((p) => p.status !== 'archived' && p.quantity > 0),
     [products],
+  );
+
+  const activeProductIds = useMemo(
+    () => new Set(activeProducts.map((p) => p.id)),
+    [activeProducts],
   );
 
   const productById = useMemo(
@@ -199,19 +207,22 @@ export function SalesPage() {
   ]);
 
   const draftTotals = useMemo(() => {
-    const subtotal = safeSumMoney(lines, (l) =>
-      safeMultiplyMoney(Math.max(0, Number(l.quantity) || 0), Math.max(0, Number(l.unitPrice) || 0)),
-    );
-    const rawDiscount = roundCurrency(
-      typeof discountAmount === 'number' ? discountAmount : parseFormattedMoneyInput(String(discountAmount || 0)),
-    );
-    const discount = Math.max(0, Math.min(subtotal, rawDiscount));
-    const taxable = Math.max(0, safeSubtractMoney(subtotal, discount));
-    const taxRate = applyTax ? activeBusiness?.taxRate ?? 0 : 0;
-    const tax = roundCurrency((taxable * taxRate) / 100);
-    const total = safeAddMoney(taxable, tax);
-    return { subtotal, discount, tax, total };
-  }, [lines, discountAmount, applyTax, activeBusiness?.taxRate]);
+    const computed = computeSaleAmounts({
+      lines,
+      discountAmount,
+      taxRate: activeBusiness?.taxRate ?? 0,
+      applyTax,
+      paymentMethod,
+      amountPaidInput,
+    });
+    return {
+      subtotal: computed.subtotal,
+      discount: computed.discountAmount,
+      tax: computed.taxAmount,
+      total: computed.totalAmount,
+      exceedsLimit: computed.exceedsFinancialLimit,
+    };
+  }, [lines, discountAmount, applyTax, activeBusiness?.taxRate, paymentMethod, amountPaidInput]);
 
   useEffect(() => {
     if (!activeBusiness || !user) return;
@@ -229,13 +240,14 @@ export function SalesPage() {
     setNotes('');
     const first = activeProducts[0];
     saleClientTxIdRef.current = generateEntityId('txsale');
-    setLines(first ? [{ productId: first.id, quantity: 1, unitPrice: first.sellingPrice }] : []);
+    const defaultQty = first && first.quantity > 0 && first.quantity < 1 ? first.quantity : 1;
+    setLines(first ? [{ productId: first.id, quantity: defaultQty, unitPrice: first.sellingPrice }] : []);
     setSaleModalOpen(true);
 
     const next = new URLSearchParams(searchParams);
     next.delete('new');
     setSearchParams(next, { replace: true });
-  }, [activeBusiness, user, searchParams, setSearchParams, todayBizDate, activeProducts, productById]);
+  }, [activeBusiness, user, searchParams, setSearchParams, todayBizDate, activeProducts]);
 
   if (!activeBusiness || !user) return null;
 
@@ -275,26 +287,30 @@ export function SalesPage() {
           : 0,
     );
     setApplyTax(
-      typeof saved?.data?.applyTax === 'boolean'
-        ? saved.data.applyTax
-        : activeBusiness.taxRate > 0,
+      activeBusiness.taxRate > 0
+        ? (typeof saved?.data?.applyTax === 'boolean' ? saved.data.applyTax : true)
+        : false,
     );
-    setPaymentMethod(saved?.data?.paymentMethod || 'cash');
+    const restoredMethod = saved?.data?.paymentMethod || 'cash';
+    setPaymentMethod(restoredMethod);
     const savedPaid = saved?.data?.amountPaidInput;
     setAmountPaidInput(
       savedPaid === '' || savedPaid === undefined
-        ? ''
+        ? restoredMethod === 'credit'
+          ? 0
+          : ''
         : typeof savedPaid === 'number'
           ? savedPaid
           : parseFormattedMoneyInput(String(savedPaid)),
     );
     setNotes(saved?.data?.notes || '');
-    const restoredLines = (saved?.data?.lines || []).filter((l) => productById.has(l.productId));
+    const restoredLines = (saved?.data?.lines || []).filter((l) => activeProductIds.has(l.productId));
+    const firstDefaultQty = first && first.quantity > 0 && first.quantity < 1 ? first.quantity : 1;
     setLines(
       restoredLines.length > 0
         ? restoredLines
         : first
-          ? [{ productId: first.id, quantity: 1, unitPrice: first.sellingPrice }]
+          ? [{ productId: first.id, quantity: firstDefaultQty, unitPrice: first.sellingPrice }]
           : [],
     );
     setSaleModalOpen(true);
@@ -303,7 +319,8 @@ export function SalesPage() {
   const addDraftLine = () => {
     const first = activeProducts[0];
     if (!first) return;
-    setLines((prev) => [...prev, { productId: first.id, quantity: 1, unitPrice: first.sellingPrice }]);
+    const defaultQty = first.quantity > 0 && first.quantity < 1 ? first.quantity : 1;
+    setLines((prev) => [...prev, { productId: first.id, quantity: defaultQty, unitPrice: first.sellingPrice }]);
   };
 
   const showSaleValidationError = (message: string) => {
@@ -324,12 +341,13 @@ export function SalesPage() {
     setAmountPaidInput('');
     setNotes('');
     const first = activeProducts[0];
-    setLines(first ? [{ productId: first.id, quantity: 1, unitPrice: first.sellingPrice }] : []);
+    const defaultQty = first && first.quantity > 0 && first.quantity < 1 ? first.quantity : 1;
+    setLines(first ? [{ productId: first.id, quantity: defaultQty, unitPrice: first.sellingPrice }] : []);
   };
 
   const handleSubmitSale = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || isSubmittingSaleRef.current) return;
     setSaleError(null);
 
     const trimmedSaleDate = saleDate.trim();
@@ -403,7 +421,22 @@ export function SalesPage() {
 
     let resolvedPaid = draftTotals.total;
     if (paymentMethod === 'credit') {
-      resolvedPaid = 0;
+      if (amountPaidInput === '') {
+        resolvedPaid = 0;
+      } else {
+        const typedCreditDeposit = roundCurrency(Number(amountPaidInput));
+        if (!Number.isFinite(typedCreditDeposit) || typedCreditDeposit < 0) {
+          showSaleValidationError(t('sales.validation.invalidPaymentAmount'));
+          return;
+        }
+        if (typedCreditDeposit > draftTotals.total) {
+          showSaleValidationError(
+            t('sales.validation.paidExceedsTotal', { total: fmtMoney(draftTotals.total) }),
+          );
+          return;
+        }
+        resolvedPaid = typedCreditDeposit;
+      }
     } else if (amountPaidInput !== '') {
       const typedPaid = roundCurrency(Number(amountPaidInput));
       if (!Number.isFinite(typedPaid) || typedPaid < 0) {
@@ -426,9 +459,20 @@ export function SalesPage() {
       return;
     }
 
+    if (paymentMethod === 'credit' && (!trimmedDueDate || trimmedDueDate < trimmedSaleDate)) {
+      showSaleValidationError(t('sales.dueDateRequiredValidation'));
+      return;
+    }
+
+    if (draftTotals.exceedsLimit) {
+      showSaleValidationError('Sale amount exceeds supported transaction limit.');
+      return;
+    }
+
     const effectiveCustomerName = trimmedCustomer || t('sales.walkInCustomer');
     const txId = saleClientTxIdRef.current || generateEntityId('txsale');
     saleClientTxIdRef.current = txId;
+    isSubmittingSaleRef.current = true;
     setBusy(true);
     mutation.setSaving();
     try {
@@ -449,11 +493,14 @@ export function SalesPage() {
         notes: notes.trim() || undefined,
         clientTxId: txId,
       });
+      const invoiceLabel = res.invoiceNumber
+        ? `${res.invoiceNumber} — ${effectiveCustomerName} (${fmtMoney(draftTotals.total)})`
+        : `${effectiveCustomerName} (${fmtMoney(draftTotals.total)})`;
       mutation.applyOutcome(
         res.mode,
         {
           saved: t('sales.savedConfirmed', {
-            invoice: `${effectiveCustomerName} (${fmtMoney(draftTotals.total)})`,
+            invoice: invoiceLabel,
           }),
           pending: t('sales.savedQueued'),
         },
@@ -469,10 +516,12 @@ export function SalesPage() {
       const msg = getFriendlyErrorMessage(err, {
         allowCleanValidationMessage: true,
         language: i18n.language,
+        operation: 'write',
       });
       showSaleValidationError(msg);
       mutation.setFailed(msg);
     } finally {
+      isSubmittingSaleRef.current = false;
       setBusy(false);
     }
   };
@@ -506,6 +555,7 @@ export function SalesPage() {
       const msg = getFriendlyErrorMessage(err, {
         allowCleanValidationMessage: true,
         language: i18n.language,
+        operation: 'write',
       });
       setDebtError(msg);
       mutation.setFailed(msg);
@@ -680,6 +730,7 @@ export function SalesPage() {
                 : 'text-[#101B35] dark:text-white'
             }
             subtext={`${fmtNum(salesAgg.unpaidTransactionsCount)} ${t('salesSummary.transactionsShort')}`}
+            onClick={() => navigate('/debts?type=customer')}
           />
         </div>
       </section>
@@ -920,8 +971,8 @@ export function SalesPage() {
 
       {/* New Sale Modal */}
       {saleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl my-8">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-xl my-6">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-lg font-display font-semibold">{t('sales.newSale')}</h2>
               <button
@@ -952,7 +1003,7 @@ export function SalesPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-medium mb-1">
-                      {t('sales.customerName')}
+                      {paymentMethod === 'credit' ? t('sales.creditCustomerLabel') : t('sales.customerName')}
                       {(paymentMethod === 'credit' ||
                         (amountPaidInput !== '' && Number(amountPaidInput) < draftTotals.total)) && (
                         <span className="text-red-500 ms-1">*</span>
@@ -996,12 +1047,12 @@ export function SalesPage() {
                       type="date"
                       value={saleDate}
                       onChange={(e) => setSaleDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
                     />
                   </div>
                 </div>
 
-                {/* Line Items */}
+                {/* Line Items (SKU, Available Stock, Selling Price, Qty, Line Total — never Buying Price) */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -1017,140 +1068,260 @@ export function SalesPage() {
                     </button>
                   </div>
 
-                  <div className="space-y-2 max-h-56 overflow-y-auto pe-1">
+                  <div className="space-y-2.5 max-h-60 overflow-y-auto pe-1">
                     {lines.map((line, idx) => {
                       const prod = productById.get(line.productId);
+                      const prodAvailable = prod ? Math.max(0, Number(prod.quantity) || 0) : 0;
+                      const prodRequestedTotal = lines.reduce(
+                        (sum, item) =>
+                          item.productId === line.productId
+                            ? safeAddMoney(sum, Math.max(0, Number(item.quantity) || 0))
+                            : sum,
+                        0,
+                      );
+                      const exceedsStock = Boolean(prod && prodRequestedTotal > prodAvailable);
                       return (
-                        <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2 sm:p-0 rounded-lg bg-slate-50/60 dark:bg-slate-800/40 sm:bg-transparent">
-                          <div className="sm:col-span-5">
-                            <select
-                              value={line.productId}
-                              onChange={(e) => {
-                                const nextProd = productById.get(e.target.value);
-                                setLines((prev) =>
-                                  prev.map((l, i) =>
-                                    i === idx
-                                      ? {
-                                          ...l,
-                                          productId: e.target.value,
-                                          unitPrice: nextProd?.sellingPrice ?? l.unitPrice,
-                                        }
-                                      : l,
-                                  ),
-                                );
-                              }}
-                              className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                            >
-                              {activeProducts.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name} ({fmtNum(p.quantity)} {p.unit})
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="sm:col-span-2">
-                            <CurrencyInput
-                              allowDecimals
-                              allowZero={false}
-                              maxAmount={prod?.quantity ?? MAX_FINANCIAL_AMOUNT}
-                              value={line.quantity}
-                              onValueChange={(val) =>
-                                setLines((prev) =>
-                                  prev.map((l, i) => (i === idx ? { ...l, quantity: val } : l)),
-                                )
-                              }
-                              className="!min-h-[40px] !text-xs"
-                              placeholder={t('sales.qty')}
-                            />
-                          </div>
-                          <div className="sm:col-span-3">
-                            <CurrencyInput
-                              allowDecimals
-                              allowZero
-                              value={line.unitPrice}
-                              onValueChange={(val) =>
-                                setLines((prev) =>
-                                  prev.map((l, i) => (i === idx ? { ...l, unitPrice: val } : l)),
-                                )
-                              }
-                              className="!min-h-[40px] !text-xs"
-                              placeholder={t('sales.unitPrice')}
-                            />
-                          </div>
-                          <div className="sm:col-span-2 flex items-center justify-end gap-1 min-w-0">
-                            <span className="text-xs font-mono-tabular break-words text-end">
-                              {fmtMoney(
-                                safeMultiplyMoney(Number(line.quantity) || 0, Number(line.unitPrice) || 0),
-                              )}
-                            </span>
-                            {lines.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
-                                className="p-1 text-slate-400 hover:text-red-600 shrink-0"
+                        <div
+                          key={idx}
+                          className="p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 space-y-2"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                            <div className="sm:col-span-5">
+                              <select
+                                value={line.productId}
+                                onChange={(e) => {
+                                  const nextProd = productById.get(e.target.value);
+                                  setLines((prev) =>
+                                    prev.map((l, i) =>
+                                      i === idx
+                                        ? {
+                                            ...l,
+                                            productId: e.target.value,
+                                            unitPrice: nextProd?.sellingPrice ?? l.unitPrice,
+                                          }
+                                        : l,
+                                    ),
+                                  );
+                                }}
+                                className="w-full min-h-[40px] px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
+                                {prod && !activeProductIds.has(prod.id) && (
+                                  <option value={prod.id}>
+                                    {prod.name} ({fmtNum(prodAvailable)} {prod.unit})
+                                  </option>
+                                )}
+                                {activeProducts.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name} ({fmtNum(p.quantity)} {p.unit})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="sm:col-span-2">
+                              <CurrencyInput
+                                allowDecimals
+                                allowZero={false}
+                                hasError={exceedsStock}
+                                maxAmount={MAX_FINANCIAL_AMOUNT}
+                                value={line.quantity}
+                                onValueChange={(val) =>
+                                  setLines((prev) =>
+                                    prev.map((l, i) => (i === idx ? { ...l, quantity: val } : l)),
+                                  )
+                                }
+                                className="!min-h-[40px] !text-xs"
+                                placeholder={t('sales.qty')}
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <CurrencyInput
+                                allowDecimals
+                                allowZero
+                                value={line.unitPrice}
+                                onValueChange={(val) =>
+                                  setLines((prev) =>
+                                    prev.map((l, i) => (i === idx ? { ...l, unitPrice: val } : l)),
+                                  )
+                                }
+                                className="!min-h-[40px] !text-xs"
+                                placeholder={t('sales.sellingPriceLabel')}
+                              />
+                            </div>
+                            <div className="sm:col-span-2 flex items-center justify-end gap-1 min-w-0">
+                              <span className="text-xs font-mono-tabular font-semibold break-words text-end">
+                                {fmtMoney(
+                                  safeMultiplyMoney(Number(line.quantity) || 0, Number(line.unitPrice) || 0),
+                                )}
+                              </span>
+                              {lines.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                                  className="p-1 text-slate-400 hover:text-red-600 shrink-0"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </div>
+
+                          {prod && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-tabular">
+                                <span>
+                                  {t('sales.skuLabel')}: <strong className="text-slate-700 dark:text-slate-200">{prod.sku || '—'}</strong>
+                                </span>
+                                <span>
+                                  {t('sales.availableStockLabel')}:{' '}
+                                  <strong className={exceedsStock ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}>
+                                    {fmtNum(prodAvailable)} {prod.unit}
+                                  </strong>
+                                </span>
+                                <span>
+                                  {t('sales.sellingPriceLabel')}:{' '}
+                                  <strong className="text-slate-700 dark:text-slate-200">
+                                    {fmtMoney(prod.sellingPrice)}
+                                  </strong>
+                                </span>
+                              </div>
+                            </div>
+                          )}
+
+                          {exceedsStock && prod && (
+                            <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                              {t('sales.validation.insufficientStock', {
+                                product: prod.name,
+                                requested: fmtNum(prodRequestedTotal),
+                                available: fmtNum(prodAvailable),
+                                unit: prod.unit || 'pcs',
+                              })}
+                            </p>
+                          )}
                         </div>
                       );
                     })}
                   </div>
                 </div>
 
-                {/* Settlement & Tax */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                {/* Settlement Mode Selector: FEDHA TASLIMU vs MKOPO */}
+                <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('sales.paymentMethod')}</label>
-                    <select
-                      value={paymentMethod}
-                      onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-                      className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-                    >
-                      <option value="cash">{t('sales.methods.cash')}</option>
-                      <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
-                      <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
-                      <option value="card">{t('sales.methods.card')}</option>
-                      <option value="credit">{t('sales.methods.credit')}</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium mb-1">{t('sales.discount')}</label>
-                    <CurrencyInput
-                      allowDecimals
-                      allowZero
-                      currencyPrefix={activeBusiness.currency}
-                      value={discountAmount}
-                      onValueChange={setDiscountAmount}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium mb-1">{t('sales.amountPaid')}</label>
-                    <CurrencyInput
-                      allowDecimals
-                      allowZero
-                      disabled={paymentMethod === 'credit'}
-                      currencyPrefix={activeBusiness.currency}
-                      value={paymentMethod === 'credit' ? 0 : amountPaidInput}
-                      onValueChange={setAmountPaidInput}
-                      placeholder={numberToEditableFormatted(draftTotals.total, true)}
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium mb-1">
-                      {t('sales.dueDate')} ({t('common.optional')})
+                    <label className="block text-xs font-semibold mb-1.5">
+                      {t('sales.paymentModeLabel')}
                     </label>
-                    <input
-                      type="date"
-                      value={dueDate}
-                      min={saleDate}
-                      onChange={(e) => setDueDate(e.target.value)}
-                      className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
-                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (paymentMethod === 'credit') {
+                            setPaymentMethod('cash');
+                            setAmountPaidInput('');
+                          }
+                        }}
+                        className={`p-3 rounded-xl border text-start transition-colors ${
+                          paymentMethod !== 'credit'
+                            ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-500 text-emerald-900 dark:text-emerald-200'
+                            : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{t('sales.paymentModeCashLabel')}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {t('sales.paymentModeCashHint')}
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethod('credit');
+                          setAmountPaidInput(0);
+                          if (!dueDate) {
+                            setDueDate(saleDate || todayBizDate);
+                          }
+                        }}
+                        className={`p-3 rounded-xl border text-start transition-colors ${
+                          paymentMethod === 'credit'
+                            ? 'bg-orange-50/80 dark:bg-orange-950/40 border-orange-500 text-orange-900 dark:text-orange-200'
+                            : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="text-xs font-bold">{t('sales.paymentModeCreditLabel')}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {t('sales.paymentModeCreditHint')}
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    {paymentMethod !== 'credit' && (
+                      <div>
+                        <label className="block text-xs font-medium mb-1">
+                          {t('sales.paymentMethod')}
+                        </label>
+                        <select
+                          value={paymentMethod}
+                          onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                          className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                        >
+                          <option value="cash">{t('sales.methods.cash')}</option>
+                          <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
+                          <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
+                          <option value="card">{t('sales.methods.card')}</option>
+                        </select>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-medium mb-1">{t('sales.discount')}</label>
+                      <CurrencyInput
+                        allowDecimals
+                        allowZero
+                        currencyPrefix={activeBusiness.currency}
+                        value={discountAmount}
+                        onValueChange={setDiscountAmount}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium mb-1">
+                        {paymentMethod === 'credit'
+                          ? t('sales.initialDepositLabel')
+                          : t('sales.amountPaid')}
+                      </label>
+                      <CurrencyInput
+                        allowDecimals
+                        allowZero
+                        currencyPrefix={activeBusiness.currency}
+                        maxAmount={draftTotals.total}
+                        value={amountPaidInput}
+                        onValueChange={setAmountPaidInput}
+                        placeholder={
+                          paymentMethod === 'credit'
+                            ? '0'
+                            : numberToEditableFormatted(draftTotals.total, true) || '0'
+                        }
+                      />
+                    </div>
+
+                    <div className={paymentMethod === 'credit' ? 'sm:col-span-2 lg:col-span-2' : ''}>
+                      <label className="block text-xs font-medium mb-1">
+                        {paymentMethod === 'credit' ? (
+                          <>
+                            {t('sales.creditDueDateLabel')} <span className="text-red-500">*</span>
+                          </>
+                        ) : (
+                          `${t('sales.dueDate')} (${t('common.optional')})`
+                        )}
+                      </label>
+                      <input
+                        type="date"
+                        value={dueDate}
+                        min={saleDate}
+                        onChange={(e) => setDueDate(e.target.value)}
+                        className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1198,14 +1369,19 @@ export function SalesPage() {
                     {(() => {
                       const previewPaid =
                         paymentMethod === 'credit'
-                          ? 0
+                          ? amountPaidInput === ''
+                            ? 0
+                            : Math.max(0, Math.min(draftTotals.total, Number(amountPaidInput) || 0))
                           : amountPaidInput === ''
                             ? draftTotals.total
                             : Math.max(0, Math.min(draftTotals.total, Number(amountPaidInput) || 0));
                       const previewBal = Math.max(0, safeSubtractMoney(draftTotals.total, previewPaid));
-                      return previewBal > 0 ? (
-                        <span className="text-amber-700 dark:text-amber-400 font-semibold">
-                          {t('sales.balanceDue')}: {fmtMoney(previewBal)}
+                      return previewBal > 0 || paymentMethod === 'credit' ? (
+                        <span className="text-orange-700 dark:text-orange-400 font-bold">
+                          {paymentMethod === 'credit'
+                            ? t('sales.creditBalanceLabel')
+                            : t('sales.balanceDue')}
+                          : {fmtMoney(previewBal)}
                         </span>
                       ) : null;
                     })()}

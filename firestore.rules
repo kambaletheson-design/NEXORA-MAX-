@@ -70,6 +70,30 @@ service cloud.firestore {
       return businessId is string && businessId.size() > 0 && exists(p) && get(p).data.status == 'active' && get(p).data.permissions[perm] == true;
     }
 
+    function hasAnyMemberPerm2(businessId, p1, p2) {
+      let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
+      return businessId is string && businessId.size() > 0 && exists(p) && get(p).data.status == 'active'
+        && (get(p).data.permissions[p1] == true || get(p).data.permissions[p2] == true);
+    }
+
+    function hasAnyMemberPerm3(businessId, p1, p2, p3) {
+      let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
+      return businessId is string && businessId.size() > 0 && exists(p) && get(p).data.status == 'active'
+        && (get(p).data.permissions[p1] == true || get(p).data.permissions[p2] == true || get(p).data.permissions[p3] == true);
+    }
+
+    function hasDebtMemberPerm(bid, allowReports) {
+      let p = /databases/$(database)/documents/business_members/$(bid + '_' + request.auth.uid);
+      return bid is string && bid.size() > 0 && exists(p) && get(p).data.status == 'active'
+        && (get(p).data.permissions.finance == true || get(p).data.permissions.sales == true || get(p).data.permissions.customers == true || (allowReports && get(p).data.permissions.reports == true));
+    }
+
+    function hasOpsMemberPerm(businessId) {
+      let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
+      return businessId is string && businessId.size() > 0 && exists(p) && get(p).data.status == 'active'
+        && (get(p).data.permissions.reports == true || get(p).data.permissions.sales == true || get(p).data.permissions.inventory == true || get(p).data.permissions.finance == true || get(p).data.permissions.logistics == true);
+    }
+
     function matchesBusinessOwner(data) {
       return exists(/databases/$(database)/documents/businesses/$(data.businessId))
         && data.ownerId == get(/databases/$(database)/documents/businesses/$(data.businessId)).data.ownerId;
@@ -89,6 +113,10 @@ service cloud.firestore {
 
     function canBizRead(perm) {
       return isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasMemberPerm(resource.data.businessId, perm));
+    }
+
+    function canBizRead2(p1, p2) {
+      return isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasAnyMemberPerm2(resource.data.businessId, p1, p2));
     }
 
     function canBizUpdate(perm, keys) {
@@ -126,6 +154,31 @@ service cloud.firestore {
 
     function isAssignedDriverData(data) {
       return isVerifiedUser() && matchesDriverIdentity(data);
+    }
+
+    function hasBizMeta(data) {
+      return isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy)
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function optStr(data, k, m) {
+      return !(k in data) || (data[k] is string && data[k].size() <= m);
+    }
+
+    function reqStr(data, k, lo, hi) {
+      return data[k] is string && data[k].size() >= lo && data[k].size() <= hi;
+    }
+
+    function optTs(data, k) {
+      return !(k in data) || isValidTimestampString(data[k]);
+    }
+
+    function optRef(data, k) {
+      return !(k in data) || isRefId(data[k]);
+    }
+
+    function optBool(data, k) {
+      return !(k in data) || data[k] is bool;
     }
 
     // -------------------------------------------------------------------------
@@ -172,23 +225,19 @@ service cloud.firestore {
     function isValidBusiness(data, businessId) {
       return data.keys().hasAll(['id', 'name', 'industry', 'country', 'currency', 'taxRate', 'lowStockThreshold', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'registeredAt', 'ownerId', 'subscriptionPlan', 'subscriptionStatus', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == businessId && isValidId(data.id)
-        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
-        && data.industry is string && data.industry.size() >= 2 && data.industry.size() <= 80
-        && data.country is string && data.country.size() >= 2 && data.country.size() <= 80
+        && data.id == businessId && isValidId(data.id)
+        && reqStr(data, 'name', 2, 120) && reqStr(data, 'industry', 2, 80) && reqStr(data, 'country', 2, 80)
         && isSupportedCurrency(data.currency)
         && (!('language' in data) || isSupportedLanguage(data.language))
-        && (!('timezone' in data) || (data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64))
-        && (!('dateFormat' in data) || (data.dateFormat is string && data.dateFormat in ['YYYY-MM-DD', 'DD/MM/YYYY', 'MM/DD/YYYY', 'DD MMM YYYY']))
-        && (!('numberFormat' in data) || (data.numberFormat is string && data.numberFormat in ['en-US', 'de-DE', 'fr-FR', 'en-IN', 'ar-EG']))
+        && (!('timezone' in data) || reqStr(data, 'timezone', 2, 64))
+        && (!('dateFormat' in data) || data.dateFormat in ['YYYY-MM-DD', 'DD/MM/YYYY', 'MM/DD/YYYY', 'DD MMM YYYY'])
+        && (!('numberFormat' in data) || data.numberFormat in ['en-US', 'de-DE', 'fr-FR', 'en-IN', 'ar-EG'])
         && (data.taxRate is int || data.taxRate is float) && data.taxRate >= 0 && data.taxRate <= 100
         && data.lowStockThreshold is int && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 100000
         && (!('monthlyExpenseBudget' in data) || isNum(data.monthlyExpenseBudget))
-        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
-        && (!('location' in data) || (data.location is string && data.location.size() <= 140))
-        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 1500))
-        && (!('status' in data) || (data.status is string && data.status in ['active', 'inactive', 'archived']))
-        && (!('registeredAt' in data) || isValidTimestampString(data.registeredAt))
+        && optStr(data, 'phone', 40) && optStr(data, 'location', 140) && optStr(data, 'logoUrl', 1500)
+        && (!('status' in data) || data.status in ['active', 'inactive', 'archived'])
+        && optTs(data, 'registeredAt')
         && (!('notifications' in data) || (
           data.notifications is map
           && data.notifications.keys().hasAll(['lowStock', 'debts', 'orders', 'dailyDigest'])
@@ -199,8 +248,8 @@ service cloud.firestore {
           && data.notifications.dailyDigest is bool
         ))
         && isRefId(data.ownerId)
-        && data.subscriptionPlan is string && data.subscriptionPlan in ['free', 'starter', 'professional', 'enterprise']
-        && data.subscriptionStatus is string && data.subscriptionStatus in ['active', 'trialing', 'past_due']
+        && data.subscriptionPlan in ['free', 'starter', 'professional', 'enterprise']
+        && data.subscriptionStatus in ['active', 'trialing', 'past_due']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -256,123 +305,115 @@ service cloud.firestore {
     function isValidProduct(data, productId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'status', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == productId && isValidId(data.id)
-        && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy)
-        && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
-        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
-        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
-        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32
-        && isNum(data.costPrice) && isNum(data.sellingPrice) && isNum(data.quantity)
-        && (data.minStockLevel is int || data.minStockLevel is float) && data.minStockLevel >= 0 && data.minStockLevel <= 1000000000
-        && (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 120))
-        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1500))
-        && (!('dateAdded' in data) || isValidTimestampString(data.dateAdded))
-        && (!('expiryDate' in data) || isValidTimestampString(data.expiryDate))
-        && data.status is string && data.status in ['active', 'archived']
-        && data.createdAt is timestamp && data.updatedAt is timestamp;
+        && data.id == productId && isValidId(data.id) && hasBizMeta(data)
+        && reqStr(data, 'sku', 1, 64) && reqStr(data, 'name', 1, 140) && reqStr(data, 'category', 1, 80) && reqStr(data, 'unit', 1, 32)
+        && isNum(data.costPrice) && isNum(data.sellingPrice) && isNum(data.quantity) && isNum(data.minStockLevel)
+        && optStr(data, 'supplierName', 120) && optStr(data, 'imageUrl', 1500)
+        && optTs(data, 'dateAdded') && optTs(data, 'expiryDate')
+        && data.status in ['active', 'archived'];
     }
 
     function isValidSale(data, saleId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'saleDate', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'notes', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == saleId && isValidId(data.id)
-        && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy)
-        && data.invoiceNumber is string && data.invoiceNumber.size() >= 2 && data.invoiceNumber.size() <= 64
-        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
-        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
-        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
-        && data.items[0] is map
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'linkedDebtId', 'notes', 'createdAt', 'updatedAt'])
+        && data.id == saleId && isValidId(data.id) && hasBizMeta(data)
+        && reqStr(data, 'invoiceNumber', 2, 64) && reqStr(data, 'customerName', 1, 120) && optStr(data, 'customerPhone', 40)
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100 && data.items[0] is map
         && isNum(data.subtotal) && isNum(data.taxAmount) && isNum(data.discountAmount) && isNum(data.totalAmount) && isNum(data.totalCost)
-        && (data.amountPaid is int || data.amountPaid is float) && data.amountPaid >= 0 && data.amountPaid <= data.totalAmount
-        && (data.balanceDue is int || data.balanceDue is float) && data.balanceDue >= 0 && data.balanceDue <= data.totalAmount
-        && data.paymentMethod is string && data.paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
-        && data.paymentStatus is string && data.paymentStatus in ['paid', 'partial', 'unpaid']
+        && isNum(data.amountPaid) && data.amountPaid <= data.totalAmount
+        && isNum(data.balanceDue) && data.balanceDue <= data.totalAmount
+        && data.paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
+        && data.paymentStatus in ['paid', 'partial', 'unpaid']
         && (!('currency' in data) || isSupportedCurrency(data.currency))
-        && isValidTimestampString(data.saleDate)
-        && (!('dueDate' in data) || isValidTimestampString(data.dueDate))
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
-        && data.createdAt is timestamp && data.updatedAt is timestamp;
+        && isValidTimestampString(data.saleDate) && optTs(data, 'dueDate')
+        && optStr(data, 'linkedDebtId', 128) && optStr(data, 'notes', 500);
+    }
+
+    function isValidDebt(data, debtId) {
+      return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'originalAmount', 'amountPaid', 'remainingBalance', 'debtDate', 'dueDate', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'phone', 'originalAmount', 'amountPaid', 'remainingBalance', 'currency', 'debtDate', 'dueDate', 'status', 'notes', 'saleId', 'invoiceNumber', 'registeredAtIso', 'lastPaymentDate', 'lastPaymentMethod', 'createdAt', 'updatedAt'])
+        && data.id == debtId && isValidId(data.id) && hasBizMeta(data)
+        && data.debtType in ['customer', 'business'] && reqStr(data, 'counterpartyName', 1, 120) && optStr(data, 'phone', 40)
+        && isNum(data.originalAmount) && data.originalAmount > 0
+        && isNum(data.amountPaid) && data.amountPaid <= data.originalAmount
+        && isNum(data.remainingBalance) && data.remainingBalance <= data.originalAmount
+        && (!('currency' in data) || isSupportedCurrency(data.currency))
+        && isValidTimestampString(data.debtDate) && isValidTimestampString(data.dueDate)
+        && data.status in ['new', 'pending', 'due_soon', 'overdue', 'partial', 'paid']
+        && optStr(data, 'notes', 500) && optRef(data, 'saleId') && optStr(data, 'invoiceNumber', 64)
+        && optStr(data, 'registeredAtIso', 40) && optTs(data, 'lastPaymentDate')
+        && (!('lastPaymentMethod' in data) || data.lastPaymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card']);
+    }
+
+    function isValidDebtPayment(data, paymentId) {
+      return data.keys().hasAll(['id', 'debtId', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'amountPaid', 'paymentDate', 'paymentMethod', 'remainingBalanceAfter', 'createdAt'])
+        && data.keys().hasOnly(['id', 'debtId', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'amountPaid', 'currency', 'paymentDate', 'paymentMethod', 'remainingBalanceAfter', 'saleId', 'notes', 'recordedAtIso', 'createdAt'])
+        && data.id == paymentId && isValidId(data.id)
+        && isRefId(data.debtId) && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy)
+        && data.debtType in ['customer', 'business'] && reqStr(data, 'counterpartyName', 1, 120)
+        && isNum(data.amountPaid) && data.amountPaid > 0
+        && (!('currency' in data) || isSupportedCurrency(data.currency))
+        && isValidTimestampString(data.paymentDate)
+        && data.paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card']
+        && isNum(data.remainingBalanceAfter)
+        && optRef(data, 'saleId') && optStr(data, 'notes', 500) && optStr(data, 'recordedAtIso', 40)
+        && data.createdAt is timestamp;
     }
 
     function isValidPurchase(data, purchaseId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'orderNumber', 'supplierName', 'productId', 'productName', 'quantity', 'unitCost', 'totalCost', 'paymentStatus', 'status', 'purchaseDate', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'orderNumber', 'supplierName', 'productId', 'productName', 'quantity', 'unitCost', 'totalCost', 'paymentStatus', 'status', 'currency', 'purchaseDate', 'dueDate', 'notes', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == purchaseId && isValidId(data.id)
-        && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy) && isRefId(data.productId)
-        && data.orderNumber is string && data.orderNumber.size() >= 2 && data.orderNumber.size() <= 64
-        && data.supplierName is string && data.supplierName.size() >= 1 && data.supplierName.size() <= 120
-        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
+        && data.id == purchaseId && isValidId(data.id) && hasBizMeta(data) && isRefId(data.productId)
+        && reqStr(data, 'orderNumber', 2, 64) && reqStr(data, 'supplierName', 1, 120) && reqStr(data, 'productName', 1, 140)
         && isNum(data.quantity) && data.quantity > 0 && isNum(data.unitCost) && isNum(data.totalCost)
-        && data.paymentStatus is string && data.paymentStatus in ['paid', 'unpaid']
-        && data.status is string && data.status in ['ordered', 'received']
+        && data.paymentStatus in ['paid', 'unpaid'] && data.status in ['ordered', 'received']
         && (!('currency' in data) || isSupportedCurrency(data.currency))
-        && isValidTimestampString(data.purchaseDate)
-        && (!('dueDate' in data) || isValidTimestampString(data.dueDate))
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
-        && data.createdAt is timestamp && data.updatedAt is timestamp;
+        && isValidTimestampString(data.purchaseDate) && optTs(data, 'dueDate') && optStr(data, 'notes', 500);
     }
 
     function isValidIncome(data, incomeId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'source', 'amount', 'paymentMethod', 'incomeDate', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'source', 'amount', 'payer', 'paymentMethod', 'currency', 'incomeDate', 'notes', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == incomeId && isValidId(data.id)
-        && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy)
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
-        && data.source is string && data.source in ['service_fee', 'commission', 'grant_subsidy', 'investment', 'rental', 'other']
-        && isNum(data.amount) && data.amount > 0
-        && (!('payer' in data) || (data.payer is string && data.payer.size() <= 120))
-        && data.paymentMethod is string && data.paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card']
+        && data.id == incomeId && isValidId(data.id) && hasBizMeta(data)
+        && reqStr(data, 'title', 1, 140)
+        && data.source in ['service_fee', 'commission', 'grant_subsidy', 'investment', 'rental', 'other']
+        && isNum(data.amount) && data.amount > 0 && optStr(data, 'payer', 120)
+        && data.paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card']
         && (!('currency' in data) || isSupportedCurrency(data.currency))
-        && isValidTimestampString(data.incomeDate)
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
-        && data.createdAt is timestamp && data.updatedAt is timestamp;
+        && isValidTimestampString(data.incomeDate) && optStr(data, 'notes', 500);
     }
 
     function isValidExpense(data, expenseId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'amount', 'paymentMethod', 'expenseDate', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'currency', 'expenseDate', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == expenseId && isValidId(data.id)
-        && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy)
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
-        && data.category is string && data.category in ['inventory_purchase', 'rent', 'utilities', 'payroll', 'transport', 'marketing', 'equipment', 'taxes_fees', 'other']
-        && isNum(data.amount) && data.amount > 0
-        && (!('vendor' in data) || (data.vendor is string && data.vendor.size() <= 120))
-        && data.paymentMethod is string && data.paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card']
-        && (!('reference' in data) || (data.reference is string && data.reference.size() <= 80))
+        && data.id == expenseId && isValidId(data.id) && hasBizMeta(data)
+        && reqStr(data, 'title', 1, 140)
+        && data.category in ['inventory_purchase', 'rent', 'utilities', 'payroll', 'transport', 'marketing', 'equipment', 'taxes_fees', 'other']
+        && isNum(data.amount) && data.amount > 0 && optStr(data, 'vendor', 120)
+        && data.paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card']
+        && optStr(data, 'reference', 80)
         && (!('currency' in data) || isSupportedCurrency(data.currency))
-        && isValidTimestampString(data.expenseDate)
-        && (!('dueDate' in data) || isValidTimestampString(data.dueDate))
-        && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus in ['paid', 'pending', 'unpaid']))
-        && (!('obligationType' in data) || (data.obligationType is string && data.obligationType in ['rent', 'loan', 'supplier', 'tax', 'utility', 'other']))
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
-        && data.createdAt is timestamp && data.updatedAt is timestamp;
+        && isValidTimestampString(data.expenseDate) && optTs(data, 'dueDate')
+        && (!('paymentStatus' in data) || data.paymentStatus in ['paid', 'pending', 'unpaid'])
+        && (!('obligationType' in data) || data.obligationType in ['rent', 'loan', 'supplier', 'tax', 'utility', 'other'])
+        && optStr(data, 'notes', 500);
     }
 
     function isValidCustomer(data, customerId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'creditLimit', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'phone', 'email', 'location', 'creditLimit', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == customerId && isValidId(data.id)
-        && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy)
-        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
-        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
-        && (!('email' in data) || (data.email is string && data.email.size() <= 120))
-        && (!('location' in data) || (data.location is string && data.location.size() <= 120))
-        && isNum(data.creditLimit)
-        && data.createdAt is timestamp && data.updatedAt is timestamp;
+        && data.id == customerId && isValidId(data.id) && hasBizMeta(data)
+        && reqStr(data, 'name', 1, 120) && optStr(data, 'phone', 40) && optStr(data, 'email', 120) && optStr(data, 'location', 120)
+        && isNum(data.creditLimit);
     }
 
     function isValidSupplier(data, supplierId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'category', 'verified', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'category', 'phone', 'email', 'country', 'verified', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == supplierId && isValidId(data.id)
-        && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy)
-        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
-        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
-        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
-        && (!('email' in data) || (data.email is string && data.email.size() <= 120))
-        && (!('country' in data) || (data.country is string && data.country.size() <= 80))
-        && data.verified is bool
-        && data.createdAt is timestamp && data.updatedAt is timestamp;
+        && data.id == supplierId && isValidId(data.id) && hasBizMeta(data)
+        && reqStr(data, 'name', 1, 120) && reqStr(data, 'category', 1, 80)
+        && optStr(data, 'phone', 40) && optStr(data, 'email', 120) && optStr(data, 'country', 80)
+        && data.verified is bool;
     }
 
     function isValidEmployee(data, employeeId) {
@@ -483,11 +524,8 @@ service cloud.firestore {
     function isValidShipment(data, shipmentId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'cargoDescription', 'weightKg', 'origin', 'destination', 'deliveryFee', 'status', 'scheduledDate', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'shipmentName', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'createdAtIso', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == shipmentId && isValidId(data.id)
-        && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.createdBy)
-        && data.trackingCode is string && data.trackingCode.size() >= 2 && data.trackingCode.size() <= 64
-        && (!('shipmentName' in data) || (data.shipmentName is string && data.shipmentName.size() <= 120))
-        && data.cargoDescription is string && data.cargoDescription.size() >= 1 && data.cargoDescription.size() <= 140
+        && data.id == shipmentId && isValidId(data.id) && hasBizMeta(data)
+        && reqStr(data, 'trackingCode', 2, 64) && optStr(data, 'shipmentName', 120) && reqStr(data, 'cargoDescription', 1, 140)
         && (data.weightKg is int || data.weightKg is float) && data.weightKg > 0 && data.weightKg <= 10000000
         && (!('dimensionsCm' in data) || (
           data.dimensionsCm is map
@@ -497,37 +535,23 @@ service cloud.firestore {
           && (data.dimensionsCm.widthCm is int || data.dimensionsCm.widthCm is float) && data.dimensionsCm.widthCm > 0 && data.dimensionsCm.widthCm <= 10000
           && (data.dimensionsCm.heightCm is int || data.dimensionsCm.heightCm is float) && data.dimensionsCm.heightCm > 0 && data.dimensionsCm.heightCm <= 10000
         ))
-        && (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 120))
-        && (!('senderPhone' in data) || (data.senderPhone is string && data.senderPhone.size() <= 40))
-        && (!('senderAddress' in data) || (data.senderAddress is string && data.senderAddress.size() <= 200))
-        && (!('recipientName' in data) || (data.recipientName is string && data.recipientName.size() <= 120))
-        && (!('recipientPhone' in data) || (data.recipientPhone is string && data.recipientPhone.size() <= 40))
-        && (!('recipientAddress' in data) || (data.recipientAddress is string && data.recipientAddress.size() <= 200))
-        && data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 120
-        && data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 120
+        && optStr(data, 'senderName', 120) && optStr(data, 'senderPhone', 40) && optStr(data, 'senderAddress', 200)
+        && optStr(data, 'recipientName', 120) && optStr(data, 'recipientPhone', 40) && optStr(data, 'recipientAddress', 200)
+        && reqStr(data, 'origin', 1, 120) && reqStr(data, 'destination', 1, 120)
         && (!('originLat' in data) || isLat(data.originLat))
         && (!('originLng' in data) || isLng(data.originLng))
         && (!('destinationLat' in data) || isLat(data.destinationLat))
         && (!('destinationLng' in data) || isLng(data.destinationLng))
         && (!('currentLat' in data) || isLat(data.currentLat))
         && (!('currentLng' in data) || isLng(data.currentLng))
-        && (!('latestLocation' in data) || (data.latestLocation is string && data.latestLocation.size() <= 140))
-        && (!('vehicleReg' in data) || (data.vehicleReg is string && data.vehicleReg.size() <= 40))
-        && (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 120))
-        && (!('assignedDriverUid' in data) || (data.assignedDriverUid is string && data.assignedDriverUid.size() <= 128))
-        && (!('assignedDriverEmail' in data) || (data.assignedDriverEmail is string && data.assignedDriverEmail.size() <= 254))
-        && (!('carrierId' in data) || (data.carrierId is string && data.carrierId.size() <= 128))
-        && (!('carrierName' in data) || (data.carrierName is string && data.carrierName.size() <= 120))
-        && (!('externalTrackingNumber' in data) || (data.externalTrackingNumber is string && data.externalTrackingNumber.size() <= 80))
-        && isNum(data.deliveryFee)
-        && (!('currency' in data) || isSupportedCurrency(data.currency))
-        && isValidShipmentStatus(data.status)
-        && isValidTimestampString(data.scheduledDate)
-        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
-        && (!('estimatedDeliveryDate' in data) || (data.estimatedDeliveryDate is string && data.estimatedDeliveryDate.size() <= 32))
+        && optStr(data, 'latestLocation', 140) && optStr(data, 'vehicleReg', 40) && optStr(data, 'driverName', 120)
+        && optStr(data, 'assignedDriverUid', 128) && optStr(data, 'assignedDriverEmail', 254)
+        && optStr(data, 'carrierId', 128) && optStr(data, 'carrierName', 120) && optStr(data, 'externalTrackingNumber', 80)
+        && isNum(data.deliveryFee) && (!('currency' in data) || isSupportedCurrency(data.currency))
+        && isValidShipmentStatus(data.status) && isValidTimestampString(data.scheduledDate)
+        && optStr(data, 'createdAtIso', 40) && optStr(data, 'estimatedDeliveryDate', 32)
         && (!('liveGpsEnabled' in data) || (data.liveGpsEnabled is bool && (data.liveGpsEnabled == false || (('gpsConsentGranted' in data) && data.gpsConsentGranted == true))))
-        && (!('gpsConsentGranted' in data) || data.gpsConsentGranted is bool)
-        && (!('lastGpsUpdateAt' in data) || (data.lastGpsUpdateAt is string && data.lastGpsUpdateAt.size() <= 40))
+        && optBool(data, 'gpsConsentGranted') && optStr(data, 'lastGpsUpdateAt', 40)
         && (!('gpsAccuracyMeters' in data) || ((data.gpsAccuracyMeters is int || data.gpsAccuracyMeters is float) && data.gpsAccuracyMeters >= 0 && data.gpsAccuracyMeters <= 100000))
         && (!('gpsSpeedKmh' in data) || ((data.gpsSpeedKmh is int || data.gpsSpeedKmh is float) && data.gpsSpeedKmh >= 0 && data.gpsSpeedKmh <= 250))
         && (!('proofOfDelivery' in data) || (
@@ -535,17 +559,16 @@ service cloud.firestore {
           && data.proofOfDelivery.keys().hasAll(['recipientConfirmed', 'confirmedByName', 'deliveredAt', 'authorizedUserUid', 'authorizedUserName'])
           && data.proofOfDelivery.keys().hasOnly(['recipientConfirmed', 'confirmedByName', 'deliveredAt', 'authorizedUserUid', 'authorizedUserName', 'notes', 'signatureDataUrl', 'photoDataUrl', 'photoConsentGranted'])
           && data.proofOfDelivery.recipientConfirmed is bool
-          && data.proofOfDelivery.confirmedByName is string && data.proofOfDelivery.confirmedByName.size() >= 1 && data.proofOfDelivery.confirmedByName.size() <= 120
+          && reqStr(data.proofOfDelivery, 'confirmedByName', 1, 120)
           && isValidTimestampString(data.proofOfDelivery.deliveredAt)
           && isValidId(data.proofOfDelivery.authorizedUserUid)
-          && data.proofOfDelivery.authorizedUserName is string && data.proofOfDelivery.authorizedUserName.size() >= 1 && data.proofOfDelivery.authorizedUserName.size() <= 120
-          && (!('notes' in data.proofOfDelivery) || (data.proofOfDelivery.notes is string && data.proofOfDelivery.notes.size() <= 500))
-          && (!('signatureDataUrl' in data.proofOfDelivery) || (data.proofOfDelivery.signatureDataUrl is string && data.proofOfDelivery.signatureDataUrl.size() <= 150000))
-          && (!('photoConsentGranted' in data.proofOfDelivery) || data.proofOfDelivery.photoConsentGranted is bool)
+          && reqStr(data.proofOfDelivery, 'authorizedUserName', 1, 120)
+          && optStr(data.proofOfDelivery, 'notes', 500)
+          && optStr(data.proofOfDelivery, 'signatureDataUrl', 150000)
+          && optBool(data.proofOfDelivery, 'photoConsentGranted')
           && (!('photoDataUrl' in data.proofOfDelivery) || (('photoConsentGranted' in data.proofOfDelivery) && data.proofOfDelivery.photoConsentGranted == true && data.proofOfDelivery.photoDataUrl is string && data.proofOfDelivery.photoDataUrl.size() <= 200000))
         ))
-        && (!('deliveredAt' in data) || (data.deliveredAt is string && data.deliveredAt.size() <= 40))
-        && data.createdAt is timestamp && data.updatedAt is timestamp;
+        && optStr(data, 'deliveredAt', 40);
     }
 
     function isValidListing(data, listingId) {
@@ -600,7 +623,7 @@ service cloud.firestore {
         && data.id is string && data.id == logId && isValidId(data.id)
         && isRefId(data.businessId) && isRefId(data.ownerId) && isRefId(data.actorUid)
         && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
-        && data.entityType is string && data.entityType in ['business', 'product', 'sale', 'purchase', 'income', 'expense', 'customer', 'supplier', 'employee', 'farm', 'crop', 'harvest', 'vehicle', 'driver', 'shipment', 'shipment_event', 'delivery_assignment', 'carrier_integration', 'tracking_settings', 'tracking_plan', 'listing', 'order', 'ai_report', 'user']
+        && data.entityType is string && data.entityType in ['business', 'product', 'sale', 'debt', 'debt_payment', 'purchase', 'income', 'expense', 'customer', 'supplier', 'employee', 'farm', 'crop', 'harvest', 'vehicle', 'driver', 'shipment', 'shipment_event', 'delivery_assignment', 'carrier_integration', 'tracking_settings', 'tracking_plan', 'listing', 'order', 'ai_report', 'user']
         && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
         && data.details is string && data.details.size() >= 1 && data.details.size() <= 500
         && data.createdAt is timestamp;
@@ -693,32 +716,21 @@ service cloud.firestore {
     function isValidBusinessNotification(data, notifId) {
       return data.keys().hasAll(['id', 'ownerId', 'businessId', 'reportId', 'reportDate', 'category', 'severity', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'ownerId', 'businessId', 'shipmentId', 'reportId', 'reportDate', 'reportPeriod', 'category', 'severity', 'priority', 'status', 'resolvedAtIso', 'resolvedBy', 'relatedEntityType', 'relatedEntityId', 'businessName', 'recommendedAction', 'aiExplanation', 'fingerprint', 'metricValue', 'currency', 'dueDate', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
-        && data.id is string && data.id == notifId && isValidCompositeId(data.id)
-        && isRefId(data.ownerId) && isRefId(data.businessId)
-        && (!('shipmentId' in data) || isRefId(data.shipmentId))
-        && isRefId(data.reportId)
-        && data.reportDate is string && data.reportDate.size() == 10
-        && (!('reportPeriod' in data) || (data.reportPeriod is string && data.reportPeriod.size() <= 64))
-        && data.category is string && data.category in ['daily_summary', 'sales_report', 'low_stock', 'stock_forecast', 'expense_alert', 'payment_alert', 'debt_alert', 'shipment_update', 'customer_debt', 'payable_debt', 'expiring_stock', 'sales_performance', 'expense_budget', 'upcoming_payment', 'business_report', 'key_activity']
-        && data.severity is string && data.severity in ['critical', 'warning', 'upcoming', 'info', 'success']
-        && (!('priority' in data) || (data.priority is string && data.priority in ['high', 'medium', 'low']))
-        && (!('status' in data) || (data.status is string && data.status in ['active', 'resolved', 'dismissed']))
-        && (!('resolvedAtIso' in data) || (data.resolvedAtIso is string && data.resolvedAtIso.size() <= 40))
-        && (!('resolvedBy' in data) || (data.resolvedBy is string && data.resolvedBy.size() <= 128))
-        && (!('relatedEntityType' in data) || (data.relatedEntityType is string && data.relatedEntityType in ['customer', 'sale', 'product', 'purchase', 'expense', 'shipment', 'report', 'business']))
-        && (!('relatedEntityId' in data) || (data.relatedEntityId is string && data.relatedEntityId.size() <= 160))
-        && (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 120))
-        && (!('recommendedAction' in data) || (data.recommendedAction is string && data.recommendedAction.size() <= 400))
-        && (!('aiExplanation' in data) || (data.aiExplanation is string && data.aiExplanation.size() <= 1200))
-        && (!('fingerprint' in data) || (data.fingerprint is string && data.fingerprint.size() <= 200))
+        && data.id == notifId && isValidCompositeId(data.id)
+        && isRefId(data.ownerId) && isRefId(data.businessId) && optRef(data, 'shipmentId') && isRefId(data.reportId)
+        && data.reportDate is string && data.reportDate.size() == 10 && optStr(data, 'reportPeriod', 64)
+        && data.category in ['daily_summary', 'sales_report', 'low_stock', 'stock_forecast', 'expense_alert', 'payment_alert', 'debt_alert', 'shipment_update', 'customer_debt', 'payable_debt', 'expiring_stock', 'sales_performance', 'expense_budget', 'upcoming_payment', 'business_report', 'key_activity']
+        && data.severity in ['critical', 'warning', 'upcoming', 'info', 'success']
+        && (!('priority' in data) || data.priority in ['high', 'medium', 'low'])
+        && (!('status' in data) || data.status in ['active', 'resolved', 'dismissed'])
+        && optStr(data, 'resolvedAtIso', 40) && optStr(data, 'resolvedBy', 128)
+        && (!('relatedEntityType' in data) || data.relatedEntityType in ['customer', 'sale', 'debt', 'product', 'purchase', 'expense', 'shipment', 'report', 'business'])
+        && optStr(data, 'relatedEntityId', 160) && optStr(data, 'businessName', 120)
+        && optStr(data, 'recommendedAction', 400) && optStr(data, 'aiExplanation', 1200) && optStr(data, 'fingerprint', 200)
         && (!('metricValue' in data) || ((data.metricValue is int || data.metricValue is float) && data.metricValue >= -1000000000000 && data.metricValue <= 1000000000000))
-        && (!('currency' in data) || isSupportedCurrency(data.currency))
-        && (!('dueDate' in data) || isValidTimestampString(data.dueDate))
-        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
-        && data.message is string && data.message.size() >= 1 && data.message.size() <= 600
-        && data.route is string && data.route.size() >= 1 && data.route.size() <= 200
-        && data.isRead is bool
-        && data.pushDelivered is bool
+        && (!('currency' in data) || isSupportedCurrency(data.currency)) && optTs(data, 'dueDate')
+        && reqStr(data, 'title', 1, 180) && reqStr(data, 'message', 1, 600) && reqStr(data, 'route', 1, 200)
+        && data.isRead is bool && data.pushDelivered is bool
         && data.createdAt is timestamp && data.updatedAt is timestamp;
     }
 
@@ -1012,34 +1024,39 @@ service cloud.firestore {
         && incoming().subscriptionStatus == 'active'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidBusiness(incoming(), businessId)
-        && (
-          isAdmin() || (
-            (existing().ownerId == request.auth.uid || hasMemberPerm(businessId, 'settings'))
-            && incoming().id == existing().id && incoming().ownerId == existing().ownerId
-            && incoming().subscriptionPlan == existing().subscriptionPlan && incoming().subscriptionStatus == existing().subscriptionStatus
-            && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'updatedAt'])
-          )
-        );
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || hasMemberPerm(businessId, 'settings'))
+          && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+          && incoming().subscriptionPlan == existing().subscriptionPlan && incoming().subscriptionStatus == existing().subscriptionStatus
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 120
+          && isSupportedCurrency(incoming().currency)
+          && (!('status' in incoming()) || incoming().status in ['active', 'inactive', 'archived'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'updatedAt'])
+        )
+      );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
 
       match /sales/{saleId} {
-        allow get: if isSignedIn() && (
-          (resource == null && (isBusinessOwner(businessId) || hasMemberPerm(businessId, 'sales') || hasMemberPerm(businessId, 'finance') || hasMemberPerm(businessId, 'reports') || isAdmin()))
-          || (resource != null && (resource.data.ownerId == request.auth.uid || isAdmin() || hasMemberPerm(businessId, 'sales') || hasMemberPerm(businessId, 'finance') || hasMemberPerm(businessId, 'reports')))
+        allow read: if isSignedIn() && (
+          isAdmin()
+          || hasAnyMemberPerm3(businessId, 'sales', 'finance', 'reports')
+          || (resource == null && isBusinessOwner(businessId))
+          || (resource != null && resource.data.ownerId == request.auth.uid)
         );
-        allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasMemberPerm(businessId, 'sales') || hasMemberPerm(businessId, 'finance') || hasMemberPerm(businessId, 'reports'));
         allow create: if isVerifiedUser() && isValidSale(incoming(), saleId) && incoming().businessId == businessId && canBizCreate('sales');
-        allow update: if isVerifiedUser() && isValidSale(incoming(), saleId)
-          && (
-            isAdmin() || (
-              (existing().ownerId == request.auth.uid || hasMemberPerm(businessId, 'sales') || hasMemberPerm(businessId, 'finance'))
-              && existing().paymentStatus != 'paid' && sameBizCore() && incoming().businessId == businessId
-              && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'updatedAt'])
-            )
-          );
+        allow update: if isVerifiedUser() && (
+          isAdmin() || (
+            (existing().ownerId == request.auth.uid || hasAnyMemberPerm2(businessId, 'sales', 'finance'))
+            && existing().paymentStatus != 'paid' && sameBizCore() && incoming().businessId == businessId
+            && isNum(incoming().amountPaid) && incoming().amountPaid <= existing().totalAmount
+            && isNum(incoming().balanceDue) && incoming().balanceDue <= existing().totalAmount
+            && incoming().paymentStatus in ['paid', 'partial', 'unpaid']
+            && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'updatedAt'])
+          )
+        );
         allow delete: if isAdmin();
       }
     }
@@ -1068,17 +1085,18 @@ service cloud.firestore {
             && incoming().invitedBy == get(/databases/$(database)/documents/business_invites/$(incoming().inviteId)).data.invitedBy
           )
         );
-      allow update: if isVerifiedUser()
-        && isValidBusinessMember(incoming(), memberId)
-        && (
-          isAdmin() || (
-            (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
-            && incoming().id == existing().id && incoming().businessId == existing().businessId
-            && incoming().ownerId == existing().ownerId && incoming().memberUid == existing().memberUid
-            && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['memberName', 'role', 'permissions', 'status', 'businessName', 'updatedAt'])
-          )
-        );
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
+          && incoming().id == existing().id && incoming().businessId == existing().businessId
+          && incoming().ownerId == existing().ownerId && incoming().memberUid == existing().memberUid
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
+          && incoming().status in ['active', 'suspended']
+          && isValidMemberPermissions(incoming().permissions)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['memberName', 'role', 'permissions', 'status', 'businessName', 'updatedAt'])
+        )
+      );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || existing().memberUid == request.auth.uid || isAdmin());
     }
 
@@ -1090,119 +1108,161 @@ service cloud.firestore {
         && incoming().invitedBy == request.auth.uid && incoming().status == 'pending'
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
         && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'settings') || isAdmin());
-      allow update: if isVerifiedUser()
-        && isValidBusinessInvite(incoming(), inviteId)
-        && (
-          isAdmin() || (
-            (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
-            && incoming().id == existing().id && incoming().businessId == existing().businessId
-            && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'permissions', 'memberName', 'updatedAt'])
-          ) || (
-            existing().status == 'pending' && incoming().status == 'accepted'
-            && 'email' in request.auth.token && request.auth.token.email is string
-            && existing().memberEmail == request.auth.token.email.lower()
-            && incoming().acceptedUid == request.auth.uid
-            && incoming().id == existing().id && incoming().businessId == existing().businessId
-            && incoming().ownerId == existing().ownerId && incoming().role == existing().role
-            && incoming().permissions == existing().permissions && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedUid', 'acceptedAt', 'updatedAt'])
-          )
-        );
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
+          && incoming().id == existing().id && incoming().businessId == existing().businessId
+          && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
+          && incoming().status in ['pending', 'accepted', 'revoked']
+          && isValidMemberPermissions(incoming().permissions)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'permissions', 'memberName', 'updatedAt'])
+        ) || (
+          existing().status == 'pending' && incoming().status == 'accepted'
+          && 'email' in request.auth.token && request.auth.token.email is string
+          && existing().memberEmail == request.auth.token.email.lower()
+          && incoming().acceptedUid == request.auth.uid
+          && incoming().id == existing().id && incoming().businessId == existing().businessId
+          && incoming().ownerId == existing().ownerId && incoming().role == existing().role
+          && incoming().permissions == existing().permissions && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedUid', 'acceptedAt', 'updatedAt'])
+        )
+      );
       allow delete: if canBizDelete();
     }
 
     match /products/{productId} {
-      allow get: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdmin() || hasMemberPerm(resource.data.businessId, 'inventory') || hasMemberPerm(resource.data.businessId, 'sales'));
-      allow list: if canBizRead('inventory') || canBizRead('sales');
+      allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdmin() || hasAnyMemberPerm2(resource.data.businessId, 'inventory', 'sales'));
       allow create: if isVerifiedUser() && isValidProduct(incoming(), productId) && canBizCreate('inventory');
-      allow update: if isVerifiedUser() && isValidProduct(incoming(), productId)
+      allow update: if isVerifiedUser()
         && (
-          isAdmin() || (
-            sameBizCore() && (
-              (
-                (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'inventory') || hasMemberPerm(existing().businessId, 'sales'))
-                && incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt'])
-              ) || (
-                (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'inventory'))
-                && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'status', 'updatedAt'])
-              )
-            )
+          isAdmin()
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt'])
+            && isNum(incoming().quantity)
+            && incoming().id == productId
+            && incoming().id == existing().id
+            && incoming().businessId == existing().businessId
+            && incoming().ownerId == existing().ownerId
+            && (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy)
+            && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+            && incoming().updatedAt == request.time
+            && (existing().ownerId == request.auth.uid || hasAnyMemberPerm2(existing().businessId, 'inventory', 'sales'))
+          )
+          || (
+            sameBizCore()
+            && (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'inventory'))
+            && isNum(incoming().costPrice) && isNum(incoming().sellingPrice) && isNum(incoming().quantity)
+            && incoming().status in ['active', 'archived']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'status', 'updatedAt'])
           )
         );
       allow delete: if canBizDelete();
     }
 
     match /sales/{saleId} {
-      allow get: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdmin() || hasMemberPerm(resource.data.businessId, 'sales') || hasMemberPerm(resource.data.businessId, 'finance') || hasMemberPerm(resource.data.businessId, 'reports'));
-      allow list: if canBizRead('sales') || canBizRead('finance') || canBizRead('reports');
+      allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdmin() || hasAnyMemberPerm3(resource.data.businessId, 'sales', 'finance', 'reports'));
       allow create: if isVerifiedUser() && isValidSale(incoming(), saleId) && canBizCreate('sales');
-      allow update: if isVerifiedUser() && isValidSale(incoming(), saleId)
-        && (
-          isAdmin() || (
-            (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'sales') || hasMemberPerm(existing().businessId, 'finance'))
-            && existing().paymentStatus != 'paid' && sameBizCore()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'updatedAt'])
-          )
-        );
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || hasAnyMemberPerm2(existing().businessId, 'sales', 'finance'))
+          && existing().paymentStatus != 'paid' && sameBizCore()
+          && isNum(incoming().amountPaid) && incoming().amountPaid <= existing().totalAmount
+          && isNum(incoming().balanceDue) && incoming().balanceDue <= existing().totalAmount
+          && incoming().paymentStatus in ['paid', 'partial', 'unpaid']
+          && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'updatedAt'])
+        )
+      );
       allow delete: if isAdmin();
     }
 
+    match /debts/{debtId} {
+      allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdmin() || hasDebtMemberPerm(resource.data.businessId, true));
+      allow create: if isVerifiedUser() && isValidDebt(incoming(), debtId)
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (incoming().ownerId == request.auth.uid || hasDebtMemberPerm(incoming().businessId, false));
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || hasDebtMemberPerm(existing().businessId, false))
+          && sameBizCore()
+          && incoming().counterpartyName is string && incoming().counterpartyName.size() >= 1 && incoming().counterpartyName.size() <= 120
+          && isNum(incoming().amountPaid) && incoming().amountPaid >= existing().amountPaid && incoming().amountPaid <= existing().originalAmount
+          && isNum(incoming().remainingBalance) && incoming().remainingBalance <= existing().remainingBalance
+          && isValidTimestampString(incoming().dueDate)
+          && incoming().status in ['new', 'pending', 'due_soon', 'overdue', 'partial', 'paid']
+          && (!('lastPaymentMethod' in incoming()) || incoming().lastPaymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['counterpartyName', 'phone', 'amountPaid', 'remainingBalance', 'dueDate', 'status', 'notes', 'lastPaymentDate', 'lastPaymentMethod', 'updatedAt'])
+        )
+      );
+      allow delete: if canBizDelete();
+    }
+
+    match /debt_payments/{paymentId} {
+      allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdmin() || hasDebtMemberPerm(resource.data.businessId, true));
+      allow create: if isVerifiedUser() && isValidDebtPayment(incoming(), paymentId)
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && (incoming().ownerId == request.auth.uid || hasDebtMemberPerm(incoming().businessId, false));
+      allow update, delete: if false;
+    }
+
     match /purchases/{purchaseId} {
-      allow read: if canBizRead('inventory') || canBizRead('finance');
+      allow read: if canBizRead2('inventory', 'finance');
       allow create: if isVerifiedUser() && isValidPurchase(incoming(), purchaseId) && canBizCreate('inventory');
-      allow update: if isVerifiedUser() && isValidPurchase(incoming(), purchaseId) && canBizUpdate('inventory', ['paymentStatus', 'status', 'dueDate', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('inventory', ['paymentStatus', 'status', 'dueDate', 'updatedAt']) && incoming().paymentStatus in ['paid', 'unpaid'] && incoming().status in ['ordered', 'received'];
       allow delete: if canBizDelete();
     }
 
     match /incomes/{incomeId} {
-      allow read: if canBizRead('finance') || canBizRead('reports');
+      allow read: if canBizRead2('finance', 'reports');
       allow create: if isVerifiedUser() && isValidIncome(incoming(), incomeId) && canBizCreate('finance');
-      allow update: if isVerifiedUser() && isValidIncome(incoming(), incomeId) && canBizUpdate('finance', ['title', 'source', 'amount', 'payer', 'paymentMethod', 'incomeDate', 'notes', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('finance', ['title', 'source', 'amount', 'payer', 'paymentMethod', 'incomeDate', 'notes', 'updatedAt']) && isNum(incoming().amount) && incoming().amount > 0;
       allow delete: if canBizDelete();
     }
 
     match /expenses/{expenseId} {
-      allow read: if canBizRead('finance') || canBizRead('reports');
+      allow read: if canBizRead2('finance', 'reports');
       allow create: if isVerifiedUser() && isValidExpense(incoming(), expenseId) && canBizCreate('finance');
-      allow update: if isVerifiedUser() && isValidExpense(incoming(), expenseId) && canBizUpdate('finance', ['title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'expenseDate', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('finance', ['title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'expenseDate', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'updatedAt']) && isNum(incoming().amount) && incoming().amount > 0;
       allow delete: if canBizDelete();
     }
 
     match /customers/{customerId} {
-      allow read: if canBizRead('customers') || canBizRead('sales');
+      allow read: if canBizRead2('customers', 'sales');
       allow create: if isVerifiedUser() && isValidCustomer(incoming(), customerId) && (canBizCreate('customers') || canBizCreate('sales'));
-      allow update: if isVerifiedUser() && isValidCustomer(incoming(), customerId) && canBizUpdate('customers', ['name', 'phone', 'email', 'location', 'creditLimit', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('customers', ['name', 'phone', 'email', 'location', 'creditLimit', 'updatedAt']) && isNum(incoming().creditLimit);
       allow delete: if canBizDelete();
     }
 
     match /suppliers/{supplierId} {
       allow read: if canBizRead('inventory');
       allow create: if isVerifiedUser() && isValidSupplier(incoming(), supplierId) && canBizCreate('inventory');
-      allow update: if isVerifiedUser() && isValidSupplier(incoming(), supplierId) && canBizUpdate('inventory', ['name', 'category', 'phone', 'email', 'country', 'verified', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('inventory', ['name', 'category', 'phone', 'email', 'country', 'verified', 'updatedAt']);
       allow delete: if canBizDelete();
     }
 
     match /employees/{employeeId} {
       allow read: if canBizRead('settings');
       allow create: if isVerifiedUser() && isValidEmployee(incoming(), employeeId) && canBizCreate('settings');
-      allow update: if isVerifiedUser() && isValidEmployee(incoming(), employeeId) && canBizUpdate('settings', ['fullName', 'jobTitle', 'department', 'phone', 'monthlySalary', 'status', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('settings', ['fullName', 'jobTitle', 'department', 'phone', 'monthlySalary', 'status', 'updatedAt']) && isNum(incoming().monthlySalary);
       allow delete: if canBizDelete();
     }
 
     match /farms/{farmId} {
       allow read: if canBizRead('inventory');
       allow create: if isVerifiedUser() && isValidFarm(incoming(), farmId) && canBizCreate('inventory');
-      allow update: if isVerifiedUser() && isValidFarm(incoming(), farmId) && canBizUpdate('inventory', ['name', 'location', 'size', 'sizeUnit', 'managerName', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('inventory', ['name', 'location', 'size', 'sizeUnit', 'managerName', 'updatedAt']);
       allow delete: if canBizDelete();
     }
 
     match /crops/{cropId} {
       allow read: if canBizRead('inventory');
       allow create: if isVerifiedUser() && isValidCrop(incoming(), cropId) && canBizCreate('inventory');
-      allow update: if isVerifiedUser() && isValidCrop(incoming(), cropId) && canBizUpdate('inventory', ['cropName', 'variety', 'areaPlanted', 'expectedHarvestDate', 'status', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('inventory', ['cropName', 'variety', 'areaPlanted', 'expectedHarvestDate', 'status', 'updatedAt']);
       allow delete: if canBizDelete();
     }
 
@@ -1216,59 +1276,60 @@ service cloud.firestore {
     match /vehicles/{vehicleId} {
       allow read: if canBizRead('logistics');
       allow create: if isVerifiedUser() && isValidVehicle(incoming(), vehicleId) && canBizCreate('logistics');
-      allow update: if isVerifiedUser() && isValidVehicle(incoming(), vehicleId) && canBizUpdate('logistics', ['registration', 'vehicleType', 'capacityKg', 'status', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('logistics', ['registration', 'vehicleType', 'capacityKg', 'status', 'updatedAt']);
       allow delete: if canBizDelete();
     }
 
     match /drivers/{driverId} {
       allow read: if canBizRead('logistics');
       allow create: if isVerifiedUser() && isValidDriver(incoming(), driverId) && canBizCreate('logistics');
-      allow update: if isVerifiedUser() && isValidDriver(incoming(), driverId) && canBizUpdate('logistics', ['fullName', 'phone', 'licenseNo', 'driverEmail', 'accountUid', 'status', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('logistics', ['fullName', 'phone', 'licenseNo', 'driverEmail', 'accountUid', 'status', 'updatedAt']);
       allow delete: if canBizDelete();
     }
 
     match /shipments/{shipmentId} {
       allow read: if canBizRead('logistics') || isAssignedDriverData(resource.data);
       allow create: if isVerifiedUser() && isValidShipment(incoming(), shipmentId) && canBizCreate('logistics');
-      allow update: if isVerifiedUser() && isValidShipment(incoming(), shipmentId)
-        && (
-          isAdmin() || (
-            !(existing().status in ['delivered', 'cancelled', 'returned'])
-            && sameBizCore() && incoming().trackingCode == existing().trackingCode
-            && (!(incoming().status in ['delivered', 'cancelled', 'returned']) || !('liveGpsEnabled' in incoming()) || incoming().liveGpsEnabled == false)
-            && (!incoming().diff(existing()).affectedKeys().hasAny(['currentLat', 'currentLng', 'lastGpsUpdateAt']) || incoming().gpsConsentGranted == true)
-            && (
-              (
-                (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics'))
-                && incoming().diff(existing()).affectedKeys().hasOnly(['shipmentName', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'status', 'updatedAt'])
-              ) || (
-                matchesDriverIdentity(existing())
-                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestLocation', 'currentLat', 'currentLng', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'updatedAt'])
-              )
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          !(existing().status in ['delivered', 'cancelled', 'returned'])
+          && sameBizCore() && incoming().trackingCode == existing().trackingCode
+          && isValidShipmentStatus(incoming().status)
+          && (!(incoming().status in ['delivered', 'cancelled', 'returned']) || !('liveGpsEnabled' in incoming()) || incoming().liveGpsEnabled == false)
+          && (!incoming().diff(existing()).affectedKeys().hasAny(['currentLat', 'currentLng', 'lastGpsUpdateAt']) || incoming().gpsConsentGranted == true)
+          && (
+            (
+              (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics'))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['shipmentName', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'status', 'updatedAt'])
+            ) || (
+              matchesDriverIdentity(existing())
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestLocation', 'currentLat', 'currentLng', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'updatedAt'])
             )
           )
-        );
+        )
+      );
       allow delete: if canBizDelete();
     }
 
     match /marketplace_listings/{listingId} {
       allow read: if (isSignedIn() && resource.data.status == 'active') || canBizRead('sales');
       allow create: if isVerifiedUser() && isValidListing(incoming(), listingId) && canBizCreate('sales');
-      allow update: if isVerifiedUser() && isValidListing(incoming(), listingId) && canBizUpdate('sales', ['title', 'category', 'unitPrice', 'availableQty', 'minOrderQty', 'status', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('sales', ['title', 'category', 'unitPrice', 'availableQty', 'minOrderQty', 'status', 'updatedAt']) && isNum(incoming().unitPrice) && isNum(incoming().availableQty) && incoming().status in ['active', 'paused', 'sold_out'];
       allow delete: if canBizDelete();
     }
 
     match /marketplace_orders/{orderId} {
       allow read: if canBizRead('sales');
       allow create: if isVerifiedUser() && isValidMarketplaceOrder(incoming(), orderId) && canBizCreate('sales');
-      allow update: if isVerifiedUser() && isValidMarketplaceOrder(incoming(), orderId)
-        && (
-          isAdmin() || (
-            (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'sales'))
-            && existing().orderStatus != 'completed' && sameBizCore()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'orderStatus', 'updatedAt'])
-          )
-        );
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'sales'))
+          && existing().orderStatus != 'completed' && sameBizCore()
+          && incoming().paymentStatus in ['paid', 'unpaid']
+          && incoming().orderStatus in ['pending', 'confirmed', 'shipped', 'completed']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'orderStatus', 'updatedAt'])
+        )
+      );
       allow delete: if canBizDelete();
     }
 
@@ -1282,7 +1343,7 @@ service cloud.firestore {
     }
 
     match /audit_logs/{logId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin() || hasMemberPerm(resource.data.businessId, 'settings') || hasMemberPerm(resource.data.businessId, 'reports'));
+      allow read: if canBizRead2('settings', 'reports');
       allow create: if isVerifiedUser() && isValidAuditLog(incoming(), logId)
         && matchesBusinessOwner(incoming()) && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time
@@ -1553,17 +1614,16 @@ service cloud.firestore {
         && prefId == (incoming().ownerId + '_' + incoming().businessId)
         && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'reports'))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidNotificationPreferences(incoming(), prefId)
-        && (
-          isAdmin() || (
-            (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'reports'))
-            && incoming().id == existing().id && incoming().ownerId == existing().ownerId
-            && incoming().businessId == existing().businessId && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'monthlyExpenseBudget', 'expiryAlertDays', 'paymentReminderDays', 'salesDropThresholdPct', 'lastSentDate', 'updatedAt'])
-          )
-        );
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'reports'))
+          && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+          && incoming().businessId == existing().businessId && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().enabled is bool
+          && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'monthlyExpenseBudget', 'expiryAlertDays', 'paymentReminderDays', 'salesDropThresholdPct', 'lastSentDate', 'updatedAt'])
+        )
+      );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
@@ -1574,16 +1634,14 @@ service cloud.firestore {
         && matchesBusinessOwner(incoming())
         && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'reports'))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidDailyBusinessReport(incoming(), reportId)
-        && (
-          isAdmin() || (
-            (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'reports'))
-            && incoming().id == existing().id && incoming().ownerId == existing().ownerId
-            && incoming().businessId == existing().businessId && incoming().reportDate == existing().reportDate
-            && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-          )
-        );
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'reports'))
+          && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+          && incoming().businessId == existing().businessId && incoming().reportDate == existing().reportDate
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        )
+      );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
@@ -1591,11 +1649,7 @@ service cloud.firestore {
       allow read: if isSignedIn() && (
         resource == null
         || resource.data.ownerId == request.auth.uid
-        || hasMemberPerm(resource.data.businessId, 'reports')
-        || hasMemberPerm(resource.data.businessId, 'sales')
-        || hasMemberPerm(resource.data.businessId, 'inventory')
-        || hasMemberPerm(resource.data.businessId, 'finance')
-        || hasMemberPerm(resource.data.businessId, 'logistics')
+        || hasOpsMemberPerm(resource.data.businessId)
         || isAdmin()
       );
       allow create: if isVerifiedUser()
@@ -1606,11 +1660,7 @@ service cloud.firestore {
             matchesBusinessOwner(incoming())
             && (
               incoming().ownerId == request.auth.uid
-              || hasMemberPerm(incoming().businessId, 'reports')
-              || hasMemberPerm(incoming().businessId, 'sales')
-              || hasMemberPerm(incoming().businessId, 'inventory')
-              || hasMemberPerm(incoming().businessId, 'finance')
-              || hasMemberPerm(incoming().businessId, 'logistics')
+              || hasOpsMemberPerm(incoming().businessId)
             )
           ) || (
             incoming().category == 'shipment_update' && ('shipmentId' in incoming())
@@ -1620,25 +1670,19 @@ service cloud.firestore {
             && incoming().businessId == get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.businessId
           )
         );
-      allow update: if isVerifiedUser()
-        && isValidBusinessNotification(incoming(), notificationId)
-        && (
-          isAdmin() || (
-            (
-              existing().ownerId == request.auth.uid
-              || hasMemberPerm(existing().businessId, 'reports')
-              || hasMemberPerm(existing().businessId, 'sales')
-              || hasMemberPerm(existing().businessId, 'inventory')
-              || hasMemberPerm(existing().businessId, 'finance')
-              || hasMemberPerm(existing().businessId, 'logistics')
-            )
-            && incoming().id == existing().id && incoming().ownerId == existing().ownerId
-            && incoming().businessId == existing().businessId && incoming().reportId == existing().reportId
-            && incoming().reportDate == existing().reportDate && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'pushDelivered', 'status', 'resolvedAtIso', 'resolvedBy', 'title', 'message', 'severity', 'priority', 'reportPeriod', 'route', 'recommendedAction', 'aiExplanation', 'fingerprint', 'metricValue', 'currency', 'dueDate', 'businessName', 'relatedEntityType', 'relatedEntityId', 'updatedAt'])
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          (
+            existing().ownerId == request.auth.uid
+            || hasOpsMemberPerm(existing().businessId)
           )
-        );
+          && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+          && incoming().businessId == existing().businessId && incoming().reportId == existing().reportId
+          && incoming().reportDate == existing().reportDate && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'pushDelivered', 'status', 'resolvedAtIso', 'resolvedBy', 'title', 'message', 'severity', 'priority', 'reportPeriod', 'route', 'recommendedAction', 'aiExplanation', 'fingerprint', 'metricValue', 'currency', 'dueDate', 'businessName', 'relatedEntityType', 'relatedEntityId', 'updatedAt'])
+        )
+      );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
@@ -1765,7 +1809,7 @@ service cloud.firestore {
     }
 
     match /stock_movements/{movementId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'inventory') || hasMemberPerm(resource.data.businessId, 'reports') || isAdmin());
+      allow read: if canBizRead2('inventory', 'reports');
       allow create: if isVerifiedUser()
         && isValidStockMovement(incoming(), movementId)
         && matchesBusinessOwner(incoming()) && incoming().actorUid == request.auth.uid
@@ -1775,34 +1819,33 @@ service cloud.firestore {
     }
 
     match /financial_transactions/{txId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'finance') || hasMemberPerm(resource.data.businessId, 'sales') || hasMemberPerm(resource.data.businessId, 'reports') || isAdmin());
+      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasAnyMemberPerm3(resource.data.businessId, 'finance', 'sales', 'reports') || isAdmin());
       allow create: if isVerifiedUser()
         && isValidFinancialTransaction(incoming(), txId)
         && matchesBusinessOwner(incoming()) && incoming().actorUid == request.auth.uid
-        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'finance') || hasMemberPerm(incoming().businessId, 'sales'))
+        && (incoming().ownerId == request.auth.uid || hasAnyMemberPerm2(incoming().businessId, 'finance', 'sales'))
         && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 
     match /security_alerts/{alertId} {
-      allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'reports') || hasMemberPerm(resource.data.businessId, 'settings') || isAdmin());
+      allow read: if canBizRead2('reports', 'settings');
       allow create: if isVerifiedUser()
         && isValidSecurityAlert(incoming(), alertId)
         && matchesBusinessOwner(incoming())
-        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'reports') || hasMemberPerm(incoming().businessId, 'settings'))
+        && (incoming().ownerId == request.auth.uid || hasAnyMemberPerm2(incoming().businessId, 'reports', 'settings'))
         && incoming().status == 'open'
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidSecurityAlert(incoming(), alertId)
-        && (
-          isAdmin() || (
-            (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
-            && incoming().id == existing().id && incoming().ownerId == existing().ownerId
-            && incoming().businessId == existing().businessId && incoming().fingerprint == existing().fingerprint
-            && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNotes', 'resolvedBy', 'resolvedAt', 'updatedAt'])
-          )
-        );
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
+          && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+          && incoming().businessId == existing().businessId && incoming().fingerprint == existing().fingerprint
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().status in ['open', 'investigating', 'resolved', 'dismissed']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNotes', 'resolvedBy', 'resolvedAt', 'updatedAt'])
+        )
+      );
       allow delete: if isAdmin();
     }
 
@@ -2004,22 +2047,24 @@ service cloud.firestore {
     match /delivery_assignments/{assignmentId} {
       allow read: if canBizRead('logistics') || isAssignedDriverData(resource.data);
       allow create: if isVerifiedUser() && isValidDeliveryAssignment(incoming(), assignmentId) && canBizCreate('logistics');
-      allow update: if isVerifiedUser() && isValidDeliveryAssignment(incoming(), assignmentId)
-        && (
-          isAdmin() || (
-            sameBizCore() && incoming().shipmentId == existing().shipmentId && (
-              ((existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics')) && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'vehicleId', 'vehicleReg', 'scheduledWindowStart', 'scheduledWindowEnd', 'attemptCount', 'status', 'lastAttemptNotes', 'podCompleted', 'updatedAt']))
-              || (matchesDriverIdentity(existing()) && incoming().trackingCode == existing().trackingCode && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attemptCount', 'lastAttemptNotes', 'podCompleted', 'updatedAt']))
-            )
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          sameBizCore() && incoming().shipmentId == existing().shipmentId
+          && incoming().status in ['scheduled', 'accepted', 'dispatched', 'out_for_delivery', 'attempted', 'delivered', 'failed']
+          && incoming().podCompleted is bool
+          && (
+            ((existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics')) && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'vehicleId', 'vehicleReg', 'scheduledWindowStart', 'scheduledWindowEnd', 'attemptCount', 'status', 'lastAttemptNotes', 'podCompleted', 'updatedAt']))
+            || (matchesDriverIdentity(existing()) && incoming().trackingCode == existing().trackingCode && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attemptCount', 'lastAttemptNotes', 'podCompleted', 'updatedAt']))
           )
-        );
+        )
+      );
       allow delete: if canBizDelete();
     }
 
     match /carrier_integrations/{carrierId} {
       allow read: if canBizRead('logistics');
       allow create: if isVerifiedUser() && isValidCarrierIntegration(incoming(), carrierId) && canBizCreate('logistics');
-      allow update: if isVerifiedUser() && isValidCarrierIntegration(incoming(), carrierId) && canBizUpdate('logistics', ['carrierName', 'mode', 'supportedRegions', 'trackingUrlTemplate', 'apiEndpoint', 'status', 'notes', 'updatedAt']);
+      allow update: if isVerifiedUser() && canBizUpdate('logistics', ['carrierName', 'mode', 'supportedRegions', 'trackingUrlTemplate', 'apiEndpoint', 'status', 'notes', 'updatedAt']) && incoming().status in ['active', 'inactive'];
       allow delete: if canBizDelete();
     }
 
@@ -2028,15 +2073,15 @@ service cloud.firestore {
       allow create: if isVerifiedUser() && isValidTrackingSettings(incoming(), businessId) && matchesBusinessOwner(incoming())
         && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics'))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser() && isValidTrackingSettings(incoming(), businessId)
-        && (
-          isAdmin() || (
-            (existing().ownerId == request.auth.uid || hasMemberPerm(businessId, 'logistics'))
-            && incoming().id == existing().id && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
-            && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['selectedPlan', 'defaultGpsIntervalSec', 'gpsStaleThresholdSec', 'notifyOnMilestones', 'autoPublishPublicTracking', 'defaultOriginHub', 'updatedAt'])
-          )
-        );
+      allow update: if isVerifiedUser() && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || hasMemberPerm(businessId, 'logistics'))
+          && incoming().id == existing().id && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().selectedPlan in ['FREE', 'PRO', 'BUSINESS', 'ENTERPRISE']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['selectedPlan', 'defaultGpsIntervalSec', 'gpsStaleThresholdSec', 'notifyOnMilestones', 'autoPublishPublicTracking', 'defaultOriginHub', 'updatedAt'])
+        )
+      );
       allow delete: if canBizDelete();
     }
 
@@ -2136,16 +2181,14 @@ service cloud.firestore {
         && (incoming().businessVerified == false || get(/databases/$(database)/documents/social_business_profiles/$(incoming().businessId)).data.verified == true)
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && (
-        (
-          isValidSocialPost(incoming(), postId) && (
-            isAdmin() || (
-              existing().ownerId == request.auth.uid
-              && incoming().businessVerified == existing().businessVerified && incoming().ownerId == existing().ownerId
-              && incoming().authorUid == existing().authorUid && incoming().businessId == existing().businessId
-              && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-              && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'description', 'category', 'location', 'country', 'products', 'visibility', 'moderationStatus', 'updatedAt'])
-            )
-          )
+        isAdmin() || (
+          existing().ownerId == request.auth.uid
+          && incoming().businessVerified == existing().businessVerified && incoming().ownerId == existing().ownerId
+          && incoming().authorUid == existing().authorUid && incoming().businessId == existing().businessId
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().visibility in ['public', 'followers']
+          && incoming().moderationStatus in ['active', 'removed']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'description', 'category', 'location', 'country', 'products', 'visibility', 'moderationStatus', 'updatedAt'])
         ) || (
           isNotSuspended() && (
             (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && ((incoming().likesCount == existing().likesCount + 1 && existsAfter(/databases/$(database)/documents/social_likes/$(postId + '_' + request.auth.uid))) || (incoming().likesCount == existing().likesCount - 1 && incoming().likesCount >= 0 && !existsAfter(/databases/$(database)/documents/social_likes/$(postId + '_' + request.auth.uid)))))
@@ -2166,14 +2209,12 @@ service cloud.firestore {
         && incoming().viewsCount == 0 && incoming().moderationStatus == 'active'
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && (
-        (
-          isValidSocialStatus(incoming(), statusId) && (
-            isAdmin() || (
-              existing().ownerId == request.auth.uid
-              && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-              && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'privacy', 'moderationStatus', 'updatedAt'])
-            )
-          )
+        isAdmin() || (
+          existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().privacy in ['public', 'followers']
+          && incoming().moderationStatus in ['active', 'removed']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'privacy', 'moderationStatus', 'updatedAt'])
         ) || (
           isNotSuspended() && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount'])
           && incoming().viewsCount == existing().viewsCount + 1

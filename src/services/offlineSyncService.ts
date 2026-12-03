@@ -16,9 +16,9 @@ import {
   safeAddMoney,
   safeMultiplyMoney,
   safeSubtractMoney,
-  safeSumMoney,
   todayIsoDate,
 } from '../lib/format';
+import { computeSaleAmounts, MAX_FINANCIAL_AMOUNT } from '../../shared/inventoryHelpers';
 import { optimizeImageForUpload } from '../lib/imageOptimizer';
 import {
   inspectVideoAndExtractPoster,
@@ -126,6 +126,8 @@ import {
   validateQueuedOperation,
   type OfflineConflictRecord,
   type OfflineConflictType,
+  type OfflineDebtCreatePayload,
+  type OfflineDebtEntryPaymentPayload,
   type OfflineExpensePayload,
   type OfflineQueuedOperation,
   type OfflineSalePayload,
@@ -133,6 +135,12 @@ import {
   type OfflineSocialStatusPayload,
   type QueuedOperationBaseSnapshot,
 } from '../../shared/offlineSyncEngine';
+import {
+  applyDebtPaymentMath,
+  classifyDebtStatus,
+  getLinkedSaleDebtId,
+  isValidIsoDateYmd,
+} from '../../shared/debtEngine';
 import {
   deleteConflictRecord,
   deleteOfflineMediaBlob,
@@ -150,6 +158,9 @@ import {
 import { performanceMonitor } from '../lib/performanceMonitor';
 import type {
   Customer,
+  DebtPaymentMethod,
+  DebtRecord,
+  DebtType,
   Expense,
   MarketplaceListing,
   MarketplaceOrder,
@@ -219,6 +230,7 @@ export interface OfflineMutationResult {
   entityId: string;
   mode: 'synced' | 'queued_offline';
   clientTxId: string;
+  invoiceNumber?: string;
 }
 
 const inFlightClientTxIds = new Set<string>();
@@ -288,6 +300,9 @@ export async function recordSaleOfflineFirst(params: {
   if (params.items.length === 0) {
     throw new Error('At least one product line item is required.');
   }
+  if (!params.businessId || !params.ownerId || !params.actorUid) {
+    throw new Error('Business and user context are required to record a sale.');
+  }
   const saleId = params.clientTxId
     ? `sale_${params.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 44)}`
     : generateEntityId('sale');
@@ -302,88 +317,128 @@ export async function recordSaleOfflineFirst(params: {
     const baseProductQuantities: Record<string, number> = {};
     const qtyByProductId = new Map<string, number>();
 
-  const lineItems: SaleLineItem[] = params.items.map((entry) => {
-    const qty = Math.max(0.01, roundCurrency(Number(entry.quantity) || 0));
-    const unitPrice = Math.max(0, roundCurrency(Number(entry.unitPrice) || 0));
-    const rawCost = Number(entry.product.costPrice);
-    const safeCostPrice = Number.isFinite(rawCost) && rawCost >= 0 ? roundCurrency(rawCost) : 0;
-    const safeSku = clampStr(entry.product.sku, 64) || entry.product.id.slice(0, 16);
-    const safeName = clampStr(entry.product.name, 140) || 'Product';
-    const safeUnit = clampStr(entry.product.unit, 32) || 'pcs';
-    const lineTotal = safeMultiplyMoney(qty, unitPrice);
-    qtyByProductId.set(
-      entry.product.id,
-      safeAddMoney(qtyByProductId.get(entry.product.id) ?? 0, qty),
-    );
-    const availableProdQty = Math.max(0, roundCurrency(Number(entry.product.quantity) || 0));
-    baseProductQuantities[entry.product.id] = availableProdQty;
-    return {
-      productId: entry.product.id,
-      sku: safeSku,
-      productName: safeName,
-      unit: safeUnit,
-      quantity: qty,
-      unitPrice,
-      costPrice: safeCostPrice,
-      lineTotal,
-    };
-  });
-
-  for (const [prodId, soldQty] of qtyByProductId.entries()) {
-    const product = params.items.find((i) => i.product.id === prodId)!.product;
-    const availableQty = Math.max(0, roundCurrency(Number(product.quantity) || 0));
-    if (soldQty > availableQty) {
-      throw new Error(
-        `Insufficient stock for ${product.name}. Available: ${availableQty} ${product.unit || 'pcs'}`,
+    const lineItems: SaleLineItem[] = params.items.map((entry) => {
+      const rawQty = Number(entry.quantity);
+      if (!Number.isFinite(rawQty) || rawQty <= 0) {
+        throw new Error(`Enter a valid quantity greater than 0 for ${entry.product.name}.`);
+      }
+      const rawPrice = Number(entry.unitPrice);
+      if (!Number.isFinite(rawPrice) || rawPrice < 0) {
+        throw new Error(`Enter a valid unit price for ${entry.product.name}.`);
+      }
+      const qty = Math.max(0.01, roundCurrency(rawQty));
+      const unitPrice = Math.max(0, roundCurrency(rawPrice));
+      const rawCost = Number(entry.product.costPrice);
+      const safeCostPrice = Number.isFinite(rawCost) && rawCost >= 0 ? roundCurrency(rawCost) : 0;
+      const safeSku = clampStr(entry.product.sku, 64) || entry.product.id.slice(0, 16);
+      const safeName = clampStr(entry.product.name, 140) || 'Product';
+      const safeUnit = clampStr(entry.product.unit, 32) || 'pcs';
+      const lineTotal = safeMultiplyMoney(qty, unitPrice);
+      qtyByProductId.set(
+        entry.product.id,
+        safeAddMoney(qtyByProductId.get(entry.product.id) ?? 0, qty),
       );
+      const availableProdQty = Math.max(0, roundCurrency(Number(entry.product.quantity) || 0));
+      baseProductQuantities[entry.product.id] = availableProdQty;
+      return {
+        productId: entry.product.id,
+        sku: safeSku,
+        productName: safeName,
+        unit: safeUnit,
+        quantity: qty,
+        unitPrice,
+        costPrice: safeCostPrice,
+        lineTotal,
+      };
+    });
+
+    for (const [prodId, soldQty] of qtyByProductId.entries()) {
+      const product = params.items.find((i) => i.product.id === prodId)!.product;
+      if (product.status === 'archived') {
+        throw new Error(`Selected product ${product.name} is archived and cannot be sold.`);
+      }
+      const availableQty = Math.max(0, roundCurrency(Number(product.quantity) || 0));
+      if (soldQty > availableQty) {
+        throw new Error(
+          `Insufficient stock for ${product.name}. Available: ${availableQty} ${product.unit || 'pcs'}`,
+        );
+      }
     }
-  }
 
-  const subtotal = safeSumMoney(lineItems, (i) => i.lineTotal);
-  const totalCost = safeSumMoney(lineItems, (i) => safeMultiplyMoney(i.quantity, i.costPrice));
-  const rawDiscount = Number(params.discountAmount);
-  const discountAmount = Math.max(
-    0,
-    Math.min(subtotal, roundCurrency(Number.isFinite(rawDiscount) ? rawDiscount : 0)),
-  );
-  const taxableBase = Math.max(0, safeSubtractMoney(subtotal, discountAmount));
-  const rawTaxRate = Number(params.taxRate);
-  const safeTaxRate = Number.isFinite(rawTaxRate) && rawTaxRate >= 0 ? Math.min(100, rawTaxRate) : 0;
-  const taxAmount = roundCurrency(safeMultiplyMoney(taxableBase, safeTaxRate) / 100);
-  const totalAmount = safeAddMoney(taxableBase, taxAmount);
-  const rawPaid = Number(params.amountPaid);
-  const amountPaid = Math.max(
-    0,
-    Math.min(totalAmount, roundCurrency(Number.isFinite(rawPaid) ? rawPaid : 0)),
-  );
-  const balanceDue = Math.max(0, safeSubtractMoney(totalAmount, amountPaid));
-  const paymentStatus: Sale['paymentStatus'] =
-    balanceDue === 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
-  const rawSaleDate = clampStr(params.saleDate, 32);
-  const safeSaleDate = rawSaleDate.length >= 8 ? rawSaleDate : todayIsoDate();
-  const safeCustomerName = clampStr(params.customerName, 120) || 'Walk-in Customer';
+    const totalCost = lineItems.reduce(
+      (sum, item) => safeAddMoney(sum, safeMultiplyMoney(item.quantity, item.costPrice)),
+      0,
+    );
+    const rawDiscount = Number(params.discountAmount);
+    const safeDiscount = Number.isFinite(rawDiscount) && rawDiscount >= 0 ? roundCurrency(rawDiscount) : 0;
+    const rawTaxRate = Number(params.taxRate);
+    const safeTaxRate = Number.isFinite(rawTaxRate) && rawTaxRate >= 0 ? Math.min(100, rawTaxRate) : 0;
+    const rawPaid = Number(params.amountPaid);
 
-  const saleData: OfflineSalePayload = cleanObj({
-    saleId,
-    invoiceNumber,
-    customerName: safeCustomerName,
-    customerPhone: params.customerPhone?.trim() ? clampStr(params.customerPhone, 40) : undefined,
-    lineItems,
-    subtotal,
-    taxAmount,
-    discountAmount,
-    totalAmount,
-    totalCost,
-    amountPaid,
-    balanceDue,
-    paymentMethod: params.paymentMethod,
-    paymentStatus,
-    currency: params.currency,
-    saleDate: safeSaleDate,
-    dueDate: params.dueDate?.trim() && params.dueDate.trim().length >= 8 ? clampStr(params.dueDate, 32) : undefined,
-    notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
-    actorUid: params.actorUid,
-  });
+    if (Number.isFinite(rawPaid) && roundCurrency(rawPaid) < 0) {
+      throw new Error('Amount paid cannot be negative.');
+    }
+
+    const preliminaryAmounts = computeSaleAmounts({
+      lines: lineItems,
+      discountAmount: safeDiscount,
+      taxRate: safeTaxRate,
+      applyTax: safeTaxRate > 0,
+      paymentMethod: params.paymentMethod,
+      amountPaidInput: Number.isFinite(rawPaid) ? rawPaid : 0,
+    });
+
+    if (safeDiscount > preliminaryAmounts.subtotal) {
+      throw new Error('Discount cannot exceed subtotal.');
+    }
+    if (Number.isFinite(rawPaid) && roundCurrency(rawPaid) > preliminaryAmounts.totalAmount) {
+      throw new Error('Amount paid cannot exceed total amount.');
+    }
+    if (preliminaryAmounts.exceedsFinancialLimit || totalCost > MAX_FINANCIAL_AMOUNT) {
+      throw new Error('Sale amount exceeds supported transaction limit.');
+    }
+
+    const {
+      subtotal,
+      discountAmount,
+      taxAmount,
+      totalAmount,
+      amountPaid,
+      balanceDue,
+      paymentStatus,
+    } = preliminaryAmounts;
+
+    const rawSaleDate = clampStr(params.saleDate, 32);
+    const safeSaleDate = rawSaleDate.length >= 8 ? rawSaleDate : todayIsoDate();
+    const trimmedDue = params.dueDate?.trim() ? clampStr(params.dueDate, 32) : '';
+    if (params.paymentMethod === 'credit') {
+      if (!isValidIsoDateYmd(trimmedDue) || trimmedDue < safeSaleDate) {
+        throw new Error('Enter a valid payment due date on or after the sale date.');
+      }
+    }
+    const safeCustomerName = clampStr(params.customerName, 120) || 'Walk-in Customer';
+
+    const saleData: OfflineSalePayload = cleanObj({
+      saleId,
+      invoiceNumber,
+      customerName: safeCustomerName,
+      customerPhone: params.customerPhone?.trim() ? clampStr(params.customerPhone, 40) : undefined,
+      lineItems,
+      subtotal,
+      taxAmount,
+      discountAmount,
+      totalAmount,
+      totalCost,
+      amountPaid,
+      balanceDue,
+      paymentMethod: params.paymentMethod,
+      paymentStatus,
+      currency: params.currency,
+      saleDate: safeSaleDate,
+      dueDate: params.dueDate?.trim() && params.dueDate.trim().length >= 8 ? clampStr(params.dueDate, 32) : undefined,
+      notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
+      actorUid: params.actorUid,
+    });
 
     if (!isNavigatorOffline()) {
       try {
@@ -397,7 +452,7 @@ export async function recordSaleOfflineFirst(params: {
           appliedAtMs: Date.now(),
         });
         performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
-        return { entityId: saleId, mode: 'synced', clientTxId };
+        return { entityId: saleId, mode: 'synced', clientTxId, invoiceNumber };
       } catch (err) {
         if (!isLikelyNetworkFailure(err)) {
           performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
@@ -432,7 +487,7 @@ export async function recordSaleOfflineFirst(params: {
       nextRetryAtMs: nowMs,
     });
     performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
-    return queued;
+    return { ...queued, invoiceNumber };
   } finally {
     inFlightClientTxIds.delete(clientTxId);
   }
@@ -509,6 +564,186 @@ export async function recordDebtPaymentOfflineFirst(params: {
       attemptCount: 0,
       createdAtMs: nowMs,
       recordedOfflineAtIso: new Date(nowMs).toISOString(),
+      nextRetryAtMs: nowMs,
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
+}
+
+export async function createDebtOfflineFirst(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  debtType: DebtType;
+  counterpartyName: string;
+  phone?: string;
+  originalAmount: number;
+  currency?: SupportedCurrency;
+  debtDate: string;
+  dueDate: string;
+  notes?: string;
+  clientTxId?: string;
+  liveCommitFn: (debtId: string, registeredAtIso: string) => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const debtId = params.clientTxId
+    ? `debt_${params.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 44)}`
+    : generateEntityId('debt');
+  const clientTxId = params.clientTxId || `tx_${debtId}`;
+  const scopeActorUid = params.actorUid || params.ownerId;
+  const duplicate = await checkDuplicateSubmission(scopeActorUid, params.businessId, clientTxId, debtId);
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
+  const registeredAtIso = new Date(startedAtMs).toISOString();
+
+  try {
+    if (!isNavigatorOffline()) {
+      try {
+        await withNetworkTimeout(params.liveCommitFn(debtId, registeredAtIso));
+        await markTxApplied({
+          clientTxId,
+          uid: scopeActorUid,
+          businessId: params.businessId,
+          opType: 'debt_create',
+          entityId: debtId,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: debtId, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
+    }
+
+    const safeAmount = Math.max(0.01, roundCurrency(params.originalAmount));
+    const nowMs = Date.now();
+    const queued = await queueAndNotify<OfflineDebtCreatePayload>({
+      id: `op_${clientTxId}`,
+      clientTxId,
+      scopeKey: buildUserBusinessScope(scopeActorUid, params.businessId),
+      uid: scopeActorUid,
+      businessId: params.businessId,
+      module: 'debts',
+      opType: 'debt_create',
+      entityId: debtId,
+      summary: `${params.debtType === 'customer' ? 'Customer' : 'Business'} debt: ${clampStr(params.counterpartyName, 60)} (${safeAmount})`,
+      payload: cleanObj({
+        debtId,
+        ownerId: params.ownerId,
+        actorUid: scopeActorUid,
+        debtType: params.debtType,
+        counterpartyName: clampStr(params.counterpartyName, 120),
+        phone: params.phone?.trim() ? clampStr(params.phone, 40) : undefined,
+        originalAmount: safeAmount,
+        currency: params.currency,
+        debtDate: clampStr(params.debtDate, 32),
+        dueDate: clampStr(params.dueDate, 32),
+        notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
+        registeredAtIso,
+      }),
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: registeredAtIso,
+      nextRetryAtMs: nowMs,
+    });
+    performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
+    return queued;
+  } finally {
+    inFlightClientTxIds.delete(clientTxId);
+  }
+}
+
+export async function recordDebtEntryPaymentOfflineFirst(params: {
+  debt: DebtRecord;
+  amountPaid: number;
+  paymentMethod: DebtPaymentMethod;
+  paymentDate: string;
+  notes?: string;
+  actorUid: string;
+  clientTxId?: string;
+  liveCommitFn: (paymentId: string, recordedAtIso: string) => Promise<void>;
+}): Promise<OfflineMutationResult> {
+  const paymentId = params.clientTxId
+    ? `dpay_${params.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 44)}`
+    : generateEntityId('dpay');
+  const clientTxId = params.clientTxId || `tx_${paymentId}`;
+  const scopeActorUid = params.actorUid || params.debt.ownerId;
+  const duplicate = await checkDuplicateSubmission(
+    scopeActorUid,
+    params.debt.businessId,
+    clientTxId,
+    paymentId,
+  );
+  if (duplicate) return duplicate;
+  inFlightClientTxIds.add(clientTxId);
+  const startedAtMs = Date.now();
+  const recordedAtIso = new Date(startedAtMs).toISOString();
+
+  try {
+    if (!isNavigatorOffline()) {
+      try {
+        await withNetworkTimeout(params.liveCommitFn(paymentId, recordedAtIso));
+        await markTxApplied({
+          clientTxId,
+          uid: scopeActorUid,
+          businessId: params.debt.businessId,
+          opType: 'debt_entry_payment',
+          entityId: paymentId,
+          appliedAtMs: Date.now(),
+        });
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: paymentId, mode: 'synced', clientTxId };
+      } catch (err) {
+        if (!isLikelyNetworkFailure(err)) {
+          performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
+          throw err;
+        }
+      }
+    }
+
+    const safePaid = Math.max(0.01, roundCurrency(params.amountPaid));
+    const nowMs = Date.now();
+    const queued = await queueAndNotify<OfflineDebtEntryPaymentPayload>({
+      id: `op_${clientTxId}`,
+      clientTxId,
+      scopeKey: buildUserBusinessScope(scopeActorUid, params.debt.businessId),
+      uid: scopeActorUid,
+      businessId: params.debt.businessId,
+      module: 'debts',
+      opType: 'debt_entry_payment',
+      entityId: paymentId,
+      summary: `Debt payment ${safePaid} for ${clampStr(params.debt.counterpartyName, 60)}`,
+      payload: cleanObj({
+        paymentId,
+        debtId: params.debt.id,
+        ownerId: params.debt.ownerId,
+        actorUid: scopeActorUid,
+        debtType: params.debt.debtType,
+        counterpartyName: params.debt.counterpartyName,
+        amountPaid: safePaid,
+        currency: params.debt.currency,
+        paymentDate: clampStr(params.paymentDate, 32),
+        paymentMethod: params.paymentMethod,
+        saleId: params.debt.saleId,
+        notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
+        recordedAtIso,
+      }),
+      baseSnapshot: {
+        updatedAtMs: extractTimestampMs(params.debt.updatedAt),
+        amountPaid: params.debt.amountPaid,
+        balanceDue: params.debt.remainingBalance,
+      },
+      status: 'pending',
+      attemptCount: 0,
+      createdAtMs: nowMs,
+      recordedOfflineAtIso: recordedAtIso,
       nextRetryAtMs: nowMs,
     });
     performanceMonitor.recordMutation(Date.now() - startedAtMs, 'queued_offline');
@@ -2289,9 +2524,17 @@ async function replaySingleOperationToFirestore(
     case 'sale_create': {
       const subSaleRef = doc(db, 'businesses', op.businessId, 'sales', op.entityId);
       const topSaleRef = doc(db, 'sales', op.entityId);
+      const linkedDebtId = getLinkedSaleDebtId(op.entityId);
+      const linkedDebtRef = doc(db, 'debts', linkedDebtId);
       const sp = p as unknown as OfflineSalePayload;
+      const rawLineItems =
+        Array.isArray(sp.lineItems) && sp.lineItems.length > 0
+          ? sp.lineItems
+          : Array.isArray(p.items)
+            ? (p.items as SaleLineItem[])
+            : [];
       const qtyByProduct = new Map<string, number>();
-      const normalizedLineItems: SaleLineItem[] = (sp.lineItems || []).map((item) => {
+      const normalizedLineItems: SaleLineItem[] = rawLineItems.map((item) => {
         const qty = Math.max(0.01, roundCurrency(Number(item.quantity) || 0));
         const unitPrice = Math.max(0, roundCurrency(Number(item.unitPrice) || 0));
         const costPrice = Number.isFinite(Number(item.costPrice))
@@ -2323,9 +2566,10 @@ async function replaySingleOperationToFirestore(
           };
 
       const txResult = await runTransaction<SaleReplayTxResult>(db, async (tx) => {
-        const [existingTopSnap, existingSubSnap] = await Promise.all([
+        const [existingTopSnap, existingSubSnap, existingDebtSnap] = await Promise.all([
           tx.get(topSaleRef),
           tx.get(subSaleRef),
+          tx.get(linkedDebtRef),
         ]);
 
         if (existingTopSnap.exists() && existingSubSnap.exists()) {
@@ -2400,10 +2644,19 @@ async function replaySingleOperationToFirestore(
           });
         }
 
+        const totalAmt = roundCurrency(Number(sp.totalAmount) || 0);
+        const amtPaid = roundCurrency(Number(sp.amountPaid) || 0);
+        const balDue = roundCurrency(Number(sp.balanceDue) || 0);
         const safeSaleDate =
-          typeof sp.saleDate === 'string' && sp.saleDate.trim().length >= 8
+          sp.saleDate?.trim() && sp.saleDate.trim().length >= 8
             ? clampStr(sp.saleDate, 32)
             : op.recordedOfflineAtIso.slice(0, 10);
+        const safeDueDate =
+          sp.dueDate?.trim() && sp.dueDate.trim().length >= 8
+            ? clampStr(sp.dueDate, 32)
+            : safeSaleDate;
+        const safeCustomer = clampStr(sp.customerName, 120) || 'Walk-in Customer';
+        const hasDebtBalance = balDue > 0;
 
         const salePayload = cleanObj({
           id: op.entityId,
@@ -2411,23 +2664,24 @@ async function replaySingleOperationToFirestore(
           ownerId: resolvedOwnerId,
           createdBy: sp.actorUid || resolvedActorUid,
           invoiceNumber: sp.invoiceNumber,
-          customerName: clampStr(sp.customerName, 120) || 'Walk-in Customer',
+          customerName: safeCustomer,
           ...(sp.customerPhone?.trim() ? { customerPhone: clampStr(sp.customerPhone, 40) } : {}),
           items: normalizedLineItems,
           subtotal: roundCurrency(Number(sp.subtotal) || 0),
           taxAmount: roundCurrency(Number(sp.taxAmount) || 0),
           discountAmount: roundCurrency(Number(sp.discountAmount) || 0),
-          totalAmount: roundCurrency(Number(sp.totalAmount) || 0),
+          totalAmount: totalAmt,
           totalCost: roundCurrency(Number(sp.totalCost) || 0),
-          amountPaid: roundCurrency(Number(sp.amountPaid) || 0),
-          balanceDue: roundCurrency(Number(sp.balanceDue) || 0),
+          amountPaid: amtPaid,
+          balanceDue: balDue,
           paymentMethod: sp.paymentMethod,
           paymentStatus: sp.paymentStatus,
           ...(sp.currency ? { currency: sp.currency } : {}),
           saleDate: safeSaleDate,
           ...(sp.dueDate?.trim() && sp.dueDate.trim().length >= 8
-            ? { dueDate: clampStr(sp.dueDate, 32) }
+            ? { dueDate: safeDueDate }
             : {}),
+          ...(hasDebtBalance ? { linkedDebtId } : {}),
           ...(sp.notes?.trim() ? { notes: clampStr(sp.notes, 500) } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -2435,6 +2689,72 @@ async function replaySingleOperationToFirestore(
 
         tx.set(topSaleRef, salePayload);
         tx.set(subSaleRef, salePayload);
+
+        if (hasDebtBalance && !existingDebtSnap.exists()) {
+          const initPayMethod: DebtPaymentMethod =
+            sp.paymentMethod === 'credit' ? 'cash' : sp.paymentMethod;
+          const debtStatus = classifyDebtStatus({
+            originalAmount: totalAmt,
+            amountPaid: amtPaid,
+            remainingBalance: balDue,
+            debtDate: safeSaleDate,
+            dueDate: safeDueDate,
+            todayIso: op.recordedOfflineAtIso.slice(0, 10),
+          });
+          tx.set(
+            linkedDebtRef,
+            cleanObj({
+              id: linkedDebtId,
+              businessId: op.businessId,
+              ownerId: resolvedOwnerId,
+              createdBy: sp.actorUid || resolvedActorUid,
+              debtType: 'customer',
+              counterpartyName: safeCustomer,
+              ...(sp.customerPhone?.trim() ? { phone: clampStr(sp.customerPhone, 40) } : {}),
+              originalAmount: totalAmt,
+              amountPaid: amtPaid,
+              remainingBalance: balDue,
+              ...(sp.currency ? { currency: sp.currency } : {}),
+              debtDate: safeSaleDate,
+              dueDate: safeDueDate,
+              status: debtStatus,
+              saleId: op.entityId,
+              invoiceNumber: sp.invoiceNumber,
+              ...(sp.notes?.trim() ? { notes: clampStr(sp.notes, 500) } : {}),
+              registeredAtIso: op.recordedOfflineAtIso,
+              ...(amtPaid > 0
+                ? { lastPaymentDate: safeSaleDate, lastPaymentMethod: initPayMethod }
+                : {}),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+          );
+
+          if (amtPaid > 0) {
+            const initPayId = `pay_init_${op.entityId}`;
+            tx.set(
+              doc(db, 'debt_payments', initPayId),
+              cleanObj({
+                id: initPayId,
+                debtId: linkedDebtId,
+                businessId: op.businessId,
+                ownerId: resolvedOwnerId,
+                createdBy: sp.actorUid || resolvedActorUid,
+                debtType: 'customer',
+                counterpartyName: safeCustomer,
+                amountPaid: amtPaid,
+                ...(sp.currency ? { currency: sp.currency } : {}),
+                paymentDate: safeSaleDate,
+                paymentMethod: initPayMethod,
+                remainingBalanceAfter: balDue,
+                saleId: op.entityId,
+                notes: clampStr(`Initial deposit on ${sp.invoiceNumber}`, 500),
+                recordedAtIso: op.recordedOfflineAtIso,
+                createdAt: serverTimestamp(),
+              }),
+            );
+          }
+        }
 
         const logId = generateEntityId('log');
         tx.set(doc(db, 'audit_logs', logId), {
@@ -2474,9 +2794,15 @@ async function replaySingleOperationToFirestore(
     case 'debt_payment': {
       const topSaleRef = doc(db, 'sales', op.entityId);
       const subSaleRef = doc(db, 'businesses', op.businessId, 'sales', op.entityId);
-      const [saleSnap, subSaleSnap] = await Promise.all([
+      const linkedDebtRef = doc(db, 'debts', getLinkedSaleDebtId(op.entityId));
+      const payDocId = `dpay_${op.clientTxId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36)}`;
+      const payDocRef = doc(db, 'debt_payments', payDocId);
+
+      const [saleSnap, subSaleSnap, linkedDebtSnap, existingPaySnap] = await Promise.all([
         getDocFromServer(topSaleRef),
         getDocFromServer(subSaleRef).catch(() => null),
+        getDocFromServer(linkedDebtRef).catch(() => null),
+        getDocFromServer(payDocRef).catch(() => null),
       ]);
       if (!saleSnap.exists()) {
         await createConflictFromOp({
@@ -2498,12 +2824,14 @@ async function replaySingleOperationToFirestore(
       const newPaid = Math.min(serverSale.totalAmount, safeAddMoney(serverSale.amountPaid, amt));
       const newBalance = Math.max(0, safeSubtractMoney(serverSale.totalAmount, newPaid));
       const newStatus: Sale['paymentStatus'] = newBalance === 0 ? 'paid' : 'partial';
+      const rawMethod = (p.paymentMethod as PaymentMethod) || serverSale.paymentMethod;
+      const safeDebtPayMethod: DebtPaymentMethod = rawMethod === 'credit' ? 'cash' : rawMethod;
 
       const paymentPatch = {
         amountPaid: newPaid,
         balanceDue: newBalance,
         paymentStatus: newStatus,
-        paymentMethod: (p.paymentMethod as PaymentMethod) || serverSale.paymentMethod,
+        paymentMethod: rawMethod,
         updatedAt: serverTimestamp(),
       };
 
@@ -2513,6 +2841,57 @@ async function replaySingleOperationToFirestore(
       if (subSaleSnap?.exists()) {
         batch.update(subSaleRef, paymentPatch);
       }
+
+      if (linkedDebtSnap?.exists()) {
+        const serverDebt = linkedDebtSnap.data() as DebtRecord;
+        const payDate = op.recordedOfflineAtIso.slice(0, 10) || todayIsoDate();
+        const debtMath = applyDebtPaymentMath(
+          serverDebt.originalAmount,
+          serverDebt.amountPaid,
+          Math.min(amt, serverDebt.remainingBalance),
+        );
+        if (debtMath.valid) {
+          batch.update(linkedDebtRef, {
+            amountPaid: debtMath.nextAmountPaid,
+            remainingBalance: debtMath.nextRemainingBalance,
+            status: classifyDebtStatus({
+              originalAmount: serverDebt.originalAmount,
+              amountPaid: debtMath.nextAmountPaid,
+              remainingBalance: debtMath.nextRemainingBalance,
+              debtDate: serverDebt.debtDate,
+              dueDate: serverDebt.dueDate,
+              todayIso: todayIsoDate(),
+            }),
+            lastPaymentDate: payDate,
+            lastPaymentMethod: safeDebtPayMethod,
+            updatedAt: serverTimestamp(),
+          });
+          if (!existingPaySnap?.exists()) {
+            batch.set(
+              payDocRef,
+              cleanObj({
+                id: payDocId,
+                debtId: serverDebt.id,
+                businessId: op.businessId,
+                ownerId: serverDebt.ownerId || resolvedOwnerId,
+                createdBy: resolvedActorUid,
+                debtType: serverDebt.debtType,
+                counterpartyName: serverDebt.counterpartyName,
+                amountPaid: Math.min(amt, debtMath.previousBalance),
+                ...(serverDebt.currency ? { currency: serverDebt.currency } : {}),
+                paymentDate: payDate,
+                paymentMethod: safeDebtPayMethod,
+                remainingBalanceAfter: debtMath.nextRemainingBalance,
+                saleId: op.entityId,
+                notes: clampStr(`Payment for ${serverSale.invoiceNumber}`, 500),
+                recordedAtIso: op.recordedOfflineAtIso,
+                createdAt: serverTimestamp(),
+              }),
+            );
+          }
+        }
+      }
+
       batch.set(doc(db, 'audit_logs', logId), {
         id: logId,
         businessId: op.businessId,
@@ -2525,6 +2904,206 @@ async function replaySingleOperationToFirestore(
         createdAt: serverTimestamp(),
       });
       await batch.commit();
+      return 'synced';
+    }
+
+    case 'debt_create': {
+      const existingSnap = await getDocFromServer(doc(db, 'debts', op.entityId));
+      if (existingSnap.exists()) return 'synced';
+      const dp = p as unknown as OfflineDebtCreatePayload;
+      const safeOrig = Math.max(0.01, roundCurrency(dp.originalAmount));
+      const initialStatus = classifyDebtStatus({
+        originalAmount: safeOrig,
+        amountPaid: 0,
+        remainingBalance: safeOrig,
+        debtDate: dp.debtDate,
+        dueDate: dp.dueDate,
+        todayIso: todayIsoDate(),
+      });
+      const batch = writeBatch(db);
+      const logId = generateEntityId('log');
+      batch.set(
+        doc(db, 'debts', op.entityId),
+        cleanObj({
+          id: op.entityId,
+          businessId: op.businessId,
+          ownerId: resolvedOwnerId,
+          createdBy: dp.actorUid || resolvedActorUid,
+          debtType: dp.debtType,
+          counterpartyName: clampStr(dp.counterpartyName, 120),
+          ...(dp.phone ? { phone: clampStr(dp.phone, 40) } : {}),
+          originalAmount: safeOrig,
+          amountPaid: 0,
+          remainingBalance: safeOrig,
+          ...(dp.currency ? { currency: dp.currency } : {}),
+          debtDate: clampStr(dp.debtDate, 32),
+          dueDate: clampStr(dp.dueDate, 32),
+          status: initialStatus,
+          ...(dp.notes ? { notes: clampStr(dp.notes, 500) } : {}),
+          registeredAtIso: dp.registeredAtIso || op.recordedOfflineAtIso,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: resolvedOwnerId,
+        actorUid: resolvedActorUid,
+        action: 'DEBT_RECORDED',
+        entityType: 'debt',
+        entityId: op.entityId,
+        details: clampStr(
+          `Synced offline ${dp.debtType} debt for ${dp.counterpartyName}: ${safeOrig}`,
+          500,
+        ),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'debt_entry_payment': {
+      const dpp = p as unknown as OfflineDebtEntryPaymentPayload;
+      const paymentId = dpp.paymentId || op.entityId;
+      const debtRef = doc(db, 'debts', dpp.debtId);
+      const paymentRef = doc(db, 'debt_payments', paymentId);
+
+      type DebtPayReplayResult =
+        | { status: 'synced' }
+        | { status: 'conflict'; reason: string; serverValues: Record<string, unknown> };
+
+      const txResult = await runTransaction<DebtPayReplayResult>(db, async (tx) => {
+        const [paySnap, debtSnap] = await Promise.all([tx.get(paymentRef), tx.get(debtRef)]);
+        if (paySnap.exists()) {
+          return { status: 'synced' };
+        }
+        if (!debtSnap.exists()) {
+          return {
+            status: 'conflict',
+            reason: 'Target debt record no longer exists on server.',
+            serverValues: {},
+          };
+        }
+        const liveDebt = debtSnap.data() as DebtRecord;
+        const saleId = liveDebt.saleId || dpp.saleId;
+        const topSaleRef = saleId ? doc(db, 'sales', saleId) : null;
+        const subSaleRef = saleId ? doc(db, 'businesses', op.businessId, 'sales', saleId) : null;
+        const [topSaleSnap, subSaleSnap] = await Promise.all([
+          topSaleRef ? tx.get(topSaleRef) : Promise.resolve(null),
+          subSaleRef ? tx.get(subSaleRef) : Promise.resolve(null),
+        ]);
+
+        if (liveDebt.remainingBalance <= 0 || liveDebt.status === 'paid') {
+          return { status: 'synced' };
+        }
+
+        const safeAmt = Math.min(
+          Math.max(0.01, roundCurrency(Number(dpp.amountPaid))),
+          liveDebt.remainingBalance,
+        );
+        const math = applyDebtPaymentMath(
+          liveDebt.originalAmount,
+          liveDebt.amountPaid,
+          safeAmt,
+        );
+        if (!math.valid) {
+          return {
+            status: 'conflict',
+            reason: math.reason || 'Payment exceeds remaining debt balance on server.',
+            serverValues: { remainingBalance: liveDebt.remainingBalance },
+          };
+        }
+
+        const safeDate =
+          typeof dpp.paymentDate === 'string' && dpp.paymentDate.trim().length >= 8
+            ? clampStr(dpp.paymentDate, 32)
+            : todayIsoDate();
+        const nextStatus = classifyDebtStatus({
+          originalAmount: liveDebt.originalAmount,
+          amountPaid: math.nextAmountPaid,
+          remainingBalance: math.nextRemainingBalance,
+          debtDate: liveDebt.debtDate,
+          dueDate: liveDebt.dueDate,
+          todayIso: todayIsoDate(),
+        });
+
+        tx.update(debtRef, {
+          amountPaid: math.nextAmountPaid,
+          remainingBalance: math.nextRemainingBalance,
+          status: nextStatus,
+          lastPaymentDate: safeDate,
+          lastPaymentMethod: dpp.paymentMethod,
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(
+          paymentRef,
+          cleanObj({
+            id: paymentId,
+            debtId: liveDebt.id,
+            businessId: op.businessId,
+            ownerId: liveDebt.ownerId || resolvedOwnerId,
+            createdBy: dpp.actorUid || resolvedActorUid,
+            debtType: liveDebt.debtType,
+            counterpartyName: liveDebt.counterpartyName,
+            amountPaid: safeAmt,
+            ...(liveDebt.currency ? { currency: liveDebt.currency } : {}),
+            paymentDate: safeDate,
+            paymentMethod: dpp.paymentMethod,
+            remainingBalanceAfter: math.nextRemainingBalance,
+            ...(saleId ? { saleId } : {}),
+            ...(dpp.notes ? { notes: clampStr(dpp.notes, 500) } : {}),
+            recordedAtIso: dpp.recordedAtIso || op.recordedOfflineAtIso,
+            createdAt: serverTimestamp(),
+          }),
+        );
+
+        const salePatch = {
+          amountPaid: math.nextAmountPaid,
+          balanceDue: math.nextRemainingBalance,
+          paymentStatus: math.isFullyPaid ? ('paid' as const) : ('partial' as const),
+          paymentMethod: dpp.paymentMethod,
+          updatedAt: serverTimestamp(),
+        };
+        if (topSaleRef && topSaleSnap?.exists()) {
+          tx.update(topSaleRef, salePatch);
+        }
+        if (subSaleRef && subSaleSnap?.exists()) {
+          tx.update(subSaleRef, salePatch);
+        }
+
+        const logId = generateEntityId('log');
+        tx.set(doc(db, 'audit_logs', logId), {
+          id: logId,
+          businessId: op.businessId,
+          ownerId: liveDebt.ownerId || resolvedOwnerId,
+          actorUid: resolvedActorUid,
+          action: 'DEBT_PAYMENT_RECORDED',
+          entityType: 'debt_payment',
+          entityId: paymentId,
+          details: clampStr(
+            `Synced offline payment ${safeAmt} for ${liveDebt.counterpartyName}. Remaining: ${math.nextRemainingBalance}`,
+            500,
+          ),
+          createdAt: serverTimestamp(),
+        });
+
+        return { status: 'synced' };
+      });
+
+      if (txResult.status === 'conflict') {
+        await createConflictFromOp({
+          op,
+          entityType: 'debt',
+          entityLabel: String(dpp.counterpartyName || dpp.debtId),
+          conflictType: 'missing_server_record',
+          reason: txResult.reason,
+          localValues: p,
+          serverValues: txResult.serverValues,
+        });
+        return 'conflict';
+      }
       return 'synced';
     }
 

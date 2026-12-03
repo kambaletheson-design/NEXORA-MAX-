@@ -4,6 +4,7 @@ export type ModuleKey =
   | 'inventory'
   | 'tracking'
   | 'finance'
+  | 'debts'
   | 'reports'
   | 'ai'
   | 'customers'
@@ -176,6 +177,32 @@ export const MODULE_THEMES: Record<ModuleKey, ModuleThemeConfig> = {
     badgeClass:
       'bg-violet-50 text-violet-800 border-violet-200 dark:bg-violet-950/60 dark:text-violet-300 dark:border-violet-800',
     focusRing: 'focus-visible:ring-[#8B5CF6]',
+  },
+
+  debts: {
+    key: 'debts',
+    hex: '#EA580C',
+    secondaryHex: '#C2410C',
+    topBarClass: 'bg-gradient-to-r from-[#EA580C] to-amber-500',
+    headerGradient:
+      'bg-gradient-to-br from-orange-50/75 via-white to-amber-50/40 dark:from-orange-950/25 dark:via-slate-900 dark:to-slate-900',
+    iconBoxClass:
+      'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/60 dark:text-orange-300 dark:border-orange-800',
+    accentText: 'text-orange-700 dark:text-orange-400',
+    primaryBtn:
+      'bg-[#EA580C] hover:bg-orange-700 text-white shadow-xs',
+    softBtn:
+      'bg-orange-50 hover:bg-orange-100 text-orange-800 border-orange-200 dark:bg-orange-950/50 dark:hover:bg-orange-950/80 dark:text-orange-300 dark:border-orange-800',
+    activeTab:
+      'bg-[#EA580C] text-white border-[#EA580C] dark:bg-orange-600 dark:border-orange-500',
+    navActive:
+      'bg-orange-50 text-orange-950 border border-orange-200/80 dark:bg-orange-950/50 dark:text-orange-300 dark:border-orange-800/60 font-semibold',
+    navIconActive: 'text-[#EA580C] dark:text-orange-400',
+    navIconIdle: 'text-orange-600/80 dark:text-orange-400/75',
+    cardHoverBorder: 'hover:border-orange-300 dark:hover:border-orange-700',
+    badgeClass:
+      'bg-orange-50 text-orange-800 border-orange-200 dark:bg-orange-950/60 dark:text-orange-300 dark:border-orange-800',
+    focusRing: 'focus-visible:ring-[#EA580C]',
   },
 
   reports: {

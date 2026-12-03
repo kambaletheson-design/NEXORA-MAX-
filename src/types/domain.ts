@@ -467,6 +467,7 @@ export interface Sale {
   currency?: SupportedCurrency;
   saleDate: string;
   dueDate?: string;
+  linkedDebtId?: string;
   notes?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -802,6 +803,8 @@ export interface AuditLog {
     | 'business'
     | 'product'
     | 'sale'
+    | 'debt'
+    | 'debt_payment'
     | 'purchase'
     | 'income'
     | 'expense'
@@ -1324,6 +1327,7 @@ export type BusinessNotificationStatus = 'active' | 'resolved' | 'dismissed';
 export type BusinessNotificationEntityType =
   | 'customer'
   | 'sale'
+  | 'debt'
   | 'product'
   | 'purchase'
   | 'expense'
@@ -1398,7 +1402,7 @@ export interface CustomerDebtPortfolio {
 
 export interface ObligationReminderItem {
   id: string;
-  sourceType: 'purchase' | 'expense';
+  sourceType: 'purchase' | 'expense' | 'debt';
   obligationType: ExpenseObligationType;
   title: string;
   counterparty: string;
@@ -1459,7 +1463,101 @@ export interface BusinessSmartAlertEvaluation {
     activeSaleDays: number;
   };
   countsBySeverity: Record<BusinessNotificationSeverity, number>;
+  debtReminders?: DebtReminderItem[];
+  unifiedDebtMetrics?: DebtDashboardMetrics;
   evaluatedAtIso: string;
+}
+
+export type DebtType = 'customer' | 'business';
+
+export type DebtStatus =
+  | 'new'
+  | 'pending'
+  | 'due_soon'
+  | 'overdue'
+  | 'partial'
+  | 'paid';
+
+export type DebtPaymentMethod = 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
+
+export interface DebtRecord {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  debtType: DebtType;
+  counterpartyName: string;
+  phone?: string;
+  originalAmount: number;
+  amountPaid: number;
+  remainingBalance: number;
+  currency?: SupportedCurrency;
+  debtDate: string;
+  dueDate: string;
+  status: DebtStatus;
+  notes?: string;
+  saleId?: string;
+  invoiceNumber?: string;
+  registeredAtIso?: string;
+  lastPaymentDate?: string;
+  lastPaymentMethod?: DebtPaymentMethod;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DebtPaymentRecord {
+  id: string;
+  debtId: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  debtType: DebtType;
+  counterpartyName: string;
+  amountPaid: number;
+  currency?: SupportedCurrency;
+  paymentDate: string;
+  paymentMethod: DebtPaymentMethod;
+  remainingBalanceAfter: number;
+  saleId?: string;
+  notes?: string;
+  recordedAtIso?: string;
+  createdAt?: unknown;
+}
+
+export type DebtReminderUrgency = 'overdue' | 'due_today' | 'due_3_days' | 'due_7_days';
+
+export interface DebtReminderItem {
+  id: string;
+  debtId: string;
+  businessId: string;
+  debtType: DebtType;
+  counterpartyName: string;
+  phone?: string;
+  remainingBalance: number;
+  currency: SupportedCurrency;
+  dueDate: string;
+  daysRemaining: number;
+  urgency: DebtReminderUrgency;
+  severity: BusinessNotificationSeverity;
+  title: string;
+  message: string;
+  detailText: string;
+  route: string;
+}
+
+export interface DebtDashboardMetrics {
+  totalCustomerDebts: number;
+  openCustomerDebtsCount: number;
+  totalBusinessDebts: number;
+  openBusinessDebtsCount: number;
+  overdueCount: number;
+  overdueAmount: number;
+  dueSoonCount: number;
+  dueSoonAmount: number;
+  paidCount: number;
+  paidAmount: number;
+  paymentsReceivedTodayAmount: number;
+  paymentsReceivedTodayCount: number;
 }
 
 export interface MultiBusinessCurrencyAlertGroup {

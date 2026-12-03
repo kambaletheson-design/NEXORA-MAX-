@@ -8,6 +8,8 @@ import type {
   CustomerDebtPortfolio,
   DailyBusinessReport,
   DailyLowStockItem,
+  DebtPaymentRecord,
+  DebtRecord,
   ExpiringProductItem,
   Expense,
   ExpenseBudgetStatus,
@@ -28,6 +30,11 @@ import type {
   SupportedLanguage,
 } from '../src/types/domain';
 import { getBusinessDateAndTime } from './dailyReportCalculator';
+import {
+  computeDebtDashboardMetrics,
+  generateDebtReminders,
+  getLinkedSaleDebtId,
+} from './debtEngine';
 
 export const DEFAULT_EXPIRY_ALERT_DAYS = 30;
 export const DEFAULT_PAYMENT_REMINDER_DAYS = 7;
@@ -162,6 +169,7 @@ function inferObligationType(category: string, explicit?: ExpenseObligationType)
 
 export function computeCustomerDebtPortfolio(params: {
   sales: Sale[];
+  debts?: DebtRecord[];
   customers?: Customer[];
   reportDate: string;
   paymentReminderDays?: number;
@@ -205,10 +213,116 @@ export function computeCustomerDebtPortfolio(params: {
       nextDueDate: string | null;
       oldestDueDate: string | null;
       invoiceIds: string[];
+      dedicatedDebtId?: string;
     }
   >();
 
+  const linkedSaleIds = new Set<string>();
+  const linkedDebtIds = new Set<string>();
+
+  for (const debt of params.debts || []) {
+    linkedDebtIds.add(debt.id);
+    if (debt.saleId) {
+      linkedSaleIds.add(debt.saleId);
+    }
+    if (debt.debtType !== 'customer') continue;
+
+    const orig = round2(Math.max(0, Number(debt.originalAmount) || 0));
+    const paid = round2(Math.max(0, Number(debt.amountPaid) || 0));
+    const rem = round2(Math.max(0, orig - paid));
+
+    if (paid > 0) {
+      paidDebtsAmount = round2(paidDebtsAmount + paid);
+    }
+    if (rem <= 0 || debt.status === 'paid') {
+      paidInvoicesCount += 1;
+      continue;
+    }
+
+    openDebtsCount += 1;
+    totalCustomerDebts = round2(totalCustomerDebts + rem);
+
+    const customerName = (debt.counterpartyName || 'Customer').trim() || 'Customer';
+    const customerKey = customerName.toLowerCase();
+    const customerPhone =
+      (debt.phone || '').trim() || customerPhoneMap.get(customerKey) || undefined;
+
+    let bucket = debtorBuckets.get(customerKey);
+    if (!bucket) {
+      bucket = {
+        customerKey,
+        customerName,
+        customerPhone,
+        totalBalance: 0,
+        overdueBalance: 0,
+        dueSoonBalance: 0,
+        noDueDateBalance: 0,
+        invoiceCount: 0,
+        overdueInvoicesCount: 0,
+        dueTodayHit: false,
+        nextDueDate: null,
+        oldestDueDate: null,
+        invoiceIds: [],
+        dedicatedDebtId: debt.id,
+      };
+      debtorBuckets.set(customerKey, bucket);
+    }
+
+    bucket.totalBalance = round2(bucket.totalBalance + rem);
+    bucket.invoiceCount += 1;
+    bucket.invoiceIds.push(debt.saleId || debt.id);
+    if (!bucket.dedicatedDebtId) bucket.dedicatedDebtId = debt.id;
+    if (!bucket.customerPhone && customerPhone) {
+      bucket.customerPhone = customerPhone;
+    }
+
+    const dueIso = isIsoDateLike(debt.dueDate) ? debt.dueDate.trim().slice(0, 10) : null;
+    if (!dueIso) {
+      noDueDateCount += 1;
+      noDueDateAmount = round2(noDueDateAmount + rem);
+      bucket.noDueDateBalance = round2(bucket.noDueDateBalance + rem);
+      continue;
+    }
+
+    if (!bucket.oldestDueDate || dueIso < bucket.oldestDueDate) {
+      bucket.oldestDueDate = dueIso;
+    }
+
+    const daysUntil = diffDaysIso(targetDate, dueIso);
+    if (daysUntil < 0) {
+      overdueCount += 1;
+      overdueAmount = round2(overdueAmount + rem);
+      bucket.overdueBalance = round2(bucket.overdueBalance + rem);
+      bucket.overdueInvoicesCount += 1;
+    } else if (daysUntil === 0) {
+      dueTodayCount += 1;
+      dueTodayAmount = round2(dueTodayAmount + rem);
+      bucket.dueSoonBalance = round2(bucket.dueSoonBalance + rem);
+      bucket.dueTodayHit = true;
+      if (!bucket.nextDueDate || dueIso < bucket.nextDueDate) {
+        bucket.nextDueDate = dueIso;
+      }
+    } else if (daysUntil <= reminderDays) {
+      approachingCount += 1;
+      approachingAmount = round2(approachingAmount + rem);
+      bucket.dueSoonBalance = round2(bucket.dueSoonBalance + rem);
+      if (!bucket.nextDueDate || dueIso < bucket.nextDueDate) {
+        bucket.nextDueDate = dueIso;
+      }
+    } else if (!bucket.nextDueDate || dueIso < bucket.nextDueDate) {
+      bucket.nextDueDate = dueIso;
+    }
+  }
+
   for (const sale of params.sales) {
+    if (
+      linkedSaleIds.has(sale.id) ||
+      linkedDebtIds.has(getLinkedSaleDebtId(sale.id)) ||
+      (sale.linkedDebtId && linkedDebtIds.has(sale.linkedDebtId))
+    ) {
+      continue;
+    }
+
     const balanceDue = round2(Math.max(0, Number(sale.balanceDue) || 0));
     const amountPaid = round2(Math.max(0, Number(sale.amountPaid) || 0));
 
@@ -326,7 +440,9 @@ export function computeCustomerDebtPortfolio(params: {
         oldestDueDate: b.oldestDueDate,
         invoiceIds: b.invoiceIds,
         status,
-        route: `/reports?section=debts&customer=${encodeURIComponent(b.customerName)}`,
+        route: b.dedicatedDebtId
+          ? `/debts?highlight=${encodeURIComponent(b.dedicatedDebtId)}`
+          : `/reports?section=debts&customer=${encodeURIComponent(b.customerName)}`,
       };
     })
     .sort(
@@ -360,6 +476,8 @@ export function evaluateSmartBusinessAlerts(input: {
   sales: Sale[];
   purchases: Purchase[];
   expenses: Expense[];
+  debts?: DebtRecord[];
+  debtPayments?: DebtPaymentRecord[];
   incomes?: Income[];
   shipments?: Shipment[];
   customers?: Customer[];
@@ -426,11 +544,16 @@ export function evaluateSmartBusinessAlerts(input: {
   // -------------------------------------------------------------------------
   const debtPortfolio = computeCustomerDebtPortfolio({
     sales: input.sales,
+    debts: input.debts,
     customers: input.customers,
     reportDate,
     paymentReminderDays,
     currency,
   });
+
+  const hasCustomerDebtDocs = Boolean(
+    input.debts?.some((d) => d.debtType === 'customer' && Number(d.remainingBalance) > 0),
+  );
 
   if (debtPortfolio.totalCustomerDebts > 0) {
     const overdueTag =
@@ -474,7 +597,7 @@ export function evaluateSmartBusinessAlerts(input: {
       recommendedAction: isSw
         ? 'Fungua orodha ya wateja wanaodaiwa na fuatilia malipo yaliyochelewa kwanza.'
         : 'Open the debtor watchlist and follow up on overdue accounts first.',
-      route: '/reports?section=debts',
+      route: hasCustomerDebtDocs ? '/debts?type=customer' : '/reports?section=debts',
     });
 
     // Top urgent individual debtors (up to 4)
@@ -582,6 +705,35 @@ export function evaluateSmartBusinessAlerts(input: {
       daysDelta,
       status,
       route: `/expenses?highlight=${encodeURIComponent(e.id)}`,
+    });
+  }
+
+  for (const d of input.debts || []) {
+    if (d.debtType !== 'business') continue;
+    const rem = round2(Math.max(0, Number(d.originalAmount) - Number(d.amountPaid)));
+    if (rem <= 0 || d.status === 'paid') continue;
+    const dueIso = isIsoDateLike(d.dueDate) ? d.dueDate.slice(0, 10) : null;
+    const daysDelta = dueIso ? diffDaysIso(reportDate, dueIso) : null;
+    const status: ObligationReminderItem['status'] =
+      daysDelta === null
+        ? 'unscheduled_unpaid'
+        : daysDelta < 0
+          ? 'overdue'
+          : daysDelta === 0
+            ? 'due_today'
+            : 'upcoming';
+
+    obligationItems.push({
+      id: d.id,
+      sourceType: 'debt',
+      obligationType: 'other',
+      title: isSw ? `Deni la Biashara · ${d.counterpartyName}` : `Business Debt · ${d.counterpartyName}`,
+      counterparty: d.counterpartyName,
+      amount: rem,
+      dueDate: dueIso,
+      daysDelta,
+      status,
+      route: `/debts?highlight=${encodeURIComponent(d.id)}`,
     });
   }
 
@@ -1150,6 +1302,37 @@ export function evaluateSmartBusinessAlerts(input: {
     }
   }
 
+  const debtReminders = generateDebtReminders(input.debts || [], {
+    todayIso: reportDate,
+    currency,
+    language: lang,
+    businessId,
+  });
+  const unifiedDebtMetrics = computeDebtDashboardMetrics(
+    input.debts || [],
+    input.debtPayments || [],
+    { todayIso: reportDate, businessId },
+  );
+
+  for (const rem of debtReminders.slice(0, 6)) {
+    pushAlert({
+      id: `smart_${businessId}_debt_rem_${sanitizeEntityKey(rem.debtId)}`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: rem.debtType === 'customer' ? 'customer_debt' : 'upcoming_payment',
+      severity: rem.severity,
+      priority: rem.severity === 'critical' ? 'high' : 'medium',
+      relatedEntityType: 'debt',
+      relatedEntityId: rem.debtId,
+      metricValue: rem.remainingBalance,
+      dueDate: rem.dueDate,
+      fingerprint: `debt_rem:${rem.debtId}:${rem.urgency}:${rem.remainingBalance}:${rem.dueDate}`,
+      title: rem.title,
+      message: rem.message,
+      recommendedAction: rem.detailText,
+      route: rem.route,
+    });
+  }
+
   // Sort alerts by severity descending, then metric magnitude descending
   const alerts = candidateAlerts.sort(
     (a, b) =>
@@ -1204,6 +1387,8 @@ export function evaluateSmartBusinessAlerts(input: {
       activeSaleDays: totalActiveSaleDays,
     },
     countsBySeverity,
+    debtReminders,
+    unifiedDebtMetrics,
     evaluatedAtIso: now.toISOString(),
   };
 }

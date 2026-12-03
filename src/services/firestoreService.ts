@@ -26,11 +26,19 @@ import {
   SERVER_TRACKING_CODE_SUFFIX_LENGTH,
 } from '../../shared/nexoraTrackEngine';
 import {
+  applyDebtPaymentMath,
+  classifyDebtStatus,
+  getLinkedSaleDebtId,
+  isValidIsoDateYmd,
+} from '../../shared/debtEngine';
+import {
   adjustProductStockOfflineFirst,
   createCustomerOfflineFirst,
+  createDebtOfflineFirst,
   createExpenseOfflineFirst,
   createMarketplaceOrderOfflineFirst,
   createProductOfflineFirst,
+  recordDebtEntryPaymentOfflineFirst,
   recordDebtPaymentOfflineFirst,
   recordSaleOfflineFirst,
   updateCustomerOfflineFirst,
@@ -48,6 +56,9 @@ import {
   type Crop,
   type Customer,
   type DateFormatOption,
+  type DebtPaymentMethod,
+  type DebtRecord,
+  type DebtType,
   type Driver,
   type Employee,
   type Expense,
@@ -701,6 +712,9 @@ export async function recordSaleAtomic(params: {
   notes?: string;
   clientTxId?: string;
 }): Promise<OfflineMutationResult> {
+  if (!params.businessId || !params.ownerId || !params.actorUid) {
+    throw new Error('Business and user context are required to record a sale.');
+  }
   if (params.items.length === 0) {
     throw new Error('At least one product line item is required.');
   }
@@ -720,12 +734,15 @@ export async function recordSaleAtomic(params: {
         const uniqueProdIds = Array.from(qtyByProductId.keys());
         const topSaleRef = doc(db, 'sales', saleData.saleId);
         const subSaleRef = doc(db, 'businesses', params.businessId, 'sales', saleData.saleId);
+        const linkedDebtId = getLinkedSaleDebtId(saleData.saleId);
+        const linkedDebtRef = doc(db, 'debts', linkedDebtId);
 
         await runTransaction(db, async (tx) => {
           // 1. Perform all reads first inside transaction
-          const [topSaleSnap, subSaleSnap, ...prodSnaps] = await Promise.all([
+          const [topSaleSnap, subSaleSnap, linkedDebtSnap, ...prodSnaps] = await Promise.all([
             tx.get(topSaleRef),
             tx.get(subSaleRef),
+            tx.get(linkedDebtRef),
             ...uniqueProdIds.map((prodId) => tx.get(doc(db, 'products', prodId))),
           ]);
 
@@ -764,6 +781,9 @@ export async function recordSaleAtomic(params: {
             const liveProd = prodSnap.data() as Product;
             if (liveProd.businessId !== params.businessId) {
               throw new Error('Selected product does not belong to this business.');
+            }
+            if (liveProd.status === 'archived') {
+              throw new Error(`Selected product ${liveProd.name} is archived and cannot be sold.`);
             }
             const liveQty = Math.max(0, roundCurrency(Number(liveProd.quantity) || 0));
             if (liveQty < soldQty) {
@@ -805,13 +825,21 @@ export async function recordSaleAtomic(params: {
             });
           }
 
+          const safeCustomerName =
+            clampStr(saleData.customerName, FIELD_LIMITS.CUSTOMER_NAME_MAX) || 'Walk-in Customer';
+          const resolvedDueDate =
+            saleData.dueDate && isValidIsoDateYmd(saleData.dueDate.trim())
+              ? clampStr(saleData.dueDate, 32)
+              : saleData.saleDate;
+          const hasDebtBalance = saleData.balanceDue > 0;
+
           const salePayload: Record<string, unknown> = {
             id: saleData.saleId,
             businessId: params.businessId,
             ownerId: params.ownerId,
             createdBy: params.actorUid,
             invoiceNumber: saleData.invoiceNumber,
-            customerName: clampStr(saleData.customerName, FIELD_LIMITS.CUSTOMER_NAME_MAX) || 'Walk-in Customer',
+            customerName: safeCustomerName,
             items: safeLineItems,
             subtotal: saleData.subtotal,
             taxAmount: saleData.taxAmount,
@@ -828,7 +856,10 @@ export async function recordSaleAtomic(params: {
           };
           if (saleData.currency) salePayload.currency = saleData.currency;
           if (saleData.dueDate && saleData.dueDate.trim().length >= 8) {
-            salePayload.dueDate = clampStr(saleData.dueDate, 32);
+            salePayload.dueDate = resolvedDueDate;
+          }
+          if (hasDebtBalance) {
+            salePayload.linkedDebtId = linkedDebtId;
           }
           if (saleData.customerPhone && saleData.customerPhone.trim()) {
             salePayload.customerPhone = clampStr(saleData.customerPhone, FIELD_LIMITS.PHONE_MAX);
@@ -839,6 +870,75 @@ export async function recordSaleAtomic(params: {
 
           tx.set(topSaleRef, salePayload);
           tx.set(subSaleRef, salePayload);
+
+          if (hasDebtBalance && !linkedDebtSnap.exists()) {
+            const registeredAtIso = new Date().toISOString();
+            const initPayMethod: DebtPaymentMethod =
+              saleData.paymentMethod === 'credit' ? 'cash' : saleData.paymentMethod;
+            const debtStatus = classifyDebtStatus({
+              originalAmount: saleData.totalAmount,
+              amountPaid: saleData.amountPaid,
+              remainingBalance: saleData.balanceDue,
+              debtDate: saleData.saleDate,
+              dueDate: resolvedDueDate,
+              todayIso: todayIsoDate(),
+            });
+            const debtPayload: Record<string, unknown> = {
+              id: linkedDebtId,
+              businessId: params.businessId,
+              ownerId: params.ownerId,
+              createdBy: params.actorUid,
+              debtType: 'customer',
+              counterpartyName: safeCustomerName,
+              originalAmount: saleData.totalAmount,
+              amountPaid: saleData.amountPaid,
+              remainingBalance: saleData.balanceDue,
+              debtDate: saleData.saleDate,
+              dueDate: resolvedDueDate,
+              status: debtStatus,
+              saleId: saleData.saleId,
+              invoiceNumber: saleData.invoiceNumber,
+              registeredAtIso,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            if (saleData.currency) debtPayload.currency = saleData.currency;
+            if (saleData.customerPhone && saleData.customerPhone.trim()) {
+              debtPayload.phone = clampStr(saleData.customerPhone, FIELD_LIMITS.PHONE_MAX);
+            }
+            if (saleData.notes && saleData.notes.trim()) {
+              debtPayload.notes = clampStr(saleData.notes, FIELD_LIMITS.NOTES_MAX);
+            }
+            if (saleData.amountPaid > 0) {
+              debtPayload.lastPaymentDate = saleData.saleDate;
+              debtPayload.lastPaymentMethod = initPayMethod;
+            }
+            tx.set(linkedDebtRef, debtPayload);
+
+            if (saleData.amountPaid > 0) {
+              const initPayId = `pay_init_${saleData.saleId}`;
+              const initPayPayload: Record<string, unknown> = {
+                id: initPayId,
+                debtId: linkedDebtId,
+                businessId: params.businessId,
+                ownerId: params.ownerId,
+                createdBy: params.actorUid,
+                debtType: 'customer',
+                counterpartyName: safeCustomerName,
+                amountPaid: saleData.amountPaid,
+                paymentDate: saleData.saleDate,
+                paymentMethod: initPayMethod,
+                remainingBalanceAfter: saleData.balanceDue,
+                saleId: saleData.saleId,
+                notes: clampStr(`Initial deposit on ${saleData.invoiceNumber}`, 500),
+                recordedAtIso: registeredAtIso,
+                createdAt: serverTimestamp(),
+              };
+              if (saleData.currency) initPayPayload.currency = saleData.currency;
+              tx.set(doc(db, 'debt_payments', initPayId), initPayPayload);
+            }
+          }
+
           tx.set(doc(db, 'audit_logs', logId), {
             id: logId,
             businessId: params.businessId,
@@ -861,7 +961,12 @@ export async function recordSaleAtomic(params: {
       error instanceof Error &&
       (error.message.startsWith('Insufficient stock') ||
         error.message.startsWith('At least one product') ||
-        error.message.startsWith('Selected product'))
+        error.message.startsWith('Selected product') ||
+        error.message.startsWith('Business and user') ||
+        error.message.startsWith('Enter a valid') ||
+        error.message.startsWith('Discount cannot') ||
+        error.message.startsWith('Amount paid cannot') ||
+        error.message.startsWith('Sale amount exceeds'))
     ) {
       throw error;
     }
@@ -891,10 +996,21 @@ export async function recordDebtPaymentAtomic(
       liveCommitFn: async () => {
         const topSaleRef = doc(db, 'sales', sale.id);
         const subRef = doc(db, 'businesses', sale.businessId, 'sales', sale.id);
+        const linkedDebtId = sale.linkedDebtId || getLinkedSaleDebtId(sale.id);
+        const linkedDebtRef = doc(db, 'debts', linkedDebtId);
         const logId = generateEntityId('log');
+        const payId = generateEntityId('dpay');
+        const safeDebtPayMethod: DebtPaymentMethod =
+          paymentMethod === 'credit' ? 'cash' : paymentMethod;
+        const payDate = todayIsoDate();
+        const recordedAtIso = new Date().toISOString();
 
         await runTransaction(db, async (tx) => {
-          const [topSnap, subSnap] = await Promise.all([tx.get(topSaleRef), tx.get(subRef)]);
+          const [topSnap, subSnap, linkedDebtSnap] = await Promise.all([
+            tx.get(topSaleRef),
+            tx.get(subRef),
+            tx.get(linkedDebtRef),
+          ]);
           const liveSale = topSnap.exists()
             ? (topSnap.data() as Sale)
             : subSnap.exists()
@@ -922,6 +1038,56 @@ export async function recordDebtPaymentAtomic(
           if (subSnap.exists()) {
             tx.update(subRef, paymentPatch);
           }
+
+          if (linkedDebtSnap.exists()) {
+            const liveDebt = linkedDebtSnap.data() as DebtRecord;
+            if (liveDebt.remainingBalance > 0) {
+              const debtMath = applyDebtPaymentMath(
+                liveDebt.originalAmount,
+                liveDebt.amountPaid,
+                Math.min(safePayment, liveDebt.remainingBalance),
+              );
+              if (debtMath.valid) {
+                tx.update(linkedDebtRef, {
+                  amountPaid: debtMath.nextAmountPaid,
+                  remainingBalance: debtMath.nextRemainingBalance,
+                  status: classifyDebtStatus({
+                    originalAmount: liveDebt.originalAmount,
+                    amountPaid: debtMath.nextAmountPaid,
+                    remainingBalance: debtMath.nextRemainingBalance,
+                    debtDate: liveDebt.debtDate,
+                    dueDate: liveDebt.dueDate,
+                    todayIso: payDate,
+                  }),
+                  lastPaymentDate: payDate,
+                  lastPaymentMethod: safeDebtPayMethod,
+                  updatedAt: serverTimestamp(),
+                });
+                const payPayload: Record<string, unknown> = {
+                  id: payId,
+                  debtId: liveDebt.id,
+                  businessId: liveSale.businessId,
+                  ownerId: liveSale.ownerId,
+                  createdBy: actorUid,
+                  debtType: liveDebt.debtType,
+                  counterpartyName: liveDebt.counterpartyName,
+                  amountPaid: Math.min(safePayment, debtMath.previousBalance),
+                  paymentDate: payDate,
+                  paymentMethod: safeDebtPayMethod,
+                  remainingBalanceAfter: debtMath.nextRemainingBalance,
+                  saleId: liveSale.id,
+                  notes: clampStr(`Payment for ${liveSale.invoiceNumber}`, 500),
+                  recordedAtIso,
+                  createdAt: serverTimestamp(),
+                };
+                if (liveDebt.currency || liveSale.currency) {
+                  payPayload.currency = liveDebt.currency || liveSale.currency;
+                }
+                tx.set(doc(db, 'debt_payments', payId), payPayload);
+              }
+            }
+          }
+
           tx.set(doc(db, 'audit_logs', logId), {
             id: logId,
             businessId: liveSale.businessId,
@@ -944,6 +1110,347 @@ export async function recordDebtPaymentAtomic(
       throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, `sales/${sale.id}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Smart Debt Management (Madeni ya Wateja & Madeni ya Biashara)
+// ---------------------------------------------------------------------------
+
+export async function createDebtAtomic(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  debtType: DebtType;
+  counterpartyName: string;
+  phone?: string;
+  originalAmount: number;
+  currency?: SupportedCurrency;
+  debtDate: string;
+  dueDate: string;
+  notes?: string;
+  clientTxId?: string;
+}): Promise<OfflineMutationResult> {
+  const safeName = clampStr(params.counterpartyName, FIELD_LIMITS.CUSTOMER_NAME_MAX);
+  if (!safeName) {
+    throw new Error('Counterparty name is required.');
+  }
+  const safeAmount = roundCurrency(Number(params.originalAmount));
+  if (!Number.isFinite(safeAmount) || safeAmount <= 0) {
+    throw new Error('Debt amount must be greater than zero.');
+  }
+  if (!isValidIsoDateYmd(params.debtDate) || !isValidIsoDateYmd(params.dueDate)) {
+    throw new Error('Valid debt date and due date are required.');
+  }
+  if (params.dueDate < params.debtDate) {
+    throw new Error('Payment due date cannot be earlier than the debt date.');
+  }
+
+  try {
+    return await createDebtOfflineFirst({
+      businessId: params.businessId,
+      ownerId: params.ownerId,
+      actorUid: params.actorUid,
+      debtType: params.debtType,
+      counterpartyName: safeName,
+      phone: params.phone,
+      originalAmount: safeAmount,
+      currency: params.currency,
+      debtDate: params.debtDate,
+      dueDate: params.dueDate,
+      notes: params.notes,
+      clientTxId: params.clientTxId,
+      liveCommitFn: async (debtId, registeredAtIso) => {
+        const logId = generateEntityId('log');
+        const initialStatus = classifyDebtStatus({
+          originalAmount: safeAmount,
+          amountPaid: 0,
+          remainingBalance: safeAmount,
+          debtDate: params.debtDate,
+          dueDate: params.dueDate,
+          todayIso: todayIsoDate(),
+        });
+
+        const payload: Record<string, unknown> = {
+          id: debtId,
+          businessId: params.businessId,
+          ownerId: params.ownerId,
+          createdBy: params.actorUid,
+          debtType: params.debtType,
+          counterpartyName: safeName,
+          originalAmount: safeAmount,
+          amountPaid: 0,
+          remainingBalance: safeAmount,
+          debtDate: params.debtDate,
+          dueDate: params.dueDate,
+          status: initialStatus,
+          registeredAtIso,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (params.currency) payload.currency = params.currency;
+        if (params.phone && params.phone.trim()) {
+          payload.phone = clampStr(params.phone, FIELD_LIMITS.PHONE_MAX);
+        }
+        if (params.notes && params.notes.trim()) {
+          payload.notes = clampStr(params.notes, FIELD_LIMITS.NOTES_MAX);
+        }
+
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'debts', debtId), payload);
+        batch.set(doc(db, 'audit_logs', logId), {
+          id: logId,
+          businessId: params.businessId,
+          ownerId: params.ownerId,
+          actorUid: params.actorUid,
+          action: 'DEBT_RECORDED',
+          entityType: 'debt',
+          entityId: debtId,
+          details: clampStr(
+            `Recorded ${params.debtType} debt for ${safeName}: ${safeAmount} (due ${params.dueDate})`,
+            500,
+          ),
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+      },
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('required') ||
+        error.message.includes('greater than zero') ||
+        error.message.includes('earlier than'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, 'debts');
+  }
+}
+
+export async function recordDebtEntryPaymentAtomic(params: {
+  debt: DebtRecord;
+  amountPaid: number;
+  paymentMethod: DebtPaymentMethod;
+  paymentDate: string;
+  notes?: string;
+  actorUid: string;
+  clientTxId?: string;
+}): Promise<OfflineMutationResult> {
+  const mathCheck = applyDebtPaymentMath(
+    params.debt.originalAmount,
+    params.debt.amountPaid,
+    params.amountPaid,
+  );
+  if (!mathCheck.valid) {
+    throw new Error(mathCheck.reason || 'Invalid debt payment amount.');
+  }
+  const safePayDate = isValidIsoDateYmd(params.paymentDate) ? params.paymentDate : todayIsoDate();
+  const safePayAmt = roundCurrency(params.amountPaid);
+
+  try {
+    return await recordDebtEntryPaymentOfflineFirst({
+      debt: params.debt,
+      amountPaid: safePayAmt,
+      paymentMethod: params.paymentMethod,
+      paymentDate: safePayDate,
+      notes: params.notes,
+      actorUid: params.actorUid,
+      clientTxId: params.clientTxId,
+      liveCommitFn: async (paymentId, recordedAtIso) => {
+        const debtRef = doc(db, 'debts', params.debt.id);
+        const paymentRef = doc(db, 'debt_payments', paymentId);
+        const logId = generateEntityId('log');
+
+        await runTransaction(db, async (tx) => {
+          const [paySnap, debtSnap] = await Promise.all([tx.get(paymentRef), tx.get(debtRef)]);
+          if (paySnap.exists()) return;
+          if (!debtSnap.exists()) {
+            throw new Error('Debt record could not be found.');
+          }
+          const liveDebt = debtSnap.data() as DebtRecord;
+          const topSaleRef = liveDebt.saleId ? doc(db, 'sales', liveDebt.saleId) : null;
+          const subSaleRef = liveDebt.saleId
+            ? doc(db, 'businesses', liveDebt.businessId, 'sales', liveDebt.saleId)
+            : null;
+          const [topSaleSnap, subSaleSnap] = await Promise.all([
+            topSaleRef ? tx.get(topSaleRef) : Promise.resolve(null),
+            subSaleRef ? tx.get(subSaleRef) : Promise.resolve(null),
+          ]);
+
+          if (liveDebt.remainingBalance <= 0 || liveDebt.status === 'paid') {
+            throw new Error('This debt is already fully paid.');
+          }
+          const txMath = applyDebtPaymentMath(
+            liveDebt.originalAmount,
+            liveDebt.amountPaid,
+            safePayAmt,
+          );
+          if (!txMath.valid) {
+            throw new Error(txMath.reason || 'Payment exceeds remaining debt balance.');
+          }
+
+          const nextStatus = classifyDebtStatus({
+            originalAmount: liveDebt.originalAmount,
+            amountPaid: txMath.nextAmountPaid,
+            remainingBalance: txMath.nextRemainingBalance,
+            debtDate: liveDebt.debtDate,
+            dueDate: liveDebt.dueDate,
+            todayIso: todayIsoDate(),
+          });
+
+          tx.update(debtRef, {
+            amountPaid: txMath.nextAmountPaid,
+            remainingBalance: txMath.nextRemainingBalance,
+            status: nextStatus,
+            lastPaymentDate: safePayDate,
+            lastPaymentMethod: params.paymentMethod,
+            updatedAt: serverTimestamp(),
+          });
+
+          const paymentPayload: Record<string, unknown> = {
+            id: paymentId,
+            debtId: liveDebt.id,
+            businessId: liveDebt.businessId,
+            ownerId: liveDebt.ownerId,
+            createdBy: params.actorUid,
+            debtType: liveDebt.debtType,
+            counterpartyName: liveDebt.counterpartyName,
+            amountPaid: safePayAmt,
+            paymentDate: safePayDate,
+            paymentMethod: params.paymentMethod,
+            remainingBalanceAfter: txMath.nextRemainingBalance,
+            recordedAtIso,
+            createdAt: serverTimestamp(),
+          };
+          if (liveDebt.currency) paymentPayload.currency = liveDebt.currency;
+          if (liveDebt.saleId) paymentPayload.saleId = liveDebt.saleId;
+          if (params.notes && params.notes.trim()) {
+            paymentPayload.notes = clampStr(params.notes, FIELD_LIMITS.NOTES_MAX);
+          }
+          tx.set(paymentRef, paymentPayload);
+
+          const salePatch = {
+            amountPaid: txMath.nextAmountPaid,
+            balanceDue: txMath.nextRemainingBalance,
+            paymentStatus: txMath.isFullyPaid ? ('paid' as const) : ('partial' as const),
+            paymentMethod: params.paymentMethod,
+            updatedAt: serverTimestamp(),
+          };
+          if (topSaleRef && topSaleSnap?.exists()) {
+            tx.update(topSaleRef, salePatch);
+          }
+          if (subSaleRef && subSaleSnap?.exists()) {
+            tx.update(subSaleRef, salePatch);
+          }
+
+          tx.set(doc(db, 'audit_logs', logId), {
+            id: logId,
+            businessId: liveDebt.businessId,
+            ownerId: liveDebt.ownerId,
+            actorUid: params.actorUid,
+            action: 'DEBT_PAYMENT_RECORDED',
+            entityType: 'debt_payment',
+            entityId: paymentId,
+            details: clampStr(
+              `Paid ${safePayAmt} for ${liveDebt.counterpartyName}. Remaining balance: ${txMath.nextRemainingBalance}`,
+              500,
+            ),
+            createdAt: serverTimestamp(),
+          });
+        });
+      },
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Debt record') ||
+        error.message.includes('fully paid') ||
+        error.message.includes('exceeds') ||
+        error.message.includes('greater than zero'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `debts/${params.debt.id}`);
+  }
+}
+
+export async function updateDebtDetails(
+  debt: DebtRecord,
+  updates: {
+    counterpartyName: string;
+    phone?: string;
+    dueDate: string;
+    notes?: string;
+  },
+  actorUid: string,
+) {
+  const safeName = clampStr(updates.counterpartyName, FIELD_LIMITS.CUSTOMER_NAME_MAX);
+  if (!safeName) {
+    throw new Error('Counterparty name is required.');
+  }
+  if (!isValidIsoDateYmd(updates.dueDate) || updates.dueDate < debt.debtDate) {
+    throw new Error('Payment due date cannot be earlier than the debt date.');
+  }
+
+  const nextStatus = classifyDebtStatus({
+    originalAmount: debt.originalAmount,
+    amountPaid: debt.amountPaid,
+    remainingBalance: debt.remainingBalance,
+    debtDate: debt.debtDate,
+    dueDate: updates.dueDate,
+    todayIso: todayIsoDate(),
+  });
+
+  const batch = writeBatch(db);
+  const logId = generateEntityId('log');
+  batch.update(doc(db, 'debts', debt.id), {
+    counterpartyName: safeName,
+    phone: updates.phone?.trim() ? clampStr(updates.phone, FIELD_LIMITS.PHONE_MAX) : deleteField(),
+    dueDate: updates.dueDate,
+    status: nextStatus,
+    notes: updates.notes?.trim() ? clampStr(updates.notes, FIELD_LIMITS.NOTES_MAX) : deleteField(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: debt.businessId,
+    ownerId: debt.ownerId,
+    actorUid,
+    action: 'DEBT_UPDATED',
+    entityType: 'debt',
+    entityId: debt.id,
+    details: clampStr(`Updated debt details for ${safeName} (due ${updates.dueDate})`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `debts/${debt.id}`);
+  }
+}
+
+export async function deleteDebt(debt: DebtRecord, actorUid: string) {
+  const logId = generateEntityId('log');
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'debts', debt.id));
+  batch.set(doc(db, 'audit_logs', logId), {
+    id: logId,
+    businessId: debt.businessId,
+    ownerId: debt.ownerId,
+    actorUid,
+    action: 'DEBT_DELETED',
+    entityType: 'debt',
+    entityId: debt.id,
+    details: clampStr(`Deleted ${debt.debtType} debt record for ${debt.counterpartyName}`, 500),
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `debts/${debt.id}`);
   }
 }
 

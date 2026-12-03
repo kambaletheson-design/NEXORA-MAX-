@@ -1426,8 +1426,8 @@ export function DailyNotificationsPage() {
 
             <button
               type="button"
-              onClick={() => navigate('/reports?section=debts')}
-              className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#4F46E5] dark:text-indigo-400 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 self-start sm:self-center"
+              onClick={() => navigate('/debts')}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-orange-700 dark:text-orange-400 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 self-start sm:self-center"
             >
               <span>{t('smartAlerts.debtMonitor.openLedgerBtn')}</span>
               <ExternalLink className="w-3.5 h-3.5" />

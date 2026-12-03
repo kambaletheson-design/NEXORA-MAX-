@@ -317,6 +317,8 @@ export async function saveWorkspaceSnapshot(params: {
     marketplaceOrders: (params.data.marketplaceOrders || []).slice(0, 300),
     shipments: (params.data.shipments || []).slice(0, 300),
     dailyReports: (params.data.dailyReports || []).slice(0, 30),
+    debts: (params.data.debts || []).slice(0, 400),
+    debtPayments: (params.data.debtPayments || []).slice(0, 500),
     socialPosts: (params.data.socialPosts || []).slice(0, 40),
     socialProfiles: (params.data.socialProfiles || []).slice(0, 40),
   };

@@ -214,3 +214,84 @@ export function computeInventoryTotals(products: readonly Product[]): InventoryT
     totalUnits: Number(unitsMinor) / 100,
   };
 }
+
+export interface ComputedSaleAmounts {
+  subtotal: number;
+  discountAmount: number;
+  taxableBase: number;
+  taxRate: number;
+  taxAmount: number;
+  totalAmount: number;
+  amountPaid: number;
+  balanceDue: number;
+  paymentStatus: 'paid' | 'partial' | 'unpaid';
+  exceedsFinancialLimit: boolean;
+}
+
+/**
+ * Canonical integer-cent sales calculation used identically by SalesPage UI
+ * and offlineSyncService persistence so displayed totals and saved Firestore
+ * documents match to the exact centator/penny.
+ */
+export function computeSaleAmounts(params: {
+  lines: ReadonlyArray<{ quantity: number | ''; unitPrice: number | '' }>;
+  discountAmount?: number | '';
+  taxRate?: number;
+  applyTax?: boolean;
+  paymentMethod?: 'cash' | 'mobile_money' | 'bank_transfer' | 'card' | 'credit';
+  amountPaidInput?: number | '';
+}): ComputedSaleAmounts {
+  const subtotal = safeSumMoney(params.lines, (l) => {
+    const qty = Math.max(0, Number(l.quantity) || 0);
+    const price = Math.max(0, Number(l.unitPrice) || 0);
+    return safeMultiplyMoney(qty, price);
+  });
+
+  const rawDiscount =
+    params.discountAmount === '' || params.discountAmount === undefined
+      ? 0
+      : safeRoundCurrency(Number(params.discountAmount) || 0);
+  const discountAmount = Math.max(0, Math.min(subtotal, rawDiscount));
+  const taxableBase = Math.max(0, safeSubtractMoney(subtotal, discountAmount));
+
+  const rawTaxRate = params.applyTax === false ? 0 : Number(params.taxRate ?? 0);
+  const taxRate = Number.isFinite(rawTaxRate) && rawTaxRate > 0 ? Math.min(100, rawTaxRate) : 0;
+  const taxAmount = taxRate > 0 ? safeRoundCurrency(safeMultiplyMoney(taxableBase, taxRate) / 100) : 0;
+  const totalAmount = safeAddMoney(taxableBase, taxAmount);
+
+  let amountPaid = totalAmount;
+  if (params.paymentMethod === 'credit') {
+    if (params.amountPaidInput !== '' && params.amountPaidInput !== undefined) {
+      const parsedPaid = safeRoundCurrency(Number(params.amountPaidInput) || 0);
+      amountPaid = Math.max(0, Math.min(totalAmount, parsedPaid));
+    } else {
+      amountPaid = 0;
+    }
+  } else if (params.amountPaidInput !== '' && params.amountPaidInput !== undefined) {
+    const parsedPaid = safeRoundCurrency(Number(params.amountPaidInput) || 0);
+    amountPaid = Math.max(0, Math.min(totalAmount, parsedPaid));
+  }
+
+  const balanceDue = Math.max(0, safeSubtractMoney(totalAmount, amountPaid));
+  const paymentStatus: 'paid' | 'partial' | 'unpaid' =
+    balanceDue === 0 ? 'paid' : amountPaid > 0 ? 'partial' : 'unpaid';
+
+  const exceedsFinancialLimit =
+    subtotal > MAX_FINANCIAL_AMOUNT ||
+    taxAmount > MAX_FINANCIAL_AMOUNT ||
+    totalAmount > MAX_FINANCIAL_AMOUNT;
+
+  return {
+    subtotal,
+    discountAmount,
+    taxableBase,
+    taxRate,
+    taxAmount,
+    totalAmount,
+    amountPaid,
+    balanceDue,
+    paymentStatus,
+    exceedsFinancialLimit,
+  };
+}
+

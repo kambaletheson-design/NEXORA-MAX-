@@ -8,6 +8,7 @@ export type FriendlyErrorKind =
 export interface FriendlyErrorOptions {
   language?: string;
   context?: 'report' | 'general' | 'auth';
+  operation?: 'read' | 'write';
   fallback?: string;
   allowCleanValidationMessage?: boolean;
 }
@@ -178,6 +179,11 @@ export function getFriendlyErrorMessage(
   const { rawMessage } = extractRawErrorDetails(error);
 
   if (kind === 'permission_denied') {
+    if (options.operation === 'write') {
+      return isSw
+        ? 'Huna ruhusa ya kuhifadhi au kubadilisha taarifa hizi.'
+        : 'You do not have permission to save or update this information.';
+    }
     return isSw
       ? 'Huna ruhusa ya kuona taarifa hizi.'
       : 'You do not have permission to view this information.';

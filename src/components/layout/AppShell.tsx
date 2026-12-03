@@ -98,6 +98,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     dismissForegroundPushToast,
     smartAlertEvaluation,
     unreadBusinessNotifCount,
+    debtMetrics,
   } = useAuth();
   const {
     connectionState,
@@ -208,6 +209,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       module: 'sales',
       perm: 'sales',
       isActive: location.pathname.startsWith('/sales'),
+    },
+    {
+      id: 'debts',
+      to: '/debts',
+      label: t('homeFeed.nav.debts'),
+      icon: Wallet,
+      module: 'debts',
+      anyPerm: ['sales', 'finance', 'reports', 'customers'],
+      badgeCount: debtMetrics.overdueCount > 0 ? debtMetrics.overdueCount : undefined,
+      badgeCritical: debtMetrics.overdueCount > 0,
+      isActive: location.pathname.startsWith('/debts'),
     },
     {
       id: 'inventory',
