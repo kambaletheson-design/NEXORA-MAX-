@@ -245,18 +245,67 @@ async function checkDuplicateSubmission(
     performanceMonitor.recordDedupedDuplicate(1);
     return { entityId: fallbackEntityId, mode: 'queued_offline', clientTxId };
   }
-  const alreadyApplied = await isTxAlreadyApplied(clientTxId);
-  if (alreadyApplied) {
-    performanceMonitor.recordDedupedDuplicate(1);
-    return { entityId: fallbackEntityId, mode: 'synced', clientTxId };
-  }
-  const queued = await listQueuedOperationsForScope(uid, businessId);
-  const existingQueued = queued.find((op) => op.clientTxId === clientTxId);
-  if (existingQueued) {
-    performanceMonitor.recordDedupedDuplicate(1);
-    return { entityId: existingQueued.entityId, mode: 'queued_offline', clientTxId };
+  try {
+    const alreadyApplied = await isTxAlreadyApplied(clientTxId);
+    if (alreadyApplied) {
+      performanceMonitor.recordDedupedDuplicate(1);
+      return { entityId: fallbackEntityId, mode: 'synced', clientTxId };
+    }
+    const queued = await listQueuedOperationsForScope(uid, businessId);
+    const existingQueued = queued.find((op) => op.clientTxId === clientTxId);
+    if (existingQueued) {
+      performanceMonitor.recordDedupedDuplicate(1);
+      return { entityId: existingQueued.entityId, mode: 'queued_offline', clientTxId };
+    }
+  } catch {
+    // Local offline DB read errors must never block an online Firestore write
   }
   return null;
+}
+
+const VALID_SALE_DOC_KEYS = [
+  'id',
+  'businessId',
+  'ownerId',
+  'createdBy',
+  'invoiceNumber',
+  'customerName',
+  'customerPhone',
+  'items',
+  'subtotal',
+  'taxAmount',
+  'discountAmount',
+  'totalAmount',
+  'totalCost',
+  'amountPaid',
+  'balanceDue',
+  'paymentMethod',
+  'paymentStatus',
+  'currency',
+  'saleDate',
+  'dueDate',
+  'linkedDebtId',
+  'notes',
+] as const;
+
+function sanitizeSaleMirrorData(
+  source: Record<string, unknown>,
+  saleId: string,
+  businessId: string,
+  ownerId: string,
+  actorUid: string,
+): Record<string, unknown> {
+  const safe: Record<string, unknown> = {};
+  for (const key of VALID_SALE_DOC_KEYS) {
+    if (source[key] !== undefined) {
+      safe[key] = source[key];
+    }
+  }
+  safe.id = saleId;
+  safe.businessId = businessId;
+  safe.ownerId = ownerId;
+  safe.createdBy = actorUid;
+  return safe;
 }
 
 async function queueAndNotify<TPayload>(
@@ -299,6 +348,9 @@ export async function recordSaleOfflineFirst(params: {
 }): Promise<OfflineMutationResult> {
   if (params.items.length === 0) {
     throw new Error('At least one product line item is required.');
+  }
+  if (params.items.length > 100) {
+    throw new Error('Maximum 100 product lines are allowed per sale.');
   }
   if (!params.businessId || !params.ownerId || !params.actorUid) {
     throw new Error('Business and user context are required to record a sale.');
@@ -441,23 +493,31 @@ export async function recordSaleOfflineFirst(params: {
     });
 
     if (!isNavigatorOffline()) {
+      let syncedLive = false;
       try {
         await withNetworkTimeout(params.liveCommitFn(saleData), 15000);
-        await markTxApplied({
-          clientTxId,
-          uid: scopeActorUid,
-          businessId: params.businessId,
-          opType: 'sale_create',
-          entityId: saleId,
-          appliedAtMs: Date.now(),
-        });
-        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
-        return { entityId: saleId, mode: 'synced', clientTxId, invoiceNumber };
+        syncedLive = true;
       } catch (err) {
         if (!isLikelyNetworkFailure(err)) {
           performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
           throw err;
         }
+      }
+      if (syncedLive) {
+        try {
+          await markTxApplied({
+            clientTxId,
+            uid: scopeActorUid,
+            businessId: params.businessId,
+            opType: 'sale_create',
+            entityId: saleId,
+            appliedAtMs: Date.now(),
+          });
+        } catch {
+          // Non-fatal: Firestore transaction has already been confirmed
+        }
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: saleId, mode: 'synced', clientTxId, invoiceNumber };
       }
     }
 
@@ -516,23 +576,31 @@ export async function recordDebtPaymentOfflineFirst(params: {
   const startedAtMs = Date.now();
   try {
     if (!isNavigatorOffline()) {
+      let syncedLive = false;
       try {
         await withNetworkTimeout(params.liveCommitFn());
-        await markTxApplied({
-          clientTxId,
-          uid: scopeActorUid,
-          businessId: params.sale.businessId,
-          opType: 'debt_payment',
-          entityId: params.sale.id,
-          appliedAtMs: Date.now(),
-        });
-        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
-        return { entityId: params.sale.id, mode: 'synced', clientTxId };
+        syncedLive = true;
       } catch (err) {
         if (!isLikelyNetworkFailure(err)) {
           performanceMonitor.recordMutation(Date.now() - startedAtMs, 'failed');
           throw err;
         }
+      }
+      if (syncedLive) {
+        try {
+          await markTxApplied({
+            clientTxId,
+            uid: scopeActorUid,
+            businessId: params.sale.businessId,
+            opType: 'debt_payment',
+            entityId: params.sale.id,
+            appliedAtMs: Date.now(),
+          });
+        } catch {
+          // Non-fatal: Firestore transaction has already been confirmed
+        }
+        performanceMonitor.recordMutation(Date.now() - startedAtMs, 'synced');
+        return { entityId: params.sale.id, mode: 'synced', clientTxId };
       }
     }
 
@@ -2577,7 +2645,13 @@ async function replaySingleOperationToFirestore(
         }
         if (existingTopSnap.exists() && !existingSubSnap.exists()) {
           tx.set(subSaleRef, {
-            ...existingTopSnap.data(),
+            ...sanitizeSaleMirrorData(
+              existingTopSnap.data() as Record<string, unknown>,
+              op.entityId,
+              op.businessId,
+              resolvedOwnerId,
+              sp.actorUid || resolvedActorUid,
+            ),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -2585,7 +2659,13 @@ async function replaySingleOperationToFirestore(
         }
         if (existingSubSnap.exists() && !existingTopSnap.exists()) {
           tx.set(topSaleRef, {
-            ...existingSubSnap.data(),
+            ...sanitizeSaleMirrorData(
+              existingSubSnap.data() as Record<string, unknown>,
+              op.entityId,
+              op.businessId,
+              resolvedOwnerId,
+              sp.actorUid || resolvedActorUid,
+            ),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });

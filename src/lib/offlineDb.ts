@@ -143,13 +143,33 @@ export function createMemoryOfflineDriver(maxBytes = OFFLINE_STORAGE_BUDGET_BYTE
   };
 }
 
-function openIndexedDb(): Promise<IDBDatabase> {
+function openIndexedDb(timeoutMs = 1500): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined' || !('indexedDB' in window)) {
       reject(new Error('IndexedDB unavailable'));
       return;
     }
-    const req = window.indexedDB.open(DB_NAME, DB_VERSION);
+
+    let settled = false;
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      reject(err);
+    };
+
+    const timer = window.setTimeout(() => {
+      finishReject(new Error('IndexedDB open timeout'));
+    }, timeoutMs);
+
+    let req: IDBOpenDBRequest;
+    try {
+      req = window.indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      finishReject(err instanceof Error ? err : new Error('IndexedDB open failed'));
+      return;
+    }
+
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('cached_snapshots')) {
@@ -176,22 +196,60 @@ function openIndexedDb(): Promise<IDBDatabase> {
         a.createIndex('by_uid', 'uid', { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
+    req.onblocked = () => {
+      finishReject(new Error('IndexedDB open blocked'));
+    };
+    req.onsuccess = () => {
+      if (settled) {
+        try {
+          req.result.close();
+        } catch {
+          // Ignore close failures on timed-out handle
+        }
+        return;
+      }
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(req.result);
+    };
+    req.onerror = () => {
+      finishReject(req.error || new Error('Failed to open IndexedDB'));
+    };
   });
 }
 
 function createIdbDriver(): OfflineDbDriver {
   let dbPromise: Promise<IDBDatabase> | null = null;
+  let idbDisabled = false;
   const fallback = createMemoryOfflineDriver();
 
+  const disableIdbForSession = () => {
+    idbDisabled = true;
+    dbPromise = null;
+  };
+
   const getDb = async (): Promise<IDBDatabase | null> => {
-    if (typeof window === 'undefined' || !('indexedDB' in window)) return null;
+    if (idbDisabled || typeof window === 'undefined' || !('indexedDB' in window)) return null;
     if (!dbPromise) {
-      dbPromise = openIndexedDb().catch(() => {
-        dbPromise = null;
-        throw new Error('IDB_FALLBACK');
-      });
+      dbPromise = openIndexedDb()
+        .then((db) => {
+          db.onversionchange = () => {
+            dbPromise = null;
+            try {
+              db.close();
+            } catch {
+              // Ignore close errors
+            }
+          };
+          db.onclose = () => {
+            dbPromise = null;
+          };
+          return db;
+        })
+        .catch(() => {
+          disableIdbForSession();
+          throw new Error('IDB_FALLBACK');
+        });
     }
     try {
       return await dbPromise;
@@ -200,57 +258,88 @@ function createIdbDriver(): OfflineDbDriver {
     }
   };
 
+  const runIdbOrFallback = async <R>(
+    exec: (db: IDBDatabase) => Promise<R>,
+    fallbackExec: () => Promise<R>,
+  ): Promise<R> => {
+    const db = await getDb();
+    if (!db) return fallbackExec();
+    try {
+      return await exec(db);
+    } catch (err) {
+      if (isQuotaError(err)) {
+        throw err;
+      }
+      disableIdbForSession();
+      return fallbackExec();
+    }
+  };
+
   return {
     async get<T>(store: string, key: string): Promise<T | null> {
-      const db = await getDb();
-      if (!db) return fallback.get<T>(store, key);
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(store, 'readonly');
-        const req = tx.objectStore(store).get(key);
-        req.onsuccess = () => resolve((req.result as T) ?? null);
-        req.onerror = () => reject(req.error);
-      });
+      return runIdbOrFallback(
+        (db) =>
+          new Promise((resolve, reject) => {
+            const tx = db.transaction(store, 'readonly');
+            const req = tx.objectStore(store).get(key);
+            req.onsuccess = () => resolve((req.result as T) ?? null);
+            req.onerror = () => reject(req.error);
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+          }),
+        () => fallback.get<T>(store, key),
+      );
     },
     async getAll<T>(store: string): Promise<T[]> {
-      const db = await getDb();
-      if (!db) return fallback.getAll<T>(store);
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(store, 'readonly');
-        const req = tx.objectStore(store).getAll();
-        req.onsuccess = () => resolve((req.result as T[]) || []);
-        req.onerror = () => reject(req.error);
-      });
+      return runIdbOrFallback(
+        (db) =>
+          new Promise((resolve, reject) => {
+            const tx = db.transaction(store, 'readonly');
+            const req = tx.objectStore(store).getAll();
+            req.onsuccess = () => resolve((req.result as T[]) || []);
+            req.onerror = () => reject(req.error);
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+          }),
+        () => fallback.getAll<T>(store),
+      );
     },
     async put<T>(store: string, value: T): Promise<void> {
-      const db = await getDb();
-      if (!db) return fallback.put<T>(store, value);
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(store, 'readwrite');
-        tx.objectStore(store).put(value);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
-      });
+      return runIdbOrFallback(
+        (db) =>
+          new Promise((resolve, reject) => {
+            const tx = db.transaction(store, 'readwrite');
+            tx.objectStore(store).put(value);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+          }),
+        () => fallback.put<T>(store, value),
+      );
     },
     async delete(store: string, key: string): Promise<void> {
-      const db = await getDb();
-      if (!db) return fallback.delete(store, key);
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(store, 'readwrite');
-        tx.objectStore(store).delete(key);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
+      return runIdbOrFallback(
+        (db) =>
+          new Promise((resolve, reject) => {
+            const tx = db.transaction(store, 'readwrite');
+            tx.objectStore(store).delete(key);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+          }),
+        () => fallback.delete(store, key),
+      );
     },
     async clearStore(store: string): Promise<void> {
-      const db = await getDb();
-      if (!db) return fallback.clearStore(store);
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(store, 'readwrite');
-        tx.objectStore(store).clear();
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
+      return runIdbOrFallback(
+        (db) =>
+          new Promise((resolve, reject) => {
+            const tx = db.transaction(store, 'readwrite');
+            tx.objectStore(store).clear();
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+          }),
+        () => fallback.clearStore(store),
+      );
     },
   };
 }

@@ -324,6 +324,7 @@ export const en = {
       discountExceedsSubtotal: 'Discount cannot exceed the subtotal.',
       paidExceedsTotal: 'Amount paid cannot exceed the total amount ({{total}}).',
       invalidPaymentAmount: 'Enter a valid payment amount between 0 and the balance due.',
+      maxLineItems: 'Maximum 100 product lines are allowed per sale.',
     },
     methods: {
       cash: 'Cash',
@@ -345,6 +346,7 @@ export const en = {
     availableStockLabel: 'Available Stock',
     sellingPriceLabel: 'Selling Price',
     dueDateRequiredValidation: 'Payment due date is required for MKOPO credit sales.',
+    useFullTotal: 'Match Full Total',
   },
   purchases: {
     title: 'Purchase Management',

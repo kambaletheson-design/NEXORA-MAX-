@@ -324,6 +324,7 @@ export const sw = {
       discountExceedsSubtotal: 'Punguzo haliwezi kuzidi jumla ndogo.',
       paidExceedsTotal: 'Kiasi kilicholipwa hakiwezi kuzidi jumla kuu ({{total}}).',
       invalidPaymentAmount: 'Weka kiasi sahihi cha malipo kati ya 0 na salio linalodaiwa.',
+      maxLineItems: 'Kiwango cha juu ni bidhaa 100 kwa mauzo moja.',
     },
     methods: {
       cash: 'Taslimu',
@@ -345,6 +346,7 @@ export const sw = {
     availableStockLabel: 'Stoo Iliyopo',
     sellingPriceLabel: 'Bei ya Kuuza',
     dueDateRequiredValidation: 'Tarehe ya mwisho ya kulipa inahitajika kwa mauzo ya MKOPO.',
+    useFullTotal: 'Weka Jumla Kamili',
   },
   purchases: {
     title: 'Usimamizi wa Manunuzi',

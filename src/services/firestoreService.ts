@@ -695,6 +695,51 @@ export async function deleteProduct(product: Product, actorUid: string) {
   }
 }
 
+const VALID_SALE_DOC_FIELDS = [
+  'id',
+  'businessId',
+  'ownerId',
+  'createdBy',
+  'invoiceNumber',
+  'customerName',
+  'customerPhone',
+  'items',
+  'subtotal',
+  'taxAmount',
+  'discountAmount',
+  'totalAmount',
+  'totalCost',
+  'amountPaid',
+  'balanceDue',
+  'paymentMethod',
+  'paymentStatus',
+  'currency',
+  'saleDate',
+  'dueDate',
+  'linkedDebtId',
+  'notes',
+] as const;
+
+function sanitizeSaleMirrorFields(
+  source: Record<string, unknown>,
+  saleId: string,
+  businessId: string,
+  ownerId: string,
+  actorUid: string,
+): Record<string, unknown> {
+  const safe: Record<string, unknown> = {};
+  for (const field of VALID_SALE_DOC_FIELDS) {
+    if (source[field] !== undefined) {
+      safe[field] = source[field];
+    }
+  }
+  safe.id = saleId;
+  safe.businessId = businessId;
+  safe.ownerId = ownerId;
+  safe.createdBy = actorUid;
+  return safe;
+}
+
 export async function recordSaleAtomic(params: {
   businessId: string;
   ownerId: string;
@@ -707,6 +752,7 @@ export async function recordSaleAtomic(params: {
   amountPaid: number;
   paymentMethod: PaymentMethod;
   currency?: SupportedCurrency;
+  timezone?: string;
   saleDate: string;
   dueDate?: string;
   notes?: string;
@@ -717,6 +763,9 @@ export async function recordSaleAtomic(params: {
   }
   if (params.items.length === 0) {
     throw new Error('At least one product line item is required.');
+  }
+  if (params.items.length > 100) {
+    throw new Error('Maximum 100 product lines are allowed per sale.');
   }
 
   try {
@@ -752,7 +801,13 @@ export async function recordSaleAtomic(params: {
           }
           if (topSaleSnap.exists() && !subSaleSnap.exists()) {
             tx.set(subSaleRef, {
-              ...topSaleSnap.data(),
+              ...sanitizeSaleMirrorFields(
+                topSaleSnap.data() as Record<string, unknown>,
+                saleData.saleId,
+                params.businessId,
+                params.ownerId,
+                params.actorUid,
+              ),
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
@@ -760,7 +815,13 @@ export async function recordSaleAtomic(params: {
           }
           if (subSaleSnap.exists() && !topSaleSnap.exists()) {
             tx.set(topSaleRef, {
-              ...subSaleSnap.data(),
+              ...sanitizeSaleMirrorFields(
+                subSaleSnap.data() as Record<string, unknown>,
+                saleData.saleId,
+                params.businessId,
+                params.ownerId,
+                params.actorUid,
+              ),
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
@@ -881,7 +942,7 @@ export async function recordSaleAtomic(params: {
               remainingBalance: saleData.balanceDue,
               debtDate: saleData.saleDate,
               dueDate: resolvedDueDate,
-              todayIso: todayIsoDate(),
+              todayIso: todayIsoDate(params.timezone || 'UTC'),
             });
             const debtPayload: Record<string, unknown> = {
               id: linkedDebtId,
@@ -961,6 +1022,7 @@ export async function recordSaleAtomic(params: {
       error instanceof Error &&
       (error.message.startsWith('Insufficient stock') ||
         error.message.startsWith('At least one product') ||
+        error.message.startsWith('Maximum 100') ||
         error.message.startsWith('Selected product') ||
         error.message.startsWith('Business and user') ||
         error.message.startsWith('Enter a valid') ||

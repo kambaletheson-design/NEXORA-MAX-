@@ -317,6 +317,10 @@ export function SalesPage() {
   };
 
   const addDraftLine = () => {
+    if (lines.length >= 100) {
+      showSaleValidationError(t('sales.validation.maxLineItems'));
+      return;
+    }
     const first = activeProducts[0];
     if (!first) return;
     const defaultQty = first.quantity > 0 && first.quantity < 1 ? first.quantity : 1;
@@ -364,6 +368,10 @@ export function SalesPage() {
 
     if (lines.length === 0) {
       showSaleValidationError(t('sales.validation.itemsRequired'));
+      return;
+    }
+    if (lines.length > 100) {
+      showSaleValidationError(t('sales.validation.maxLineItems'));
       return;
     }
 
@@ -488,6 +496,7 @@ export function SalesPage() {
         amountPaid: resolvedPaid,
         paymentMethod,
         currency: activeBusiness.currency,
+        timezone: activeBusiness.timezone,
         saleDate: trimmedSaleDate,
         dueDate: trimmedDueDate || undefined,
         notes: notes.trim() || undefined,
@@ -986,7 +995,6 @@ export function SalesPage() {
 
             {saleError && (
               <div
-                ref={saleErrorRef}
                 role="alert"
                 className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-medium text-red-700 dark:text-red-300"
               >
@@ -995,8 +1003,20 @@ export function SalesPage() {
             )}
 
             {activeProducts.length === 0 ? (
-              <div className="p-6 text-center text-sm text-slate-500">
-                {t('common.noData')} · {t('nav.inventory')}
+              <div className="p-6 text-center space-y-3">
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  {t('common.noData')} · {t('nav.inventory')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSaleModalOpen(false);
+                    navigate('/inventory');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
+                >
+                  {t('nav.inventory')}
+                </button>
               </div>
             ) : (
               <form onSubmit={handleSubmitSale} noValidate className="space-y-5">
@@ -1289,19 +1309,46 @@ export function SalesPage() {
                           ? t('sales.initialDepositLabel')
                           : t('sales.amountPaid')}
                       </label>
-                      <CurrencyInput
-                        allowDecimals
-                        allowZero
-                        currencyPrefix={activeBusiness.currency}
-                        maxAmount={draftTotals.total}
-                        value={amountPaidInput}
-                        onValueChange={setAmountPaidInput}
-                        placeholder={
-                          paymentMethod === 'credit'
-                            ? '0'
-                            : numberToEditableFormatted(draftTotals.total, true) || '0'
-                        }
-                      />
+                      {(() => {
+                        const isPaidOverTotal =
+                          amountPaidInput !== '' && roundCurrency(Number(amountPaidInput)) > draftTotals.total;
+                        return (
+                          <div className="space-y-1">
+                            <CurrencyInput
+                              allowDecimals
+                              allowZero
+                              hasError={isPaidOverTotal}
+                              currencyPrefix={activeBusiness.currency}
+                              maxAmount={MAX_FINANCIAL_AMOUNT}
+                              value={amountPaidInput}
+                              onValueChange={setAmountPaidInput}
+                              placeholder={
+                                paymentMethod === 'credit'
+                                  ? '0'
+                                  : numberToEditableFormatted(draftTotals.total, true) || '0'
+                              }
+                            />
+                            {isPaidOverTotal && (
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-red-600 dark:text-red-400">
+                                <span>
+                                  {t('sales.validation.paidExceedsTotal', {
+                                    total: fmtMoney(draftTotals.total),
+                                  })}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setAmountPaidInput(paymentMethod === 'credit' ? 0 : '')
+                                  }
+                                  className="font-semibold underline shrink-0"
+                                >
+                                  {t('sales.useFullTotal')}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div className={paymentMethod === 'credit' ? 'sm:col-span-2 lg:col-span-2' : ''}>
@@ -1390,6 +1437,7 @@ export function SalesPage() {
 
                 {saleError && (
                   <div
+                    ref={saleErrorRef}
                     role="alert"
                     className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs font-medium text-red-700 dark:text-red-300"
                   >

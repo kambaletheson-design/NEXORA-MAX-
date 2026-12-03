@@ -20,6 +20,20 @@ import {
   computeSalesAggregation,
   mergeSalesRecords,
 } from '../shared/salesAggregation.js';
+import {
+  applyDebtPaymentMath,
+  classifyDebtStatus,
+  getLinkedSaleDebtId,
+} from '../shared/debtEngine.js';
+import {
+  __setOfflineDbDriverForTest,
+  isTxAlreadyApplied,
+  markTxApplied,
+} from '../src/lib/offlineDb.js';
+import {
+  containsSensitiveOrTechnicalDetails,
+  getFriendlyErrorMessage,
+} from '../src/lib/friendlyError.js';
 import type { Product, Sale } from '../src/types/domain.js';
 
 function makeProduct(overrides: Partial<Product> = {}): Product {
@@ -432,6 +446,178 @@ async function runSalesSaveFlowTests() {
     assert.equal(mkopoPartial.amountPaid, 100_000);
     assert.equal(mkopoPartial.balanceDue, 150_000);
     assert.equal(mkopoPartial.paymentStatus, 'partial');
+  });
+
+  await test('9. offlineDb switches cleanly to memory fallback when IndexedDB throws or is blocked', async () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    try {
+      // Simulate synchronous IndexedDB security/private-mode exception
+      (globalThis as { window?: unknown }).window = {
+        setTimeout,
+        clearTimeout,
+        indexedDB: {
+          open() {
+            throw new Error('SecurityError: IndexedDB disabled in sandbox');
+          },
+        },
+      };
+      __setOfflineDbDriverForTest(null);
+      assert.equal(await isTxAlreadyApplied('tx_fallback_sync_1'), false);
+      await markTxApplied({
+        clientTxId: 'tx_fallback_sync_1',
+        uid: 'uid_owner',
+        businessId: 'biz_1',
+        opType: 'sale_create',
+        entityId: 'sale_fallback_1',
+        appliedAtMs: Date.now(),
+      });
+      assert.equal(await isTxAlreadyApplied('tx_fallback_sync_1'), true);
+
+      // Simulate blocked IndexedDB open request (must resolve via onblocked fallback, never hang)
+      (globalThis as { window?: unknown }).window = {
+        setTimeout,
+        clearTimeout,
+        indexedDB: {
+          open() {
+            const req: Record<string, unknown> = {};
+            setTimeout(() => {
+              if (typeof req.onblocked === 'function') {
+                (req.onblocked as () => void)();
+              }
+            }, 10);
+            return req;
+          },
+        },
+      };
+      __setOfflineDbDriverForTest(null);
+      assert.equal(await isTxAlreadyApplied('tx_fallback_blocked_1'), false);
+      await markTxApplied({
+        clientTxId: 'tx_fallback_blocked_1',
+        uid: 'uid_owner',
+        businessId: 'biz_1',
+        opType: 'sale_create',
+        entityId: 'sale_fallback_2',
+        appliedAtMs: Date.now(),
+      });
+      assert.equal(await isTxAlreadyApplied('tx_fallback_blocked_1'), true);
+    } finally {
+      __setOfflineDbDriverForTest(null);
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
+
+  await test('10. Instant payment methods & credit sales maintain exact linked debt lifecycle', () => {
+    for (const method of ['cash', 'mobile_money', 'bank_transfer', 'card'] as const) {
+      const full = computeSaleAmounts({
+        lines: [{ quantity: 3, unitPrice: 40_000 }],
+        discountAmount: 0,
+        applyTax: false,
+        taxRate: 18,
+        paymentMethod: method,
+      });
+      assert.equal(full.totalAmount, 120_000);
+      assert.equal(full.amountPaid, 120_000);
+      assert.equal(full.balanceDue, 0);
+      assert.equal(full.paymentStatus, 'paid');
+    }
+
+    const creditSaleId = 'sale_credit_123';
+    const linkedDebtId = getLinkedSaleDebtId(creditSaleId);
+    assert.equal(linkedDebtId, 'debt_sale_sale_credit_123');
+
+    const status = classifyDebtStatus({
+      originalAmount: 500_000,
+      amountPaid: 100_000,
+      remainingBalance: 400_000,
+      debtDate: '2026-12-01',
+      dueDate: '2026-12-03',
+      todayIso: '2026-12-03',
+    });
+    assert.equal(status, 'due_soon');
+
+    const settled = applyDebtPaymentMath(500_000, 100_000, 400_000);
+    assert.equal(settled.valid, true);
+    assert.equal(settled.nextAmountPaid, 500_000);
+    assert.equal(settled.nextRemainingBalance, 0);
+    assert.equal(settled.isFullyPaid, true);
+  });
+
+  await test('11. Period aggregation (Today, Week, Month, Year, Transactions, Outstanding) isolates per business', () => {
+    const biz1Today = makeSale({
+      id: 'sale_b1_today',
+      businessId: 'biz_1',
+      saleDate: '2026-12-03',
+      totalAmount: 200_000,
+      amountPaid: 150_000,
+      balanceDue: 50_000,
+      paymentStatus: 'partial',
+    });
+    const biz1Week = makeSale({
+      id: 'sale_b1_week',
+      businessId: 'biz_1',
+      saleDate: '2026-12-01',
+      totalAmount: 300_000,
+      amountPaid: 300_000,
+      balanceDue: 0,
+      paymentStatus: 'paid',
+    });
+    const biz1Year = makeSale({
+      id: 'sale_b1_jan',
+      businessId: 'biz_1',
+      saleDate: '2026-01-15',
+      totalAmount: 500_000,
+      amountPaid: 500_000,
+      balanceDue: 0,
+      paymentStatus: 'paid',
+    });
+    const biz2Other = makeSale({
+      id: 'sale_b2_today',
+      businessId: 'biz_2',
+      saleDate: '2026-12-03',
+      totalAmount: 9_999_000,
+      amountPaid: 0,
+      balanceDue: 9_999_000,
+      paymentStatus: 'unpaid',
+    });
+
+    const agg = computeSalesAggregation([biz1Today, biz1Week, biz1Year, biz2Other], {
+      businessId: 'biz_1',
+      timezone: 'Africa/Dar_es_Salaam',
+      referenceDate: new Date('2026-12-03T10:00:00.000Z'),
+    });
+
+    assert.equal(agg.todaySalesTotal, 200_000);
+    assert.equal(agg.weekSalesTotal, 500_000);
+    assert.equal(agg.monthSalesTotal, 500_000);
+    assert.equal(agg.yearSalesTotal, 1_000_000);
+    assert.equal(agg.totalTransactionsCount, 3);
+    assert.equal(agg.totalOutstandingPayments, 50_000);
+  });
+
+  await test('12. Friendly error sanitizer hides Firebase/UID/email details while keeping stock validation messages', () => {
+    const rawPermErr = new Error(
+      '{"error":"Missing or insufficient permissions.","authInfo":{"userId":"EtJj5pc1w6XqHPMnQ8vTN4O4Y8T2","email":"nexora.apphp@gmail.com"},"operationType":"create","path":"sales/sale_1"}',
+    );
+    const sanitized = getFriendlyErrorMessage(rawPermErr, {
+      allowCleanValidationMessage: true,
+      language: 'en',
+      operation: 'write',
+    });
+    assert.equal(containsSensitiveOrTechnicalDetails(sanitized), false);
+    assert.ok(!sanitized.includes('nexora.apphp@gmail.com'));
+    assert.ok(!sanitized.includes('EtJj5pc1'));
+
+    const stockErr = new Error('Insufficient stock for Sukari 50kg. Available: 2 bags');
+    const cleanStockMsg = getFriendlyErrorMessage(stockErr, {
+      allowCleanValidationMessage: true,
+      language: 'en',
+      operation: 'write',
+    });
+    assert.equal(cleanStockMsg, 'Insufficient stock for Sukari 50kg. Available: 2 bags');
   });
 
   console.log(`\nALL SALES SAVE FLOW TESTS PASSED (${passed}/${passed})`);
