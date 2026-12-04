@@ -38,6 +38,7 @@ import {
   normalizePushLanguage,
 } from '../shared/pushNotificationEngine.js';
 import { mergeSalesRecords } from '../shared/salesAggregation.js';
+import { buildMessagingFcmNotification } from '../shared/messagingEngine.js';
 import type {
   Business,
   BusinessNotification,
@@ -64,6 +65,7 @@ import {
   generateDailyRequestSchema,
   IdempotencyGuard,
   logisticsRouteRequestSchema,
+  messagingNotifyRequestSchema,
   sanitizeServerRoutingUrl,
   securityEvaluateRequestSchema,
   securityHeadersMiddleware,
@@ -811,6 +813,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   app.use('/api/alerts/advise', aiRateLimiter.middleware());
   app.use('/api/alerts/cron', sensitiveRateLimiter.middleware());
   app.use('/api/logistics', sensitiveRateLimiter.middleware());
+  app.use('/api/messaging', sensitiveRateLimiter.middleware());
 
   const resolveServerRoutingConfig = () => {
     const rawType = (process.env.ROUTING_PROVIDER_TYPE || process.env.VITE_ROUTING_PROVIDER_TYPE || '')
@@ -3387,6 +3390,266 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     } catch (err) {
       console.error('NEXORA AI Chat Error:', err);
       res.status(500).json({ error: 'Unable to process AI chat right now.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // NEXORA Messaging — Authenticated Push Relay for Direct & Group Messages
+  // ---------------------------------------------------------------------------
+  app.post('/api/messaging/notify', idempotencyGuard.middleware('messaging-notify'), async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ error: 'Authentication required for messaging notification.' });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified) {
+        res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: 'Verified active account required.' });
+        return;
+      }
+
+      const parsedBody = messagingNotifyRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: 'Invalid messaging notification payload.' });
+        return;
+      }
+
+      const body = parsedBody.data;
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+      const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+
+      // Verify caller participation & derive authorized target UIDs
+      let authorizedTargets: string[] = [];
+      if (body.eventType === 'direct_message') {
+        const convRes = await fetch(
+          `${firestoreBase}/documents/direct_conversations/${encodeURIComponent(body.targetId)}`,
+          { method: 'GET', headers: { Authorization: `Bearer ${token}` } },
+        );
+        if (!convRes.ok) {
+          res.status(403).json({ error: 'Forbidden: Conversation access denied.' });
+          return;
+        }
+        const convDoc = (await convRes.json()) as {
+          fields?: {
+            participantUids?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
+          };
+        };
+        const participants = (convDoc.fields?.participantUids?.arrayValue?.values || [])
+          .map((v) => v.stringValue || '')
+          .filter(Boolean);
+        if (!participants.includes(verified.uid)) {
+          res.status(403).json({ error: 'Forbidden: Caller is not a conversation participant.' });
+          return;
+        }
+        authorizedTargets = participants.filter((u) => u !== verified.uid);
+      } else {
+        const membershipId = `${body.targetId}_${verified.uid}`;
+        const memRes = await fetch(
+          `${firestoreBase}/documents/group_memberships/${encodeURIComponent(membershipId)}`,
+          { method: 'GET', headers: { Authorization: `Bearer ${token}` } },
+        );
+        if (!memRes.ok) {
+          res.status(403).json({ error: 'Forbidden: Active group membership required.' });
+          return;
+        }
+        const memDoc = (await memRes.json()) as {
+          fields?: { status?: { stringValue?: string } };
+        };
+        if (memDoc.fields?.status?.stringValue !== 'active') {
+          res.status(403).json({ error: 'Forbidden: Active group membership required.' });
+          return;
+        }
+        const candidateTargets = body.recipientUid
+          ? [body.recipientUid]
+          : Array.isArray(body.targetUids)
+            ? body.targetUids
+            : [];
+        authorizedTargets = Array.from(
+          new Set(candidateTargets.filter((u) => typeof u === 'string' && u.trim() && u !== verified.uid)),
+        ).slice(0, 50);
+      }
+
+      if (authorizedTargets.length === 0) {
+        res.json({ ok: true, relayed: false, sentCount: 0, reason: 'no_recipients' });
+        return;
+      }
+
+      const rawSa =
+        process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';
+      if (!rawSa.trim()) {
+        res.json({
+          ok: true,
+          relayed: false,
+          sentCount: 0,
+          reason: 'no_service_account',
+        });
+        return;
+      }
+
+      const sa = JSON.parse(rawSa) as {
+        client_email?: string;
+        private_key?: string;
+        token_uri?: string;
+      };
+      if (!sa.client_email || !sa.private_key) {
+        res.json({
+          ok: true,
+          relayed: false,
+          sentCount: 0,
+          reason: 'incomplete_service_account',
+        });
+        return;
+      }
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      const jwtHeader = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+      const jwtClaim = Buffer.from(
+        JSON.stringify({
+          iss: sa.client_email,
+          scope:
+            'https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/datastore',
+          aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
+          iat: nowSec,
+          exp: nowSec + 3600,
+        }),
+      ).toString('base64url');
+      const signer = crypto.createSign('RSA-SHA256');
+      signer.update(`${jwtHeader}.${jwtClaim}`);
+      const jwtSig = signer.sign(sa.private_key).toString('base64url');
+
+      const tokenRes = await fetch(sa.token_uri || 'https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion: `${jwtHeader}.${jwtClaim}.${jwtSig}`,
+        }),
+      });
+      const tokenData = (await tokenRes.json().catch(() => ({}))) as { access_token?: string };
+      if (!tokenRes.ok || !tokenData.access_token) {
+        res.json({ ok: true, relayed: false, sentCount: 0, reason: 'oauth_unavailable' });
+        return;
+      }
+
+      const fcmTokens: string[] = [];
+      for (let i = 0; i < authorizedTargets.length; i += 10) {
+        const chunk = authorizedTargets.slice(i, i + 10);
+        const queryRes = await fetch(`${firestoreBase}/documents:runQuery`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tokenData.access_token}`,
+          },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: 'fcm_tokens' }],
+              where: {
+                compositeFilter: {
+                  op: 'AND',
+                  filters: [
+                    {
+                      fieldFilter: {
+                        field: { fieldPath: 'ownerId' },
+                        op: 'IN',
+                        value: { arrayValue: { values: chunk.map((uid) => ({ stringValue: uid })) } },
+                      },
+                    },
+                    {
+                      fieldFilter: {
+                        field: { fieldPath: 'enabled' },
+                        op: 'EQUAL',
+                        value: { booleanValue: true },
+                      },
+                    },
+                  ],
+                },
+              },
+              limit: 50,
+            },
+          }),
+        });
+        if (queryRes.ok) {
+          const rows = (await queryRes.json().catch(() => [])) as Array<{
+            document?: { fields?: { token?: { stringValue?: string } } };
+          }>;
+          for (const row of rows) {
+            const tok = row.document?.fields?.token?.stringValue;
+            if (tok && tok.length >= 10 && !fcmTokens.includes(tok)) {
+              fcmTokens.push(tok);
+            }
+          }
+        }
+      }
+
+      if (fcmTokens.length === 0) {
+        res.json({ ok: true, relayed: false, sentCount: 0, reason: 'no_recipient_tokens' });
+        return;
+      }
+
+      const payload = buildMessagingFcmNotification({
+        eventType: body.eventType,
+        senderName: body.senderName,
+        conversationOrGroupId: body.targetId,
+        messageId: body.messageId,
+        messageType: body.messageType,
+        text: body.text,
+        mediaName: body.mediaName,
+        groupName: body.groupName,
+        language: (body.language as SupportedLanguage) || 'sw',
+      });
+
+      let sentCount = 0;
+      let failedCount = 0;
+      for (const fcmToken of fcmTokens.slice(0, 50)) {
+        const fcmRes = await fetch(
+          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${tokenData.access_token}`,
+            },
+            body: JSON.stringify({
+              message: {
+                token: fcmToken,
+                notification: {
+                  title: payload.title,
+                  body: payload.body,
+                },
+                data: payload.data,
+                webpush: {
+                  notification: {
+                    title: payload.title,
+                    body: payload.body,
+                    icon: '/pwa-192x192.png',
+                    tag: payload.tag,
+                  },
+                  fcm_options: { link: payload.route },
+                },
+              },
+            }),
+          },
+        );
+        if (fcmRes.ok) sentCount += 1;
+        else failedCount += 1;
+      }
+
+      res.json({
+        ok: true,
+        relayed: sentCount > 0,
+        sentCount,
+        failedCount,
+      });
+    } catch (err) {
+      console.error('Messaging Notify Error:', err);
+      res.status(500).json({ error: 'Unable to relay messaging notification right now.' });
     }
   });
 

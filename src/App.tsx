@@ -105,6 +105,9 @@ const SocialPage = lazy(() =>
 const ServiceHubPage = lazy(() =>
   import('./pages/ServiceHubPage').then((m) => ({ default: m.ServiceHubPage })),
 );
+const MessagesPage = lazy(() =>
+  import('./pages/MessagesPage').then((m) => ({ default: m.MessagesPage })),
+);
 
 const queryClient = new QueryClient();
 
@@ -291,6 +294,7 @@ function AppRoutes() {
       <Suspense fallback={<LoadingScreen />}>
         <Routes>
           <Route path="/hub" element={<ServiceHubPage />} />
+          <Route path="/messages" element={<MessagesPage standalone />} />
           <Route path="/track" element={<PublicTrackPage />} />
           <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
           <Route path="/driver" element={<DriverPortalPage standalone />} />
@@ -460,6 +464,14 @@ function AppRoutes() {
         element={
           <AppShell>
             <SocialPage />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/messages"
+        element={
+          <AppShell>
+            <MessagesPage />
           </AppShell>
         }
       />

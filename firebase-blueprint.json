@@ -1399,6 +1399,195 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "debtId", "businessId", "ownerId", "createdBy", "debtType", "counterpartyName", "amountPaid", "paymentDate", "paymentMethod", "remainingBalanceAfter", "createdAt"]
+    },
+    "MessagingProfile": {
+      "title": "MessagingProfile",
+      "description": "Non-PII directory profile for user search, avatars, and real-time online status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "displayNameLower": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoUrl": { "type": "string", "maxLength": 1500 },
+        "role": { "type": "string", "enum": ["business_owner", "employee", "farmer", "buyer", "supplier", "driver", "logistics_manager"] },
+        "businessName": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 80 },
+        "isOnline": { "type": "boolean" },
+        "lastSeenAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "displayNameLower", "role", "isOnline", "lastSeenAtIso", "createdAt", "updatedAt"]
+    },
+    "DirectConversation": {
+      "title": "DirectConversation",
+      "description": "Private 1-to-1 conversation thread metadata and unread counters.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "participantUids": { "type": "array" },
+        "participantProfiles": { "type": "object" },
+        "lastMessage": { "type": "string", "maxLength": 500 },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "document", "voice"] },
+        "lastSenderUid": { "type": "string", "maxLength": 128 },
+        "lastMessageAtIso": { "type": "string", "maxLength": 40 },
+        "unreadByUid": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participantUids", "participantProfiles", "lastMessage", "lastMessageType", "lastSenderUid", "lastMessageAtIso", "unreadByUid", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual real-time message supporting text, images, documents, voice audio, quoted replies, and business record sharing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientMessageId": { "type": "string", "maxLength": 128 },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "scope": { "type": "string", "enum": ["direct", "group"] },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderPhotoUrl": { "type": "string", "maxLength": 1500 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "messageType": { "type": "string", "enum": ["text", "image", "document", "voice"] },
+        "text": { "type": "string", "maxLength": 4000 },
+        "mediaUrl": { "type": "string", "maxLength": 1500 },
+        "mediaName": { "type": "string", "maxLength": 220 },
+        "mediaMimeType": { "type": "string", "maxLength": 120 },
+        "mediaSizeBytes": { "type": "integer" },
+        "voiceDurationSec": { "type": "number" },
+        "replyTo": { "type": "object" },
+        "sharedBusinessRef": { "type": "object" },
+        "status": { "type": "string", "enum": ["sending", "sent", "delivered", "read"] },
+        "deliveredAtIso": { "type": "string", "maxLength": 40 },
+        "readAtIso": { "type": "string", "maxLength": 40 },
+        "readByUids": { "type": "array" },
+        "isDeleted": { "type": "boolean" },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "scope", "senderUid", "senderName", "messageType", "text", "status", "isDeleted", "createdAtIso", "createdAt", "updatedAt"]
+    },
+    "BusinessGroup": {
+      "title": "BusinessGroup",
+      "description": "Business group chat room with admin governance and shared business workspace communication.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 600 },
+        "photoUrl": { "type": "string", "maxLength": 1500 },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "membersCount": { "type": "integer" },
+        "adminCount": { "type": "integer" },
+        "lastMessage": { "type": "string", "maxLength": 500 },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "document", "voice"] },
+        "lastSenderUid": { "type": "string", "maxLength": 128 },
+        "lastSenderName": { "type": "string", "maxLength": 120 },
+        "lastMessageAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "createdBy", "creatorName", "membersCount", "adminCount", "lastMessage", "lastMessageType", "lastSenderUid", "lastSenderName", "lastMessageAtIso", "createdAt", "updatedAt"]
+    },
+    "BusinessGroupMember": {
+      "title": "BusinessGroupMember",
+      "description": "Member role and read tracking inside a BusinessGroup subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "photoUrl": { "type": "string", "maxLength": 1500 },
+        "businessName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "member"] },
+        "addedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastReadAtIso": { "type": "string", "maxLength": 40 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "groupId", "displayName", "role", "addedByUid", "joinedAt", "updatedAt"]
+    },
+    "GroupMembershipLink": {
+      "title": "GroupMembershipLink",
+      "description": "Top-level index mapping user UID to joined business groups and unread counters.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "groupName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "groupPhotoUrl": { "type": "string", "maxLength": 1500 },
+        "role": { "type": "string", "enum": ["admin", "member"] },
+        "unreadCount": { "type": "integer" },
+        "lastMessage": { "type": "string", "maxLength": 500 },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "document", "voice"] },
+        "lastMessageAtIso": { "type": "string", "maxLength": 40 },
+        "joinedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "groupId", "uid", "groupName", "role", "unreadCount", "lastMessage", "lastMessageType", "lastMessageAtIso", "joinedAtIso", "createdAt", "updatedAt"]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Business group invitation awaiting acceptance or decline.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "groupName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "groupDescription": { "type": "string", "maxLength": 600 },
+        "groupPhotoUrl": { "type": "string", "maxLength": 1500 },
+        "inviterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "inviterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "inviteeUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "inviteeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "inviteePhotoUrl": { "type": "string", "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "groupId", "groupName", "inviterUid", "inviterName", "inviteeUid", "inviteeName", "status", "createdAt", "updatedAt"]
+    },
+    "MessagingBlock": {
+      "title": "MessagingBlock",
+      "description": "User-to-user messaging block record indexed as blockerUid_blockedUid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "blockerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blockedUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blockedName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "blockerUid", "blockedUid", "blockedName", "createdAt"]
+    },
+    "MessagingReport": {
+      "title": "MessagingReport",
+      "description": "Abuse and safety report submitted from private or group messaging.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reporterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reporterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["user", "direct_message", "group_message", "group"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "conversationOrGroupId": { "type": "string", "maxLength": 260 },
+        "targetPreview": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "reason": { "type": "string", "enum": ["spam", "harassment", "fraud", "inappropriate", "misinformation"] },
+        "details": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved", "dismissed"] },
+        "moderatorNotes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterUid", "reporterName", "targetType", "targetId", "targetPreview", "reason", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1465,6 +1654,16 @@
     "/social_inquiries/{inquiryId}": { "schema": { "$ref": "#/entities/SocialInquiry" }, "description": "Private buyer-to-business product inquiries and order requests." },
     "/social_reports/{reportId}": { "schema": { "$ref": "#/entities/SocialReport" }, "description": "Social commerce moderation reports." },
     "/social_blocks/{blockId}": { "schema": { "$ref": "#/entities/SocialBlock" }, "description": "Blocked social business owners indexed as blockerUid_blockedOwnerUid." },
-    "/smart_scans/{scanRecordId}": { "schema": { "$ref": "#/entities/SmartScanHistory" }, "description": "Confirmed NEXORA SMART SCAN history records scoped strictly to business owner." }
+    "/smart_scans/{scanRecordId}": { "schema": { "$ref": "#/entities/SmartScanHistory" }, "description": "Confirmed NEXORA SMART SCAN history records scoped strictly to business owner." },
+    "/messaging_profiles/{userId}": { "schema": { "$ref": "#/entities/MessagingProfile" }, "description": "Non-PII directory profile for user search and real-time online status." },
+    "/messaging_blocks/{blockId}": { "schema": { "$ref": "#/entities/MessagingBlock" }, "description": "User messaging block pairs." },
+    "/messaging_reports/{reportId}": { "schema": { "$ref": "#/entities/MessagingReport" }, "description": "Safety and abuse reports from messaging." },
+    "/direct_conversations/{convId}": { "schema": { "$ref": "#/entities/DirectConversation" }, "description": "Private 1-to-1 chat threads." },
+    "/direct_conversations/{convId}/messages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Real-time messages inside a private 1-to-1 chat thread." },
+    "/business_groups/{groupId}": { "schema": { "$ref": "#/entities/BusinessGroup" }, "description": "Business group rooms with admin governance." },
+    "/business_groups/{groupId}/members/{memberUid}": { "schema": { "$ref": "#/entities/BusinessGroupMember" }, "description": "Members and admins of a business group." },
+    "/business_groups/{groupId}/messages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Real-time messages inside a business group." },
+    "/group_memberships/{membershipId}": { "schema": { "$ref": "#/entities/GroupMembershipLink" }, "description": "Indexed group membership links per user." },
+    "/group_invites/{inviteId}": { "schema": { "$ref": "#/entities/GroupInvite" }, "description": "Business group invitations awaiting accept/decline." }
   }
 }

@@ -19,6 +19,7 @@ import {
   Layers,
   LogOut,
   MapPin,
+  MessageSquare,
   Package,
   Plus,
   Receipt,
@@ -57,6 +58,7 @@ interface MoreItem {
   module: ModuleKey;
   perm?: BusinessModulePermission;
   anyPerm?: BusinessModulePermission[];
+  badgeCount?: number;
 }
 
 interface MoreCategory {
@@ -68,7 +70,7 @@ interface MoreCategory {
 export function MorePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const { profile, businesses, activeBusiness, canAccessModule, logout, language } = useAuth();
+  const { profile, businesses, activeBusiness, canAccessModule, logout, language, messagingUnreadCount } = useAuth();
   const aiStatus = useAiAvailability();
   const [search, setSearch] = useState('');
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -121,6 +123,14 @@ export function MorePage() {
         id: 'trade',
         title: t('more.categories.trade'),
         items: [
+          {
+            id: 'messages',
+            label: t('nav.messages'),
+            to: '/messages',
+            icon: MessageSquare,
+            module: 'messages',
+            badgeCount: messagingUnreadCount > 0 ? messagingUnreadCount : undefined,
+          },
           { id: 'nexoraSocial', label: t('nav.social'), to: '/social', icon: Sparkles, module: 'social' },
           { id: 'b2bMarketplace', label: t('more.items.b2bMarketplace'), to: '/marketplace?tab=listings', icon: Store, module: 'marketplace', perm: 'sales' },
           { id: 'community', label: t('more.items.community'), to: '/community', icon: Globe, module: 'social' },
@@ -155,7 +165,7 @@ export function MorePage() {
         ],
       },
     ],
-    [t, aiStatus, language],
+    [t, aiStatus, language, messagingUnreadCount],
   );
 
   const filteredCategories = useMemo(() => {
@@ -282,7 +292,14 @@ export function MorePage() {
                           {item.label}
                         </span>
                       </span>
-                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold">
+                            {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                          </span>
+                        )}
+                        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+                      </span>
                     </button>
                   );
                 })}

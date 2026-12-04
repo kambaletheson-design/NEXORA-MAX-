@@ -21,6 +21,7 @@ import {
   LogOut,
   MailCheck,
   Menu,
+  MessageSquare,
   Moon,
   Package,
   PanelLeftClose,
@@ -98,6 +99,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     dismissForegroundPushToast,
     smartAlertEvaluation,
     unreadBusinessNotifCount,
+    messagingUnreadCount,
     debtMetrics,
   } = useAuth();
   const {
@@ -255,6 +257,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       icon: Sparkles,
       module: 'social',
       isActive: location.pathname.startsWith('/social'),
+    },
+    {
+      id: 'messages',
+      to: '/messages',
+      label: t('nav.messages'),
+      icon: MessageSquare,
+      module: 'messages',
+      badgeCount: messagingUnreadCount > 0 ? messagingUnreadCount : undefined,
+      isActive: location.pathname.startsWith('/messages'),
     },
     {
       id: 'track',
@@ -759,6 +770,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           {/* Quick Actions Group */}
           <div className="flex items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => navigate('/messages')}
+              aria-label={t('nav.messages')}
+              className={`relative flex w-9 h-9 sm:w-10 sm:h-10 items-center justify-center rounded-xl border transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] ${
+                location.pathname.startsWith('/messages')
+                  ? 'border-[#079B87] bg-teal-50 dark:bg-teal-950/60 text-[#079B87] dark:text-teal-300'
+                  : 'border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <MessageSquare className="w-4 h-4" />
+              {messagingUnreadCount > 0 && (
+                <span className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold flex items-center justify-center ring-2 ring-white dark:ring-slate-900">
+                  {messagingUnreadCount > 99 ? '99+' : messagingUnreadCount}
+                </span>
+              )}
+            </button>
+
             {activeBusiness && <NotificationCenter />}
 
             {canAccessModule('settings') && (

@@ -61,10 +61,58 @@ service firebase.storage {
       allow delete: if isVerifiedOwner(uid);
     }
 
+    function isValidChatDocument() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType in [
+          'application/pdf',
+          'application/msword',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'application/vnd.ms-excel',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'text/csv',
+          'text/plain'
+        ];
+    }
+
+    function isValidChatVoice() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 8 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('audio/(webm|ogg|mp4|x-m4a|m4a|mpeg|mp3|wav|aac)');
+    }
+
     // Community post images
     match /community_posts/{uid}/{fileName} {
       allow read: if isSignedIn();
       allow create, update: if isVerifiedOwner(uid)
+        && fileName.size() >= 3
+        && fileName.size() <= 180
+        && isValidSocialImage();
+      allow delete: if isVerifiedOwner(uid);
+    }
+
+    // Real-time messaging attachments (images, documents, voice messages)
+    match /chat_media/{uid}/{targetId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isVerifiedOwner(uid)
+        && targetId.size() >= 1
+        && targetId.size() <= 260
+        && fileName.size() >= 3
+        && fileName.size() <= 180
+        && (isValidSocialImage() || isValidChatDocument() || isValidChatVoice());
+      allow delete: if isVerifiedOwner(uid);
+    }
+
+    // Business group profile pictures
+    match /chat_groups/{uid}/{groupId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isVerifiedOwner(uid)
+        && groupId.size() >= 1
+        && groupId.size() <= 128
         && fileName.size() >= 3
         && fileName.size() <= 180
         && isValidSocialImage();

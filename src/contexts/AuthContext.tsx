@@ -72,6 +72,16 @@ import {
   computeDebtDashboardMetrics,
   generateDebtReminders,
 } from '../../shared/debtEngine';
+import { computeMessagingUnreadSummary } from '../../shared/messagingEngine';
+import {
+  flushMessagingOutbox,
+  subscribeDirectConversations,
+  subscribeGroupMemberships,
+  subscribeMessagingBlocks,
+  subscribeMessagingProfiles,
+  subscribeMyGroupInvites,
+  syncMessagingProfilePresence,
+} from '../services/messagingService';
 import { performanceMonitor } from '../lib/performanceMonitor';
 import { clearDriverOfflineStorage } from '../services/nexoraTrackService';
 import {
@@ -103,16 +113,21 @@ import {
   DebtPaymentRecord,
   DebtRecord,
   DebtReminderItem,
+  DirectConversation,
   Driver,
   Employee,
   Expense,
   Farm,
   FcmDeviceToken,
+  GroupInvite,
+  GroupMembershipLink,
   Harvest,
   Income,
   LoginActivityRecord,
   MarketplaceListing,
   MarketplaceOrder,
+  MessagingBlock,
+  MessagingProfile,
   NotificationCategoriesConfig,
   NotificationPreferences,
   NumberFormatLocale,
@@ -273,6 +288,18 @@ interface AuthContextValue {
   setIdleTimeoutMinutes: (minutes: number) => Promise<void>;
   extendActiveSession: () => void;
   loginActivity: LoginActivityRecord[];
+  messagingProfiles: MessagingProfile[];
+  directConversations: DirectConversation[];
+  groupMemberships: GroupMembershipLink[];
+  pendingGroupInvites: GroupInvite[];
+  messagingBlocks: MessagingBlock[];
+  messagingUnreadCount: number;
+  messagingUnreadSummary: {
+    unreadDirectCount: number;
+    unreadGroupCount: number;
+    pendingInvitesCount: number;
+    totalUnread: number;
+  };
   logout: () => Promise<void>;
   refreshAuthUser: () => Promise<boolean>;
 }
@@ -344,6 +371,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     businessId?: string;
   } | null>(null);
   const [loginActivity, setLoginActivity] = useState<LoginActivityRecord[]>([]);
+  const [messagingProfiles, setMessagingProfiles] = useState<MessagingProfile[]>([]);
+  const [directConversations, setDirectConversations] = useState<DirectConversation[]>([]);
+  const [groupMemberships, setGroupMemberships] = useState<GroupMembershipLink[]>([]);
+  const [pendingGroupInvites, setPendingGroupInvites] = useState<GroupInvite[]>([]);
+  const [messagingBlocks, setMessagingBlocks] = useState<MessagingBlock[]>([]);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
@@ -458,6 +490,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setBusinessNotifications([]);
         setFcmTokens([]);
         setLoginActivity([]);
+        setMessagingProfiles([]);
+        setDirectConversations([]);
+        setGroupMemberships([]);
+        setPendingGroupInvites([]);
+        setMessagingBlocks([]);
         setIdleWarningSecondsLeft(null);
         setPendingQueueOps([]);
         setCachedAtIso(null);
@@ -664,6 +701,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const unsubLoginActivity = subscribeLoginActivity(user.uid, setLoginActivity);
+    const unsubMsgProfiles = subscribeMessagingProfiles(setMessagingProfiles);
+    const unsubDirectConvs = subscribeDirectConversations(user.uid, setDirectConversations);
+    const unsubGroupMemberships = subscribeGroupMemberships(user.uid, setGroupMemberships);
+    const unsubGroupInvites = subscribeMyGroupInvites(user.uid, setPendingGroupInvites);
+    const unsubMsgBlocks = subscribeMessagingBlocks(user.uid, setMessagingBlocks);
 
     return () => {
       unsubProfile();
@@ -672,6 +714,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       unsubMembers();
       unsubInvites();
       unsubLoginActivity();
+      unsubMsgProfiles();
+      unsubDirectConvs();
+      unsubGroupMemberships();
+      unsubGroupInvites();
+      unsubMsgBlocks();
     };
   }, [authReady, user, emailVerified]);
 
@@ -2294,8 +2341,98 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setIdleWarningSecondsLeft(null);
   };
 
+  const messagingUnreadSummary = useMemo(
+    () =>
+      user
+        ? computeMessagingUnreadSummary({
+            currentUid: user.uid,
+            directConversations,
+            groupMemberships,
+            groupInvites: pendingGroupInvites,
+            blocks: messagingBlocks,
+          })
+        : {
+            unreadDirectCount: 0,
+            unreadGroupCount: 0,
+            pendingInvitesCount: 0,
+            totalUnread: 0,
+          },
+    [user?.uid, directConversations, groupMemberships, pendingGroupInvites, messagingBlocks],
+  );
+
+  // Sync messaging presence (online status + last seen) & flush messaging outbox on reconnect
+  useEffect(() => {
+    if (!authReady || !user || !emailVerified || !profile) return;
+
+    const pushPresence = (onlineFlag: boolean) => {
+      void syncMessagingProfilePresence({
+        uid: user.uid,
+        displayName:
+          profile.displayName || user.displayName || user.email?.split('@')[0] || 'NEXORA User',
+        photoUrl: user.photoURL || undefined,
+        role: profile.role,
+        businessName: activeBusiness?.name,
+        country: activeBusiness?.country,
+        isOnline: onlineFlag,
+      });
+    };
+
+    if (isOnline) {
+      pushPresence(true);
+      void flushMessagingOutbox(user.uid);
+    }
+
+    const heartbeat = window.setInterval(() => {
+      if (navigator.onLine && document.visibilityState === 'visible') {
+        pushPresence(true);
+      }
+    }, 90_000);
+
+    const handleVisibility = () => {
+      if (!navigator.onLine) return;
+      if (document.visibilityState === 'visible') {
+        pushPresence(true);
+        void flushMessagingOutbox(user.uid);
+      }
+    };
+
+    const handlePageHide = () => {
+      pushPresence(false);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      window.clearInterval(heartbeat);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [
+    authReady,
+    user?.uid,
+    emailVerified,
+    profile?.displayName,
+    profile?.role,
+    user?.photoURL,
+    activeBusiness?.name,
+    activeBusiness?.country,
+    isOnline,
+  ]);
+
   const logout = async () => {
     const signingOutUid = user?.uid;
+    if (signingOutUid && profile) {
+      await syncMessagingProfilePresence({
+        uid: signingOutUid,
+        displayName: profile.displayName || 'NEXORA User',
+        photoUrl: user?.photoURL || undefined,
+        role: profile.role,
+        businessName: activeBusiness?.name,
+        country: activeBusiness?.country,
+        isOnline: false,
+      }).catch(() => {});
+    }
     if (signingOutUid && typeof window !== 'undefined') {
       window.sessionStorage.removeItem(`nexora_login_logged_${signingOutUid}`);
       clearDriverOfflineStorage(signingOutUid);
@@ -2464,6 +2601,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIdleTimeoutMinutes,
       extendActiveSession,
       loginActivity,
+      messagingProfiles,
+      directConversations,
+      groupMemberships,
+      pendingGroupInvites,
+      messagingBlocks,
+      messagingUnreadCount: messagingUnreadSummary.totalUnread,
+      messagingUnreadSummary,
       logout,
       refreshAuthUser,
     }),
@@ -2525,6 +2669,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       idleTimeoutMinutesState,
       idleWarningSecondsLeft,
       loginActivity,
+      messagingProfiles,
+      directConversations,
+      groupMemberships,
+      pendingGroupInvites,
+      messagingBlocks,
+      messagingUnreadSummary,
     ],
   );
 

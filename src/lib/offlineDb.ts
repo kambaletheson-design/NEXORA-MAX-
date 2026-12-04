@@ -7,7 +7,7 @@ import {
 } from '../../shared/offlineSyncEngine';
 
 const DB_NAME = 'nexora_offline_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const OFFLINE_STORAGE_BUDGET_BYTES = 50 * 1024 * 1024; // 50 MB soft cap for mobile phones
 export const MAX_MEDIA_BLOB_BYTES = 25 * 1024 * 1024; // 25 MB max single media blob offline (matches social limit)
@@ -18,12 +18,65 @@ export interface OfflineMediaBlobRecord {
   uid: string;
   businessId: string;
   queueItemId: string;
-  role: 'media' | 'poster' | 'product_image';
+  role: 'media' | 'poster' | 'product_image' | 'chat_media';
   mimeType: string;
   fileName: string;
   sizeBytes: number;
   blob: Blob;
   createdAtMs: number;
+}
+
+export interface MessagingOutboxItem {
+  id: string;
+  clientMessageId: string;
+  uid: string;
+  scope: 'direct' | 'group';
+  conversationOrGroupId: string;
+  recipientUid?: string;
+  peerProfile?: {
+    uid: string;
+    displayName: string;
+    photoUrl?: string;
+    businessName?: string;
+    role?: string;
+  };
+  senderProfile: {
+    uid: string;
+    displayName: string;
+    photoUrl?: string;
+    businessName?: string;
+    role?: string;
+  };
+  messageType: 'text' | 'image' | 'document' | 'voice';
+  text: string;
+  mediaBlobId?: string;
+  mediaName?: string;
+  mediaMimeType?: string;
+  mediaSizeBytes?: number;
+  voiceDurationSec?: number;
+  replyTo?: {
+    messageId: string;
+    senderUid: string;
+    senderName: string;
+    messageType: 'text' | 'image' | 'document' | 'voice';
+    preview: string;
+  };
+  sharedBusinessRef?: {
+    entityType: 'product' | 'sale' | 'shipment' | 'debt';
+    entityId: string;
+    businessId: string;
+    businessName: string;
+    title: string;
+    subtitle?: string;
+    amountLabel?: string;
+  };
+  groupName?: string;
+  language?: string;
+  status: 'pending' | 'syncing' | 'failed';
+  attemptCount: number;
+  lastError?: string;
+  createdAtMs: number;
+  createdAtIso: string;
 }
 
 export interface AppliedTxRecord {
@@ -80,6 +133,7 @@ const STORE_NAMES = [
   'media_blobs',
   'conflicts',
   'applied_txs',
+  'messaging_outbox',
 ] as const;
 
 export function createMemoryOfflineDriver(maxBytes = OFFLINE_STORAGE_BUDGET_BYTES): OfflineDbDriver {
@@ -194,6 +248,11 @@ function openIndexedDb(timeoutMs = 1500): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('applied_txs')) {
         const a = db.createObjectStore('applied_txs', { keyPath: 'clientTxId' });
         a.createIndex('by_uid', 'uid', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('messaging_outbox')) {
+        const mo = db.createObjectStore('messaging_outbox', { keyPath: 'id' });
+        mo.createIndex('by_uid', 'uid', { unique: false });
+        mo.createIndex('by_conv', 'conversationOrGroupId', { unique: false });
       }
     };
     req.onblocked = () => {
@@ -677,11 +736,12 @@ export async function clearOfflineSessionCacheOnSignOut(
   }
 
   if (options.includePendingQueues) {
-    const [queue, blobs, conflicts, applied] = await Promise.all([
+    const [queue, blobs, conflicts, applied, outbox] = await Promise.all([
       activeDriver.getAll<OfflineQueuedOperation>('sync_queue'),
       activeDriver.getAll<OfflineMediaBlobRecord>('media_blobs'),
       activeDriver.getAll<OfflineConflictRecord>('conflicts'),
       activeDriver.getAll<AppliedTxRecord>('applied_txs'),
+      activeDriver.getAll<MessagingOutboxItem>('messaging_outbox'),
     ]);
     for (const q of queue) {
       if (q.uid === uid) await activeDriver.delete('sync_queue', q.id);
@@ -695,5 +755,45 @@ export async function clearOfflineSessionCacheOnSignOut(
     for (const a of applied) {
       if (a.uid === uid) await activeDriver.delete('applied_txs', a.clientTxId);
     }
+    for (const m of outbox) {
+      if (m.uid === uid) await activeDriver.delete('messaging_outbox', m.id);
+    }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Offline Messaging Outbox
+// ---------------------------------------------------------------------------
+
+export async function enqueueMessagingOutboxItem(item: MessagingOutboxItem): Promise<void> {
+  const existing = await activeDriver.get<MessagingOutboxItem>('messaging_outbox', item.id);
+  if (existing) return;
+  try {
+    await activeDriver.put('messaging_outbox', item);
+  } catch (err) {
+    if (isQuotaError(err) || err instanceof OfflineQuotaExceededError) {
+      await pruneOldNonEssentialCaches();
+      await activeDriver.put('messaging_outbox', item);
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function listMessagingOutboxForUser(uid: string): Promise<MessagingOutboxItem[]> {
+  if (!uid) return [];
+  const all = await activeDriver.getAll<MessagingOutboxItem>('messaging_outbox');
+  return all.filter((item) => item.uid === uid).sort((a, b) => a.createdAtMs - b.createdAtMs);
+}
+
+export async function updateMessagingOutboxItem(item: MessagingOutboxItem): Promise<void> {
+  await activeDriver.put('messaging_outbox', item);
+}
+
+export async function removeMessagingOutboxItem(id: string): Promise<void> {
+  const existing = await activeDriver.get<MessagingOutboxItem>('messaging_outbox', id);
+  if (existing?.mediaBlobId) {
+    await activeDriver.delete('media_blobs', existing.mediaBlobId);
+  }
+  await activeDriver.delete('messaging_outbox', id);
 }

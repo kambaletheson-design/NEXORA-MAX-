@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   LogOut,
   MailCheck,
+  MessageSquare,
   Moon,
   Package,
   QrCode,
@@ -48,6 +49,7 @@ export function ServiceHubPage() {
     businesses,
     activeBusiness,
     pendingBusinessInvites,
+    messagingUnreadCount,
     acceptPendingInvite,
     language,
     changeLanguage,
@@ -153,6 +155,20 @@ export function ServiceHubPage() {
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
+
+            <Link
+              to="/messages"
+              aria-label={t('nav.messages')}
+              className="relative inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 hover:bg-teal-100/80 dark:hover:bg-teal-950/70 text-xs font-semibold text-[#066B5D] dark:text-teal-300"
+            >
+              <MessageSquare className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">{t('nav.messages')}</span>
+              {messagingUnreadCount > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold inline-flex items-center justify-center">
+                  {messagingUnreadCount > 99 ? '99+' : messagingUnreadCount}
+                </span>
+              )}
+            </Link>
 
             {isAdmin && (
               <Link

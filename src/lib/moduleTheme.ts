@@ -11,6 +11,7 @@ export type ModuleKey =
   | 'settings'
   | 'marketplace'
   | 'social'
+  | 'messages'
   | 'agriculture'
   | 'admin';
 
@@ -359,6 +360,32 @@ export const MODULE_THEMES: Record<ModuleKey, ModuleThemeConfig> = {
     badgeClass:
       'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800',
     focusRing: 'focus-visible:ring-[#0EA5E9]',
+  },
+
+  messages: {
+    key: 'messages',
+    hex: '#079B87',
+    secondaryHex: '#101B35',
+    topBarClass: 'bg-gradient-to-r from-[#101B35] via-[#079B87] to-teal-400',
+    headerGradient:
+      'bg-gradient-to-br from-teal-50/75 via-white to-slate-50 dark:from-teal-950/25 dark:via-slate-900 dark:to-slate-900',
+    iconBoxClass:
+      'bg-teal-50 text-[#079B87] border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800',
+    accentText: 'text-[#079B87] dark:text-teal-400',
+    primaryBtn:
+      'bg-[#079B87] hover:bg-[#067F6F] text-white shadow-xs',
+    softBtn:
+      'bg-teal-50 hover:bg-teal-100 text-[#066B5D] border-teal-200 dark:bg-teal-950/50 dark:hover:bg-teal-950/80 dark:text-teal-300 dark:border-teal-800',
+    activeTab:
+      'bg-[#101B35] text-white border-[#101B35] dark:bg-[#079B87] dark:border-[#079B87]',
+    navActive:
+      'bg-teal-50 text-[#101B35] border border-teal-200/80 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800/60 font-semibold',
+    navIconActive: 'text-[#079B87] dark:text-teal-400',
+    navIconIdle: 'text-teal-600/80 dark:text-teal-400/75',
+    cardHoverBorder: 'hover:border-teal-300 dark:hover:border-teal-700',
+    badgeClass:
+      'bg-teal-50 text-[#066B5D] border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800',
+    focusRing: 'focus-visible:ring-[#079B87]',
   },
 
   agriculture: {

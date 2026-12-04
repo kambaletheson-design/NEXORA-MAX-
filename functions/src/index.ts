@@ -1308,3 +1308,254 @@ export const sendUpdatedBusinessNotificationPush = onDocumentUpdated(
     await dispatchNotificationPushFromSnapshot(after, event.params.notificationId);
   },
 );
+
+function formatMessagingPreviewFn(params: {
+  messageType: string;
+  text?: string;
+  mediaName?: string;
+  language: 'sw' | 'en' | 'fr';
+}): string {
+  const cleanText = String(params.text || '').trim();
+  if (params.messageType === 'image') {
+    const label = params.language === 'sw' ? 'Picha' : 'Photo';
+    return cleanText ? `📷 ${label}: ${cleanText}`.slice(0, 140) : `📷 ${label}`;
+  }
+  if (params.messageType === 'document') {
+    const label = params.language === 'sw' ? 'Nyaraka' : 'Document';
+    const name = String(params.mediaName || '').trim();
+    return name ? `📄 ${name}`.slice(0, 140) : `📄 ${label}`;
+  }
+  if (params.messageType === 'voice') {
+    const label =
+      params.language === 'sw'
+        ? 'Ujumbe wa sauti'
+        : params.language === 'fr'
+          ? 'Message vocal'
+          : 'Voice message';
+    return `🎤 ${label}`;
+  }
+  return cleanText.slice(0, 140);
+}
+
+async function isMessagingPairBlocked(uidA: string, uidB: string): Promise<boolean> {
+  if (!uidA || !uidB || uidA === uidB) return false;
+  const [abSnap, baSnap] = await Promise.all([
+    db.collection('messaging_blocks').doc(`${uidA}_${uidB}`).get(),
+    db.collection('messaging_blocks').doc(`${uidB}_${uidA}`).get(),
+  ]);
+  return abSnap.exists || baSnap.exists;
+}
+
+async function sendMessagingMulticastPush(params: {
+  recipientUids: string[];
+  body: string;
+  route: string;
+  tag: string;
+  category: string;
+  notificationId: string;
+}): Promise<number> {
+  const uniqueUids = Array.from(new Set(params.recipientUids.filter(Boolean))).slice(0, 100);
+  if (uniqueUids.length === 0) return 0;
+
+  const tokenDocs: Array<{ id: string; token: string }> = [];
+  for (let i = 0; i < uniqueUids.length; i += 10) {
+    const chunk = uniqueUids.slice(i, i + 10);
+    const snap = await db
+      .collection('fcm_tokens')
+      .where('ownerId', 'in', chunk)
+      .where('enabled', '==', true)
+      .get();
+    snap.docs.forEach((d) => {
+      const tok = String(d.data().token || '');
+      if (tok.length >= 10) tokenDocs.push({ id: d.id, token: tok });
+    });
+  }
+
+  if (tokenDocs.length === 0) return 0;
+
+  const response = await messaging.sendEachForMulticast({
+    tokens: tokenDocs.map((t) => t.token),
+    notification: {
+      title: BRANDED_PUSH_TITLE,
+      body: params.body.slice(0, 260),
+    },
+    data: {
+      title: BRANDED_PUSH_TITLE,
+      body: params.body.slice(0, 260),
+      route: params.route,
+      category: params.category,
+      notificationId: params.notificationId,
+      icon: '/pwa-192x192.png',
+    },
+    webpush: {
+      notification: {
+        title: BRANDED_PUSH_TITLE,
+        body: params.body.slice(0, 260),
+        icon: '/pwa-192x192.png',
+        tag: params.tag.slice(0, 100),
+      },
+      fcmOptions: { link: params.route },
+    },
+  });
+
+  const invalidIds: string[] = [];
+  response.responses.forEach((resp, idx) => {
+    if (!resp.success) {
+      const code = String(resp.error?.code || '').toLowerCase();
+      if (
+        code.includes('registration-token-not-registered') ||
+        code.includes('invalid-registration-token') ||
+        code.includes('mismatch-sender-id') ||
+        code.includes('invalid-argument')
+      ) {
+        invalidIds.push(tokenDocs[idx].id);
+      }
+    }
+  });
+
+  if (invalidIds.length > 0) {
+    const batch = db.batch();
+    invalidIds.forEach((id) => batch.delete(db.collection('fcm_tokens').doc(id)));
+    await batch.commit();
+  }
+
+  return response.successCount;
+}
+
+export const sendDirectMessagePush = onDocumentCreated(
+  {
+    document: 'direct_conversations/{conversationId}/messages/{messageId}',
+    database: FIRESTORE_DATABASE_ID,
+  },
+  async (event) => {
+    const data = event.data?.data();
+    if (!data || data.isDeleted) return;
+
+    const conversationId = event.params.conversationId;
+    const messageId = event.params.messageId;
+    const senderUid = String(data.senderUid || '');
+    const senderName = String(data.senderName || 'NEXORA User').trim();
+
+    const convSnap = await db.collection('direct_conversations').doc(conversationId).get();
+    if (!convSnap.exists) return;
+    const participants = Array.isArray(convSnap.data()?.participantUids)
+      ? (convSnap.data()?.participantUids as string[])
+      : [];
+    const recipientUid = participants.find((u) => u && u !== senderUid) || '';
+    if (!recipientUid) return;
+
+    if (await isMessagingPairBlocked(senderUid, recipientUid)) return;
+
+    const recSnap = await db.collection('users').doc(recipientUid).get();
+    const lang = normalizeLang(recSnap.exists ? recSnap.data()?.preferredLanguage : 'sw');
+    const preview = formatMessagingPreviewFn({
+      messageType: String(data.messageType || 'text'),
+      text: typeof data.text === 'string' ? data.text : undefined,
+      mediaName: typeof data.mediaName === 'string' ? data.mediaName : undefined,
+      language: lang,
+    });
+
+    await sendMessagingMulticastPush({
+      recipientUids: [recipientUid],
+      body: `💬 ${senderName}: ${preview}`,
+      route: `/messages?chat=${encodeURIComponent(conversationId)}`,
+      tag: `nexora_dm_${conversationId}`,
+      category: 'messaging_direct',
+      notificationId: messageId,
+    });
+  },
+);
+
+export const sendGroupMessagePush = onDocumentCreated(
+  {
+    document: 'business_groups/{groupId}/messages/{messageId}',
+    database: FIRESTORE_DATABASE_ID,
+  },
+  async (event) => {
+    const data = event.data?.data();
+    if (!data || data.isDeleted) return;
+
+    const groupId = event.params.groupId;
+    const messageId = event.params.messageId;
+    const senderUid = String(data.senderUid || '');
+    const senderName = String(data.senderName || 'NEXORA User').trim();
+
+    const [groupSnap, membershipsSnap] = await Promise.all([
+      db.collection('business_groups').doc(groupId).get(),
+      db
+        .collection('group_memberships')
+        .where('groupId', '==', groupId)
+        .where('status', '==', 'active')
+        .get(),
+    ]);
+
+    const groupName = String(groupSnap.data()?.name || 'Business Group').trim();
+    const candidateUids = membershipsSnap.docs
+      .map((d) => String(d.data().uid || ''))
+      .filter((u) => u && u !== senderUid);
+
+    if (candidateUids.length === 0) return;
+
+    const recipientUids: string[] = [];
+    for (const uid of candidateUids.slice(0, 50)) {
+      if (!(await isMessagingPairBlocked(senderUid, uid))) {
+        recipientUids.push(uid);
+      }
+    }
+    if (recipientUids.length === 0) return;
+
+    const preview = formatMessagingPreviewFn({
+      messageType: String(data.messageType || 'text'),
+      text: typeof data.text === 'string' ? data.text : undefined,
+      mediaName: typeof data.mediaName === 'string' ? data.mediaName : undefined,
+      language: 'sw',
+    });
+
+    await sendMessagingMulticastPush({
+      recipientUids,
+      body: `💬 [${groupName}] ${senderName}: ${preview}`,
+      route: `/messages?group=${encodeURIComponent(groupId)}`,
+      tag: `nexora_grp_${groupId}`,
+      category: 'messaging_group',
+      notificationId: messageId,
+    });
+  },
+);
+
+export const sendGroupInvitePush = onDocumentCreated(
+  {
+    document: 'group_invites/{inviteId}',
+    database: FIRESTORE_DATABASE_ID,
+  },
+  async (event) => {
+    const data = event.data?.data();
+    if (!data || data.status !== 'pending') return;
+
+    const inviteeUid = String(data.inviteeUid || '');
+    const inviterUid = String(data.inviterUid || '');
+    const inviterName = String(data.inviterName || 'NEXORA User').trim();
+    const groupId = String(data.groupId || '');
+    const groupName = String(data.groupName || 'Business Group').trim();
+    if (!inviteeUid || !groupId) return;
+
+    if (await isMessagingPairBlocked(inviterUid, inviteeUid)) return;
+
+    const recSnap = await db.collection('users').doc(inviteeUid).get();
+    const lang = normalizeLang(recSnap.exists ? recSnap.data()?.preferredLanguage : 'sw');
+    const body =
+      lang === 'sw'
+        ? `💬 ${inviterName} amekualika kujiunga na kikundi "${groupName}".`
+        : lang === 'fr'
+          ? `💬 ${inviterName} vous a invité à rejoindre le groupe « ${groupName} ».`
+          : `💬 ${inviterName} invited you to join "${groupName}".`;
+
+    await sendMessagingMulticastPush({
+      recipientUids: [inviteeUid],
+      body,
+      route: `/messages?tab=invites&group=${encodeURIComponent(groupId)}`,
+      tag: `nexora_msg_inv_${groupId}`,
+      category: 'messaging_invite',
+      notificationId: `inv_${event.params.inviteId}`,
+    });
+  },
+);

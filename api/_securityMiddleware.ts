@@ -19,7 +19,7 @@ export function timingSafeSecretEqual(provided: string, expected: string): boole
 export function securityHeadersMiddleware(req: Request, res: Response, next: NextFunction): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+  res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=(self)');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
   res.removeHeader('X-Powered-By');
@@ -294,6 +294,20 @@ export const sendPushRequestSchema = z.object({
   route: z.string().max(300).optional(),
   category: z.string().max(64).optional(),
   tokens: z.array(z.union([z.string().trim().min(10).max(512), pushTokenObjectSchema])).min(1).max(100),
+});
+
+export const messagingNotifyRequestSchema = z.object({
+  eventType: z.enum(['direct_message', 'group_message', 'group_invite']),
+  targetId: z.string().trim().min(1).max(180),
+  messageId: z.string().trim().min(1).max(180),
+  messageType: z.enum(['text', 'image', 'document', 'voice']).optional(),
+  text: z.string().max(500).optional(),
+  mediaName: z.string().max(220).optional(),
+  groupName: z.string().max(120).optional(),
+  senderName: z.string().trim().min(1).max(120),
+  recipientUid: z.string().trim().min(1).max(128).optional(),
+  targetUids: z.array(z.string().trim().min(1).max(128)).max(50).optional(),
+  language: z.string().max(16).optional(),
 });
 
 export const securityEvaluateRequestSchema = z.object({

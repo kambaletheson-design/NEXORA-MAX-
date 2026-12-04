@@ -2106,3 +2106,185 @@ export interface SocialBlock {
   createdAt?: unknown;
 }
 
+// ---------------------------------------------------------------------------
+// REAL-TIME MESSAGING & BUSINESS GROUPS
+// ---------------------------------------------------------------------------
+
+export type ChatMessageType = 'text' | 'image' | 'document' | 'voice';
+export type ChatDeliveryStatusType = 'sending' | 'sent' | 'delivered' | 'read';
+export type BusinessGroupMemberRole = 'admin' | 'member';
+export type GroupInviteStatus = 'pending' | 'accepted' | 'declined' | 'revoked';
+
+export interface MessagingProfile {
+  uid: string;
+  displayName: string;
+  displayNameLower: string;
+  photoUrl?: string;
+  role: UserRole;
+  businessName?: string;
+  country?: string;
+  isOnline: boolean;
+  lastSeenAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DirectConversationParticipantSnapshot {
+  uid: string;
+  displayName: string;
+  photoUrl?: string;
+  businessName?: string;
+  role?: UserRole;
+}
+
+export interface DirectConversation {
+  id: string;
+  participantUids: string[];
+  participantProfiles: Record<string, DirectConversationParticipantSnapshot>;
+  lastMessage: string;
+  lastMessageType: ChatMessageType;
+  lastSenderUid: string;
+  lastMessageAtIso: string;
+  unreadByUid: Record<string, number>;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ChatReplySnapshot {
+  messageId: string;
+  senderUid: string;
+  senderName: string;
+  messageType: ChatMessageType;
+  preview: string;
+}
+
+export interface ChatSharedBusinessRef {
+  entityType: 'product' | 'sale' | 'shipment' | 'debt';
+  entityId: string;
+  businessId: string;
+  businessName: string;
+  title: string;
+  subtitle?: string;
+  amountLabel?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  clientMessageId?: string;
+  conversationId: string;
+  scope: 'direct' | 'group';
+  senderUid: string;
+  senderName: string;
+  senderPhotoUrl?: string;
+  recipientUid?: string;
+  messageType: ChatMessageType;
+  text: string;
+  mediaUrl?: string;
+  mediaName?: string;
+  mediaMimeType?: string;
+  mediaSizeBytes?: number;
+  voiceDurationSec?: number;
+  replyTo?: ChatReplySnapshot;
+  sharedBusinessRef?: ChatSharedBusinessRef;
+  status: ChatDeliveryStatusType;
+  deliveredAtIso?: string;
+  readAtIso?: string;
+  readByUids?: string[];
+  isDeleted: boolean;
+  pendingOffline?: boolean;
+  localObjectUrl?: string;
+  createdAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BusinessGroup {
+  id: string;
+  name: string;
+  description: string;
+  photoUrl?: string;
+  businessId?: string;
+  createdBy: string;
+  creatorName: string;
+  membersCount: number;
+  adminCount: number;
+  lastMessage: string;
+  lastMessageType: ChatMessageType;
+  lastSenderUid: string;
+  lastSenderName: string;
+  lastMessageAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BusinessGroupMember {
+  uid: string;
+  groupId: string;
+  displayName: string;
+  photoUrl?: string;
+  businessName?: string;
+  role: BusinessGroupMemberRole;
+  addedByUid: string;
+  lastReadAtIso?: string;
+  joinedAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface GroupMembershipLink {
+  id: string;
+  groupId: string;
+  uid: string;
+  groupName: string;
+  groupPhotoUrl?: string;
+  role: BusinessGroupMemberRole;
+  unreadCount: number;
+  lastMessage: string;
+  lastMessageType: ChatMessageType;
+  lastMessageAtIso: string;
+  joinedAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface GroupInvite {
+  id: string;
+  groupId: string;
+  groupName: string;
+  groupDescription?: string;
+  groupPhotoUrl?: string;
+  inviterUid: string;
+  inviterName: string;
+  inviteeUid: string;
+  inviteeName: string;
+  inviteePhotoUrl?: string;
+  status: GroupInviteStatus;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MessagingBlock {
+  id: string;
+  blockerUid: string;
+  blockedUid: string;
+  blockedName: string;
+  createdAt?: unknown;
+}
+
+export interface MessagingReport {
+  id: string;
+  reporterUid: string;
+  reporterName: string;
+  targetUid?: string;
+  targetType: 'user' | 'direct_message' | 'group_message' | 'group';
+  targetId: string;
+  conversationOrGroupId?: string;
+  targetPreview: string;
+  reason: CommunityReportReason;
+  details?: string;
+  status: CommunityReportStatus;
+  moderatorNotes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+
