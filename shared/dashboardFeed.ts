@@ -10,7 +10,7 @@ import type {
   Shipment,
   SupportedLanguage,
 } from '../src/types/domain';
-import { getStatusMeta } from './nexoraTrackEngine';
+import { getLocalizedStatusLabel, getStatusMeta } from './nexoraTrackEngine';
 
 export interface TodayPerformanceSummary {
   todayDate: string;
@@ -232,7 +232,7 @@ export function buildRecentActivityFeed(params: {
       id: `act_shp_${shp.id}`,
       kind: 'shipment',
       title: `${shp.trackingCode} · ${shp.origin} → ${shp.destination}`,
-      description: `${shp.cargoDescription} · ${isSw ? meta.swLabel : meta.enLabel}${
+      description: `${shp.cargoDescription} · ${getLocalizedStatusLabel(meta, language)}${
         shp.latestLocation ? ` (${shp.latestLocation})` : ''
       }`,
       metaLabel: 'NEXORA TRACK',
@@ -476,7 +476,7 @@ export function searchWorkspaceRecords(params: {
         id: `srch_shp_${shp.id}`,
         kind: 'shipment',
         title: `${shp.trackingCode} · ${shp.cargoDescription}`,
-        subtitle: `${shp.origin} → ${shp.destination} · ${isSw ? meta.swLabel : meta.enLabel}`,
+        subtitle: `${shp.origin} → ${shp.destination} · ${getLocalizedStatusLabel(meta, params.language)}`,
         route: `/logistics?track=${encodeURIComponent(shp.trackingCode)}`,
       });
     }

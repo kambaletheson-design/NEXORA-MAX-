@@ -21,6 +21,7 @@ import {
 } from '../lib/format';
 import { prepareProductImageBlob } from './productMediaService';
 import { uploadBlobWithProgress } from '../lib/mediaOptimizer';
+import { reconcileDebtNotificationsAfterMutation } from './smartAlertsService';
 import {
   generateNxTrackingNumber,
   SERVER_TRACKING_CODE_SUFFIX_LENGTH,
@@ -1311,7 +1312,7 @@ export async function recordDebtEntryPaymentAtomic(params: {
   const safePayAmt = roundCurrency(params.amountPaid);
 
   try {
-    return await recordDebtEntryPaymentOfflineFirst({
+    const result = await recordDebtEntryPaymentOfflineFirst({
       debt: params.debt,
       amountPaid: safePayAmt,
       paymentMethod: params.paymentMethod,
@@ -1423,6 +1424,14 @@ export async function recordDebtEntryPaymentAtomic(params: {
         });
       },
     });
+    if (mathCheck.isFullyPaid) {
+      void reconcileDebtNotificationsAfterMutation({
+        debtId: params.debt.id,
+        businessId: params.debt.businessId,
+        isPaid: true,
+      });
+    }
+    return result;
   } catch (error) {
     if (
       error instanceof Error &&
@@ -1488,6 +1497,13 @@ export async function updateDebtDetails(
 
   try {
     await batch.commit();
+    if (updates.dueDate !== debt.dueDate) {
+      void reconcileDebtNotificationsAfterMutation({
+        debtId: debt.id,
+        businessId: debt.businessId,
+        dueDateChanged: true,
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `debts/${debt.id}`);
   }
@@ -1511,6 +1527,11 @@ export async function deleteDebt(debt: DebtRecord, actorUid: string) {
 
   try {
     await batch.commit();
+    void reconcileDebtNotificationsAfterMutation({
+      debtId: debt.id,
+      businessId: debt.businessId,
+      deleted: true,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `debts/${debt.id}`);
   }

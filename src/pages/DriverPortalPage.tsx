@@ -5,7 +5,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  Globe,
+  Copy,
+  ExternalLink,
   LogOut,
   MapPin,
   Navigation,
@@ -13,6 +14,7 @@ import {
   PackageCheck,
   PauseCircle,
   Play,
+  Plus,
   QrCode,
   Radio,
   RefreshCw,
@@ -20,6 +22,7 @@ import {
   ShieldCheck,
   Truck,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useOffline } from '../contexts/OfflineContext';
@@ -29,6 +32,7 @@ import { PWAInstallButton } from '../components/offline/PWAInstallButton';
 import {
   acceptAssignedShipmentAtomic,
   completeProofOfDeliveryAtomic,
+  createTrackedShipmentAtomic,
   startAssignedDeliveryAtomic,
   subscribeDriverAssignedShipments,
   subscribeDriverAssignments,
@@ -43,9 +47,11 @@ import {
   computeReliableEtaEstimate,
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
   evaluateGpsSignal,
+  getLocalizedStatusLabel,
   getStatusMeta,
   isTerminalShipmentStatus,
 } from '../../shared/nexoraTrackEngine';
+import { resolveStandaloneBusinessId } from '../../shared/entryHub';
 import { ProofOfDeliveryModal } from '../components/logistics/ProofOfDeliveryModal';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
 import { ModuleHeader, StatusBadge } from '../components/ui/ModuleChrome';
@@ -71,7 +77,17 @@ interface DriverPortalPageProps {
 export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) {
   const { t, i18n } = useTranslation();
   const trackingTheme = getModuleTheme('tracking');
-  const { user, profile, logout, changeLanguage, language, isOnline } = useAuth();
+  const {
+    user,
+    profile,
+    activeBusiness,
+    fcmTokens,
+    notificationPreferences,
+    logout,
+    changeLanguage,
+    language,
+    isOnline,
+  } = useAuth();
   const { setDrawerOpen } = useOffline();
 
   const [assignedShipments, setAssignedShipments] = useState<Shipment[]>([]);
@@ -93,6 +109,21 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
 
   const [qrScanOpen, setQrScanOpen] = useState(false);
   const [podShipment, setPodShipment] = useState<Shipment | null>(null);
+  const [createCargoOpen, setCreateCargoOpen] = useState(false);
+  const [cargoFormError, setCargoFormError] = useState<string | null>(null);
+  const [cargoForm, setCargoForm] = useState(() => ({
+    cargoDescription: '',
+    origin: '',
+    destination: '',
+    weightKg: '10',
+    deliveryFee: '0',
+    scheduledDate: new Date().toISOString().slice(0, 10),
+    estimatedDeliveryDate: '',
+    recipientName: '',
+    recipientPhone: '',
+    gpsConsentGranted: false,
+  }));
+  const [copiedCode, setCopiedCode] = useState(false);
 
   const actorUid = user?.uid || '';
   const actorEmail = user?.email || '';
@@ -294,7 +325,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
       {
         id: selectedShipment.id,
         trackingCode: selectedShipment.trackingCode,
-        statusLabel: i18n.language === 'sw' ? statusMeta.swLabel : statusMeta.enLabel,
+        statusLabel: getLocalizedStatusLabel(statusMeta, i18n.language),
         routeLabel: `${selectedShipment.origin} → ${selectedShipment.destination}`,
         subtitle: selectedShipment.latestLocation,
         metaLine: roadResult
@@ -389,9 +420,9 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
       const meta = getStatusMeta(nextStatus);
       const loc =
         milestoneLocation.trim() || selectedShipment.latestLocation || selectedShipment.origin;
+      const localizedMetaLabel = getLocalizedStatusLabel(meta, i18n.language);
       const desc =
-        milestoneNote.trim() ||
-        `${i18n.language === 'sw' ? meta.swLabel : meta.enLabel} — ${loc}`;
+        milestoneNote.trim() || `${localizedMetaLabel} — ${loc}`;
       await transitionShipmentStatusAtomic({
         shipment: selectedShipment,
         existingEvents: events,
@@ -403,9 +434,80 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         actorName,
       });
       setMilestoneNote('');
-      setActionSuccess(`${selectedShipment.trackingCode} → ${meta.enLabel}`);
+      setActionSuccess(`${selectedShipment.trackingCode} → ${localizedMetaLabel}`);
     } catch (err) {
       setActionError(getFriendlyErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateStandaloneCargo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!actorUid) return;
+    const desc = cargoForm.cargoDescription.trim();
+    const origin = cargoForm.origin.trim();
+    const destination = cargoForm.destination.trim();
+    const weightKg = Number(cargoForm.weightKg);
+    const deliveryFee = Number(cargoForm.deliveryFee || 0);
+
+    if (desc.length < 2 || origin.length < 2 || destination.length < 2 || !(weightKg > 0)) {
+      setCargoFormError(t('driverPortal.createCargoValidation'));
+      return;
+    }
+
+    setCargoFormError(null);
+    setActionError(null);
+    setActionSuccess(null);
+    setBusy(true);
+    try {
+      const workspaceId = resolveStandaloneBusinessId(activeBusiness?.id, actorUid);
+      const ownerId = activeBusiness?.ownerId || actorUid;
+      const res = await createTrackedShipmentAtomic({
+        businessId: workspaceId,
+        ownerId,
+        actorUid,
+        actorName,
+        existingShipments: assignedShipments,
+        cargoDescription: desc,
+        weightKg,
+        origin,
+        destination,
+        deliveryFee: Number.isFinite(deliveryFee) && deliveryFee >= 0 ? deliveryFee : 0,
+        scheduledDate: cargoForm.scheduledDate || new Date().toISOString().slice(0, 10),
+        estimatedDeliveryDate: cargoForm.estimatedDeliveryDate.trim() || undefined,
+        recipientName: cargoForm.recipientName.trim() || undefined,
+        recipientPhone: cargoForm.recipientPhone.trim() || undefined,
+        driverName: actorName,
+        assignedDriverUid: actorUid,
+        assignedDriverEmail: actorEmail || undefined,
+        gpsConsentGranted: cargoForm.gpsConsentGranted,
+        liveGpsEnabled: false,
+        publishPublicTracking: true,
+        notifyCtx: {
+          language,
+          notificationPreferences,
+          fcmTokens,
+        },
+      });
+      setSelectedShipmentId(res.shipmentId);
+      setViewFilter('active');
+      setCreateCargoOpen(false);
+      setCargoForm({
+        cargoDescription: '',
+        origin: '',
+        destination: '',
+        weightKg: '10',
+        deliveryFee: '0',
+        scheduledDate: new Date().toISOString().slice(0, 10),
+        estimatedDeliveryDate: '',
+        recipientName: '',
+        recipientPhone: '',
+        gpsConsentGranted: false,
+      });
+      setActionSuccess(t('driverPortal.createCargoSuccess', { code: res.trackingCode }));
+    } catch (err) {
+      setCargoFormError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -527,17 +629,38 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                 <PWAInstallButton compact />
               </div>
               <ConnectionStatusBadge compact />
-              <button
-                type="button"
-                onClick={() => void changeLanguage(language === 'sw' ? 'en' : 'sw')}
-                className="inline-flex items-center gap-1 px-2.5 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
+              <div
+                role="group"
+                aria-label={t('common.language')}
+                className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
               >
-                <Globe className="w-3.5 h-3.5" />
-                <span>{language === 'sw' ? 'EN' : 'SW'}</span>
-              </button>
+                {(['sw', 'en', 'fr'] as const).map((code) => {
+                  const active = (language || 'sw').split('-')[0].toLowerCase() === code;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => void changeLanguage(code)}
+                      className={`px-2 min-h-[32px] rounded text-[11px] font-bold transition-colors ${
+                        active
+                          ? 'bg-[#079B87] text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {code.toUpperCase()}
+                    </button>
+                  );
+                })}
+              </div>
+              <Link
+                to="/hub"
+                className="hidden md:inline-flex items-center px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                {t('serviceHub.backToHubBtn')}
+              </Link>
               <Link
                 to="/onboarding"
-                className="hidden sm:inline-flex items-center px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="hidden lg:inline-flex items-center px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 {t('driverPortal.switchToBusinessSetup')}
               </Link>
@@ -582,6 +705,14 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                   <span>{t('driverPortal.retrySyncBtn', { count: gpsTracker.queuedCount })}</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setCreateCargoOpen(true)}
+                className={`inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-xl text-xs font-semibold ${trackingTheme.primaryBtn}`}
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t('driverPortal.createCargoBtn')}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setQrScanOpen(true)}
@@ -669,7 +800,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
             <div className="lg:col-span-5 space-y-2.5">
               {filteredShipments.map((s) => {
                 const stMeta = getStatusMeta(s.status);
-                const stLabel = i18n.language === 'sw' ? stMeta.swLabel : stMeta.enLabel;
+                const stLabel = getLocalizedStatusLabel(stMeta, i18n.language);
                 const isSelected = selectedShipment?.id === s.id;
                 const isLive = gpsTracker.activeShipmentId === s.id || s.liveGpsEnabled;
                 return (
@@ -717,10 +848,32 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                       <span className="text-[11px] uppercase tracking-wider font-semibold text-slate-500">
                         {t('driverPortal.routeCorridor')}
                       </span>
-                      <h2 className="font-mono text-lg font-bold mt-0.5">
-                        {selectedShipment.trackingCode}
-                      </h2>
-                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                      <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                        <h2 className="font-mono text-lg font-bold">
+                          {selectedShipment.trackingCode}
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = `${window.location.origin}/track/${encodeURIComponent(selectedShipment.trackingCode)}`;
+                            void navigator.clipboard?.writeText(url);
+                            setCopiedCode(true);
+                            window.setTimeout(() => setCopiedCode(false), 1800);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>{copiedCode ? t('common.copied') : t('driverPortal.copyTrackLinkBtn')}</span>
+                        </button>
+                        <Link
+                          to={`/track/${encodeURIComponent(selectedShipment.trackingCode)}`}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-200 dark:border-amber-800 text-[11px] font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>{t('driverPortal.publicViewBtn')}</span>
+                        </Link>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                         {selectedShipment.origin} → {selectedShipment.destination} ·{' '}
                         {selectedShipment.cargoDescription} ({selectedShipment.weightKg} kg)
                       </p>
@@ -1009,7 +1162,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                     <div className="space-y-2.5 border-s-2 border-slate-200 dark:border-slate-800 ms-2 ps-4">
                       {selectedEvents.slice(0, 12).map((ev) => {
                         const evMeta = getStatusMeta(ev.status);
-                        const evLabel = i18n.language === 'sw' ? evMeta.swLabel : evMeta.enLabel;
+                        const evLabel = getLocalizedStatusLabel(evMeta, i18n.language);
                         return (
                           <div key={ev.id} className="relative text-xs space-y-0.5">
                             <span className="w-2.5 h-2.5 rounded-full bg-teal-600 absolute -start-[21px] top-1 ring-2 ring-white dark:ring-slate-900" />
@@ -1091,6 +1244,170 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
           }
         }}
       />
+      {/* Standalone / Transporter Cargo Registration Modal */}
+      {createCargoOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-cargo-title"
+        >
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <h2 id="create-cargo-title" className="text-base font-display font-bold">
+                {t('driverPortal.createCargoModalTitle')}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCreateCargoOpen(false)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateStandaloneCargo} className="p-5 space-y-3.5 text-xs">
+              {cargoFormError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300">
+                  {cargoFormError}
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold mb-1">{t('logistics.cargo')}</label>
+                <input
+                  type="text"
+                  required
+                  value={cargoForm.cargoDescription}
+                  onChange={(e) => setCargoForm((f) => ({ ...f, cargoDescription: e.target.value }))}
+                  placeholder={t('driverPortal.cargoDescPlaceholder')}
+                  className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">{t('logistics.origin')}</label>
+                  <input
+                    type="text"
+                    required
+                    value={cargoForm.origin}
+                    onChange={(e) => setCargoForm((f) => ({ ...f, origin: e.target.value }))}
+                    placeholder="Dar es Salaam"
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">{t('logistics.destination')}</label>
+                  <input
+                    type="text"
+                    required
+                    value={cargoForm.destination}
+                    onChange={(e) => setCargoForm((f) => ({ ...f, destination: e.target.value }))}
+                    placeholder="Arusha"
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">{t('logistics.weightKg')}</label>
+                  <input
+                    type="number"
+                    min="0.1"
+                    step="0.1"
+                    required
+                    value={cargoForm.weightKg}
+                    onChange={(e) => setCargoForm((f) => ({ ...f, weightKg: e.target.value }))}
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">{t('logistics.deliveryFee')}</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={cargoForm.deliveryFee}
+                    onChange={(e) => setCargoForm((f) => ({ ...f, deliveryFee: e.target.value }))}
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">{t('driverPortal.scheduledDateLabel')}</label>
+                  <input
+                    type="date"
+                    required
+                    value={cargoForm.scheduledDate}
+                    onChange={(e) => setCargoForm((f) => ({ ...f, scheduledDate: e.target.value }))}
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">{t('driverPortal.estimatedDeliveryLabel')}</label>
+                  <input
+                    type="date"
+                    value={cargoForm.estimatedDeliveryDate}
+                    onChange={(e) =>
+                      setCargoForm((f) => ({ ...f, estimatedDeliveryDate: e.target.value }))
+                    }
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">{t('driverPortal.recipientNameLabel')}</label>
+                  <input
+                    type="text"
+                    value={cargoForm.recipientName}
+                    onChange={(e) => setCargoForm((f) => ({ ...f, recipientName: e.target.value }))}
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">{t('driverPortal.recipientPhoneLabel')}</label>
+                  <input
+                    type="tel"
+                    value={cargoForm.recipientPhone}
+                    onChange={(e) => setCargoForm((f) => ({ ...f, recipientPhone: e.target.value }))}
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  />
+                </div>
+              </div>
+              <label className="flex items-start gap-2 pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={cargoForm.gpsConsentGranted}
+                  onChange={(e) =>
+                    setCargoForm((f) => ({ ...f, gpsConsentGranted: e.target.checked }))
+                  }
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-teal-600"
+                />
+                <span className="text-slate-600 dark:text-slate-300">
+                  {t('driverPortal.gpsConsentCheckbox')}
+                </span>
+              </label>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setCreateCargoOpen(false)}
+                  className="px-4 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className={`px-5 min-h-[42px] rounded-xl font-semibold disabled:opacity-50 ${trackingTheme.primaryBtn}`}
+                >
+                  {busy ? '...' : t('driverPortal.saveCargoBtn')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {standalone && <OfflineSyncDrawer />}
     </div>
   );

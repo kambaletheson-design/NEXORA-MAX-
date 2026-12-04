@@ -38,7 +38,8 @@ import {
 } from '../components/ui/ModuleChrome';
 import { CurrencyInput } from '../components/ui/CurrencyInput';
 import { MoneyText } from '../components/ui/MoneyText';
-import { getResolvedVapidPublicKey } from '../lib/firebase';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import { db, getResolvedVapidPublicKey } from '../lib/firebase';
 import { formatLiveTimezoneClock, MAX_FINANCIAL_AMOUNT } from '../lib/format';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { removePushToken } from '../services/dailyNotificationService';
@@ -50,6 +51,7 @@ import {
 import {
   DEFAULT_DAILY_NOTIFICATION_TIME,
 } from '../../shared/dailyReportCalculator';
+import { DEFAULT_TIMEZONE } from '../../shared/pushNotificationEngine';
 import {
   DEFAULT_EXPIRY_ALERT_DAYS,
   DEFAULT_PAYMENT_REMINDER_DAYS,
@@ -225,6 +227,11 @@ export function DailyNotificationsPage() {
   const [switchingBizId, setSwitchingBizId] = useState<string | null>(null);
 
   // History filters
+  const [historyScope, setHistoryScope] = useState<'active' | 'all'>('active');
+  const [ownedHistoryNotifications, setOwnedHistoryNotifications] = useState<
+    BusinessNotification[]
+  >([]);
+  const [historyLoadingAll, setHistoryLoadingAll] = useState(false);
   const [historyCategoryFilter, setHistoryCategoryFilter] = useState<
     'all' | BusinessNotificationCategory
   >('all');
@@ -241,7 +248,10 @@ export function DailyNotificationsPage() {
   const [pushBusy, setPushBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [liveClock, setLiveClock] = useState<string>(() =>
-    formatLiveTimezoneClock(activeBusiness?.timezone || 'UTC', activeBusiness?.numberFormat || 'en-US'),
+    formatLiveTimezoneClock(
+      activeBusiness?.timezone || DEFAULT_TIMEZONE,
+      activeBusiness?.numberFormat || 'en-US',
+    ),
   );
 
   useEffect(() => {
@@ -272,7 +282,7 @@ export function DailyNotificationsPage() {
   }, [activeBusiness?.id]);
 
   useEffect(() => {
-    const tz = activeBusiness?.timezone || 'UTC';
+    const tz = activeBusiness?.timezone || DEFAULT_TIMEZONE;
     const nf = activeBusiness?.numberFormat || 'en-US';
     setLiveClock(formatLiveTimezoneClock(tz, nf));
     const timer = window.setInterval(() => {
@@ -280,6 +290,32 @@ export function DailyNotificationsPage() {
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [activeBusiness?.timezone, activeBusiness?.numberFormat]);
+
+  useEffect(() => {
+    if (activeTab !== 'history' || historyScope !== 'all' || !user) return;
+    let active = true;
+    setHistoryLoadingAll(true);
+    void getDocs(
+      query(collection(db, 'business_notifications'), where('ownerId', '==', user.uid), limit(150)),
+    )
+      .then((snap) => {
+        if (!active) return;
+        const rows = snap.docs
+          .map((d) => d.data() as BusinessNotification)
+          .sort(
+            (a, b) =>
+              (b.reportDate || '').localeCompare(a.reportDate || '') || b.id.localeCompare(a.id),
+          );
+        setOwnedHistoryNotifications(rows);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setHistoryLoadingAll(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, historyScope, user?.uid]);
 
   // Load multi-business smart alerts portfolio on demand
   const loadMultiBusinessPortfolio = async () => {
@@ -410,7 +446,11 @@ export function DailyNotificationsPage() {
   }, [dailyReports, selectedReportId, filterDate]);
 
   const filteredNotifications = useMemo(() => {
-    return businessNotifications.filter((n) => {
+    const sourceList =
+      historyScope === 'all' && ownedHistoryNotifications.length > 0
+        ? ownedHistoryNotifications
+        : businessNotifications;
+    return sourceList.filter((n) => {
       if (historyCategoryFilter !== 'all') {
         const normalizedFilter = normalizeSmartAlertCategory(historyCategoryFilter);
         const normalizedItem = normalizeSmartAlertCategory(n.category);
@@ -425,7 +465,14 @@ export function DailyNotificationsPage() {
       if (unreadOnly && n.isRead) return false;
       return true;
     });
-  }, [businessNotifications, historyCategoryFilter, historyStatusFilter, unreadOnly]);
+  }, [
+    historyScope,
+    ownedHistoryNotifications,
+    businessNotifications,
+    historyCategoryFilter,
+    historyStatusFilter,
+    unreadOnly,
+  ]);
 
   const currentPrefs = {
     enabled: notificationPreferences?.enabled ?? true,
@@ -510,7 +557,7 @@ export function DailyNotificationsPage() {
       await saveNotificationPreferences({
         ...next,
         ...thresholds,
-        timezone: activeBusiness?.timezone || 'UTC',
+        timezone: activeBusiness?.timezone || DEFAULT_TIMEZONE,
       });
       if (syncBusinessBudget) {
         await updateActiveBusinessSettings({
@@ -2611,6 +2658,19 @@ export function DailyNotificationsPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {businesses.length > 1 && (
+                <select
+                  value={historyScope}
+                  onChange={(e) => setHistoryScope(e.target.value as 'active' | 'all')}
+                  className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium"
+                >
+                  <option value="active">{activeBusiness.name}</option>
+                  <option value="all">
+                    {t('smartAlerts.tabs.allBusinesses')} ({businesses.length})
+                  </option>
+                </select>
+              )}
+
               <select
                 value={historyCategoryFilter}
                 onChange={(e) =>
@@ -2668,7 +2728,12 @@ export function DailyNotificationsPage() {
             </div>
           </div>
 
-          {filteredNotifications.length === 0 ? (
+          {historyLoadingAll && historyScope === 'all' ? (
+            <div className="p-10 text-center space-y-2">
+              <RefreshCw className="w-6 h-6 text-teal-600 animate-spin mx-auto" />
+              <p className="text-xs text-slate-500 dark:text-slate-400">{t('common.loading')}</p>
+            </div>
+          ) : filteredNotifications.length === 0 ? (
             <div className="p-10 text-center space-y-2">
               <Bell className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
               <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -2706,6 +2771,9 @@ export function DailyNotificationsPage() {
                       onClick={() => {
                         if (!notif.isRead) {
                           void markBusinessNotificationRead(notif);
+                        }
+                        if (notif.businessId && notif.businessId !== activeBusiness.id) {
+                          void switchBusiness(notif.businessId);
                         }
                         navigate(
                           notif.reportId && !notif.route
@@ -2747,6 +2815,11 @@ export function DailyNotificationsPage() {
                           {notif.message}
                         </p>
                         <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                          {notif.businessName && (
+                            <span className="font-sans font-semibold text-slate-700 dark:text-slate-200">
+                              {notif.businessName}
+                            </span>
+                          )}
                           <span>{catLabel}</span>
                           <span>· {notif.reportPeriod || fmtDate(notif.reportDate)}</span>
                           {Boolean(notif.updatedAt || notif.createdAt) && (
@@ -2763,6 +2836,9 @@ export function DailyNotificationsPage() {
                           onClick={() => {
                             if (!notif.isRead) {
                               void markBusinessNotificationRead(notif);
+                            }
+                            if (notif.businessId && notif.businessId !== activeBusiness.id) {
+                              void switchBusiness(notif.businessId);
                             }
                             navigate(notif.route);
                           }}
@@ -2798,7 +2874,12 @@ export function DailyNotificationsPage() {
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
               <div>
-                <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
+                <div className="text-[11px] font-semibold tracking-wider uppercase text-teal-700 dark:text-teal-400">
+                  {t('settings.notificationPreferences.mipangilioTitle', {
+                    defaultValue: 'MIPANGILIO YA TAARIFA',
+                  })}
+                </div>
+                <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                   {t('dailyNotifications.settingsTitle')}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -2863,7 +2944,7 @@ export function DailyNotificationsPage() {
                 </label>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {t('dailyNotifications.preferredTimeDesc', {
-                    tz: activeBusiness.timezone || 'UTC',
+                    tz: activeBusiness.timezone || DEFAULT_TIMEZONE,
                     clock: liveClock,
                   })}
                 </p>

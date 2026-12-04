@@ -30,6 +30,13 @@ import {
   evaluateSmartBusinessAlerts,
   reconcileSmartAlerts,
 } from '../shared/smartAlertsEngine.js';
+import {
+  buildBrandedFcmPayload,
+  classifyFcmErrorDisposal,
+  DEFAULT_TIMEZONE,
+  isNotificationCategoryEnabled,
+  normalizePushLanguage,
+} from '../shared/pushNotificationEngine.js';
 import { mergeSalesRecords } from '../shared/salesAggregation.js';
 import type {
   Business,
@@ -659,6 +666,10 @@ async function verifyBusinessMemberPermission(
   | { ok: true; ownerId: string; isOwner: boolean }
   | { ok: false; status: number; error: string }
 > {
+  if (requiredPerm === 'logistics' && businessId === `transporter_${uid}`) {
+    return { ok: true, ownerId: uid, isOwner: true };
+  }
+
   const bizRes = await fetchImpl(
     `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
     {
@@ -2342,7 +2353,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         const pref = prefItem.data;
         const ownerId = String(pref.ownerId || '');
         const businessId = String(pref.businessId || '');
-        const timezone = String(pref.timezone || 'UTC');
+        const timezone = String(pref.timezone || DEFAULT_TIMEZONE);
         const preferredTime = String(pref.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME);
         const lastSentDate = typeof pref.lastSentDate === 'string' ? pref.lastSentDate : undefined;
 
@@ -2361,9 +2372,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           continue;
         }
 
-        const effectiveTimezone = String(bizDoc.timezone || timezone || 'UTC');
+        const effectiveTimezone = String(bizDoc.timezone || timezone || DEFAULT_TIMEZONE);
         const effectiveCurrency = String(bizDoc.currency || pref.currency || 'USD') as SupportedCurrency;
-        const effectiveLang = (String(bizDoc.language || pref.language || 'en') === 'sw' ? 'sw' : 'en') as SupportedLanguage;
+        const effectiveLang = normalizePushLanguage(bizDoc.language || pref.language) as SupportedLanguage;
         const effectiveBizName = String(bizDoc.name || pref.businessName || 'NEXORA Business');
 
         const ownerFilter = {
@@ -2691,17 +2702,29 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
         if (commitOk) {
           processed += 1;
+          const prefCats = (pref.categories || {}) as Record<string, boolean>;
           const pushCandidates = [...reconcilePlan.toCreate, ...reconcilePlan.toUpdate]
-            .filter((n) => !n.isRead && !n.pushDelivered && (n.severity === 'critical' || n.severity === 'warning' || n.severity === 'upcoming'))
-            .slice(0, 2);
+            .filter(
+              (n) =>
+                !n.isRead &&
+                !n.pushDelivered &&
+                isNotificationCategoryEnabled(n.category, prefCats) &&
+                (n.severity === 'critical' || n.severity === 'warning' || n.severity === 'upcoming'),
+            )
+            .slice(0, 5);
 
           if (pushCandidates.length === 0 && dailyNotifs[0]) {
             const prevDaily = existingNotifMap.get(dailyNotifs[0].id);
-            if (!prevDaily?.pushDelivered && !prevDaily?.isRead) {
+            if (
+              !prevDaily?.pushDelivered &&
+              !prevDaily?.isRead &&
+              isNotificationCategoryEnabled(dailyNotifs[0].category, prefCats)
+            ) {
               pushCandidates.push({
                 id: dailyNotifs[0].id,
                 ownerId,
                 businessId,
+                businessName: effectiveBizName,
                 reportId,
                 reportDate: metrics.reportDate,
                 category: dailyNotifs[0].category,
@@ -2730,55 +2753,151 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               },
             });
 
-            const leadNotif = pushCandidates[0];
-            let deliveredThisBusiness = false;
-            for (const tokDoc of tokenDocs) {
-              const fcmToken = String(tokDoc.data.token || '');
-              if (fcmToken.length < 10) continue;
-              const fcmRes = await fetch(
-                `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
-                {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${accessToken}`,
-                  },
-                  body: JSON.stringify({
-                    message: {
-                      token: fcmToken,
-                      notification: {
-                        title: leadNotif.title,
-                        body: leadNotif.message,
-                      },
-                      data: {
-                        title: leadNotif.title,
-                        body: leadNotif.message,
-                        route: leadNotif.route,
-                        notificationId: leadNotif.id,
-                      },
-                    },
-                  }),
-                },
-              );
-              if (fcmRes.ok) {
-                pushesSent += 1;
-                deliveredThisBusiness = true;
-              }
-            }
+            const activeTokens = tokenDocs
+              .map((tokDoc) => ({
+                id: tokDoc.id,
+                token: String(tokDoc.data.token || ''),
+              }))
+              .filter((t) => t.token.length >= 10);
 
-            if (deliveredThisBusiness) {
-              await commitWritesChunked([
-                {
-                  update: {
-                    name: `${baseDocPath}/business_notifications/${leadNotif.id}`,
-                    fields: {
-                      pushDelivered: { booleanValue: true },
-                    },
+            if (activeTokens.length > 0) {
+              const debtRemindersByDebtId = new Map(
+                (smartEval.debtReminders || []).map((r) => [r.debtId, r]),
+              );
+              const prunedTokenIds = new Set<string>();
+              const postCommitWrites: Array<Record<string, unknown>> = [];
+
+              for (const cand of pushCandidates) {
+                const matchingRem =
+                  cand.relatedEntityType === 'debt' && cand.relatedEntityId
+                    ? debtRemindersByDebtId.get(cand.relatedEntityId)
+                    : undefined;
+                const branded = buildBrandedFcmPayload({
+                  notification: {
+                    ...cand,
+                    businessName: cand.businessName || effectiveBizName,
                   },
-                  updateMask: { fieldPaths: ['pushDelivered'] },
-                  updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-                },
-              ]);
+                  pushBodyOverride: matchingRem?.pushBody,
+                  language: effectiveLang,
+                });
+
+                let candSent = 0;
+                let candFailed = 0;
+
+                for (const tokDoc of activeTokens) {
+                  if (prunedTokenIds.has(tokDoc.id)) continue;
+
+                  const sendOnce = async () =>
+                    fetch(
+                      `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+                      {
+                        method: 'POST',
+                        headers: {
+                          'Content-Type': 'application/json',
+                          Authorization: `Bearer ${accessToken}`,
+                        },
+                        body: JSON.stringify({
+                          message: {
+                            token: tokDoc.token,
+                            notification: {
+                              title: branded.title,
+                              body: branded.body,
+                            },
+                            data: branded.data,
+                            webpush: {
+                              notification: {
+                                title: branded.title,
+                                body: branded.body,
+                                icon: branded.icon,
+                                tag: branded.tag,
+                              },
+                              fcm_options: {
+                                link: branded.route,
+                              },
+                            },
+                          },
+                        }),
+                      },
+                    );
+
+                  let fcmRes = await sendOnce();
+                  if (!fcmRes.ok) {
+                    const errText1 = await fcmRes.text().catch(() => '');
+                    const disp1 = classifyFcmErrorDisposal(fcmRes.status, errText1);
+                    if (disp1.disposition === 'retryable') {
+                      await new Promise((r) => setTimeout(r, 500));
+                      fcmRes = await sendOnce();
+                    }
+                    if (!fcmRes.ok) {
+                      const errText2 = await fcmRes.text().catch(() => errText1);
+                      const disp2 = classifyFcmErrorDisposal(fcmRes.status, errText2);
+                      if (disp2.disposition === 'prune_token') {
+                        prunedTokenIds.add(tokDoc.id);
+                      }
+                      candFailed += 1;
+                      continue;
+                    }
+                  }
+
+                  if (fcmRes.ok) {
+                    pushesSent += 1;
+                    candSent += 1;
+                  }
+                }
+
+                if (candSent > 0) {
+                  postCommitWrites.push({
+                    update: {
+                      name: `${baseDocPath}/business_notifications/${cand.id}`,
+                      fields: {
+                        pushDelivered: { booleanValue: true },
+                      },
+                    },
+                    updateMask: { fieldPaths: ['pushDelivered'] },
+                    updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+                  });
+                }
+
+                const logId = `dlog_${cand.id.slice(0, 64)}_${Date.now()}`;
+                postCommitWrites.push({
+                  update: {
+                    name: `${baseDocPath}/notification_delivery_logs/${logId}`,
+                    fields: (
+                      toFirestoreValue({
+                        id: logId,
+                        ownerId,
+                        businessId,
+                        notificationId: cand.id,
+                        category: cand.category,
+                        title: branded.title,
+                        body: branded.body.slice(0, 500),
+                        route: branded.route,
+                        totalTargets: activeTokens.length,
+                        successCount: candSent,
+                        prunedCount: prunedTokenIds.size,
+                        failedCount: candFailed,
+                        status:
+                          candSent > 0
+                            ? candFailed > 0
+                              ? 'partial'
+                              : 'sent'
+                            : 'failed',
+                      }).mapValue as { fields: Record<string, unknown> }
+                    ).fields,
+                  },
+                  updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+                });
+              }
+
+              for (const tokId of prunedTokenIds) {
+                postCommitWrites.push({
+                  delete: `${baseDocPath}/fcm_tokens/${tokId}`,
+                });
+              }
+
+              if (postCommitWrites.length > 0) {
+                await commitWritesChunked(postCommitWrites);
+              }
             }
           }
         }
@@ -2984,11 +3103,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         } else {
           failedCount += 1;
           const errText = await fcmRes.text().catch(() => '');
-          if (
-            fcmRes.status === 404 ||
-            errText.includes('UNREGISTERED') ||
-            errText.includes('INVALID_ARGUMENT')
-          ) {
+          if (classifyFcmErrorDisposal(fcmRes.status, errText).disposition === 'prune_token') {
             invalidTokenIds.push(entry.id);
           }
         }

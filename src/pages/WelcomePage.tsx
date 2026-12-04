@@ -11,8 +11,11 @@ interface SlideItem {
   subtitleSw: string;
   titleEn: string;
   subtitleEn: string;
+  titleFr: string;
+  subtitleFr: string;
   badgeSw: string;
   badgeEn: string;
+  badgeFr: string;
 }
 
 const SLIDE_INTERVAL_MS = 3000;
@@ -22,46 +25,61 @@ const SLIDES: SlideItem[] = [
     id: 0,
     badgeSw: 'JUKWAA LA BIASHARA',
     badgeEn: 'BUSINESS PLATFORM',
+    badgeFr: 'PLATEFORME D’AFFAIRES',
     titleSw: 'Karibu NEXORA MAX',
     subtitleSw: 'Biashara yako. Udhibiti wako. Ukuaji wako.',
     titleEn: 'Welcome to NEXORA MAX',
     subtitleEn: 'Your business. Your control. Your growth.',
+    titleFr: 'Bienvenue sur NEXORA MAX',
+    subtitleFr: 'Votre entreprise. Votre contrôle. Votre croissance.',
   },
   {
     id: 1,
     badgeSw: 'FEDHA NA MAUZO',
     badgeEn: 'FINANCE & SALES',
+    badgeFr: 'FINANCES ET VENTES',
     titleSw: 'Simamia Biashara Yako kwa Akili',
     subtitleSw: 'Dhibiti mauzo, matumizi na faida sehemu moja.',
     titleEn: 'Manage Your Business Smartly',
     subtitleEn: 'Control sales, expenses, and profits in one place.',
+    titleFr: 'Gérez Votre Entreprise Intelligemment',
+    subtitleFr: 'Contrôlez ventes, dépenses et bénéfices en un seul endroit.',
   },
   {
     id: 2,
     badgeSw: 'STOO NA BIDHAA',
     badgeEn: 'SMART INVENTORY',
+    badgeFr: 'STOCK INTELLIGENT',
     titleSw: 'Usikose Hata Bidhaa Moja',
     subtitleSw: 'Fuatilia stock na bidhaa zako kwa urahisi.',
     titleEn: 'Never Miss a Single Product',
     subtitleEn: 'Track your stock and inventory effortlessly.',
+    titleFr: 'Ne Manquez Aucun Produit',
+    subtitleFr: 'Suivez votre stock et vos produits sans effort.',
   },
   {
     id: 3,
     badgeSw: 'NEXORA GUARD',
     badgeEn: 'NEXORA GUARD',
+    badgeFr: 'NEXORA GUARD',
     titleSw: 'Usalama wa Biashara Kwanza',
     subtitleSw: 'NEXORA GUARD hukusaidia kufuatilia shughuli na kutambua viashiria vya hatari.',
     titleEn: 'Business Security First',
     subtitleEn: 'NEXORA GUARD helps you monitor activities and detect risk indicators.',
+    titleFr: 'La Sécurité d’Abord',
+    subtitleFr: 'NEXORA GUARD vous aide à surveiller les activités et détecter les risques.',
   },
   {
     id: 4,
     badgeSw: 'NEXORA AI',
     badgeEn: 'NEXORA AI',
+    badgeFr: 'NEXORA AI',
     titleSw: 'Akili Bandia. Maamuzi Bora.',
     subtitleSw: 'NEXORA AI hukusaidia kuchambua taarifa na kupata mapendekezo ya biashara.',
     titleEn: 'Artificial Intelligence. Smarter Decisions.',
     subtitleEn: 'NEXORA AI helps you analyze records and get actionable business recommendations.',
+    titleFr: 'Intelligence Artificielle. Décisions Plus Sûres.',
+    subtitleFr: 'NEXORA AI analyse vos données et propose des recommandations concrètes.',
   },
 ];
 
@@ -217,7 +235,9 @@ export function WelcomePage() {
   const [activeSlide, setActiveSlide] = useState(0);
   const [paused, setPaused] = useState(false);
 
-  const isSw = language === 'sw';
+  const langBase = (language || 'sw').split('-')[0].toLowerCase();
+  const isSw = langBase === 'sw';
+  const isFr = langBase === 'fr';
   const isFinalSlide = activeSlide === SLIDES.length - 1;
 
   // Automatically transition every EXACTLY 3 seconds
@@ -280,26 +300,23 @@ export function WelcomePage() {
         </motion.div>
 
         <div className="flex items-center gap-2">
-          {/* Kiswahili / English Toggle */}
+          {/* Kiswahili / English / Français Toggle */}
           <div className="inline-flex items-center p-0.5 rounded-lg border border-white/15 bg-white/5 backdrop-blur-sm">
-            <button
-              type="button"
-              onClick={() => void changeLanguage('sw')}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors ${
-                isSw ? 'bg-[#079B87] text-white' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              SW
-            </button>
-            <button
-              type="button"
-              onClick={() => void changeLanguage('en')}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors ${
-                !isSw ? 'bg-[#079B87] text-white' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              EN
-            </button>
+            {(['sw', 'en', 'fr'] as const).map((code) => {
+              const active = langBase === code || (code === 'en' && !isSw && !isFr);
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => void changeLanguage(code)}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors ${
+                    active ? 'bg-[#079B87] text-white' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {code.toUpperCase()}
+                </button>
+              );
+            })}
           </div>
 
           {/* Skip Intro Button */}
@@ -309,7 +326,7 @@ export function WelcomePage() {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-semibold text-white transition-colors whitespace-nowrap"
           >
             <FastForward className="w-3.5 h-3.5 text-teal-300" />
-            <span>{isSw ? 'Ruka Utangulizi' : 'Skip Intro'}</span>
+            <span>{isSw ? 'Ruka Utangulizi' : isFr ? 'Passer l’intro' : 'Skip Intro'}</span>
           </button>
         </div>
       </header>
@@ -335,15 +352,15 @@ export function WelcomePage() {
                 >
                   <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase tracking-[0.18em] text-amber-400">
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>{isSw ? current.badgeSw : current.badgeEn}</span>
+                    <span>{isSw ? current.badgeSw : isFr ? current.badgeFr : current.badgeEn}</span>
                   </div>
 
                   <h1 className="text-3xl sm:text-5xl font-display font-extrabold tracking-tight text-white leading-[1.12]">
-                    {isSw ? current.titleSw : current.titleEn}
+                    {isSw ? current.titleSw : isFr ? current.titleFr : current.titleEn}
                   </h1>
 
                   <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl mx-auto lg:mx-0">
-                    {isSw ? current.subtitleSw : current.subtitleEn}
+                    {isSw ? current.subtitleSw : isFr ? current.subtitleFr : current.subtitleEn}
                   </p>
                 </motion.div>
               </AnimatePresence>
@@ -361,7 +378,7 @@ export function WelcomePage() {
                     onClick={() => navigate('/auth?mode=signup')}
                     className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 text-sm font-extrabold tracking-wide hover:brightness-105 transition shadow-[0_0_24px_rgba(245,197,66,0.35)]"
                   >
-                    <span>{isSw ? 'JISAJILI SASA' : 'REGISTER NOW'}</span>
+                    <span>{isSw ? 'JISAJILI SASA' : isFr ? 'S’INSCRIRE' : 'REGISTER NOW'}</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                   <button
@@ -369,7 +386,7 @@ export function WelcomePage() {
                     onClick={() => navigate('/auth?mode=signin')}
                     className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl border border-sky-400/50 bg-blue-600/20 text-white text-sm font-bold tracking-wide hover:bg-blue-600/35 transition"
                   >
-                    <span>{isSw ? 'INGIA' : 'SIGN IN'}</span>
+                    <span>{isSw ? 'INGIA' : isFr ? 'CONNEXION' : 'SIGN IN'}</span>
                   </button>
                 </motion.div>
               )}
@@ -379,7 +396,7 @@ export function WelcomePage() {
                 <button
                   type="button"
                   onClick={handlePrev}
-                  aria-label={isSw ? 'Slaidi iliyopita' : 'Previous slide'}
+                  aria-label={isSw ? 'Slaidi iliyopita' : isFr ? 'Diapositive précédente' : 'Previous slide'}
                   className="p-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/15 text-white transition-colors"
                 >
                   <ChevronLeft className="w-4 h-4" />
@@ -420,7 +437,7 @@ export function WelcomePage() {
                 <button
                   type="button"
                   onClick={handleNext}
-                  aria-label={isSw ? 'Slaidi inayofuata' : 'Next slide'}
+                  aria-label={isSw ? 'Slaidi inayofuata' : isFr ? 'Diapositive suivante' : 'Next slide'}
                   className="p-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/15 text-white transition-colors"
                 >
                   <ChevronRight className="w-4 h-4" />
@@ -456,7 +473,9 @@ export function WelcomePage() {
             <h2 className="text-lg sm:text-2xl font-display font-extrabold tracking-tight text-white">
               {isSw
                 ? 'USIENDESHE BIASHARA KWA KUBAHATISHA. IENDESHE KWA AKILI.'
-                : "DON'T RUN YOUR BUSINESS BY GUESSWORK. RUN IT WITH INTELLIGENCE."}
+                : isFr
+                  ? 'NE GÉREZ PAS AU HASARD. GÉREZ AVEC INTELLIGENCE.'
+                  : "DON'T RUN YOUR BUSINESS BY GUESSWORK. RUN IT WITH INTELLIGENCE."}
             </h2>
             <p className="text-xs sm:text-sm font-mono uppercase tracking-[0.2em] text-amber-400">
               NEXORA MAX — Run Smarter. Grow Faster.
@@ -469,7 +488,7 @@ export function WelcomePage() {
               onClick={() => navigate('/auth?mode=signup')}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 min-h-[50px] rounded-xl bg-gradient-to-r from-[#079B87] to-teal-500 text-white text-sm font-extrabold tracking-wide hover:brightness-105 transition shadow-[0_0_28px_rgba(7,155,135,0.35)]"
             >
-              <span>{isSw ? 'JISAJILI SASA' : 'REGISTER NOW'}</span>
+              <span>{isSw ? 'JISAJILI SASA' : isFr ? 'S’INSCRIRE' : 'REGISTER NOW'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
 
@@ -478,7 +497,13 @@ export function WelcomePage() {
               onClick={() => navigate('/auth?mode=signin')}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 min-h-[50px] rounded-xl border border-teal-400/50 bg-[#101B35]/80 text-white text-sm font-bold tracking-wide hover:bg-[#101B35] transition"
             >
-              <span>{isSw ? 'INGIA KWENYE AKAUNTI' : 'SIGN IN TO ACCOUNT'}</span>
+              <span>
+                {isSw
+                  ? 'INGIA KWENYE AKAUNTI'
+                  : isFr
+                    ? 'SE CONNECTER AU COMPTE'
+                    : 'SIGN IN TO ACCOUNT'}
+              </span>
             </button>
           </div>
         </section>

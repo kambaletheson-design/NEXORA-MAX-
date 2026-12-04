@@ -219,6 +219,52 @@ export async function markNotificationPushDelivered(notifId: string): Promise<vo
   }
 }
 
+export async function reconcileDebtNotificationsAfterMutation(params: {
+  debtId: string;
+  businessId: string;
+  isPaid?: boolean;
+  dueDateChanged?: boolean;
+  deleted?: boolean;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (!params.isPaid && !params.dueDateChanged && !params.deleted) return;
+
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'business_notifications'),
+        where('businessId', '==', params.businessId),
+        where('relatedEntityId', '==', params.debtId),
+        limit(20),
+      ),
+    );
+    const nowIso = new Date().toISOString().slice(0, 40);
+    const batch = writeBatch(db);
+    let count = 0;
+
+    for (const d of snap.docs) {
+      const data = d.data() as BusinessNotification;
+      if (data.status === 'resolved' || data.status === 'dismissed') continue;
+      batch.update(d.ref, {
+        status: 'resolved',
+        isRead: true,
+        resolvedAtIso: nowIso,
+        resolvedBy: 'system_auto',
+        updatedAt: serverTimestamp(),
+      });
+      count += 1;
+    }
+
+    if (count > 0) {
+      await batch.commit();
+    }
+  } catch (err) {
+    logDevWarn('reconcileDebtNotificationsAfterMutation skipped', err);
+  }
+}
+
 export interface SmartAlertAiAdviceResult {
   summary: string;
   immediateActions: string[];

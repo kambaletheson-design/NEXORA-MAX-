@@ -15,7 +15,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { buildBusinessAiSnapshot, type BusinessAnalytics } from '../../lib/analytics';
 import { computeBusinessIntelligence } from '../../../shared/businessIntelligence';
-import { getStatusMeta, isTerminalShipmentStatus } from '../../../shared/nexoraTrackEngine';
+import { getLocalizedStatusLabel, getStatusMeta, isTerminalShipmentStatus } from '../../../shared/nexoraTrackEngine';
 import type { GroundedInsightCard } from '../../../shared/dashboardFeed';
 import type { Product, Sale, Shipment } from '../../types/domain';
 
@@ -316,7 +316,7 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
                     </div>
                   </div>
                   <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300 shrink-0">
-                    {language === 'sw' ? meta.swLabel : meta.enLabel}
+                    {getLocalizedStatusLabel(meta, language)}
                   </span>
                 </button>
               );

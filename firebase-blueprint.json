@@ -699,6 +699,28 @@
       },
       "required": ["id", "conversationId", "senderUid", "senderName", "recipientUid", "text", "createdAt"]
     },
+    "NotificationDeliveryLog": {
+      "title": "NotificationDeliveryLog",
+      "description": "Audit log of background FCM and automated debt/business notification delivery outcomes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "notificationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string" },
+        "title": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 500 },
+        "route": { "type": "string", "maxLength": 240 },
+        "totalTargets": { "type": "integer" },
+        "successCount": { "type": "integer" },
+        "prunedCount": { "type": "integer" },
+        "failedCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["sent", "partial", "failed", "skipped"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "businessId", "notificationId", "category", "title", "body", "route", "totalTargets", "successCount", "prunedCount", "failedCount", "status", "createdAt"]
+    },
     "CommunityNotification": {
       "title": "CommunityNotification",
       "description": "Real-time notification for comments, replies, likes, followers, group activity, messages, or Q&A best answers.",
@@ -1418,6 +1440,7 @@
     "/daily_business_reports/{reportId}": { "schema": { "$ref": "#/entities/DailyBusinessReport" }, "description": "Daily business performance reports with AI-generated analysis grounded in real user records." },
     "/business_notifications/{notificationId}": { "schema": { "$ref": "#/entities/BusinessNotification" }, "description": "In-app and push-dispatched business alert history strictly scoped to ownerId." },
     "/fcm_tokens/{tokenId}": { "schema": { "$ref": "#/entities/FcmDeviceToken" }, "description": "User-registered FCM browser/mobile push tokens." },
+    "/notification_delivery_logs/{logId}": { "schema": { "$ref": "#/entities/NotificationDeliveryLog" }, "description": "Server-recorded push notification delivery outcomes and token pruning counts." },
     "/community_profiles/{userId}": { "schema": { "$ref": "#/entities/CommunityProfile" }, "description": "Public non-PII networking profiles for community members." },
     "/community_posts/{postId}": { "schema": { "$ref": "#/entities/CommunityPost" }, "description": "Business discussions, partnerships, and Q&A posts." },
     "/community_likes/{likeId}": { "schema": { "$ref": "#/entities/CommunityLike" }, "description": "Post likes indexed as postId_uid." },

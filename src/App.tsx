@@ -102,6 +102,9 @@ const DriverPortalPage = lazy(() =>
 const SocialPage = lazy(() =>
   import('./pages/SocialPage').then((m) => ({ default: m.SocialPage })),
 );
+const ServiceHubPage = lazy(() =>
+  import('./pages/ServiceHubPage').then((m) => ({ default: m.ServiceHubPage })),
+);
 
 const queryClient = new QueryClient();
 
@@ -287,6 +290,7 @@ function AppRoutes() {
     return (
       <Suspense fallback={<LoadingScreen />}>
         <Routes>
+          <Route path="/hub" element={<ServiceHubPage />} />
           <Route path="/track" element={<PublicTrackPage />} />
           <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
           <Route path="/driver" element={<DriverPortalPage standalone />} />
@@ -297,7 +301,7 @@ function AppRoutes() {
             path="*"
             element={
               <Navigate
-                to={isAdmin ? '/admin' : profile?.role === 'driver' ? '/driver' : '/onboarding'}
+                to={isAdmin ? '/admin' : '/hub'}
                 replace
               />
             }
@@ -310,12 +314,13 @@ function AppRoutes() {
   return (
     <Suspense fallback={<LoadingScreen />}>
       <Routes>
-      <Route path="/" element={<Navigate to="/dashboard" replace />} />
+      <Route path="/" element={<Navigate to="/hub" replace />} />
+      <Route path="/hub" element={<ServiceHubPage />} />
       <Route path="/welcome" element={<WelcomePage />} />
       <Route path="/track" element={<PublicTrackPage />} />
       <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
-      <Route path="/auth" element={<Navigate to="/dashboard" replace />} />
-      <Route path="/verify-email" element={<Navigate to="/dashboard" replace />} />
+      <Route path="/auth" element={<Navigate to="/hub" replace />} />
+      <Route path="/verify-email" element={<Navigate to="/hub" replace />} />
       <Route
         path="/admin/login"
         element={isAdmin ? <Navigate to="/admin" replace /> : <AdminLoginPage />}

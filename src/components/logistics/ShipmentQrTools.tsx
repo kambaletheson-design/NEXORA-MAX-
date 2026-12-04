@@ -25,6 +25,7 @@ import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
   canTransitionShipmentStatus,
   extractTrackingCodeFromInput,
+  getLocalizedStatusLabel,
   getStatusMeta,
   getSuggestedNextStatus,
   isValidTrackingCodeFormat,
@@ -147,7 +148,7 @@ export function ShipmentQrModal({ shipment, onClose }: ShipmentQrModalProps) {
   };
 
   const meta = getStatusMeta(shipment.status);
-  const statusLabel = i18n.language === 'sw' ? meta.swLabel : meta.enLabel;
+  const statusLabel = getLocalizedStatusLabel(meta, i18n.language);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
@@ -644,7 +645,7 @@ export function ShipmentQrScanner({
               >
                 {NX_SHIPMENT_STATUS_LIST.map((st) => (
                   <option key={st.code} value={st.code}>
-                    {st.stage}. {i18n.language === 'sw' ? st.swLabel : st.enLabel}
+                    {st.stage}. {getLocalizedStatusLabel(st, i18n.language)}
                   </option>
                 ))}
               </select>

@@ -26,6 +26,7 @@ import {
   computeReliableEtaEstimate,
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
   evaluateGpsSignal,
+  getLocalizedStatusLabel,
   getStatusMeta,
   getSuggestedNextStatus,
   isTerminalShipmentStatus,
@@ -105,7 +106,7 @@ export function ShipmentDetailDrawer({
     .sort((a, b) => b.timestampIso.localeCompare(a.timestampIso));
 
   const meta = getStatusMeta(shipment.status);
-  const statusLabel = i18n.language === 'sw' ? meta.swLabel : meta.enLabel;
+  const statusLabel = getLocalizedStatusLabel(meta, i18n.language);
   const terminal = isTerminalShipmentStatus(shipment.status);
 
   const [nextStatus, setNextStatus] = useState<NxShipmentStatus>(
@@ -493,7 +494,7 @@ export function ShipmentDetailDrawer({
               return (
                 <div
                   key={stepCode}
-                  title={i18n.language === 'sw' ? stepMeta.swLabel : stepMeta.enLabel}
+                  title={getLocalizedStatusLabel(stepMeta, i18n.language)}
                   className={`h-2 rounded-sm ${
                     isCancelledOrClosed
                       ? 'bg-rose-500/70'
@@ -818,7 +819,7 @@ export function ShipmentDetailDrawer({
               >
                 {NX_SHIPMENT_STATUS_LIST.map((st) => (
                   <option key={st.code} value={st.code}>
-                    {st.stage}. {i18n.language === 'sw' ? st.swLabel : st.enLabel}
+                    {st.stage}. {getLocalizedStatusLabel(st, i18n.language)}
                   </option>
                 ))}
               </select>
@@ -861,7 +862,7 @@ export function ShipmentDetailDrawer({
             <div className="space-y-2.5 border-s-2 border-slate-200 dark:border-slate-800 ms-2 ps-4">
               {shipmentEvents.map((ev) => {
                 const evMeta = getStatusMeta(ev.status);
-                const evLabel = i18n.language === 'sw' ? evMeta.swLabel : evMeta.enLabel;
+                const evLabel = getLocalizedStatusLabel(evMeta, i18n.language);
                 return (
                   <div key={ev.id} className="relative text-xs space-y-0.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-teal-600 absolute -start-[21px] top-1 ring-2 ring-white dark:ring-slate-900" />

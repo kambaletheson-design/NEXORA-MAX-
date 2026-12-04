@@ -14,6 +14,21 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 
+function buildRouteWithBusiness(rawRoute, businessId) {
+  const clean = (rawRoute || '/notifications').trim() || '/notifications';
+  const normalized = clean.startsWith('/') ? clean : '/' + clean;
+  if (!businessId) return normalized;
+  try {
+    const u = new URL(normalized, self.location.origin);
+    if (!u.searchParams.get('businessId')) {
+      u.searchParams.set('businessId', businessId);
+    }
+    return u.pathname + u.search + u.hash;
+  } catch {
+    return normalized;
+  }
+}
+
 messaging.onBackgroundMessage(function (payload) {
   // If FCM already includes a `notification` block, the browser displays it automatically.
   // Only manually show notifications for data-only payloads to prevent duplicates.
@@ -22,10 +37,17 @@ messaging.onBackgroundMessage(function (payload) {
   }
 
   const data = (payload && payload.data) || {};
-  const title = data.title || 'NEXORA MAX Business Update';
+  const title = data.title || 'NEXORA MAX';
   const body = data.body || 'You have a new update in your NEXORA MAX workspace.';
-  const targetRoute = data.route || (payload && payload.fcmOptions && payload.fcmOptions.link) || '/notifications';
-  const tag = data.notificationId || data.category || 'nexora-push-update';
+  const businessId = data.businessId || '';
+  const rawRoute = data.route || (payload && payload.fcmOptions && payload.fcmOptions.link) || '/notifications';
+  const targetRoute = buildRouteWithBusiness(rawRoute, businessId);
+  const tag =
+    data.notificationId
+      ? 'nexora_' + data.notificationId
+      : data.category
+        ? 'nexora_' + data.category
+        : 'nexora-push-update';
   const icon = data.icon || '/pwa-192x192.png';
 
   return clients
@@ -43,7 +65,12 @@ messaging.onBackgroundMessage(function (payload) {
         icon,
         badge: icon,
         tag,
-        data: { route: targetRoute, category: data.category || 'business' },
+        data: {
+          route: targetRoute,
+          businessId,
+          notificationId: data.notificationId || '',
+          category: data.category || 'business',
+        },
         requireInteraction: false,
       });
     });
@@ -51,9 +78,16 @@ messaging.onBackgroundMessage(function (payload) {
 
 self.addEventListener('notificationclick', function (event) {
   event.notification.close();
-  const route =
-    (event.notification && event.notification.data && event.notification.data.route) ||
+  const notifData = (event.notification && event.notification.data) || {};
+  const fcmData = (notifData.FCM_MSG && notifData.FCM_MSG.data) || {};
+  const businessId = notifData.businessId || fcmData.businessId || '';
+  const notificationId = notifData.notificationId || fcmData.notificationId || '';
+  const rawRoute =
+    notifData.route ||
+    fcmData.route ||
+    (notifData.FCM_MSG && notifData.FCM_MSG.fcmOptions && notifData.FCM_MSG.fcmOptions.link) ||
     '/notifications';
+  const route = buildRouteWithBusiness(rawRoute, businessId);
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (clientList) {
@@ -61,6 +95,14 @@ self.addEventListener('notificationclick', function (event) {
         const client = clientList[i];
         if ('focus' in client) {
           client.focus();
+          if (typeof client.postMessage === 'function') {
+            client.postMessage({
+              type: 'NEXORA_PUSH_NAVIGATE',
+              route,
+              businessId,
+              notificationId,
+            });
+          }
           if ('navigate' in client) {
             return client.navigate(route);
           }

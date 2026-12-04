@@ -63,6 +63,7 @@ export interface LanguageOption {
 export const LANGUAGE_OPTIONS: LanguageOption[] = [
   { code: 'sw', nativeName: 'Kiswahili', englishName: 'Swahili', dir: 'ltr' },
   { code: 'en', nativeName: 'English', englishName: 'English', dir: 'ltr' },
+  { code: 'fr', nativeName: 'Français', englishName: 'French', dir: 'ltr' },
 ];
 
 export type SupportedCurrency =
@@ -1524,7 +1525,7 @@ export interface DebtPaymentRecord {
   createdAt?: unknown;
 }
 
-export type DebtReminderUrgency = 'overdue' | 'due_today' | 'due_3_days' | 'due_7_days';
+export type DebtReminderUrgency = 'overdue' | 'due_today' | 'due_1_day' | 'due_3_days' | 'due_7_days';
 
 export interface DebtReminderItem {
   id: string;
@@ -1541,6 +1542,7 @@ export interface DebtReminderItem {
   severity: BusinessNotificationSeverity;
   title: string;
   message: string;
+  pushBody?: string;
   detailText: string;
   route: string;
 }
@@ -1590,6 +1592,30 @@ export interface FcmDeviceToken {
   enabled: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface NotificationDeliveryLog {
+  id: string;
+  ownerId: string;
+  businessId: string;
+  businessName?: string;
+  notificationId: string;
+  relatedEntityId?: string;
+  category: BusinessNotificationCategory;
+  severity: BusinessNotificationSeverity;
+  title: string;
+  body: string;
+  route: string;
+  channel: 'fcm_web' | 'in_app';
+  status: 'sent' | 'partial' | 'failed' | 'skipped';
+  tokensTargeted: number;
+  tokensSucceeded: number;
+  tokensFailed: number;
+  tokensPruned: number;
+  attempts: number;
+  errorSummary?: string;
+  createdAtIso: string;
+  createdAt?: unknown;
 }
 
 // ---------------------------------------------------------------------------

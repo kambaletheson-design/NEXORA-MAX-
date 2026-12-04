@@ -16,26 +16,27 @@ export interface NxStatusMeta {
   stage: number;
   enLabel: string;
   swLabel: string;
+  frLabel: string;
   group: 'pending' | 'transit' | 'delivered' | 'exception';
 }
 
 export const NX_SHIPMENT_STATUS_LIST: NxStatusMeta[] = [
-  { code: 'shipment_created', stage: 1, enLabel: 'Created', swLabel: 'Mzigo Umeundwa', group: 'pending' },
-  { code: 'awaiting_pickup', stage: 2, enLabel: 'Awaiting Pickup', swLabel: 'Inasubiri Kuchukuliwa', group: 'pending' },
-  { code: 'package_received', stage: 3, enLabel: 'Package Received', swLabel: 'Kifurushi Kimepokelewa', group: 'pending' },
-  { code: 'processing', stage: 4, enLabel: 'Processing', swLabel: 'Inachakatwa', group: 'pending' },
-  { code: 'at_origin_warehouse', stage: 5, enLabel: 'At Origin Warehouse', swLabel: 'Ghala la Mwanzo', group: 'pending' },
-  { code: 'picked_up', stage: 6, enLabel: 'Picked Up', swLabel: 'Imechukuliwa', group: 'transit' },
-  { code: 'dispatched', stage: 7, enLabel: 'Dispatched', swLabel: 'Imetumwa', group: 'transit' },
-  { code: 'in_transit', stage: 8, enLabel: 'In Transit', swLabel: 'Safarini', group: 'transit' },
-  { code: 'at_checkpoint', stage: 9, enLabel: 'At Checkpoint', swLabel: 'Kituo cha Ukaguzi', group: 'transit' },
-  { code: 'arrived_at_facility', stage: 10, enLabel: 'Arrived at Transit Facility', swLabel: 'Imefika Kituo cha Mpito', group: 'transit' },
-  { code: 'out_for_delivery', stage: 11, enLabel: 'Out for Delivery', swLabel: 'Inapelekwa kwa Mpokeaji', group: 'transit' },
-  { code: 'delivered', stage: 12, enLabel: 'Delivered', swLabel: 'Imefikishwa', group: 'delivered' },
-  { code: 'delivery_attempt_failed', stage: 13, enLabel: 'Delivery Attempt Failed', swLabel: 'Jaribio la Uwasilishaji Limeshindwa', group: 'exception' },
-  { code: 'delayed', stage: 14, enLabel: 'Delayed', swLabel: 'Imecheleweshwa', group: 'exception' },
-  { code: 'returned', stage: 15, enLabel: 'Returned', swLabel: 'Imerudishwa', group: 'exception' },
-  { code: 'cancelled', stage: 16, enLabel: 'Cancelled', swLabel: 'Imeghairiwa', group: 'exception' },
+  { code: 'shipment_created', stage: 1, enLabel: 'Created', swLabel: 'Mzigo Umeundwa', frLabel: 'Créé', group: 'pending' },
+  { code: 'awaiting_pickup', stage: 2, enLabel: 'Awaiting Pickup', swLabel: 'Inasubiri Kuchukuliwa', frLabel: 'En attente de collecte', group: 'pending' },
+  { code: 'package_received', stage: 3, enLabel: 'Package Received', swLabel: 'Kifurushi Kimepokelewa', frLabel: 'Colis reçu', group: 'pending' },
+  { code: 'processing', stage: 4, enLabel: 'Processing', swLabel: 'Inachakatwa', frLabel: 'En traitement', group: 'pending' },
+  { code: 'at_origin_warehouse', stage: 5, enLabel: 'At Origin Warehouse', swLabel: 'Ghala la Mwanzo', frLabel: 'À l’entrepôt d’origine', group: 'pending' },
+  { code: 'picked_up', stage: 6, enLabel: 'Picked Up', swLabel: 'Imechukuliwa', frLabel: 'Collecté', group: 'transit' },
+  { code: 'dispatched', stage: 7, enLabel: 'Dispatched', swLabel: 'Imetumwa', frLabel: 'Expédié', group: 'transit' },
+  { code: 'in_transit', stage: 8, enLabel: 'In Transit', swLabel: 'Safarini', frLabel: 'En transit', group: 'transit' },
+  { code: 'at_checkpoint', stage: 9, enLabel: 'At Checkpoint', swLabel: 'Kituo cha Ukaguzi', frLabel: 'Au point de contrôle', group: 'transit' },
+  { code: 'arrived_at_facility', stage: 10, enLabel: 'Arrived at Transit Facility', swLabel: 'Imefika Kituo cha Mpito', frLabel: 'Arrivé au centre de transit', group: 'transit' },
+  { code: 'out_for_delivery', stage: 11, enLabel: 'Out for Delivery', swLabel: 'Inapelekwa kwa Mpokeaji', frLabel: 'En cours de livraison', group: 'transit' },
+  { code: 'delivered', stage: 12, enLabel: 'Delivered', swLabel: 'Imefikishwa', frLabel: 'Livré', group: 'delivered' },
+  { code: 'delivery_attempt_failed', stage: 13, enLabel: 'Delivery Attempt Failed', swLabel: 'Jaribio la Uwasilishaji Limeshindwa', frLabel: 'Tentative de livraison échouée', group: 'exception' },
+  { code: 'delayed', stage: 14, enLabel: 'Delayed', swLabel: 'Imecheleweshwa', frLabel: 'Retardé', group: 'exception' },
+  { code: 'returned', stage: 15, enLabel: 'Returned', swLabel: 'Imerudishwa', frLabel: 'Retourné', group: 'exception' },
+  { code: 'cancelled', stage: 16, enLabel: 'Cancelled', swLabel: 'Imeghairiwa', frLabel: 'Annulé', group: 'exception' },
 ];
 
 export const NX_MILESTONE_NOTIFICATION_STATUSES = new Set<NxShipmentStatus>([
@@ -118,6 +119,16 @@ export function normalizeShipmentStatus(status: ShipmentStatus | string | undefi
 export function getStatusMeta(status: ShipmentStatus | string | undefined): NxStatusMeta {
   const normalized = normalizeShipmentStatus(status);
   return NX_SHIPMENT_STATUS_LIST.find((s) => s.code === normalized) || NX_SHIPMENT_STATUS_LIST[0];
+}
+
+export function getLocalizedStatusLabel(
+  meta: NxStatusMeta,
+  language: string | undefined,
+): string {
+  const base = (language || '').split('-')[0].toLowerCase();
+  if (base === 'sw') return meta.swLabel;
+  if (base === 'fr') return meta.frLabel;
+  return meta.enLabel;
 }
 
 export function isTerminalShipmentStatus(status: ShipmentStatus | string | undefined): boolean {

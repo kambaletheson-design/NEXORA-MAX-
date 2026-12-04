@@ -1,4 +1,5 @@
 import {
+  deleteDoc,
   deleteField,
   doc,
   getDoc,
@@ -43,6 +44,11 @@ import {
   computeDailyBusinessMetrics,
   DEFAULT_DAILY_NOTIFICATION_TIME,
 } from '../../shared/dailyReportCalculator';
+import {
+  appendBusinessContextToRoute,
+  BRANDED_PUSH_TITLE,
+  DEFAULT_TIMEZONE,
+} from '../../shared/pushNotificationEngine';
 
 function clampStr(val: string | undefined | null, maxLen: number): string {
   return (typeof val === 'string' ? val : String(val ?? '')).trim().slice(0, maxLen);
@@ -68,7 +74,7 @@ function safeSupportedLanguage(lang: string | undefined | null): SupportedLangua
 
 function safeTimezone(timezone: string | undefined | null): string {
   const tz = clampStr(timezone, 64);
-  return tz.length >= 2 ? tz : 'UTC';
+  return tz.length >= 2 ? tz : DEFAULT_TIMEZONE;
 }
 
 function safeBoundedNumber(value: unknown, min: number, max: number, fallback = 0): number {
@@ -844,6 +850,18 @@ export async function registerWebPushDevice(params: {
         }
       }
 
+      // Remove previous rotated token document for this browser device if token changed
+      try {
+        const storageKey = `nexora_last_fcm_token_id_${tokenOwnerUid}`;
+        const prevTokenId = window.localStorage.getItem(storageKey);
+        if (prevTokenId && prevTokenId !== tokenId) {
+          await deleteDoc(doc(db, 'fcm_tokens', prevTokenId)).catch(() => {});
+        }
+        window.localStorage.setItem(storageKey, tokenId);
+      } catch {
+        // Ignore storage / cleanup failures
+      }
+
       return {
         permission: 'granted',
         fcmToken: token,
@@ -890,19 +908,30 @@ export async function disablePushTokensForUser(tokens: FcmDeviceToken[]): Promis
   }
 }
 
+export async function deletePushToken(tokenId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'fcm_tokens', tokenId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `fcm_tokens/${tokenId}`);
+  }
+}
+
 export async function removePushToken(tokenId: string): Promise<void> {
   try {
-    await updateDoc(doc(db, 'fcm_tokens', tokenId), {
-      enabled: false,
-      updatedAt: serverTimestamp(),
-    });
+    await deleteDoc(doc(db, 'fcm_tokens', tokenId));
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `fcm_tokens/${tokenId}`);
+    handleFirestoreError(error, OperationType.DELETE, `fcm_tokens/${tokenId}`);
   }
 }
 
 export async function subscribeForegroundPushMessages(
-  callback: (payload: { title: string; body: string; route: string }) => void,
+  callback: (payload: {
+    title: string;
+    body: string;
+    route: string;
+    businessId?: string;
+    notificationId?: string;
+  }) => void,
 ): Promise<() => void> {
   const supported = await isMessagingSupported().catch(() => false);
   if (!supported) return () => {};
@@ -910,11 +939,16 @@ export async function subscribeForegroundPushMessages(
     const messaging = getMessaging(getApp());
     return onMessage(messaging, (payload) => {
       const title =
-        payload.notification?.title || payload.data?.title || 'NEXORA MAX Daily Business Update';
+        payload.notification?.title || payload.data?.title || BRANDED_PUSH_TITLE;
       const body =
         payload.notification?.body || payload.data?.body || 'Your daily business report is ready.';
-      const route = payload.data?.route || '/notifications';
-      callback({ title, body, route });
+      const businessId = payload.data?.businessId || undefined;
+      const notificationId = payload.data?.notificationId || undefined;
+      const route = appendBusinessContextToRoute(
+        payload.data?.route || '/notifications',
+        businessId,
+      );
+      callback({ title, body, route, businessId, notificationId });
     });
   } catch {
     return () => {};

@@ -279,6 +279,13 @@ export function OnboardingPage() {
                 ))}
               </select>
             </div>
+            <button
+              type="button"
+              onClick={() => navigate('/hub')}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              {t('serviceHub.backToHubBtn')}
+            </button>
             {businesses.length > 0 && (
               <button
                 type="button"

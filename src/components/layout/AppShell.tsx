@@ -911,6 +911,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     type="button"
                     onClick={() => {
                       setProfileMenuOpen(false);
+                      navigate('/hub');
+                    }}
+                    className="w-full px-3.5 py-2 text-start text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                  >
+                    <LayoutGrid className="w-4 h-4 text-[#079B87]" />
+                    <span>{t('serviceHub.menuLink')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
                       navigate('/settings');
                     }}
                     className="w-full px-3.5 py-2 text-start text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
@@ -1104,7 +1115,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={() => {
                   const target = foregroundPushToast.route || '/notifications';
+                  const targetBizId = foregroundPushToast.businessId;
                   dismissForegroundPushToast();
+                  if (targetBizId && targetBizId !== activeBusiness?.id) {
+                    void switchBusiness(targetBizId);
+                  }
                   navigate(target);
                 }}
                 className="flex-1 flex items-start gap-3 text-start min-w-0"

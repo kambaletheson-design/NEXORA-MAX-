@@ -267,7 +267,7 @@ function formatMoneySimple(amount: number, currency: string): string {
 }
 
 export function getBusinessDateAndTime(
-  timezone = 'UTC',
+  timezone = 'Africa/Dar_es_Salaam',
   now: Date = new Date(),
 ): {
   isoDate: string;
@@ -278,7 +278,7 @@ export function getBusinessDateAndTime(
 } {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone || 'UTC',
+      timeZone: timezone || 'Africa/Dar_es_Salaam',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -338,7 +338,7 @@ export function isValidPreferredTime(value: string): boolean {
  */
 export function isScheduleDue(
   preferredTime: string,
-  timezone = 'UTC',
+  timezone = 'Africa/Dar_es_Salaam',
   lastSentDate?: string,
   now: Date = new Date(),
 ): boolean {
@@ -979,7 +979,7 @@ export function computeDailyBusinessMetrics(input: {
     ownerId: input.ownerId,
     reportDate: targetDate,
     reportPeriod,
-    timezone: input.timezone || 'UTC',
+    timezone: input.timezone || 'Africa/Dar_es_Salaam',
     currency: input.currency || 'USD',
     totalDailySales,
     salesCount: dailySales.length,

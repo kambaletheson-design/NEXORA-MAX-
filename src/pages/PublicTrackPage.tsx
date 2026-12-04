@@ -6,7 +6,6 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock,
-  Globe,
   MapPin,
   Navigation,
   Package,
@@ -18,6 +17,8 @@ import {
   Truck,
   WifiOff,
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { setAppLanguage } from '../lib/i18n';
 import { getPublicShipmentByTrackingCode } from '../services/nexoraTrackService';
 import { computeDirectCorridorKm, type LatLngPoint } from '../lib/shipmentGeo';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
@@ -29,6 +30,7 @@ import {
   evaluateGpsSignal,
   extractTrackingCodeFromInput,
   formatCountdownParts,
+  getLocalizedStatusLabel,
   getStatusMeta,
   isTerminalShipmentStatus,
   isValidTrackingCodeFormat,
@@ -68,6 +70,7 @@ function loadPublicSnapshotCache(code: string): PublicShipmentRecord | null {
 
 export function PublicTrackPage() {
   const { t, i18n } = useTranslation();
+  const { user, changeLanguage } = useAuth();
   const { trackingNumber } = useParams<{ trackingNumber?: string }>();
   const navigate = useNavigate();
 
@@ -175,17 +178,16 @@ export function PublicTrackPage() {
     navigate(`/track/${encodeURIComponent(cleaned)}`);
   };
 
-  const toggleLanguage = () => {
-    const next = i18n.language === 'sw' ? 'en' : 'sw';
-    void i18n.changeLanguage(next);
+  const handleSelectLanguage = (code: 'sw' | 'en' | 'fr') => {
+    if (user) {
+      void changeLanguage(code);
+    } else {
+      void setAppLanguage(code);
+    }
   };
 
   const statusMeta = record ? getStatusMeta(record.status) : null;
-  const statusLabel = statusMeta
-    ? i18n.language === 'sw'
-      ? statusMeta.swLabel
-      : statusMeta.enLabel
-    : '';
+  const statusLabel = statusMeta ? getLocalizedStatusLabel(statusMeta, i18n.language) : '';
 
   const sortedEvents = useMemo(() => {
     if (!record) return [];
@@ -384,19 +386,34 @@ export function PublicTrackPage() {
           </Link>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleLanguage}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+            <div
+              role="group"
+              aria-label={t('common.language')}
+              className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
             >
-              <Globe className="w-3.5 h-3.5" />
-              <span>{i18n.language === 'sw' ? 'English' : 'Kiswahili'}</span>
-            </button>
+              {(['sw', 'en', 'fr'] as const).map((code) => {
+                const active = (i18n.language || 'sw').split('-')[0].toLowerCase() === code;
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => handleSelectLanguage(code)}
+                    className={`px-2.5 min-h-[32px] rounded-md text-xs font-bold transition-colors ${
+                      active
+                        ? 'bg-[#079B87] text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {code.toUpperCase()}
+                  </button>
+                );
+              })}
+            </div>
             <Link
-              to="/auth"
+              to={user ? '/hub' : '/auth'}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#101B35] dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90"
             >
-              <span>{t('auth.signInBtn')}</span>
+              <span>{user ? t('serviceHub.backToHubBtn') : t('auth.signInBtn')}</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
@@ -732,7 +749,7 @@ export function PublicTrackPage() {
                         return (
                           <div
                             key={code}
-                            title={i18n.language === 'sw' ? step.swLabel : step.enLabel}
+                            title={getLocalizedStatusLabel(step, i18n.language)}
                             className={`h-2 rounded-sm ${
                               isClosedException
                                 ? 'bg-rose-500/70'
@@ -749,9 +766,9 @@ export function PublicTrackPage() {
                       })}
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span>{i18n.language === 'sw' ? firstMeta.swLabel : firstMeta.enLabel}</span>
+                      <span>{getLocalizedStatusLabel(firstMeta, i18n.language)}</span>
                       <span className={isClosedException ? 'text-rose-600 font-semibold' : ''}>
-                        {i18n.language === 'sw' ? endMeta.swLabel : endMeta.enLabel}
+                        {getLocalizedStatusLabel(endMeta, i18n.language)}
                       </span>
                     </div>
                   </div>
@@ -789,7 +806,7 @@ export function PublicTrackPage() {
                   <div className="space-y-3 border-s-2 border-slate-200 dark:border-slate-800 ms-2 ps-4">
                     {sortedEvents.map((ev, idx) => {
                       const evMeta = getStatusMeta(ev.status);
-                      const evLabel = i18n.language === 'sw' ? evMeta.swLabel : evMeta.enLabel;
+                      const evLabel = getLocalizedStatusLabel(evMeta, i18n.language);
                       return (
                         <div key={`${ev.timestampIso}-${idx}`} className="relative text-xs space-y-0.5">
                           <span

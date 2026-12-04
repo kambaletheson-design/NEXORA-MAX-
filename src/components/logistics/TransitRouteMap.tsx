@@ -13,6 +13,7 @@ import { useRoadRoute } from '../../lib/useRoadRoute';
 import {
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
   evaluateGpsSignal,
+  getLocalizedStatusLabel,
   getStatusMeta,
   normalizeShipmentStatus,
 } from '../../../shared/nexoraTrackEngine';
@@ -114,7 +115,7 @@ export function TransitRouteMap({
       const { shipment, coords, directKm } = entry;
       const isFocused = focusedEntry?.shipment.id === shipment.id;
       const statusMeta = getStatusMeta(shipment.status);
-      const statusLabel = i18n.language === 'sw' ? statusMeta.swLabel : statusMeta.enLabel;
+      const statusLabel = getLocalizedStatusLabel(statusMeta, i18n.language);
       const gpsEval = evaluateGpsSignal({
         liveGpsEnabled: shipment.liveGpsEnabled,
         gpsConsentGranted: shipment.gpsConsentGranted,
@@ -247,7 +248,7 @@ export function TransitRouteMap({
             const { shipment, coords, directKm } = entry;
             const isSelected = selectedShipmentId === shipment.id;
             const statusMeta = getStatusMeta(shipment.status);
-            const statusLabel = i18n.language === 'sw' ? statusMeta.swLabel : statusMeta.enLabel;
+            const statusLabel = getLocalizedStatusLabel(statusMeta, i18n.language);
             const gpsEval = evaluateGpsSignal({
               liveGpsEnabled: shipment.liveGpsEnabled,
               gpsConsentGranted: shipment.gpsConsentGranted,

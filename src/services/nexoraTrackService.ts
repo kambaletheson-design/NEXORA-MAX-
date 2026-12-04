@@ -328,9 +328,9 @@ export async function emitShipmentMilestoneNotification(params: {
   if (!params.forceMilestone && !NX_MILESTONE_NOTIFICATION_STATUSES.has(params.status)) return;
   if (params.ctx?.notifyOnMilestones === false) return;
 
-  const lang = params.ctx?.language === 'sw' ? 'sw' : 'en';
+  const lang = params.ctx?.language === 'sw' ? 'sw' : params.ctx?.language === 'fr' ? 'fr' : 'en';
   const meta = getStatusMeta(params.status);
-  const label = lang === 'sw' ? meta.swLabel : meta.enLabel;
+  const label = lang === 'sw' ? meta.swLabel : lang === 'fr' ? (meta.frLabel || meta.enLabel) : meta.enLabel;
   const nowIso = new Date().toISOString();
   const reportDate = nowIso.slice(0, 10);
   const notifId = generateEntityId('ntf');
@@ -343,7 +343,9 @@ export async function emitShipmentMilestoneNotification(params: {
     params.customMessage ||
       (lang === 'sw'
         ? `Mzigo (${params.origin} → ${params.destination}) upo katika hatua ya "${label}" (${params.location}).`
-        : `Shipment (${params.origin} → ${params.destination}) updated to "${label}" at ${params.location}.`),
+        : lang === 'fr'
+          ? `Expédition (${params.origin} → ${params.destination}) mise à jour : "${label}" à ${params.location}.`
+          : `Shipment (${params.origin} → ${params.destination}) updated to "${label}" at ${params.location}.`),
     590,
   );
   const severity: 'info' | 'warning' | 'critical' =
@@ -2121,12 +2123,14 @@ export function subscribeDriverAssignedShipments(
 
   const byUidMap = new Map<string, Shipment>();
   const byEmailMap = new Map<string, Shipment>();
+  const byWorkspaceMap = new Map<string, Shipment>();
   const normalizedEmail = cleanEmail(email);
 
   const emitMerged = () => {
     const merged = new Map<string, Shipment>();
     for (const [id, s] of byUidMap) merged.set(id, s);
     for (const [id, s] of byEmailMap) merged.set(id, s);
+    for (const [id, s] of byWorkspaceMap) merged.set(id, s);
     const list = Array.from(merged.values()).sort((a, b) =>
       (b.scheduledDate || '').localeCompare(a.scheduledDate || ''),
     );
@@ -2152,6 +2156,25 @@ export function subscribeDriverAssignedShipments(
         },
         (err) => {
           console.warn('driver assigned shipments (uid) subscription warning:', err);
+        },
+      ),
+    );
+
+    const qWorkspace = query(
+      collection(db, 'shipments'),
+      where('businessId', '==', `transporter_${uid}`),
+      limit(100),
+    );
+    unsubs.push(
+      onSnapshot(
+        qWorkspace,
+        (snap) => {
+          byWorkspaceMap.clear();
+          snap.docs.forEach((d) => byWorkspaceMap.set(d.id, d.data() as Shipment));
+          emitMerged();
+        },
+        (err) => {
+          console.warn('driver standalone transporter shipments warning:', err);
         },
       ),
     );
@@ -2190,12 +2213,14 @@ export function subscribeDriverAssignments(
 ): Unsubscribe {
   const byUidMap = new Map<string, DeliveryAssignment>();
   const byEmailMap = new Map<string, DeliveryAssignment>();
+  const byWorkspaceMap = new Map<string, DeliveryAssignment>();
   const normalizedEmail = cleanEmail(email);
 
   const emitMerged = () => {
     const merged = new Map<string, DeliveryAssignment>();
     for (const [id, item] of byUidMap) merged.set(id, item);
     for (const [id, item] of byEmailMap) merged.set(id, item);
+    for (const [id, item] of byWorkspaceMap) merged.set(id, item);
     onData(
       Array.from(merged.values()).sort((a, b) =>
         (b.scheduledWindowStart || '').localeCompare(a.scheduledWindowStart || ''),
@@ -2214,6 +2239,21 @@ export function subscribeDriverAssignments(
           emitMerged();
         },
         (err) => console.warn('driver delivery_assignments (uid) warning:', err),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'delivery_assignments'),
+          where('businessId', '==', `transporter_${uid}`),
+          limit(100),
+        ),
+        (snap) => {
+          byWorkspaceMap.clear();
+          snap.docs.forEach((d) => byWorkspaceMap.set(d.id, d.data() as DeliveryAssignment));
+          emitMerged();
+        },
+        (err) => console.warn('driver delivery_assignments (workspace) warning:', err),
       ),
     );
   }
@@ -2247,12 +2287,14 @@ export function subscribeDriverShipmentEvents(
 ): Unsubscribe {
   const byUidMap = new Map<string, ShipmentEvent>();
   const byEmailMap = new Map<string, ShipmentEvent>();
+  const byWorkspaceMap = new Map<string, ShipmentEvent>();
   const normalizedEmail = cleanEmail(email);
 
   const emitMerged = () => {
     const merged = new Map<string, ShipmentEvent>();
     for (const [id, ev] of byUidMap) merged.set(id, ev);
     for (const [id, ev] of byEmailMap) merged.set(id, ev);
+    for (const [id, ev] of byWorkspaceMap) merged.set(id, ev);
     onData(
       Array.from(merged.values()).sort((a, b) =>
         (b.timestampIso || '').localeCompare(a.timestampIso || ''),
@@ -2271,6 +2313,21 @@ export function subscribeDriverShipmentEvents(
           emitMerged();
         },
         (err) => console.warn('driver shipment_events (uid) warning:', err),
+      ),
+    );
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'shipment_events'),
+          where('businessId', '==', `transporter_${uid}`),
+          limit(150),
+        ),
+        (snap) => {
+          byWorkspaceMap.clear();
+          snap.docs.forEach((d) => byWorkspaceMap.set(d.id, d.data() as ShipmentEvent));
+          emitMerged();
+        },
+        (err) => console.warn('driver shipment_events (workspace) warning:', err),
       ),
     );
   }

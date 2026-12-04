@@ -16,6 +16,7 @@ import {
   DEFAULT_DAILY_NOTIFICATION_TIME,
   isValidPreferredTime,
 } from '../../../shared/dailyReportCalculator';
+import { DEFAULT_TIMEZONE } from '../../../shared/pushNotificationEngine';
 import {
   DEFAULT_BUSINESS_NOTIFICATIONS,
   DEFAULT_NOTIFICATION_CATEGORIES,
@@ -54,7 +55,8 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
     ...DEFAULT_BUSINESS_NOTIFICATIONS,
     ...(activeBusiness?.notifications || {}),
   };
-  const activeTimezone = activeBusiness?.timezone || notificationPreferences?.timezone || 'UTC';
+  const activeTimezone =
+    activeBusiness?.timezone || notificationPreferences?.timezone || DEFAULT_TIMEZONE;
 
   const [enabled, setEnabled] = useState(resolvedEnabled);
   const [preferredTime, setPreferredTime] = useState(resolvedTime);
@@ -361,9 +363,14 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
         <div className="flex items-start gap-2.5 min-w-0">
           <Bell className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-1 shrink-0" />
           <div className="min-w-0">
+            <div className="text-[11px] font-semibold tracking-wider uppercase text-teal-700 dark:text-teal-400">
+              {t('settings.notificationPreferences.mipangilioTitle', {
+                defaultValue: 'MIPANGILIO YA TAARIFA',
+              })}
+            </div>
             <h2
               id="notification-preferences-heading"
-              className="text-base font-display font-semibold text-slate-900 dark:text-slate-100"
+              className="text-base font-display font-semibold text-slate-900 dark:text-slate-100 mt-0.5"
             >
               {t('settings.notificationPreferences.title')}
             </h2>

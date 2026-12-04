@@ -60,6 +60,10 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerId == request.auth.uid;
     }
 
+    function isOwnTransporterWorkspace(businessId) {
+      return isSignedIn() && businessId is string && businessId == ('transporter_' + request.auth.uid);
+    }
+
     function isActiveBusinessMember(businessId) {
       let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
       return businessId is string && businessId.size() > 0 && exists(p) && get(p).data.status == 'active';
@@ -1289,7 +1293,16 @@ service cloud.firestore {
 
     match /shipments/{shipmentId} {
       allow read: if canBizRead('logistics') || isAssignedDriverData(resource.data);
-      allow create: if isVerifiedUser() && isValidShipment(incoming(), shipmentId) && canBizCreate('logistics');
+      allow create: if isVerifiedUser() && isValidShipment(incoming(), shipmentId) && (
+        canBizCreate('logistics')
+        || (
+          isOwnTransporterWorkspace(incoming().businessId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+        )
+      );
       allow update: if isVerifiedUser() && (
         isAdmin() || (
           !(existing().status in ['delivered', 'cancelled', 'returned'])
@@ -1345,9 +1358,12 @@ service cloud.firestore {
     match /audit_logs/{logId} {
       allow read: if canBizRead2('settings', 'reports');
       allow create: if isVerifiedUser() && isValidAuditLog(incoming(), logId)
-        && matchesBusinessOwner(incoming()) && incoming().actorUid == request.auth.uid
+        && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time
-        && (incoming().ownerId == request.auth.uid || isActiveBusinessMember(incoming().businessId));
+        && (
+          (matchesBusinessOwner(incoming()) && (incoming().ownerId == request.auth.uid || isActiveBusinessMember(incoming().businessId)))
+          || (isOwnTransporterWorkspace(incoming().businessId) && incoming().ownerId == request.auth.uid)
+        );
       allow update, delete: if false;
     }
 
@@ -1663,6 +1679,10 @@ service cloud.firestore {
               || hasOpsMemberPerm(incoming().businessId)
             )
           ) || (
+            isOwnTransporterWorkspace(incoming().businessId)
+            && incoming().ownerId == request.auth.uid
+            && incoming().category == 'shipment_update'
+          ) || (
             incoming().category == 'shipment_update' && ('shipmentId' in incoming())
             && exists(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
             && matchesDriverIdentity(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
@@ -1691,7 +1711,7 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidFcmDeviceToken(incoming(), tokenId)
         && incoming().ownerId == request.auth.uid
-        && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId))
+        && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId) || isOwnTransporterWorkspace(incoming().businessId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
         && isValidFcmDeviceToken(incoming(), tokenId)
@@ -1700,11 +1720,16 @@ service cloud.firestore {
             existing().ownerId == request.auth.uid
             && incoming().id == existing().id && incoming().ownerId == existing().ownerId
             && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-            && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId))
+            && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId) || isOwnTransporterWorkspace(incoming().businessId))
             && incoming().diff(existing()).affectedKeys().hasOnly(['businessId', 'token', 'platform', 'userAgent', 'enabled', 'updatedAt'])
           )
         );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /notification_delivery_logs/{logId} {
+      allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
     }
 
     // -------------------------------------------------------------------------
@@ -1877,6 +1902,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (
           (matchesBusinessOwner(incoming()) && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics')))
+          || (isOwnTransporterWorkspace(incoming().businessId) && incoming().ownerId == request.auth.uid)
           || isDriverOfShipmentDoc(incoming().shipmentId, incoming())
         );
       allow update, delete: if false;
@@ -2007,6 +2033,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (
           (matchesBusinessOwner(incoming()) && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics')))
+          || (isOwnTransporterWorkspace(incoming().businessId) && incoming().ownerId == request.auth.uid)
           || isDriverOfShipmentDoc(incoming().shipmentId, incoming())
         );
       allow update: if false;

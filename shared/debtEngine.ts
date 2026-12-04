@@ -14,6 +14,7 @@ import {
   safeSubtractMoney,
   toMinorUnits,
 } from './inventoryHelpers';
+import { formatDebtPushMessage } from './pushNotificationEngine';
 
 export const LINKED_SALE_DEBT_PREFIX = 'debt_sale_';
 
@@ -170,7 +171,7 @@ export function applyDebtPaymentMath(
 
 /**
  * Generates proactive AI debt reminders for unpaid debts (`remainingBalance > 0`)
- * that are overdue, due today, due within 3 days, or due within 7 days.
+ * that are overdue, due today, due tomorrow (1 day), due within 3 days, or due within 7 days.
  * Settled debts (`remainingBalance <= 0`) immediately emit zero reminders.
  */
 export function generateDebtReminders(
@@ -219,65 +220,122 @@ export function generateDebtReminders(
           ? isCustomer
             ? `Deni la Mteja Limechelewa · ${counterparty}`
             : `Deni la Biashara Limechelewa · ${counterparty}`
-          : isCustomer
-            ? `Overdue Customer Debt · ${counterparty}`
-            : `Overdue Business Debt · ${counterparty}`;
+          : lang === 'fr'
+            ? isCustomer
+              ? `Dette client en retard · ${counterparty}`
+              : `Dette entreprise en retard · ${counterparty}`
+            : isCustomer
+              ? `Overdue Customer Debt · ${counterparty}`
+              : `Overdue Business Debt · ${counterparty}`;
       message =
         lang === 'sw'
           ? `DENI LIMECHELEWA: Malipo ya ${counterparty} hayajakamilika.`
-          : `OVERDUE DEBT: Payment for ${counterparty} (${formattedAmt}) is ${overdueDays} day(s) overdue.`;
+          : lang === 'fr'
+            ? `DETTE EN RETARD : Le paiement de ${counterparty} (${formattedAmt}) a ${overdueDays} jour(s) de retard.`
+            : `OVERDUE DEBT: Payment for ${counterparty} (${formattedAmt}) is ${overdueDays} day(s) overdue.`;
       detailText =
         lang === 'sw'
           ? `Salio la ${formattedAmt} lilichelewa siku ${overdueDays} zilizopita (Mwisho: ${debt.dueDate}).`
-          : `Remaining balance of ${formattedAmt} is ${overdueDays} day(s) past due (${debt.dueDate}).`;
+          : lang === 'fr'
+            ? `Solde restant de ${formattedAmt} en retard de ${overdueDays} jour(s) (${debt.dueDate}).`
+            : `Remaining balance of ${formattedAmt} is ${overdueDays} day(s) past due (${debt.dueDate}).`;
     } else if (daysRemaining === 0) {
       urgency = 'due_today';
       severity = 'critical';
       title =
         lang === 'sw'
           ? `Leo ni Siku ya Malipo · ${counterparty}`
-          : `Due Today · ${counterparty}`;
+          : lang === 'fr'
+            ? `Échéance aujourd'hui · ${counterparty}`
+            : `Due Today · ${counterparty}`;
       message =
         lang === 'sw'
           ? `LEO NI SIKU YA MALIPO: Deni la ${counterparty} la ${formattedAmt} linatakiwa kulipwa leo.`
-          : `PAYMENT DUE TODAY: Debt for ${counterparty} of ${formattedAmt} is due today.`;
+          : lang === 'fr'
+            ? `ÉCHÉANCE AUJOURD'HUI : La dette de ${counterparty} (${formattedAmt}) doit être réglée aujourd'hui.`
+            : `PAYMENT DUE TODAY: Debt for ${counterparty} of ${formattedAmt} is due today.`;
       detailText =
         lang === 'sw'
           ? isCustomer
             ? `Mfuate ${counterparty} kukamilisha malipo leo (${debt.dueDate}).`
             : `Kamilisha malipo kwa ${counterparty} leo (${debt.dueDate}).`
-          : `Follow up to settle ${formattedAmt} today (${debt.dueDate}).`;
+          : lang === 'fr'
+            ? `Effectuez le suivi pour régler ${formattedAmt} aujourd'hui (${debt.dueDate}).`
+            : `Follow up to settle ${formattedAmt} today (${debt.dueDate}).`;
+    } else if (daysRemaining === 1) {
+      urgency = 'due_1_day';
+      severity = 'warning';
+      title =
+        lang === 'sw'
+          ? `Kesho ni Mwisho wa Malipo · ${counterparty}`
+          : lang === 'fr'
+            ? `Échéance demain · ${counterparty}`
+            : `Due Tomorrow · ${counterparty}`;
+      message =
+        lang === 'sw'
+          ? `Tahadhari: Kesho ni siku ya mwisho ya kulipa deni la ${counterparty} (${formattedAmt}).`
+          : lang === 'fr'
+            ? `Alerte : Demain est le dernier jour pour payer la dette de ${counterparty} (${formattedAmt}).`
+            : `Warning: Tomorrow is the final day to pay ${counterparty} (${formattedAmt}).`;
+      detailText =
+        lang === 'sw'
+          ? `${counterparty} · Mwisho wa kulipa: ${debt.dueDate}.`
+          : lang === 'fr'
+            ? `${counterparty} · Date d'échéance : ${debt.dueDate}.`
+            : `${counterparty} · Due date: ${debt.dueDate}.`;
     } else if (daysRemaining <= 3) {
       urgency = 'due_3_days';
       severity = 'warning';
       title =
         lang === 'sw'
           ? `Malipo Yanakaribia · ${counterparty}`
-          : `Payment Approaching · ${counterparty}`;
+          : lang === 'fr'
+            ? `Paiement imminent · ${counterparty}`
+            : `Payment Approaching · ${counterparty}`;
       message =
         lang === 'sw'
           ? `Tahadhari: Malipo ya ${formattedAmt} yanakaribia. Siku ${daysRemaining} zimebaki.`
-          : `Warning: Payment of ${formattedAmt} for ${counterparty} is approaching. ${daysRemaining} day(s) left.`;
+          : lang === 'fr'
+            ? `Alerte : Le paiement de ${formattedAmt} pour ${counterparty} approche. ${daysRemaining} jour(s) restant(s).`
+            : `Warning: Payment of ${formattedAmt} for ${counterparty} is approaching. ${daysRemaining} day(s) left.`;
       detailText =
         lang === 'sw'
           ? `${counterparty} · Mwisho wa kulipa: ${debt.dueDate}.`
-          : `${counterparty} · Due date: ${debt.dueDate}.`;
+          : lang === 'fr'
+            ? `${counterparty} · Date d'échéance : ${debt.dueDate}.`
+            : `${counterparty} · Due date: ${debt.dueDate}.`;
     } else {
       urgency = 'due_7_days';
       severity = 'upcoming';
       title =
         lang === 'sw'
           ? `Ukumbusho wa Deni · ${counterparty}`
-          : `Debt Reminder · ${counterparty}`;
+          : lang === 'fr'
+            ? `Rappel de dette · ${counterparty}`
+            : `Debt Reminder · ${counterparty}`;
       message =
         lang === 'sw'
           ? `Ukumbusho: Deni la ${formattedAmt} linatakiwa kulipwa ndani ya siku ${daysRemaining}.`
-          : `Reminder: Debt of ${formattedAmt} for ${counterparty} is due within ${daysRemaining} day(s).`;
+          : lang === 'fr'
+            ? `Rappel : La dette de ${formattedAmt} pour ${counterparty} arrive à échéance dans ${daysRemaining} jour(s).`
+            : `Reminder: Debt of ${formattedAmt} for ${counterparty} is due within ${daysRemaining} day(s).`;
       detailText =
         lang === 'sw'
           ? `${counterparty} · Mwisho wa kulipa: ${debt.dueDate}.`
-          : `${counterparty} · Due date: ${debt.dueDate}.`;
+          : lang === 'fr'
+            ? `${counterparty} · Date d'échéance : ${debt.dueDate}.`
+            : `${counterparty} · Due date: ${debt.dueDate}.`;
     }
+
+    const pushFormatted = formatDebtPushMessage({
+      urgency,
+      remainingBalance: remaining,
+      currency: cur,
+      counterpartyName: counterparty,
+      dueDate: debt.dueDate,
+      debtType: debt.debtType,
+      language: lang,
+    });
 
     reminders.push({
       id: `debt_rem_${debt.id}_${urgency}`,
@@ -294,16 +352,18 @@ export function generateDebtReminders(
       severity,
       title,
       message,
+      pushBody: pushFormatted.body,
       detailText,
-      route: `/debts?highlight=${encodeURIComponent(debt.id)}`,
+      route: `/debts?highlight=${encodeURIComponent(debt.id)}&businessId=${encodeURIComponent(debt.businessId)}`,
     });
   }
 
   const urgencyWeight: Record<DebtReminderUrgency, number> = {
     overdue: 0,
     due_today: 1,
-    due_3_days: 2,
-    due_7_days: 3,
+    due_1_day: 2,
+    due_3_days: 3,
+    due_7_days: 4,
   };
 
   return reminders.sort((a, b) => {

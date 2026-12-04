@@ -42,6 +42,10 @@ import {
   type EnablePushResult,
 } from '../services/dailyNotificationService';
 import { DEFAULT_DAILY_NOTIFICATION_TIME, isScheduleDue } from '../../shared/dailyReportCalculator';
+import {
+  buildBrandedFcmPayload,
+  DEFAULT_TIMEZONE,
+} from '../../shared/pushNotificationEngine';
 import { evaluateSmartBusinessAlerts } from '../../shared/smartAlertsEngine';
 import {
   dismissBusinessNotification,
@@ -211,7 +215,7 @@ interface AuthContextValue {
   unreadBusinessNotifCount: number;
   generatingDailyReport: boolean;
   pushPermissionState: NotificationPermission | 'unsupported';
-  foregroundPushToast: { title: string; body: string; route: string } | null;
+  foregroundPushToast: { title: string; body: string; route: string; businessId?: string } | null;
   saveNotificationPreferences: (patch: {
     enabled: boolean;
     preferredTime: string;
@@ -337,6 +341,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     title: string;
     body: string;
     route: string;
+    businessId?: string;
   } | null>(null);
   const [loginActivity, setLoginActivity] = useState<LoginActivityRecord[]>([]);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -799,7 +804,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     () => ({
       numberFormat: activeBusiness?.numberFormat || 'en-US',
       dateFormat: activeBusiness?.dateFormat || 'DD MMM YYYY',
-      timezone: activeBusiness?.timezone || 'UTC',
+      timezone: activeBusiness?.timezone || DEFAULT_TIMEZONE,
     }),
     [activeBusiness?.numberFormat, activeBusiness?.dateFormat, activeBusiness?.timezone],
   );
@@ -826,7 +831,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const todayBizDate = useMemo(
-    () => todayIsoDate(activeBusiness?.timezone || 'UTC'),
+    () => todayIsoDate(activeBusiness?.timezone || DEFAULT_TIMEZONE),
     [activeBusiness?.timezone],
   );
 
@@ -1468,7 +1473,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     void subscribeForegroundPushMessages((payload) => {
       if (!active) return;
-      setForegroundPushToast(payload);
+      setForegroundPushToast({
+        title: payload.title,
+        body: payload.body,
+        route: payload.route,
+        businessId: payload.businessId,
+      });
       showBrowserNotificationSafe(payload.title, payload.body, payload.route);
     }).then((unsub) => {
       if (active) cleanup = unsub;
@@ -1648,11 +1658,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (notifiedPushKeysRef.current.has(memKey)) return;
     notifiedPushKeysRef.current.add(memKey);
 
-    showBrowserNotificationSafe(pendingPush.title, pendingPush.message, pendingPush.route);
+    const matchingReminder =
+      pendingPush.relatedEntityType === 'debt' && pendingPush.relatedEntityId
+        ? debtReminders.find((r) => r.debtId === pendingPush.relatedEntityId)
+        : undefined;
+    const branded = buildBrandedFcmPayload({
+      notification: {
+        ...pendingPush,
+        businessName: pendingPush.businessName || activeBusiness.name,
+      },
+      pushBodyOverride: matchingReminder?.pushBody,
+      language,
+    });
+
+    showBrowserNotificationSafe(branded.title, branded.body, branded.route);
     setForegroundPushToast({
-      title: pendingPush.title,
-      body: pendingPush.message,
-      route: pendingPush.route,
+      title: branded.title,
+      body: branded.body,
+      route: branded.route,
+      businessId: activeBusiness.id,
     });
     void markNotificationPushDelivered(pendingPush.id);
   }, [
@@ -1660,8 +1684,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     user?.uid,
     emailVerified,
     activeBusiness?.id,
+    activeBusiness?.name,
     notificationPreferences?.pushEnabled,
     businessNotifications,
+    debtReminders,
+    language,
   ]);
 
   const saveNotificationPreferences = async (patch: {
@@ -1824,7 +1851,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     if (!isOnline || profile?.accountStatus === 'suspended') return;
 
-    const tz = notificationPreferences.timezone || activeBusiness.timezone || 'UTC';
+    const tz = notificationPreferences.timezone || activeBusiness.timezone || DEFAULT_TIMEZONE;
     const due = isScheduleDue(
       notificationPreferences.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME,
       tz,
@@ -2055,6 +2082,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await changeLanguage(targetBiz.language);
     }
   };
+
+  // Auto-switch business when opening a deep-linked push URL (?businessId=...) or receiving SW postMessage
+  useEffect(() => {
+    if (typeof window === 'undefined' || !authReady || !user || !emailVerified || !profile) return;
+
+    const applyBusinessFromUrl = () => {
+      const targetBizId = new URLSearchParams(window.location.search).get('businessId');
+      if (
+        targetBizId &&
+        targetBizId !== activeBusiness?.id &&
+        businesses.some((b) => b.id === targetBizId)
+      ) {
+        void switchBusiness(targetBizId);
+      }
+    };
+
+    applyBusinessFromUrl();
+    window.addEventListener('popstate', applyBusinessFromUrl);
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (!msg || msg.type !== 'NEXORA_PUSH_NAVIGATE') return;
+      if (
+        typeof msg.businessId === 'string' &&
+        msg.businessId &&
+        msg.businessId !== activeBusiness?.id &&
+        businesses.some((b) => b.id === msg.businessId)
+      ) {
+        void switchBusiness(msg.businessId);
+      }
+      if (typeof msg.route === 'string' && msg.route.startsWith('/')) {
+        window.history.pushState({}, '', msg.route);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
+    return () => {
+      window.removeEventListener('popstate', applyBusinessFromUrl);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [authReady, user?.uid, emailVerified, profile?.uid, businesses, activeBusiness?.id]);
 
   const createBusiness = async (input: {
     name: string;

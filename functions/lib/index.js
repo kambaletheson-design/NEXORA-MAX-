@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.sendDailyReportPush = exports.scheduledDailyBusinessNotifications = void 0;
+exports.sendUpdatedBusinessNotificationPush = exports.sendDailyReportPush = exports.scheduledDailyBusinessNotifications = void 0;
 const app_1 = require("firebase-admin/app");
 const firestore_1 = require("firebase-admin/firestore");
 const messaging_1 = require("firebase-admin/messaging");
@@ -9,6 +9,8 @@ const scheduler_1 = require("firebase-functions/v2/scheduler");
 const genai_1 = require("@google/genai");
 const PROJECT_ID = 'nexora-max';
 const FIRESTORE_DATABASE_ID = 'ai-studio-68bedab8-3aba-4d9e-9578-e9742d015323';
+const DEFAULT_TIMEZONE = 'Africa/Dar_es_Salaam';
+const BRANDED_PUSH_TITLE = 'NEXORA MAX';
 const app = (0, app_1.initializeApp)({ projectId: PROJECT_ID });
 const db = (0, firestore_1.getFirestore)(app, FIRESTORE_DATABASE_ID);
 const messaging = (0, messaging_1.getMessaging)(app);
@@ -31,10 +33,10 @@ function formatMoneySimple(amount, currency) {
         return `${currency} ${round2(amount)}`;
     }
 }
-function getDateAndTimeInTz(timezone = 'UTC', now = new Date()) {
+function getDateAndTimeInTz(timezone = DEFAULT_TIMEZONE, now = new Date()) {
     try {
         const parts = new Intl.DateTimeFormat('en-CA', {
-            timeZone: timezone || 'UTC',
+            timeZone: timezone || DEFAULT_TIMEZONE,
             year: 'numeric',
             month: '2-digit',
             day: '2-digit',
@@ -55,13 +57,14 @@ function getDateAndTimeInTz(timezone = 'UTC', now = new Date()) {
         }
     }
     catch {
-        // Fallback UTC
+        // Fallback to DEFAULT_TIMEZONE below
     }
-    const hour = now.getUTCHours();
-    const minute = now.getUTCMinutes();
-    const y = now.getUTCFullYear();
-    const m = String(now.getUTCMonth() + 1).padStart(2, '0');
-    const d = String(now.getUTCDate()).padStart(2, '0');
+    const darTime = new Date(now.getTime() + 3 * 3600 * 1000);
+    const hour = darTime.getUTCHours();
+    const minute = darTime.getUTCMinutes();
+    const y = darTime.getUTCFullYear();
+    const m = String(darTime.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(darTime.getUTCDate()).padStart(2, '0');
     return {
         isoDate: `${y}-${m}-${d}`,
         hour,
@@ -90,8 +93,110 @@ function diffDaysIso(earlierIso, laterIso) {
 function isIsoDateLike(value) {
     return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value.trim());
 }
+function normalizeLang(lang) {
+    if (lang === 'en' || lang === 'fr' || lang === 'sw')
+        return lang;
+    return 'sw';
+}
+function isCategoryEnabledFn(category, categories) {
+    if (!categories)
+        return true;
+    switch (category) {
+        case 'daily_summary':
+        case 'business_report':
+            return categories.dailySummary !== false;
+        case 'sales_report':
+        case 'sales_performance':
+            return categories.salesReports !== false && categories.salesPerformance !== false;
+        case 'low_stock':
+        case 'stock_forecast':
+            return categories.lowStock !== false;
+        case 'expiring_stock':
+            return categories.expiringStock !== false && categories.lowStock !== false;
+        case 'expense_alert':
+        case 'expense_budget':
+            return categories.expenseAlerts !== false && categories.expenseBudget !== false;
+        case 'payment_alert':
+        case 'upcoming_payment':
+        case 'payable_debt':
+        case 'customer_debt':
+        case 'debt_alert':
+            return categories.payments !== false;
+        case 'key_activity':
+        case 'shipment_update':
+            return categories.keyActivities !== false;
+        default:
+            return true;
+    }
+}
+function resolvePushCategoryPrefix(category, lang) {
+    switch (category) {
+        case 'customer_debt':
+        case 'debt_alert':
+            return lang === 'sw' ? '🔴 MADENI:' : lang === 'fr' ? '🔴 DETTES:' : '🔴 DEBTS:';
+        case 'payable_debt':
+        case 'upcoming_payment':
+        case 'payment_alert':
+            return lang === 'sw' ? '🟡 MALIPO:' : lang === 'fr' ? '🟡 PAIEMENTS:' : '🟡 PAYMENTS:';
+        case 'low_stock':
+        case 'stock_forecast':
+        case 'expiring_stock':
+            return lang === 'sw' ? '🟠 STOO:' : lang === 'fr' ? '🟠 STOCK:' : '🟠 INVENTORY:';
+        case 'sales_performance':
+        case 'sales_report':
+        case 'business_report':
+        case 'daily_summary':
+            return lang === 'sw' ? '🟢 MAUZO:' : lang === 'fr' ? '🟢 VENTES:' : '🟢 SALES:';
+        default:
+            return '🔵 AI:';
+    }
+}
+function appendBusinessContextToRoute(route, businessId) {
+    const cleanRoute = (route || '').trim() || '/notifications';
+    const normalized = cleanRoute.startsWith('/') ? cleanRoute : `/${cleanRoute}`;
+    if (!businessId)
+        return normalized;
+    if (normalized.includes('businessId='))
+        return normalized;
+    const sep = normalized.includes('?') ? '&' : '?';
+    return `${normalized}${sep}businessId=${encodeURIComponent(businessId)}`;
+}
+function formatDebtPushBodyFn(params) {
+    const amt = formatMoneySimple(params.remainingBalance, params.currency || 'TZS');
+    if (params.language === 'sw') {
+        if (params.daysRemaining < 0)
+            return 'Deni lako limechelewa. Fungua NEXORA MAX kuona maelezo.';
+        if (params.daysRemaining === 0)
+            return 'Leo ni siku ya kulipa deni lako.';
+        if (params.daysRemaining === 1)
+            return 'Kesho ni siku ya mwisho ya kulipa deni lako.';
+        if (params.daysRemaining <= 3)
+            return 'Tahadhari: Siku 3 zimebaki kabla ya tarehe ya kulipa deni.';
+        return `Ukumbusho: Deni lako la ${amt} linatakiwa kulipwa ndani ya siku 7.`;
+    }
+    if (params.language === 'fr') {
+        if (params.daysRemaining < 0)
+            return 'Votre dette est en retard. Ouvrez NEXORA MAX pour voir les détails.';
+        if (params.daysRemaining === 0)
+            return `Aujourd'hui est la date d'échéance de votre dette (${amt}).`;
+        if (params.daysRemaining === 1)
+            return `Demain est le dernier jour pour régler votre dette (${amt}).`;
+        if (params.daysRemaining <= 3)
+            return `Alerte : Il reste 3 jours avant l'échéance de la dette (${amt}).`;
+        return `Rappel : Votre dette de ${amt} (${params.counterpartyName}) doit être réglée sous 7 jours.`;
+    }
+    if (params.daysRemaining < 0)
+        return 'Your debt is overdue. Open NEXORA MAX to view details.';
+    if (params.daysRemaining === 0)
+        return `Today is the due date for your debt (${amt}).`;
+    if (params.daysRemaining === 1)
+        return `Tomorrow is the final due date for your debt (${amt}).`;
+    if (params.daysRemaining <= 3)
+        return `Alert: 3 days remaining before debt due date (${amt}).`;
+    return `Reminder: Your debt of ${amt} (${params.counterpartyName}) is due within 7 days.`;
+}
 function isDueNow(pref, now) {
-    const tz = pref.timezone || 'UTC';
+    const tz = pref.timezone || DEFAULT_TIMEZONE;
     const { isoDate, hour, minute, greetingPeriod } = getDateAndTimeInTz(tz, now);
     if (!pref.enabled)
         return { due: false, reportDate: isoDate, greetingPeriod };
@@ -173,10 +278,10 @@ async function generateAiInsightsServer(metrics, language) {
     }
     return null;
 }
-async function sendPushToOwner(ownerId, title, body, route, notificationId) {
+async function sendPushToOwner(params) {
     const tokensSnap = await db
         .collection('fcm_tokens')
-        .where('ownerId', '==', ownerId)
+        .where('ownerId', '==', params.ownerId)
         .where('enabled', '==', true)
         .get();
     const tokenDocs = tokensSnap.docs
@@ -184,39 +289,120 @@ async function sendPushToOwner(ownerId, title, body, route, notificationId) {
         .filter((t) => t.token.length >= 10);
     if (tokenDocs.length === 0)
         return false;
-    const response = await messaging.sendEachForMulticast({
+    const prefix = resolvePushCategoryPrefix(params.category, params.language);
+    const bizTag = params.businessName ? `[${params.businessName}] ` : '';
+    const body = /^(🔴|🟠|🟡|🟢|🔵)\s/.test(params.rawBody)
+        ? `${bizTag}${params.rawBody}`
+        : `${prefix} ${bizTag}${params.rawBody}`;
+    const route = appendBusinessContextToRoute(params.route, params.businessId);
+    const tag = `nexora_${params.notificationId}`.slice(0, 120);
+    let response = await messaging.sendEachForMulticast({
         tokens: tokenDocs.map((t) => t.token),
-        notification: { title, body },
-        data: { title, body, route, notificationId },
+        notification: { title: BRANDED_PUSH_TITLE, body },
+        data: {
+            title: BRANDED_PUSH_TITLE,
+            body,
+            route,
+            notificationId: params.notificationId,
+            businessId: params.businessId,
+            businessName: params.businessName,
+            category: params.category,
+            icon: '/pwa-192x192.png',
+        },
         webpush: {
+            notification: {
+                title: BRANDED_PUSH_TITLE,
+                body,
+                icon: '/pwa-192x192.png',
+                tag,
+            },
             fcmOptions: { link: route },
         },
     });
+    const retryTokenDocs = [];
     const invalidTokenIds = [];
     response.responses.forEach((resp, idx) => {
         if (!resp.success) {
-            const code = resp.error?.code || '';
+            const code = String(resp.error?.code || '').toLowerCase();
             if (code.includes('registration-token-not-registered') ||
-                code.includes('invalid-registration-token')) {
+                code.includes('invalid-registration-token') ||
+                code.includes('mismatch-sender-id') ||
+                code.includes('invalid-argument')) {
                 invalidTokenIds.push(tokenDocs[idx].id);
+            }
+            else if (code.includes('internal-error') ||
+                code.includes('unavailable') ||
+                code.includes('quota-exceeded')) {
+                retryTokenDocs.push(tokenDocs[idx]);
             }
         }
     });
+    if (retryTokenDocs.length > 0) {
+        await new Promise((r) => setTimeout(r, 500));
+        const retryResp = await messaging.sendEachForMulticast({
+            tokens: retryTokenDocs.map((t) => t.token),
+            notification: { title: BRANDED_PUSH_TITLE, body },
+            data: {
+                title: BRANDED_PUSH_TITLE,
+                body,
+                route,
+                notificationId: params.notificationId,
+                businessId: params.businessId,
+                businessName: params.businessName,
+                category: params.category,
+                icon: '/pwa-192x192.png',
+            },
+            webpush: {
+                notification: {
+                    title: BRANDED_PUSH_TITLE,
+                    body,
+                    icon: '/pwa-192x192.png',
+                    tag,
+                },
+                fcmOptions: { link: route },
+            },
+        });
+        if (retryResp.successCount > 0) {
+            response = {
+                ...response,
+                successCount: response.successCount + retryResp.successCount,
+                failureCount: Math.max(0, response.failureCount - retryResp.successCount),
+            };
+        }
+    }
     if (invalidTokenIds.length > 0) {
         const batch = db.batch();
         invalidTokenIds.forEach((id) => {
-            batch.update(db.collection('fcm_tokens').doc(id), {
-                enabled: false,
-                updatedAt: firestore_1.FieldValue.serverTimestamp(),
-            });
+            batch.delete(db.collection('fcm_tokens').doc(id));
         });
         await batch.commit();
     }
+    const logId = `dlog_${params.notificationId.slice(0, 64)}_${Date.now()}`;
+    await db.collection('notification_delivery_logs').doc(logId).set({
+        id: logId,
+        ownerId: params.ownerId,
+        businessId: params.businessId,
+        notificationId: params.notificationId,
+        category: params.category,
+        title: BRANDED_PUSH_TITLE,
+        body: body.slice(0, 500),
+        route,
+        totalTargets: tokenDocs.length,
+        successCount: response.successCount,
+        prunedCount: invalidTokenIds.length,
+        failedCount: response.failureCount,
+        status: response.successCount > 0
+            ? response.failureCount > 0
+                ? 'partial'
+                : 'sent'
+            : 'failed',
+        createdAt: firestore_1.FieldValue.serverTimestamp(),
+    });
     return response.successCount > 0;
 }
 exports.scheduledDailyBusinessNotifications = (0, scheduler_1.onSchedule)({
     schedule: 'every 15 minutes',
-    timeZone: 'UTC',
+    timeZone: DEFAULT_TIMEZONE,
     memory: '512MiB',
 }, async () => {
     const now = new Date();
@@ -241,9 +427,9 @@ exports.scheduledDailyBusinessNotifications = (0, scheduler_1.onSchedule)({
             continue;
         }
         const bizData = bizSnap.data();
-        const currency = String(bizData.currency || pref.currency || 'USD');
-        const timezone = String(bizData.timezone || pref.timezone || 'UTC');
-        const language = String(bizData.language || pref.language || 'en');
+        const currency = String(bizData.currency || pref.currency || 'TZS');
+        const timezone = String(bizData.timezone || pref.timezone || DEFAULT_TIMEZONE);
+        const language = normalizeLang(bizData.language || pref.language);
         const reportDate = scheduleState.reportDate;
         const previousDayDate = addDaysIso(reportDate, -1);
         const reportPeriod = `${reportDate} (vs ${previousDayDate})`;
@@ -254,19 +440,31 @@ exports.scheduledDailyBusinessNotifications = (0, scheduler_1.onSchedule)({
         if (existingReportSnap.exists && pref.lastSentDate && pref.lastSentDate.slice(0, 10) === reportDate) {
             continue;
         }
-        // Query strictly this owner's & business's real Firestore records
-        const [productsSnap, salesSnap, expensesSnap, incomesSnap, purchasesSnap] = await Promise.all([
+        // Query strictly this owner's & business's real Firestore records (including subcollection sales + debts)
+        const [productsSnap, subSalesSnap, topSalesSnap, expensesSnap, incomesSnap, purchasesSnap, debtsSnap] = await Promise.all([
             db.collection('products').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
+            db.collection('businesses').doc(pref.businessId).collection('sales').get(),
             db.collection('sales').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
             db.collection('expenses').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
             db.collection('incomes').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
             db.collection('purchases').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
+            db.collection('debts').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
         ]);
         const products = productsSnap.docs.map((d) => d.data());
-        const sales = salesSnap.docs.map((d) => d.data());
+        const salesMap = new Map();
+        for (const d of topSalesSnap.docs) {
+            const rec = d.data();
+            salesMap.set(String(rec.id || d.id), rec);
+        }
+        for (const d of subSalesSnap.docs) {
+            const rec = d.data();
+            salesMap.set(String(rec.id || d.id), rec);
+        }
+        const sales = Array.from(salesMap.values());
         const expenses = expensesSnap.docs.map((d) => d.data());
         const incomes = incomesSnap.docs.map((d) => d.data());
         const purchases = purchasesSnap.docs.map((d) => d.data());
+        const debts = debtsSnap.docs.map((d) => d.data());
         const dailySales = sales.filter((s) => String(s.saleDate || '').slice(0, 10) === reportDate);
         const dailyExpenses = expenses.filter((e) => String(e.expenseDate || '').slice(0, 10) === reportDate);
         const dailyIncomes = incomes.filter((i) => String(i.incomeDate || '').slice(0, 10) === reportDate);
@@ -802,6 +1000,87 @@ exports.scheduledDailyBusinessNotifications = (0, scheduler_1.onSchedule)({
                 route: '/reports?section=debts',
             });
         }
+        // Automated Debt Reminders (7d, 3d, 1d, 0d, overdue) + Paid Debt Auto-Resolution
+        for (const debt of debts) {
+            const debtId = String(debt.id || '');
+            if (!debtId)
+                continue;
+            const origAmt = Number(debt.originalAmount || 0);
+            const paidAmt = Number(debt.amountPaid || 0);
+            const remaining = round2(Math.max(0, origAmt - paidAmt));
+            const reminderDocId = `smart_${pref.businessId}_debt_rem_${debtId.toLowerCase().replace(/[^a-z0-9_-]+/g, '_')}`;
+            if (remaining <= 0 || debt.status === 'paid') {
+                const existingRem = await db.collection('business_notifications').doc(reminderDocId).get();
+                if (existingRem.exists && existingRem.data()?.status === 'active') {
+                    await existingRem.ref.update({
+                        status: 'resolved',
+                        isRead: true,
+                        resolvedAtIso: now.toISOString(),
+                        resolvedBy: 'system_auto',
+                        updatedAt: firestore_1.FieldValue.serverTimestamp(),
+                    });
+                }
+                continue;
+            }
+            if (!isIsoDateLike(debt.dueDate) || !isCategoryEnabledFn('customer_debt', cats))
+                continue;
+            const dueYmd = String(debt.dueDate).slice(0, 10);
+            const daysRemaining = diffDaysIso(reportDate, dueYmd);
+            if (daysRemaining > 7)
+                continue;
+            const urgencyTag = daysRemaining < 0
+                ? 'overdue'
+                : daysRemaining === 0
+                    ? 'due_today'
+                    : daysRemaining === 1
+                        ? 'due_1_day'
+                        : daysRemaining <= 3
+                            ? 'due_3_days'
+                            : 'due_7_days';
+            const debtCur = String(debt.currency || currency || 'TZS');
+            const counterparty = String(debt.counterpartyName || 'Customer');
+            const pushMsg = formatDebtPushBodyFn({
+                daysRemaining,
+                remainingBalance: remaining,
+                currency: debtCur,
+                counterpartyName: counterparty,
+                language,
+            });
+            const sev = daysRemaining <= 0 ? 'critical' : daysRemaining <= 3 ? 'warning' : 'upcoming';
+            const prio = daysRemaining <= 0 ? 'high' : 'medium';
+            const fp = `debt_rem:${debtId}:${urgencyTag}:${remaining}:${dueYmd}`;
+            const remRef = db.collection('business_notifications').doc(reminderDocId);
+            const remSnap = await remRef.get();
+            const prevFp = remSnap.exists ? String(remSnap.data()?.fingerprint || '') : '';
+            if (!remSnap.exists || prevFp !== fp || remSnap.data()?.status === 'resolved') {
+                await remRef.set({
+                    id: reminderDocId,
+                    ownerId: pref.ownerId,
+                    businessId: pref.businessId,
+                    businessName: metricsSummary.businessName,
+                    reportId: `smart_${pref.businessId}_${reportDate}`,
+                    reportDate,
+                    reportPeriod,
+                    category: debt.debtType === 'customer' ? 'customer_debt' : 'upcoming_payment',
+                    severity: sev,
+                    priority: prio,
+                    status: 'active',
+                    relatedEntityType: 'debt',
+                    relatedEntityId: debtId,
+                    metricValue: remaining,
+                    currency: debtCur,
+                    dueDate: dueYmd,
+                    fingerprint: fp,
+                    title: `${counterparty} · ${formatMoneySimple(remaining, debtCur)}`,
+                    message: pushMsg.slice(0, 600),
+                    route: `/debts?highlight=${encodeURIComponent(debtId)}&businessId=${encodeURIComponent(pref.businessId)}`,
+                    isRead: false,
+                    pushDelivered: false,
+                    createdAt: remSnap.exists && remSnap.data()?.createdAt ? remSnap.data().createdAt : firestore_1.FieldValue.serverTimestamp(),
+                    updatedAt: firestore_1.FieldValue.serverTimestamp(),
+                }, { merge: true });
+            }
+        }
         for (const notif of notificationsToCreate) {
             const notifRef = db.collection('business_notifications').doc(notif.id);
             const existingNotifSnap = await notifRef.get();
@@ -812,15 +1091,17 @@ exports.scheduledDailyBusinessNotifications = (0, scheduler_1.onSchedule)({
                 id: notif.id,
                 ownerId: pref.ownerId,
                 businessId: pref.businessId,
+                businessName: metricsSummary.businessName,
                 reportId,
                 reportDate,
                 reportPeriod,
                 category: notif.category,
                 severity: notif.severity,
                 priority: notif.priority,
+                status: 'active',
                 title: notif.title.slice(0, 180),
                 message: notif.message.slice(0, 600),
-                route: notif.route,
+                route: appendBusinessContextToRoute(notif.route, pref.businessId),
                 isRead: false,
                 pushDelivered: false,
                 createdAt: firestore_1.FieldValue.serverTimestamp(),
@@ -833,30 +1114,77 @@ exports.scheduledDailyBusinessNotifications = (0, scheduler_1.onSchedule)({
         });
     }
 });
-exports.sendDailyReportPush = (0, firestore_2.onDocumentCreated)({
-    document: 'business_notifications/{notificationId}',
-    database: FIRESTORE_DATABASE_ID,
-}, async (event) => {
-    const data = event.data?.data();
+async function dispatchNotificationPushFromSnapshot(snap, notificationId) {
+    const data = snap.data();
     if (!data || data.pushDelivered)
+        return;
+    if (data.status === 'resolved' || data.status === 'dismissed')
         return;
     const ownerId = String(data.ownerId || '');
     const businessId = String(data.businessId || '');
+    const category = String(data.category || 'business_report');
     if (!ownerId || !businessId)
         return;
     const prefSnap = await db
         .collection('notification_preferences')
         .doc(`${ownerId}_${businessId}`)
         .get();
-    if (prefSnap.exists && prefSnap.data()?.pushEnabled === false) {
+    const prefData = prefSnap.exists ? prefSnap.data() : null;
+    if (prefData && prefData.pushEnabled === false) {
         return;
     }
-    const delivered = await sendPushToOwner(ownerId, String(data.title || 'NEXORA MAX Business Update'), String(data.message || 'Your daily business report is available.'), String(data.route || '/notifications'), String(data.id || event.params.notificationId));
+    if (prefData?.categories && !isCategoryEnabledFn(category, prefData.categories)) {
+        return;
+    }
+    let businessName = String(data.businessName || prefData?.businessName || '');
+    if (!businessName) {
+        const bizSnap = await db.collection('businesses').doc(businessId).get();
+        if (bizSnap.exists)
+            businessName = String(bizSnap.data()?.name || '');
+    }
+    const language = normalizeLang(prefData?.language);
+    const delivered = await sendPushToOwner({
+        ownerId,
+        businessId,
+        businessName,
+        category,
+        rawBody: String(data.message || data.title || 'NEXORA MAX update'),
+        route: String(data.route || '/notifications'),
+        notificationId: String(data.id || notificationId),
+        language,
+    });
     if (delivered) {
-        await event.data.ref.update({
+        await snap.ref.update({
             pushDelivered: true,
             updatedAt: firestore_1.FieldValue.serverTimestamp(),
         });
     }
+}
+exports.sendDailyReportPush = (0, firestore_2.onDocumentCreated)({
+    document: 'business_notifications/{notificationId}',
+    database: FIRESTORE_DATABASE_ID,
+}, async (event) => {
+    if (!event.data)
+        return;
+    await dispatchNotificationPushFromSnapshot(event.data, event.params.notificationId);
+});
+exports.sendUpdatedBusinessNotificationPush = (0, firestore_2.onDocumentUpdated)({
+    document: 'business_notifications/{notificationId}',
+    database: FIRESTORE_DATABASE_ID,
+}, async (event) => {
+    const after = event.data?.after;
+    const before = event.data?.before;
+    if (!after || !before)
+        return;
+    const afterData = after.data();
+    const beforeData = before.data();
+    if (!afterData || afterData.pushDelivered)
+        return;
+    if (beforeData?.fingerprint === afterData.fingerprint &&
+        beforeData?.status === afterData.status &&
+        beforeData?.pushDelivered === afterData.pushDelivered) {
+        return;
+    }
+    await dispatchNotificationPushFromSnapshot(after, event.params.notificationId);
 });
 //# sourceMappingURL=index.js.map

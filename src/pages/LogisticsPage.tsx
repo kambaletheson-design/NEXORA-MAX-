@@ -80,6 +80,7 @@ import {
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
   DEFAULT_TRACKING_PLANS,
   evaluateGpsSignal,
+  getLocalizedStatusLabel,
   getStatusMeta,
   isTerminalShipmentStatus,
   NX_SHIPMENT_STATUS_LIST,
@@ -880,7 +881,7 @@ export function LogisticsPage() {
 
   const renderStatusBadge = (s: Shipment) => {
     const meta = getStatusMeta(s.status);
-    const label = i18n.language === 'sw' ? meta.swLabel : meta.enLabel;
+    const label = getLocalizedStatusLabel(meta, i18n.language);
     const tone =
       meta.group === 'delivered'
         ? 'success'
@@ -918,7 +919,7 @@ export function LogisticsPage() {
         <option value="group_exception">{t('logistics.nx.groupException')}</option>
         {NX_SHIPMENT_STATUS_LIST.map((st) => (
           <option key={st.code} value={st.code}>
-            {st.stage}. {i18n.language === 'sw' ? st.swLabel : st.enLabel}
+            {st.stage}. {getLocalizedStatusLabel(st, i18n.language)}
           </option>
         ))}
       </select>
@@ -1308,7 +1309,7 @@ export function LogisticsPage() {
                 <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[380px] overflow-y-auto">
                   {shipmentEvents.slice(0, 12).map((ev) => {
                     const evMeta = getStatusMeta(ev.status);
-                    const evLabel = i18n.language === 'sw' ? evMeta.swLabel : evMeta.enLabel;
+                    const evLabel = getLocalizedStatusLabel(evMeta, i18n.language);
                     return (
                       <div
                         key={ev.id}
@@ -1460,7 +1461,7 @@ export function LogisticsPage() {
                             >
                               {NX_SHIPMENT_STATUS_LIST.map((st) => (
                                 <option key={st.code} value={st.code}>
-                                  {st.stage}. {i18n.language === 'sw' ? st.swLabel : st.enLabel}
+                                  {st.stage}. {getLocalizedStatusLabel(st, i18n.language)}
                                 </option>
                               ))}
                             </select>
@@ -1895,7 +1896,7 @@ export function LogisticsPage() {
                                             {s.trackingCode}
                                           </span>
                                           <span className="text-[10px] font-semibold text-teal-700 dark:text-teal-400">
-                                            {i18n.language === 'sw' ? sMeta.swLabel : sMeta.enLabel}
+                                            {getLocalizedStatusLabel(sMeta, i18n.language)}
                                           </span>
                                         </div>
                                         <p className="text-slate-600 dark:text-slate-300 truncate">
