@@ -90,6 +90,8 @@ import { ShipmentQrModal, ShipmentQrScanner } from '../components/logistics/Ship
 import { ProofOfDeliveryModal } from '../components/logistics/ProofOfDeliveryModal';
 import { CarrierAndSettingsPanel } from '../components/logistics/CarrierAndSettingsPanel';
 import { ShipmentDetailDrawer } from '../components/logistics/ShipmentDetailDrawer';
+import { NexoraConnectButton } from '../components/messaging/NexoraConnectButton';
+import { buildNexoraConnectUrl } from '../../shared/messagingEngine';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import {
@@ -251,6 +253,7 @@ export function LogisticsPage() {
     workspaceDataLoading,
     notificationPreferences,
     fcmTokens,
+    messagingUnreadCount,
     fmtMoney,
     fmtNum,
     fmtDate,
@@ -972,6 +975,11 @@ export function LogisticsPage() {
         }
         actions={
           <>
+            <NexoraConnectButton
+              to={buildNexoraConnectUrl({ from: 'logistics' })}
+              unreadCount={messagingUnreadCount}
+              ariaLabel={t('nexoraConnect.openAria')}
+            />
             <Link
               to="/driver"
               className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-[#101B35] dark:text-slate-100 hover:bg-amber-50/70 dark:hover:bg-slate-800 transition-colors"

@@ -8,6 +8,7 @@ import {
   Clock,
   HardDrive,
   MapPin,
+  MessageSquare,
   RefreshCw,
   RotateCcw,
   Trash2,
@@ -60,6 +61,7 @@ export function OfflineSyncDrawer() {
     queue,
     conflicts,
     gpsQueuedCount,
+    messagingOutboxCount,
     totalPendingCount,
     lastVerifiedSyncAtIso,
     storageUsage,
@@ -204,7 +206,7 @@ export function OfflineSyncDrawer() {
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
-                disabled={!isOnline || syncing || queue.length === 0}
+                disabled={!isOnline || syncing || totalPendingCount === 0}
                 onClick={() => void syncNow(true)}
                 className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-teal-700 disabled:opacity-45 transition-colors whitespace-nowrap"
               >
@@ -347,6 +349,33 @@ export function OfflineSyncDrawer() {
                 className="px-2.5 min-h-[34px] rounded-lg bg-amber-900/10 dark:bg-amber-900/40 text-amber-950 dark:text-amber-100 text-[11px] font-semibold shrink-0 whitespace-nowrap"
               >
                 {t('offline.openDriverConsole')}
+              </button>
+            </section>
+          )}
+
+          {/* Queued Offline Messages Banner */}
+          {messagingOutboxCount > 0 && (
+            <section className="p-3.5 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <MessageSquare className="w-4 h-4 text-[#079B87] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#101B35] dark:text-teal-100">
+                    {t('nexoraConnect.brandTitle')} ({messagingOutboxCount})
+                  </div>
+                  <p className="text-[11px] text-[#066B5D] dark:text-teal-200 mt-0.5">
+                    {t('messages.outboxBannerPending', { count: messagingOutboxCount })}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  navigate('/messages');
+                }}
+                className="px-2.5 min-h-[34px] rounded-lg bg-[#079B87] text-white text-[11px] font-semibold shrink-0 whitespace-nowrap"
+              >
+                {t('common.open', { defaultValue: 'Open' })}
               </button>
             </section>
           )}

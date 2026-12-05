@@ -1,4 +1,9 @@
-import type { SupportedLanguage } from '../src/types/domain';
+import type {
+  DirectConversation,
+  DirectConversationParticipantSnapshot,
+  GroupMembershipLink,
+  SupportedLanguage,
+} from '../src/types/domain';
 
 export type MessagingLang = 'sw' | 'en' | 'fr';
 
@@ -611,3 +616,316 @@ export function buildMessagingFcmNotification(params: {
     },
   };
 }
+
+export type NexoraConnectSource = 'biashara' | 'hub' | 'track' | 'driver' | 'logistics';
+
+export interface BuildNexoraConnectUrlOptions {
+  from?: NexoraConnectSource;
+  chat?: string;
+  group?: string;
+  tab?: 'chats' | 'groups' | 'invites' | 'contacts';
+  shipment?: string;
+  shipmentId?: string;
+  route?: string;
+  cargo?: string;
+  businessId?: string;
+  businessName?: string;
+  status?: string;
+}
+
+export function buildNexoraConnectUrl(options?: BuildNexoraConnectUrlOptions): string {
+  if (!options) return '/messages';
+  const params = new URLSearchParams();
+  if (options.from) params.set('from', options.from);
+  if (options.tab) params.set('tab', options.tab);
+  if (options.group?.trim()) params.set('group', options.group.trim());
+  if (options.chat?.trim()) params.set('chat', options.chat.trim());
+  if (options.shipment?.trim()) params.set('shipment', options.shipment.trim().toUpperCase());
+  if (options.shipmentId?.trim()) params.set('shipmentId', options.shipmentId.trim());
+  if (options.route?.trim()) params.set('route', options.route.trim().slice(0, 140));
+  if (options.cargo?.trim()) params.set('cargo', options.cargo.trim().slice(0, 140));
+  if (options.businessId?.trim()) params.set('businessId', options.businessId.trim());
+  if (options.businessName?.trim()) params.set('businessName', options.businessName.trim().slice(0, 100));
+  if (options.status?.trim()) params.set('status', options.status.trim().slice(0, 60));
+
+  const qs = params.toString();
+  return qs ? `/messages?${qs}` : '/messages';
+}
+
+export function normalizeNexoraConnectSource(raw?: string | null): NexoraConnectSource | null {
+  const val = (raw || '').trim().toLowerCase();
+  if (val === 'biashara' || val === 'hub' || val === 'track' || val === 'driver' || val === 'logistics') {
+    return val;
+  }
+  return null;
+}
+
+export function resolveNexoraConnectBackRoute(params: {
+  from?: string | null;
+  trackingCode?: string | null;
+  hasBusinesses: boolean;
+}): string {
+  const source = normalizeNexoraConnectSource(params.from);
+  if (source === 'driver') return '/driver';
+  if (source === 'logistics') return '/logistics';
+  if (source === 'track') {
+    const code = (params.trackingCode || '').trim().toUpperCase();
+    return code ? `/track/${encodeURIComponent(code)}` : '/track';
+  }
+  if (source === 'hub') return '/hub';
+  return params.hasBusinesses ? '/dashboard' : '/hub';
+}
+
+export function resolveShipmentChatPeer(params: {
+  currentUid?: string | null;
+  ownerId?: string | null;
+  createdBy?: string | null;
+  assignedDriverUid?: string | null;
+}): string | null {
+  const me = (params.currentUid || '').trim();
+  if (!me) return null;
+
+  const owner = (params.ownerId || '').trim();
+  const creator = (params.createdBy || '').trim();
+  const driver = (params.assignedDriverUid || '').trim();
+
+  if (driver && driver === me) {
+    if (owner && owner !== me) return owner;
+    if (creator && creator !== me) return creator;
+    return null;
+  }
+
+  if (driver && driver !== me) return driver;
+  if (owner && owner !== me) return owner;
+  if (creator && creator !== me) return creator;
+  return null;
+}
+
+export function parseShipmentRefFromSearchParams(
+  searchParams: Pick<URLSearchParams, 'get'>,
+): {
+  entityType: 'shipment';
+  entityId: string;
+  businessId: string;
+  businessName: string;
+  title: string;
+  subtitle?: string;
+} | null {
+  const trackingCode = (searchParams.get('shipment') || '').trim().toUpperCase();
+  if (!trackingCode) return null;
+  const shipmentId = (searchParams.get('shipmentId') || trackingCode).trim();
+  const route = (searchParams.get('route') || '').trim();
+  const cargo = (searchParams.get('cargo') || '').trim();
+  const status = (searchParams.get('status') || '').trim();
+  const businessId = (searchParams.get('businessId') || 'tracking').trim();
+  const businessName = (searchParams.get('businessName') || 'FATILIA MZIGO').trim();
+
+  const title = cargo ? `${trackingCode} · ${cargo}` : trackingCode;
+  const subtitleParts = [route, status].filter(Boolean);
+  return {
+    entityType: 'shipment',
+    entityId: shipmentId,
+    businessId,
+    businessName,
+    title: title.slice(0, 140),
+    ...(subtitleParts.length > 0 ? { subtitle: subtitleParts.join(' · ').slice(0, 140) } : {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// IndexedDB Offline Messaging Outbox Scheduling & List Overlays
+// ---------------------------------------------------------------------------
+
+export const MESSAGING_OUTBOX_MAX_AUTO_RETRIES = 8;
+
+export function computeMessagingOutboxBackoffMs(
+  attemptCount: number,
+  jitterMs?: number,
+): number {
+  const safeAttempt = Math.max(0, Math.min(10, Math.floor(attemptCount)));
+  const base = Math.min(60_000, 2000 * Math.pow(2, safeAttempt));
+  const jitter =
+    typeof jitterMs === 'number' && Number.isFinite(jitterMs)
+      ? Math.max(0, Math.min(1000, Math.round(jitterMs)))
+      : Math.floor(Math.random() * 350);
+  return Math.min(60_000, base + jitter);
+}
+
+export function isMessagingOutboxItemDueForSync(
+  item: {
+    status: string;
+    attemptCount: number;
+    nextRetryAtMs?: number;
+    permanentFailure?: boolean;
+  },
+  options?: {
+    nowMs?: number;
+    force?: boolean;
+    maxAutoRetries?: number;
+  },
+): boolean {
+  if (item.permanentFailure) return false;
+  const maxRetries = options?.maxAutoRetries ?? MESSAGING_OUTBOX_MAX_AUTO_RETRIES;
+  if (options?.force) {
+    return item.status === 'pending' || item.status === 'syncing' || item.status === 'failed';
+  }
+  if (item.status === 'pending' || item.status === 'syncing') return true;
+  if (item.status === 'failed') {
+    if (item.attemptCount >= maxRetries) return false;
+    const nowMs = options?.nowMs ?? Date.now();
+    return typeof item.nextRetryAtMs !== 'number' || item.nextRetryAtMs <= nowMs;
+  }
+  return false;
+}
+
+export interface MessagingOutboxOverlayParticipant {
+  uid: string;
+  displayName: string;
+  photoUrl?: string;
+  businessName?: string;
+  role?: string;
+}
+
+export interface MessagingOutboxOverlayItem {
+  id: string;
+  uid: string;
+  scope: 'direct' | 'group';
+  conversationOrGroupId: string;
+  recipientUid?: string;
+  peerProfile?: MessagingOutboxOverlayParticipant;
+  senderProfile: MessagingOutboxOverlayParticipant;
+  messageType: ChatMessageContentType;
+  text: string;
+  mediaName?: string;
+  groupName?: string;
+  status: 'pending' | 'syncing' | 'failed';
+  createdAtMs: number;
+  createdAtIso: string;
+}
+
+export interface DirectConversationWithOutbox extends DirectConversation {
+  pendingOutboxCount?: number;
+  hasFailedOutbox?: boolean;
+}
+
+export function overlayOutboxOnDirectConversations(params: {
+  conversations: DirectConversation[];
+  outboxItems: MessagingOutboxOverlayItem[];
+  currentUid: string;
+  language?: SupportedLanguage;
+}): DirectConversationWithOutbox[] {
+  const byId = new Map<string, DirectConversationWithOutbox>();
+  for (const conv of params.conversations) {
+    byId.set(conv.id, { ...conv, pendingOutboxCount: 0, hasFailedOutbox: false });
+  }
+
+  const directItems = params.outboxItems
+    .filter((i) => i.uid === params.currentUid && i.scope === 'direct')
+    .sort((a, b) => a.createdAtMs - b.createdAtMs);
+
+  for (const item of directItems) {
+    const preview = formatMessagePreviewText(
+      {
+        messageType: item.messageType,
+        text: item.text,
+        mediaName: item.mediaName,
+      },
+      params.language,
+    );
+    const existing = byId.get(item.conversationOrGroupId);
+    if (existing) {
+      const nextCount = (existing.pendingOutboxCount || 0) + 1;
+      const isNewer = !existing.lastMessageAtIso || item.createdAtIso >= existing.lastMessageAtIso;
+      byId.set(item.conversationOrGroupId, {
+        ...existing,
+        ...(isNewer
+          ? {
+              lastMessage: preview,
+              lastMessageType: item.messageType,
+              lastSenderUid: params.currentUid,
+              lastMessageAtIso: item.createdAtIso,
+            }
+          : {}),
+        pendingOutboxCount: nextCount,
+        hasFailedOutbox: Boolean(existing.hasFailedOutbox || item.status === 'failed'),
+      });
+    } else if (item.peerProfile && item.recipientUid) {
+      const participants = [params.currentUid, item.recipientUid].sort();
+      byId.set(item.conversationOrGroupId, {
+        id: item.conversationOrGroupId,
+        participantUids: participants,
+        participantProfiles: {
+          [params.currentUid]: item.senderProfile as DirectConversationParticipantSnapshot,
+          [item.recipientUid]: item.peerProfile as DirectConversationParticipantSnapshot,
+        },
+        lastMessage: preview,
+        lastMessageType: item.messageType,
+        lastSenderUid: params.currentUid,
+        lastMessageAtIso: item.createdAtIso,
+        unreadByUid: {
+          [params.currentUid]: 0,
+          [item.recipientUid]: 0,
+        },
+        pendingOutboxCount: 1,
+        hasFailedOutbox: item.status === 'failed',
+      });
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) =>
+    (b.lastMessageAtIso || '').localeCompare(a.lastMessageAtIso || ''),
+  );
+}
+
+export interface GroupMembershipWithOutbox extends GroupMembershipLink {
+  pendingOutboxCount?: number;
+  hasFailedOutbox?: boolean;
+}
+
+export function overlayOutboxOnGroupMemberships(params: {
+  groups: GroupMembershipLink[];
+  outboxItems: MessagingOutboxOverlayItem[];
+  currentUid: string;
+  language?: SupportedLanguage;
+}): GroupMembershipWithOutbox[] {
+  const byGroupId = new Map<string, GroupMembershipWithOutbox>();
+  for (const gm of params.groups) {
+    byGroupId.set(gm.groupId, { ...gm, pendingOutboxCount: 0, hasFailedOutbox: false });
+  }
+
+  const groupItems = params.outboxItems
+    .filter((i) => i.uid === params.currentUid && i.scope === 'group')
+    .sort((a, b) => a.createdAtMs - b.createdAtMs);
+
+  for (const item of groupItems) {
+    const existing = byGroupId.get(item.conversationOrGroupId);
+    if (!existing) continue;
+    const preview = formatMessagePreviewText(
+      {
+        messageType: item.messageType,
+        text: item.text,
+        mediaName: item.mediaName,
+      },
+      params.language,
+    );
+    const isNewer = !existing.lastMessageAtIso || item.createdAtIso >= existing.lastMessageAtIso;
+    byGroupId.set(item.conversationOrGroupId, {
+      ...existing,
+      ...(isNewer
+        ? {
+            lastMessage: preview,
+            lastMessageType: item.messageType,
+            lastMessageAtIso: item.createdAtIso,
+          }
+        : {}),
+      pendingOutboxCount: (existing.pendingOutboxCount || 0) + 1,
+      hasFailedOutbox: Boolean(existing.hasFailedOutbox || item.status === 'failed'),
+    });
+  }
+
+  return Array.from(byGroupId.values()).sort((a, b) =>
+    (b.lastMessageAtIso || '').localeCompare(a.lastMessageAtIso || ''),
+  );
+}
+
+

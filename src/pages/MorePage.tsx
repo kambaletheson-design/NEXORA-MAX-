@@ -19,7 +19,6 @@ import {
   Layers,
   LogOut,
   MapPin,
-  MessageSquare,
   Package,
   Plus,
   Receipt,
@@ -48,6 +47,8 @@ import { BusinessAvatar } from '../components/business/BusinessAvatar';
 import { BusinessSwitcherModal } from '../components/business/BusinessSwitcherModal';
 import { CreateBusinessModal } from '../components/business/CreateBusinessModal';
 import { MultiBusinessOverviewModal } from '../components/business/MultiBusinessOverviewModal';
+import { NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
+import { buildNexoraConnectUrl } from '../../shared/messagingEngine';
 import type { BusinessModulePermission } from '../types/domain';
 
 interface MoreItem {
@@ -125,9 +126,9 @@ export function MorePage() {
         items: [
           {
             id: 'messages',
-            label: t('nav.messages'),
-            to: '/messages',
-            icon: MessageSquare,
+            label: t('nexoraConnect.brandTitle'),
+            to: buildNexoraConnectUrl({ from: 'biashara' }),
+            icon: NexoraConnectIcon,
             module: 'messages',
             badgeCount: messagingUnreadCount > 0 ? messagingUnreadCount : undefined,
           },

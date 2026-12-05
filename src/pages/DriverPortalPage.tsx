@@ -52,6 +52,11 @@ import {
   isTerminalShipmentStatus,
 } from '../../shared/nexoraTrackEngine';
 import { resolveStandaloneBusinessId } from '../../shared/entryHub';
+import {
+  buildNexoraConnectUrl,
+  resolveShipmentChatPeer,
+} from '../../shared/messagingEngine';
+import { NexoraConnectButton, NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
 import { ProofOfDeliveryModal } from '../components/logistics/ProofOfDeliveryModal';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
 import { ModuleHeader, StatusBadge } from '../components/ui/ModuleChrome';
@@ -83,6 +88,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     activeBusiness,
     fcmTokens,
     notificationPreferences,
+    messagingUnreadCount,
     logout,
     changeLanguage,
     language,
@@ -652,6 +658,22 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                   );
                 })}
               </div>
+              <NexoraConnectButton
+                to={buildNexoraConnectUrl({
+                  from: 'driver',
+                  shipment: selectedShipment?.trackingCode,
+                  shipmentId: selectedShipment?.id,
+                  route: selectedShipment
+                    ? `${selectedShipment.origin} -> ${selectedShipment.destination}`
+                    : undefined,
+                  cargo: selectedShipment?.cargoDescription,
+                  businessId: selectedShipment?.businessId,
+                  status: selectedShipment?.status,
+                })}
+                unreadCount={messagingUnreadCount}
+                compactOnMobile
+                ariaLabel={t('nexoraConnect.openAria')}
+              />
               <Link
                 to="/hub"
                 className="hidden md:inline-flex items-center px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
@@ -695,6 +717,23 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
           }
           actions={
             <>
+              {!standalone && (
+                <NexoraConnectButton
+                  to={buildNexoraConnectUrl({
+                    from: 'driver',
+                    shipment: selectedShipment?.trackingCode,
+                    shipmentId: selectedShipment?.id,
+                    route: selectedShipment
+                      ? `${selectedShipment.origin} -> ${selectedShipment.destination}`
+                      : undefined,
+                    cargo: selectedShipment?.cargoDescription,
+                    businessId: selectedShipment?.businessId,
+                    status: selectedShipment?.status,
+                  })}
+                  unreadCount={messagingUnreadCount}
+                  ariaLabel={t('nexoraConnect.openAria')}
+                />
+              )}
               {gpsTracker.queuedCount > 0 && (
                 <button
                   type="button"
@@ -871,6 +910,28 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                         >
                           <ExternalLink className="w-3 h-3" />
                           <span>{t('driverPortal.publicViewBtn')}</span>
+                        </Link>
+                        <Link
+                          to={buildNexoraConnectUrl({
+                            from: 'driver',
+                            chat:
+                              resolveShipmentChatPeer({
+                                currentUid: actorUid,
+                                ownerId: selectedShipment.ownerId,
+                                createdBy: selectedShipment.createdBy,
+                                assignedDriverUid: selectedShipment.assignedDriverUid,
+                              }) || undefined,
+                            shipment: selectedShipment.trackingCode,
+                            shipmentId: selectedShipment.id,
+                            route: `${selectedShipment.origin} -> ${selectedShipment.destination}`,
+                            cargo: selectedShipment.cargoDescription,
+                            businessId: selectedShipment.businessId,
+                            status: selectedShipment.status,
+                          })}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 text-[11px] font-semibold text-[#066B5D] dark:text-teal-300 hover:bg-teal-100/80 dark:hover:bg-teal-950/70"
+                        >
+                          <NexoraConnectIcon className="w-3.5 h-3.5" />
+                          <span>{t('nexoraConnect.messageCargoOwnerBtn')}</span>
                         </Link>
                       </div>
                       <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">

@@ -17,13 +17,20 @@ import {
   Truck,
   WifiOff,
 } from 'lucide-react';
+import { doc, getDoc } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
+import { db } from '../lib/firebase';
 import { setAppLanguage } from '../lib/i18n';
 import { getPublicShipmentByTrackingCode } from '../services/nexoraTrackService';
 import { computeDirectCorridorKm, type LatLngPoint } from '../lib/shipmentGeo';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { useRoadRoute } from '../lib/useRoadRoute';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
+import { NexoraConnectButton, NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
+import {
+  buildNexoraConnectUrl,
+  resolveShipmentChatPeer,
+} from '../../shared/messagingEngine';
 import {
   computeRouteEtaCountdown,
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
@@ -36,7 +43,7 @@ import {
   isValidTrackingCodeFormat,
 } from '../../shared/nexoraTrackEngine';
 import type { CorridorMapRouteItem } from '../components/logistics/LeafletRouteCanvas';
-import type { NxShipmentStatus, PublicShipmentRecord } from '../types/domain';
+import type { NxShipmentStatus, PublicShipmentRecord, Shipment } from '../types/domain';
 
 const LeafletRouteCanvas = lazy(() =>
   import('../components/logistics/LeafletRouteCanvas').then((m) => ({
@@ -70,7 +77,7 @@ function loadPublicSnapshotCache(code: string): PublicShipmentRecord | null {
 
 export function PublicTrackPage() {
   const { t, i18n } = useTranslation();
-  const { user, changeLanguage } = useAuth();
+  const { user, messagingUnreadCount, changeLanguage } = useAuth();
   const { trackingNumber } = useParams<{ trackingNumber?: string }>();
   const navigate = useNavigate();
 
@@ -78,6 +85,7 @@ export function PublicTrackPage() {
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [record, setRecord] = useState<PublicShipmentRecord | null>(null);
+  const [authorizedShipment, setAuthorizedShipment] = useState<Shipment | null>(null);
   const [notFoundCode, setNotFoundCode] = useState<string | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [isCachedOffline, setIsCachedOffline] = useState(false);
@@ -152,6 +160,26 @@ export function PublicTrackPage() {
     }
   }, [trackingNumber, runLookup]);
 
+  // Load full stakeholder metadata ONLY when authenticated, verified, and authorized by Firestore rules
+  useEffect(() => {
+    let active = true;
+    if (!user?.uid || !user.emailVerified || !record?.shipmentId) {
+      setAuthorizedShipment(null);
+      return;
+    }
+    void getDoc(doc(db, 'shipments', record.shipmentId))
+      .then((snap) => {
+        if (!active) return;
+        setAuthorizedShipment(snap.exists() ? (snap.data() as Shipment) : null);
+      })
+      .catch(() => {
+        if (active) setAuthorizedShipment(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.uid, user?.emailVerified, record?.shipmentId]);
+
   // Smart 30s polling only when tracking an active shipment while online & tab visible
   useEffect(() => {
     if (!record || isTerminalShipmentStatus(record.status)) return;
@@ -165,6 +193,28 @@ export function PublicTrackPage() {
 
     return () => window.clearInterval(timer);
   }, [record, runLookup]);
+
+  const nexoraConnectTrackHref = useMemo(() => {
+    if (!user) return '/auth';
+    const peerUid = authorizedShipment
+      ? resolveShipmentChatPeer({
+          currentUid: user.uid,
+          ownerId: authorizedShipment.ownerId,
+          createdBy: authorizedShipment.createdBy,
+          assignedDriverUid: authorizedShipment.assignedDriverUid,
+        })
+      : null;
+    return buildNexoraConnectUrl({
+      from: 'track',
+      chat: peerUid || undefined,
+      shipment: record?.trackingCode,
+      shipmentId: record?.shipmentId,
+      route: record ? `${record.origin} -> ${record.destination}` : undefined,
+      cargo: authorizedShipment?.cargoDescription,
+      businessId: authorizedShipment?.businessId,
+      status: record?.status,
+    });
+  }, [user, authorizedShipment, record]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -386,6 +436,12 @@ export function PublicTrackPage() {
           </Link>
 
           <div className="flex items-center gap-2">
+            <NexoraConnectButton
+              to={nexoraConnectTrackHref}
+              unreadCount={user ? messagingUnreadCount : 0}
+              compactOnMobile
+              ariaLabel={t('nexoraConnect.openAria')}
+            />
             <div
               role="group"
               aria-label={t('common.language')}
@@ -411,9 +467,11 @@ export function PublicTrackPage() {
             </div>
             <Link
               to={user ? '/hub' : '/auth'}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#101B35] dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90"
+              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg bg-[#101B35] dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90"
             >
-              <span>{user ? t('serviceHub.backToHubBtn') : t('auth.signInBtn')}</span>
+              <span className="hidden min-[420px]:inline">
+                {user ? t('serviceHub.backToHubBtn') : t('auth.signInBtn')}
+              </span>
               <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
@@ -535,11 +593,24 @@ export function PublicTrackPage() {
                       type="button"
                       disabled={refreshing}
                       onClick={() => void runLookup(record.trackingCode, { silent: true })}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-2.5 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                       <span>{t('trackPublic.refreshBtn')}</span>
                     </button>
+                    <Link
+                      to={nexoraConnectTrackHref}
+                      className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/80 dark:bg-teal-950/40 text-xs font-semibold text-[#066B5D] dark:text-teal-300 hover:bg-teal-100/80 dark:hover:bg-teal-950/70"
+                    >
+                      <NexoraConnectIcon className="w-3.5 h-3.5" />
+                      <span>
+                        {user
+                          ? authorizedShipment
+                            ? t('nexoraConnect.messageTransporterBtn')
+                            : t('nexoraConnect.askAboutShipmentBtn')
+                          : t('nexoraConnect.signInToChatHint')}
+                      </span>
+                    </Link>
                   </div>
                   {record.deliveredAt && (
                     <div className="flex items-center sm:justify-end gap-1.5 text-emerald-700 dark:text-emerald-400 font-semibold">

@@ -18,14 +18,18 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
-import { logDevWarn } from '../lib/friendlyError';
+import { getFriendlyErrorMessage, logDevWarn } from '../lib/friendlyError';
 import { optimizeImageForUpload } from '../lib/imageOptimizer';
 import { normalizeUploadMimeType, uploadBlobWithRetry } from '../lib/storageUpload';
 import {
   enqueueMessagingOutboxItem,
+  getMessagingOutboxItem,
   getOfflineMediaBlob,
   listMessagingOutboxForUser,
+  markAllRetryableOutboxPending,
   removeMessagingOutboxItem,
+  resetStaleSyncingMessagingOutbox,
+  retryMessagingOutboxItem,
   storeOfflineMediaBlob,
   updateMessagingOutboxItem,
   type MessagingOutboxItem,
@@ -36,7 +40,10 @@ import {
   buildGroupInviteId,
   buildGroupMembershipId,
   buildMessagingBlockId,
+  computeMessagingOutboxBackoffMs,
   formatMessagePreviewText,
+  isMessagingOutboxItemDueForSync,
+  MESSAGING_OUTBOX_MAX_AUTO_RETRIES,
   validateChatAttachmentFile,
   type ChatAttachmentKind,
 } from '../../shared/messagingEngine';
@@ -77,6 +84,41 @@ export function emitMessagingOutboxEvent(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('nexora:messaging-outbox-updated'));
   }
+}
+
+async function withMessagingNetworkTimeout<T>(promise: Promise<T>, timeoutMs = 8500): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('client is offline');
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('Network timeout waiting for Firestore confirmation'));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function scheduleBackgroundOutboxSync(): void {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+  if (!('serviceWorker' in navigator)) return;
+  void navigator.serviceWorker.ready
+    .then((reg) => {
+      const syncMgr = (reg as ServiceWorkerRegistration & {
+        sync?: { register: (tag: string) => Promise<void> };
+      }).sync;
+      if (syncMgr && typeof syncMgr.register === 'function') {
+        return syncMgr.register('nexora-messaging-outbox-sync');
+      }
+      return undefined;
+    })
+    .catch(() => {});
 }
 
 function assertVerifiedMessagingActor(): string {
@@ -488,7 +530,7 @@ export async function ensureDirectConversation(params: {
   }
   const convId = buildDirectConversationId(params.myProfile.uid, params.peerProfile.uid);
   const convRef = doc(db, 'direct_conversations', convId);
-  const existing = await getDoc(convRef);
+  const existing = await withMessagingNetworkTimeout(getDoc(convRef), 8500);
   if (existing.exists()) {
     return existing.data() as DirectConversation;
   }
@@ -528,11 +570,14 @@ export async function ensureDirectConversation(params: {
     },
   };
 
-  await setDoc(convRef, {
-    ...docData,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  await withMessagingNetworkTimeout(
+    setDoc(convRef, {
+      ...docData,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+    8500,
+  );
   return docData;
 }
 
@@ -542,6 +587,7 @@ export async function sendDirectMessageOfflineFirst(params: {
   messageType: ChatMessageType;
   text: string;
   attachmentFile?: { blob: Blob; fileName: string; mimeType: string; durationSec?: number } | null;
+  skipPrepareAttachment?: boolean;
   replyTo?: ChatReplySnapshot;
   sharedBusinessRef?: ChatSharedBusinessRef;
   language?: SupportedLanguage;
@@ -559,14 +605,23 @@ export async function sendDirectMessageOfflineFirst(params: {
 
   let preparedMedia: Awaited<ReturnType<typeof prepareChatAttachment>> | null = null;
   if (params.attachmentFile && params.messageType !== 'text') {
-    preparedMedia = await prepareChatAttachment({
-      file: params.attachmentFile.blob,
-      fileName: params.attachmentFile.fileName,
-      mimeType: params.attachmentFile.mimeType,
-      kind: params.messageType,
-      durationSec: params.attachmentFile.durationSec,
-      language: params.language,
-    });
+    if (params.skipPrepareAttachment) {
+      preparedMedia = {
+        blob: params.attachmentFile.blob,
+        mimeType: normalizeUploadMimeType(params.attachmentFile.mimeType, params.attachmentFile.fileName),
+        fileName: sanitizeStorageFileName(params.attachmentFile.fileName, 'attachment'),
+        sizeBytes: params.attachmentFile.blob.size,
+      };
+    } else {
+      preparedMedia = await prepareChatAttachment({
+        file: params.attachmentFile.blob,
+        fileName: params.attachmentFile.fileName,
+        mimeType: params.attachmentFile.mimeType,
+        kind: params.messageType,
+        durationSec: params.attachmentFile.durationSec,
+        language: params.language,
+      });
+    }
   }
 
   if (typeof navigator === 'undefined' || navigator.onLine !== false) {
@@ -648,7 +703,7 @@ export async function sendDirectMessageOfflineFirst(params: {
         [`unreadByUid.${uid}`]: 0,
         updatedAt: serverTimestamp(),
       });
-      await batch.commit();
+      await withMessagingNetworkTimeout(batch.commit(), 9000);
 
       void relayMessagingPushNotification({
         eventType: 'direct_message',
@@ -711,12 +766,14 @@ export async function sendDirectMessageOfflineFirst(params: {
     language: params.language,
     status: 'pending' as const,
     attemptCount: 0,
+    nextRetryAtMs: nowMs,
     createdAtMs: nowMs,
     createdAtIso: nowIso,
   });
 
   await enqueueMessagingOutboxItem(outboxItem);
   emitMessagingOutboxEvent();
+  scheduleBackgroundOutboxSync();
   return { mode: 'queued_offline', messageId, conversationId: convId };
 }
 
@@ -1222,6 +1279,7 @@ export async function sendGroupMessageOfflineFirst(params: {
   messageType: ChatMessageType;
   text: string;
   attachmentFile?: { blob: Blob; fileName: string; mimeType: string; durationSec?: number } | null;
+  skipPrepareAttachment?: boolean;
   replyTo?: ChatReplySnapshot;
   sharedBusinessRef?: ChatSharedBusinessRef;
   language?: SupportedLanguage;
@@ -1239,14 +1297,23 @@ export async function sendGroupMessageOfflineFirst(params: {
 
   let preparedMedia: Awaited<ReturnType<typeof prepareChatAttachment>> | null = null;
   if (params.attachmentFile && params.messageType !== 'text') {
-    preparedMedia = await prepareChatAttachment({
-      file: params.attachmentFile.blob,
-      fileName: params.attachmentFile.fileName,
-      mimeType: params.attachmentFile.mimeType,
-      kind: params.messageType,
-      durationSec: params.attachmentFile.durationSec,
-      language: params.language,
-    });
+    if (params.skipPrepareAttachment) {
+      preparedMedia = {
+        blob: params.attachmentFile.blob,
+        mimeType: normalizeUploadMimeType(params.attachmentFile.mimeType, params.attachmentFile.fileName),
+        fileName: sanitizeStorageFileName(params.attachmentFile.fileName, 'attachment'),
+        sizeBytes: params.attachmentFile.blob.size,
+      };
+    } else {
+      preparedMedia = await prepareChatAttachment({
+        file: params.attachmentFile.blob,
+        fileName: params.attachmentFile.fileName,
+        mimeType: params.attachmentFile.mimeType,
+        kind: params.messageType,
+        durationSec: params.attachmentFile.durationSec,
+        language: params.language,
+      });
+    }
   }
 
   if (typeof navigator === 'undefined' || navigator.onLine !== false) {
@@ -1303,7 +1370,10 @@ export async function sendGroupMessageOfflineFirst(params: {
 
       let memberList = params.members;
       if (memberList.length === 0) {
-        const memSnap = await getDocs(query(collection(db, 'business_groups', groupId, 'members'), limit(100)));
+        const memSnap = await withMessagingNetworkTimeout(
+          getDocs(query(collection(db, 'business_groups', groupId, 'members'), limit(100))),
+          8500,
+        );
         memberList = memSnap.docs.map((d) => d.data() as BusinessGroupMember);
       }
 
@@ -1331,7 +1401,7 @@ export async function sendGroupMessageOfflineFirst(params: {
         if (m.uid !== uid) targetUids.push(m.uid);
       }
 
-      await batch.commit();
+      await withMessagingNetworkTimeout(batch.commit(), 9000);
 
       void relayMessagingPushNotification({
         eventType: 'group_message',
@@ -1394,12 +1464,14 @@ export async function sendGroupMessageOfflineFirst(params: {
     language: params.language,
     status: 'pending' as const,
     attemptCount: 0,
+    nextRetryAtMs: nowMs,
     createdAtMs: nowMs,
     createdAtIso: nowIso,
   });
 
   await enqueueMessagingOutboxItem(outboxItem);
   emitMessagingOutboxEvent();
+  scheduleBackgroundOutboxSync();
   return { mode: 'queued_offline', messageId, groupId };
 }
 
@@ -1518,31 +1590,71 @@ export async function submitMessagingReport(params: {
 }
 
 // ---------------------------------------------------------------------------
-// Offline Outbox Flush Engine
+// Offline Outbox Flush Engine (IndexedDB -> Firestore / Storage)
 // ---------------------------------------------------------------------------
 
-let outboxFlushPromise: Promise<{ syncedCount: number }> | null = null;
+export interface FlushMessagingOutboxResult {
+  syncedCount: number;
+  failedCount: number;
+  remainingCount: number;
+  nextRetryAtMs: number | null;
+}
 
-export async function flushMessagingOutbox(uid: string): Promise<{ syncedCount: number }> {
+let outboxFlushPromise: Promise<FlushMessagingOutboxResult> | null = null;
+let queuedFollowupFlushUid: string | null = null;
+let queuedFollowupForce = false;
+
+export async function flushMessagingOutbox(
+  uid: string,
+  options?: { force?: boolean; targetOutboxId?: string },
+): Promise<FlushMessagingOutboxResult> {
   if (!uid || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-    return { syncedCount: 0 };
+    const remaining = uid ? await listMessagingOutboxForUser(uid) : [];
+    return { syncedCount: 0, failedCount: 0, remainingCount: remaining.length, nextRetryAtMs: null };
   }
-  if (outboxFlushPromise) return outboxFlushPromise;
+
+  const cur = auth.currentUser;
+  if (!cur || cur.uid !== uid || !cur.emailVerified) {
+    const remaining = await listMessagingOutboxForUser(uid);
+    return { syncedCount: 0, failedCount: 0, remainingCount: remaining.length, nextRetryAtMs: null };
+  }
+
+  if (outboxFlushPromise) {
+    queuedFollowupFlushUid = uid;
+    if (options?.force) queuedFollowupForce = true;
+    return outboxFlushPromise;
+  }
 
   outboxFlushPromise = (async () => {
     let syncedCount = 0;
+    let failedCount = 0;
+
+    if (options?.force) {
+      await markAllRetryableOutboxPending(uid);
+    } else {
+      await resetStaleSyncingMessagingOutbox(uid);
+    }
+
     const items = await listMessagingOutboxForUser(uid);
     for (const item of items) {
-      if (item.attemptCount >= 5) continue;
+      if (options?.targetOutboxId && item.id !== options.targetOutboxId) continue;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
+
+      const nowMs = Date.now();
+      if (!isMessagingOutboxItemDueForSync(item, { nowMs, force: Boolean(options?.force) })) {
+        continue;
+      }
+
       try {
         await updateMessagingOutboxItem({ ...item, status: 'syncing' });
+        emitMessagingOutboxEvent();
 
         const msgRef =
           item.scope === 'direct'
             ? doc(db, 'direct_conversations', item.conversationOrGroupId, 'messages', item.clientMessageId)
             : doc(db, 'business_groups', item.conversationOrGroupId, 'messages', item.clientMessageId);
 
-        const existingMsg = await getDoc(msgRef);
+        const existingMsg = await withMessagingNetworkTimeout(getDoc(msgRef), 8500);
         if (existingMsg.exists()) {
           await removeMessagingOutboxItem(item.id);
           emitMessagingOutboxEvent();
@@ -1554,16 +1666,26 @@ export async function flushMessagingOutbox(uid: string): Promise<{ syncedCount: 
           null;
         if (item.mediaBlobId) {
           const blobRec = await getOfflineMediaBlob(item.mediaBlobId, uid, MESSAGING_MEDIA_SCOPE_BIZ);
-          if (blobRec) {
-            attachmentFile = {
-              blob: blobRec.blob,
-              fileName: blobRec.fileName,
-              mimeType: blobRec.mimeType,
-              durationSec: item.voiceDurationSec,
-            };
+          if (!blobRec) {
+            await updateMessagingOutboxItem({
+              ...item,
+              status: 'failed',
+              permanentFailure: true,
+              lastError: 'Local media attachment was cleared by the browser before sync.',
+            });
+            failedCount += 1;
+            emitMessagingOutboxEvent();
+            continue;
           }
+          attachmentFile = {
+            blob: blobRec.blob,
+            fileName: blobRec.fileName,
+            mimeType: blobRec.mimeType,
+            durationSec: item.voiceDurationSec,
+          };
         }
 
+        let syncResultMode: 'synced' | 'queued_offline' = 'queued_offline';
         if (item.scope === 'direct' && item.peerProfile) {
           const res = await sendDirectMessageOfflineFirst({
             myProfile: {
@@ -1577,26 +1699,27 @@ export async function flushMessagingOutbox(uid: string): Promise<{ syncedCount: 
             messageType: item.messageType,
             text: item.text,
             attachmentFile,
+            skipPrepareAttachment: true,
             replyTo: item.replyTo,
             sharedBusinessRef: item.sharedBusinessRef,
             language: (item.language as SupportedLanguage) || 'sw',
             clientMessageId: item.clientMessageId,
           });
-          if (res.mode === 'synced') {
-            await removeMessagingOutboxItem(item.id);
-            emitMessagingOutboxEvent();
-            syncedCount += 1;
-          }
+          syncResultMode = res.mode;
         } else if (item.scope === 'group') {
-          const grpSnap = await getDoc(doc(db, 'business_groups', item.conversationOrGroupId));
+          const grpSnap = await withMessagingNetworkTimeout(
+            getDoc(doc(db, 'business_groups', item.conversationOrGroupId)),
+            8500,
+          );
           if (!grpSnap.exists()) {
             await removeMessagingOutboxItem(item.id);
             emitMessagingOutboxEvent();
             continue;
           }
           const grp = grpSnap.data() as BusinessGroup;
-          const memSnap = await getDocs(
-            query(collection(db, 'business_groups', grp.id, 'members'), limit(100)),
+          const memSnap = await withMessagingNetworkTimeout(
+            getDocs(query(collection(db, 'business_groups', grp.id, 'members'), limit(100))),
+            8500,
           );
           const members = memSnap.docs.map((d) => d.data() as BusinessGroupMember);
           const res = await sendGroupMessageOfflineFirst({
@@ -1609,33 +1732,107 @@ export async function flushMessagingOutbox(uid: string): Promise<{ syncedCount: 
             messageType: item.messageType,
             text: item.text,
             attachmentFile,
+            skipPrepareAttachment: true,
             replyTo: item.replyTo,
             sharedBusinessRef: item.sharedBusinessRef,
             language: (item.language as SupportedLanguage) || 'sw',
             clientMessageId: item.clientMessageId,
           });
-          if (res.mode === 'synced') {
-            await removeMessagingOutboxItem(item.id);
-            emitMessagingOutboxEvent();
-            syncedCount += 1;
-          }
+          syncResultMode = res.mode;
+        } else {
+          await removeMessagingOutboxItem(item.id);
+          emitMessagingOutboxEvent();
+          continue;
+        }
+
+        if (syncResultMode === 'synced') {
+          await removeMessagingOutboxItem(item.id);
+          emitMessagingOutboxEvent();
+          syncedCount += 1;
+        } else {
+          const stillOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          const nextAttempt = item.attemptCount + (stillOnline ? 1 : 0);
+          const backoffMs = stillOnline ? computeMessagingOutboxBackoffMs(nextAttempt) : 0;
+          await updateMessagingOutboxItem({
+            ...item,
+            status: stillOnline ? 'failed' : 'pending',
+            attemptCount: nextAttempt,
+            nextRetryAtMs: Date.now() + backoffMs,
+            lastError: stillOnline ? 'Connection unstable while sending — retrying automatically.' : undefined,
+          });
+          if (stillOnline) failedCount += 1;
+          emitMessagingOutboxEvent();
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Sync failed';
+        const retryable = isLikelyNetworkFailure(err);
+        const msg = getFriendlyErrorMessage(err);
+        const nextAttempt = item.attemptCount + 1;
+        const nextRetryAtMs = retryable
+          ? Date.now() + computeMessagingOutboxBackoffMs(nextAttempt)
+          : undefined;
         await updateMessagingOutboxItem({
           ...item,
           status: 'failed',
-          attemptCount: item.attemptCount + 1,
+          attemptCount: nextAttempt,
+          nextRetryAtMs,
+          permanentFailure: !retryable && nextAttempt >= 1,
           lastError: msg,
         }).catch(() => {});
+        failedCount += 1;
+        emitMessagingOutboxEvent();
       }
     }
-    return { syncedCount };
+
+    const remainingAfter = await listMessagingOutboxForUser(uid);
+    const nextRetryCandidates = remainingAfter
+      .filter(
+        (r) =>
+          !r.permanentFailure &&
+          r.attemptCount < MESSAGING_OUTBOX_MAX_AUTO_RETRIES &&
+          typeof r.nextRetryAtMs === 'number',
+      )
+      .map((r) => r.nextRetryAtMs as number)
+      .sort((a, b) => a - b);
+
+    return {
+      syncedCount,
+      failedCount,
+      remainingCount: remainingAfter.length,
+      nextRetryAtMs: nextRetryCandidates[0] ?? null,
+    };
   })().finally(() => {
     outboxFlushPromise = null;
+    const followupUid = queuedFollowupFlushUid;
+    const followupForce = queuedFollowupForce;
+    queuedFollowupFlushUid = null;
+    queuedFollowupForce = false;
+    if (followupUid && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      window.setTimeout(() => {
+        void flushMessagingOutbox(followupUid, { force: followupForce });
+      }, 250);
+    }
   });
 
   return outboxFlushPromise;
+}
+
+export async function retrySingleOutboxMessage(uid: string, outboxId: string): Promise<void> {
+  if (!uid || !outboxId) return;
+  const reset = await retryMessagingOutboxItem(outboxId, uid);
+  if (reset) {
+    emitMessagingOutboxEvent();
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      await flushMessagingOutbox(uid, { force: true, targetOutboxId: outboxId });
+    }
+  }
+}
+
+export async function discardSingleOutboxMessage(uid: string, outboxId: string): Promise<void> {
+  if (!uid || !outboxId) return;
+  const existing = await getMessagingOutboxItem(outboxId);
+  if (!existing || existing.uid !== uid) return;
+  await removeMessagingOutboxItem(outboxId);
+  emitMessagingOutboxEvent();
 }
 
 export async function outboxToPendingChatMessages(
@@ -1678,6 +1875,9 @@ export async function outboxToPendingChatMessages(
         status: 'sending' as const,
         isDeleted: false,
         pendingOffline: true,
+        offlineSyncStatus: item.status,
+        offlineAttemptCount: item.attemptCount,
+        offlineError: item.lastError,
         localObjectUrl,
         createdAtIso: item.createdAtIso,
       }),

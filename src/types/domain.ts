@@ -2192,6 +2192,9 @@ export interface ChatMessage {
   readByUids?: string[];
   isDeleted: boolean;
   pendingOffline?: boolean;
+  offlineSyncStatus?: 'pending' | 'syncing' | 'failed';
+  offlineAttemptCount?: number;
+  offlineError?: string;
   localObjectUrl?: string;
   createdAtIso: string;
   createdAt?: unknown;

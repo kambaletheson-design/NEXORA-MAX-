@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertCircle,
   ArrowLeft,
   Ban,
   Briefcase,
@@ -14,12 +15,14 @@ import {
   Image as ImageIcon,
   Info,
   Loader2,
-  MessageSquare,
   Mic,
   Moon,
+  Package,
   Paperclip,
   Plus,
+  RefreshCw,
   Reply,
+  RotateCcw,
   Search,
   Send,
   ShieldAlert,
@@ -31,6 +34,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { NexoraBrandLockup } from '../components/layout/NexoraLogo';
+import { NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
 import { VoiceRecorderBar } from '../components/messaging/VoiceRecorderBar';
 import {
   CreateGroupModal,
@@ -49,17 +53,27 @@ import {
   isBlockPairActive,
   isUserEffectivelyOnline,
   mergeChatMessagesWithPending,
+  normalizeNexoraConnectSource,
+  overlayOutboxOnDirectConversations,
+  overlayOutboxOnGroupMemberships,
+  parseShipmentRefFromSearchParams,
   resolveMessageDeliveryStatus,
+  resolveNexoraConnectBackRoute,
   validateChatAttachmentFile,
 } from '../../shared/messagingEngine';
+import { isLikelyNetworkFailure } from '../../shared/offlineSyncEngine';
+import { listMessagingOutboxForUser, type MessagingOutboxItem } from '../lib/offlineDb';
 import {
   acceptGroupInvite,
   declineGroupInvite,
+  discardSingleOutboxMessage,
   ensureDirectConversation,
+  flushMessagingOutbox,
   markDirectConversationRead,
   markDirectMessagesDelivered,
   markGroupMessagesRead,
   outboxToPendingChatMessages,
+  retrySingleOutboxMessage,
   sendDirectMessageOfflineFirst,
   sendGroupMessageOfflineFirst,
   softDeleteChatMessage,
@@ -171,6 +185,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     messagingUnreadSummary,
     isOnline,
     language,
+    changeLanguage,
     theme,
     toggleTheme,
     fmtDateTime,
@@ -247,10 +262,38 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     targetPreview: string;
   } | null>(null);
   const [inviteActionId, setInviteActionId] = useState<string | null>(null);
+  const [userOutboxItems, setUserOutboxItems] = useState<MessagingOutboxItem[]>([]);
+  const [syncingOutbox, setSyncingOutbox] = useState(false);
+  const [outboxActionId, setOutboxActionId] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
+  const prefilledShipmentKeyRef = useRef<string | null>(null);
+  const pendingObjectUrlsRef = useRef<string[]>([]);
+
+  const fromSource = normalizeNexoraConnectSource(searchParams.get('from'));
+  const [contextTrackingCode, setContextTrackingCode] = useState<string | null>(
+    () => searchParams.get('shipment')?.trim().toUpperCase() || null,
+  );
+
+  const backRoute = useMemo(
+    () =>
+      resolveNexoraConnectBackRoute({
+        from: fromSource,
+        trackingCode: contextTrackingCode,
+        hasBusinesses: Boolean(activeBusiness),
+      }),
+    [fromSource, contextTrackingCode, activeBusiness],
+  );
+
+  const backLabel = useMemo(() => {
+    if (fromSource === 'driver') return t('nexoraConnect.backToDriverBtn');
+    if (fromSource === 'logistics') return t('nexoraConnect.backToLogisticsBtn');
+    if (fromSource === 'track') return t('nexoraConnect.backToTrackingBtn');
+    if (fromSource === 'hub') return t('serviceHub.backToHubBtn');
+    return activeBusiness ? t('nav.dashboard') : t('serviceHub.backToHubBtn');
+  }, [fromSource, activeBusiness, t]);
 
   const showToast = useCallback((text: string, type: 'success' | 'error' = 'success') => {
     setToastMsg({ type, text });
@@ -259,8 +302,21 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     }, 4500);
   }, []);
 
-  // Sync URL ?chat= or ?group= query parameters on mount/change
+  // Sync URL ?chat=, ?group=, ?tab=, or ?shipment= query parameters on mount/change
   useEffect(() => {
+    const shipmentCode = searchParams.get('shipment')?.trim().toUpperCase();
+    if (shipmentCode) {
+      setContextTrackingCode(shipmentCode);
+    }
+    const parsedRef = parseShipmentRefFromSearchParams(searchParams);
+    if (parsedRef) {
+      const key = `${parsedRef.entityId}::${parsedRef.title}`;
+      if (prefilledShipmentKeyRef.current !== key) {
+        prefilledShipmentKeyRef.current = key;
+        setSharedRecord(parsedRef);
+      }
+    }
+
     if (!myUid) return;
     const chatParam = searchParams.get('chat');
     const groupParam = searchParams.get('group');
@@ -323,26 +379,65 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     };
   }, [activeThread, myUid]);
 
-  // Load IndexedDB pending outbox messages for current thread
-  const refreshPendingForThread = useCallback(async () => {
-    if (!myUid || !activeThread) {
+  // Load IndexedDB outbox items across all conversations & pending messages for active thread
+  const revokePendingObjectUrls = useCallback((urls: string[]) => {
+    for (const url of urls) {
+      if (url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, []);
+
+  const refreshOutboxState = useCallback(async () => {
+    if (!myUid) {
+      setUserOutboxItems([]);
+      revokePendingObjectUrls(pendingObjectUrlsRef.current);
+      pendingObjectUrlsRef.current = [];
       setPendingMessages([]);
       return;
     }
+
+    const allOutbox = await listMessagingOutboxForUser(myUid);
+    setUserOutboxItems(allOutbox);
+
+    if (!activeThread) {
+      revokePendingObjectUrls(pendingObjectUrlsRef.current);
+      pendingObjectUrlsRef.current = [];
+      setPendingMessages([]);
+      return;
+    }
+
     const targetId =
       activeThread.kind === 'direct' ? activeThread.conversationId : activeThread.groupId;
     const rows = await outboxToPendingChatMessages(myUid, targetId);
+    const nextUrls = rows
+      .map((r) => r.localObjectUrl)
+      .filter((u): u is string => Boolean(u));
+    const previousUrls = pendingObjectUrlsRef.current;
+    pendingObjectUrlsRef.current = nextUrls;
+    revokePendingObjectUrls(previousUrls);
     setPendingMessages(rows);
-  }, [myUid, activeThread]);
+  }, [myUid, activeThread, revokePendingObjectUrls]);
 
   useEffect(() => {
-    void refreshPendingForThread();
-    const handler = () => void refreshPendingForThread();
+    void refreshOutboxState();
+    const handler = () => void refreshOutboxState();
     window.addEventListener('nexora:messaging-outbox-updated', handler);
     return () => {
       window.removeEventListener('nexora:messaging-outbox-updated', handler);
     };
-  }, [refreshPendingForThread]);
+  }, [refreshOutboxState]);
+
+  useEffect(() => {
+    return () => {
+      revokePendingObjectUrls(pendingObjectUrlsRef.current);
+      pendingObjectUrlsRef.current = [];
+    };
+  }, [revokePendingObjectUrls]);
 
   const mergedMessages = useMemo(
     () => mergeChatMessagesWithPending(serverMessages, pendingMessages),
@@ -370,11 +465,33 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     }
   }, [myUid, activeThread, serverMessages, directConversations, groupMemberships]);
 
+  const conversationsWithOutbox = useMemo(
+    () =>
+      overlayOutboxOnDirectConversations({
+        conversations: directConversations,
+        outboxItems: userOutboxItems,
+        currentUid: myUid,
+        language,
+      }),
+    [directConversations, userOutboxItems, myUid, language],
+  );
+
+  const groupsWithOutbox = useMemo(
+    () =>
+      overlayOutboxOnGroupMemberships({
+        groups: groupMemberships,
+        outboxItems: userOutboxItems,
+        currentUid: myUid,
+        language,
+      }),
+    [groupMemberships, userOutboxItems, myUid, language],
+  );
+
   // Filtered Sidebar Lists
   const activeDirectConv = useMemo(() => {
     if (activeThread?.kind !== 'direct') return null;
-    return directConversations.find((c) => c.id === activeThread.conversationId) || null;
-  }, [activeThread, directConversations]);
+    return conversationsWithOutbox.find((c) => c.id === activeThread.conversationId) || null;
+  }, [activeThread, conversationsWithOutbox]);
 
   const activeDirectPeer: DirectConversationParticipantSnapshot | null = useMemo(() => {
     if (activeThread?.kind !== 'direct') return null;
@@ -404,7 +521,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return directConversations.filter((conv) => {
+    return conversationsWithOutbox.filter((conv) => {
       const peerUid = conv.participantUids.find((u) => u !== myUid) || '';
       const livePeer = profileMap.get(peerUid);
       const snapPeer = conv.participantProfiles?.[peerUid];
@@ -413,15 +530,15 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
       if (!q) return true;
       return `${peerName} ${bizName} ${conv.lastMessage || ''}`.toLowerCase().includes(q);
     });
-  }, [directConversations, myUid, profileMap, searchQuery]);
+  }, [conversationsWithOutbox, myUid, profileMap, searchQuery]);
 
   const filteredGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return groupMemberships.filter((gm) => {
+    return groupsWithOutbox.filter((gm) => {
       if (!q) return true;
       return `${gm.groupName} ${gm.lastMessage || ''}`.toLowerCase().includes(q);
     });
-  }, [groupMemberships, searchQuery]);
+  }, [groupsWithOutbox, searchQuery]);
 
   const filteredContacts = useMemo(
     () =>
@@ -439,11 +556,22 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   );
 
   // Handlers
+  const syncThreadParams = useCallback(
+    (next: { chat?: string; group?: string }) => {
+      const params = new URLSearchParams();
+      if (fromSource) params.set('from', fromSource);
+      if (next.chat) params.set('chat', next.chat);
+      if (next.group) params.set('group', next.group);
+      setSearchParams(params);
+    },
+    [fromSource, setSearchParams],
+  );
+
   const openDirectChatWithUser = async (target: MessagingProfile | DirectConversationParticipantSnapshot) => {
     if (!myUid || target.uid === myUid) return;
     const convId = buildDirectConversationId(myUid, target.uid);
     setActiveThread({ kind: 'direct', conversationId: convId, peerUid: target.uid });
-    setSearchParams({ chat: convId });
+    syncThreadParams({ chat: convId });
     try {
       await ensureDirectConversation({
         myProfile: mySnapshot,
@@ -456,7 +584,9 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
         },
       });
     } catch (err) {
-      showToast(getFriendlyErrorMessage(err), 'error');
+      if (isOnline && !isLikelyNetworkFailure(err)) {
+        showToast(getFriendlyErrorMessage(err), 'error');
+      }
     }
   };
 
@@ -464,12 +594,12 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     const peerUid = conv.participantUids.find((u) => u !== myUid) || '';
     if (!peerUid) return;
     setActiveThread({ kind: 'direct', conversationId: conv.id, peerUid });
-    setSearchParams({ chat: conv.id });
+    syncThreadParams({ chat: conv.id });
   };
 
   const openGroupChat = (groupId: string) => {
     setActiveThread({ kind: 'group', groupId });
-    setSearchParams({ group: groupId });
+    syncThreadParams({ group: groupId });
   };
 
   const handleSelectAttachment = (
@@ -642,8 +772,59 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     }
   };
 
+  const handleSyncAllOutbox = async () => {
+    if (!myUid || !isOnline || syncingOutbox) return;
+    setSyncingOutbox(true);
+    try {
+      await flushMessagingOutbox(myUid, { force: true });
+    } finally {
+      setSyncingOutbox(false);
+    }
+  };
+
+  const handleRetryOutboxMessage = async (msg: ChatMessage) => {
+    if (!myUid || !msg.pendingOffline) return;
+    const outboxId = `outbox_${msg.clientMessageId || msg.id}`;
+    setOutboxActionId(outboxId);
+    try {
+      await retrySingleOutboxMessage(myUid, outboxId);
+    } finally {
+      setOutboxActionId(null);
+    }
+  };
+
+  const handleDiscardOutboxMessage = async (msg: ChatMessage) => {
+    if (!myUid || !msg.pendingOffline) return;
+    const outboxId = `outbox_${msg.clientMessageId || msg.id}`;
+    setOutboxActionId(outboxId);
+    try {
+      await discardSingleOutboxMessage(myUid, outboxId);
+    } finally {
+      setOutboxActionId(null);
+    }
+  };
+
   const renderDeliveryIcon = (msg: ChatMessage) => {
     if (msg.senderUid !== myUid) return null;
+    if (msg.pendingOffline) {
+      if (msg.offlineSyncStatus === 'failed') {
+        return (
+          <AlertCircle
+            className="w-3.5 h-3.5 text-rose-400"
+            aria-label={t('messages.offlineFailedTag')}
+          />
+        );
+      }
+      if (msg.offlineSyncStatus === 'syncing') {
+        return (
+          <Loader2
+            className="w-3.5 h-3.5 animate-spin text-teal-400"
+            aria-label={t('messages.sendingLabel')}
+          />
+        );
+      }
+      return <Clock className="w-3.5 h-3.5 text-amber-400" aria-label={t('messages.pendingQueueTag')} />;
+    }
     const status = resolveMessageDeliveryStatus(
       msg,
       activeThread?.kind === 'direct' ? activeThread.peerUid : undefined,
@@ -662,12 +843,95 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     return <CheckCheck className="w-3.5 h-3.5 text-teal-400" aria-label={t('messages.statusRead')} />;
   };
 
+  const showEmbeddedReturnBar =
+    !standalone &&
+    (fromSource === 'driver' ||
+      fromSource === 'track' ||
+      fromSource === 'logistics' ||
+      fromSource === 'hub');
+
   const outerHeightClass = standalone
-    ? 'h-[calc(100vh-4rem)]'
-    : 'h-[calc(100vh-8.5rem)] lg:h-[calc(100vh-7.5rem)]';
+    ? 'h-[calc(100vh-4.5rem)]'
+    : showEmbeddedReturnBar
+      ? 'h-[calc(100vh-11.5rem)] lg:h-[calc(100vh-10.5rem)]'
+      : 'h-[calc(100vh-8.5rem)] lg:h-[calc(100vh-7.5rem)]';
 
   const content = (
     <div className="flex flex-col gap-3">
+      {/* Cross-Service Return Strip when coming from FATILIA MZIGO / Hub */}
+      {showEmbeddedReturnBar && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+          <Link
+            to={backRoute}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#101B35] dark:text-white hover:text-[#079B87] dark:hover:text-teal-300 transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
+            <span>{backLabel}</span>
+          </Link>
+          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+            {t('nexoraConnect.brandTitle')}
+          </span>
+        </div>
+      )}
+
+      {/* Staged Shipment Context Notice (when user navigated from a shipment but hasn't picked a thread yet) */}
+      {!activeThread && sharedRecord?.entityType === 'shipment' && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-teal-50/90 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-xs text-[#066B5D] dark:text-teal-200 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <Package className="w-4 h-4 shrink-0 text-[#079B87]" />
+            <span className="font-medium truncate">
+              {t('nexoraConnect.shipmentPrefillBanner', { code: sharedRecord.title })}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSharedRecord(null)}
+            aria-label={t('common.close')}
+            className="p-1 rounded hover:bg-teal-100 dark:hover:bg-teal-900/50 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Cached Outbox Sync Strip */}
+      {userOutboxItems.length > 0 && (() => {
+        const failedCount = userOutboxItems.filter((i) => i.status === 'failed').length;
+        const syncingCount = userOutboxItems.filter((i) => i.status === 'syncing').length;
+        return (
+          <div className="px-3.5 py-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              {syncingCount > 0 || syncingOutbox ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[#079B87] shrink-0" />
+              ) : failedCount > 0 ? (
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              ) : (
+                <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              )}
+              <div className="min-w-0">
+                <span className="font-semibold">
+                  {t('messages.outboxBannerPending', { count: userOutboxItems.length })}
+                </span>
+                {failedCount > 0 && (
+                  <span className="ms-2 text-rose-700 dark:text-rose-300 font-medium">
+                    · {t('messages.outboxBannerFailed', { count: failedCount })}
+                  </span>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!isOnline || syncingOutbox}
+              onClick={() => void handleSyncAllOutbox()}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg bg-[#101B35] dark:bg-[#079B87] text-white text-[11px] font-semibold disabled:opacity-45 shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingOutbox ? 'animate-spin' : ''}`} />
+              <span>{t('messages.syncOutboxBtn')}</span>
+            </button>
+          </div>
+        );
+      })()}
+
       {/* Feedback Toast */}
       {toastMsg && (
         <div
@@ -698,13 +962,13 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
           {/* Left Header */}
           <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-[#101B35] text-teal-300 flex items-center justify-center shrink-0">
-                  <MessageSquare className="w-4 h-4" />
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-[#101B35] flex items-center justify-center shrink-0">
+                  <NexoraConnectIcon className="w-6 h-6" />
                 </div>
                 <div className="min-w-0">
                   <h1 className="text-base font-display font-bold text-[#101B35] dark:text-white truncate">
-                    {t('messages.title')}
+                    {t('nexoraConnect.brandTitle')}
                   </h1>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                     {messagingUnreadSummary.totalUnread > 0
@@ -842,14 +1106,36 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                             )}
                           </div>
                           <div className="flex items-center justify-between gap-2 mt-0.5">
-                            <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {conv.lastMessage || t('messages.startConversationHint')}
-                            </span>
-                            {unread > 0 && (
-                              <span className="px-1.5 py-0.5 rounded-md bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold shrink-0">
-                                {unread > 99 ? '99+' : unread}
+                            <span className="text-xs text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
+                              {(conv.pendingOutboxCount || 0) > 0 && (
+                                <Clock
+                                  className={`w-3 h-3 shrink-0 ${
+                                    conv.hasFailedOutbox ? 'text-rose-500' : 'text-amber-500'
+                                  }`}
+                                />
+                              )}
+                              <span className="truncate">
+                                {conv.lastMessage || t('messages.startConversationHint')}
                               </span>
-                            )}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {(conv.pendingOutboxCount || 0) > 0 && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular font-semibold ${
+                                    conv.hasFailedOutbox
+                                      ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {conv.pendingOutboxCount}
+                                </span>
+                              )}
+                              {unread > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold shrink-0">
+                                  {unread > 99 ? '99+' : unread}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </button>
@@ -902,14 +1188,36 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                             )}
                           </div>
                           <div className="flex items-center justify-between gap-2 mt-0.5">
-                            <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {gm.lastMessage || t('messages.groups.noMessagesYet')}
-                            </span>
-                            {gm.unreadCount > 0 && (
-                              <span className="px-1.5 py-0.5 rounded-md bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold shrink-0">
-                                {gm.unreadCount > 99 ? '99+' : gm.unreadCount}
+                            <span className="text-xs text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
+                              {(gm.pendingOutboxCount || 0) > 0 && (
+                                <Clock
+                                  className={`w-3 h-3 shrink-0 ${
+                                    gm.hasFailedOutbox ? 'text-rose-500' : 'text-amber-500'
+                                  }`}
+                                />
+                              )}
+                              <span className="truncate">
+                                {gm.lastMessage || t('messages.groups.noMessagesYet')}
                               </span>
-                            )}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {(gm.pendingOutboxCount || 0) > 0 && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono-tabular font-semibold ${
+                                    gm.hasFailedOutbox
+                                      ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {gm.pendingOutboxCount}
+                                </span>
+                              )}
+                              {gm.unreadCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold shrink-0">
+                                  {gm.unreadCount > 99 ? '99+' : gm.unreadCount}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </button>
@@ -1056,8 +1364,8 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
         >
           {!activeThread ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto space-y-4">
-              <div className="w-16 h-16 rounded-2xl bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-[#079B87] flex items-center justify-center">
-                <MessageSquare className="w-8 h-8" />
+              <div className="w-16 h-16 rounded-2xl bg-[#101B35] border border-slate-800 flex items-center justify-center shadow-sm">
+                <NexoraConnectIcon className="w-9 h-9" />
               </div>
               <div className="space-y-1.5">
                 <h2 className="text-lg font-display font-bold text-[#101B35] dark:text-white">
@@ -1093,7 +1401,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                     type="button"
                     onClick={() => {
                       setActiveThread(null);
-                      setSearchParams({});
+                      syncThreadParams({});
                     }}
                     aria-label={t('messages.backToList')}
                     className="lg:hidden w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
@@ -1422,15 +1730,63 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                               )}
                             </div>
 
-                            <div className="flex items-center gap-1 text-[10px] font-mono-tabular opacity-75 ms-auto">
-                              <span>
+                            <div className="flex items-center gap-1 text-[10px] font-mono-tabular opacity-85 ms-auto">
+                              <span
+                                className={
+                                  msg.pendingOffline && msg.offlineSyncStatus === 'failed'
+                                    ? 'text-rose-300 font-semibold'
+                                    : ''
+                                }
+                              >
                                 {msg.pendingOffline
-                                  ? t('messages.pendingQueueTag')
+                                  ? msg.offlineSyncStatus === 'failed'
+                                    ? t('messages.offlineFailedTag')
+                                    : msg.offlineSyncStatus === 'syncing'
+                                      ? t('messages.sendingLabel')
+                                      : t('messages.pendingQueueTag')
                                   : fmtDateTime(msg.createdAtIso)}
                               </span>
                               {renderDeliveryIcon(msg)}
                             </div>
                           </div>
+
+                          {/* Outbox Retry / Cancel Controls */}
+                          {msg.pendingOffline && (
+                            <div className="mt-1.5 pt-1.5 border-t border-white/15 flex flex-wrap items-center justify-between gap-2">
+                              {msg.offlineError && msg.offlineSyncStatus === 'failed' ? (
+                                <span className="text-[10px] text-rose-200 leading-tight line-clamp-2 max-w-[200px]">
+                                  {msg.offlineError}
+                                </span>
+                              ) : (
+                                <span className="text-[10px] opacity-70">
+                                  {fmtDateTime(msg.createdAtIso)}
+                                </span>
+                              )}
+                              <div className="flex items-center gap-1.5 ms-auto">
+                                {(msg.offlineSyncStatus === 'failed' || isOnline) &&
+                                  msg.offlineSyncStatus !== 'syncing' && (
+                                    <button
+                                      type="button"
+                                      disabled={!isOnline || outboxActionId === `outbox_${msg.clientMessageId || msg.id}`}
+                                      onClick={() => void handleRetryOutboxMessage(msg)}
+                                      className="inline-flex items-center gap-1 px-2 min-h-[32px] rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold disabled:opacity-45"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>{t('messages.retrySendBtn')}</span>
+                                    </button>
+                                  )}
+                                <button
+                                  type="button"
+                                  disabled={outboxActionId === `outbox_${msg.clientMessageId || msg.id}`}
+                                  onClick={() => void handleDiscardOutboxMessage(msg)}
+                                  className="inline-flex items-center gap-1 px-2 min-h-[32px] rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 text-[11px] font-semibold disabled:opacity-45"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>{t('messages.discardPendingBtn')}</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -1692,7 +2048,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
             }}
             onLeftGroup={() => {
               setActiveThread(null);
-              setSearchParams({});
+              syncThreadParams({});
               showToast(t('messages.groups.leftFeedback'));
             }}
             onFeedback={(msg) => showToast(msg)}
@@ -1759,26 +2115,48 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   if (standalone) {
     return (
       <div className="min-h-screen bg-slate-100/80 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
-        <header className="h-14 px-4 sm:px-6 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 sticky top-0 z-30">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-14 px-3 sm:px-6 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 sticky top-0 z-30">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <Link
-              to={activeBusiness ? '/dashboard' : '/hub'}
-              className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+              to={backRoute}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 min-h-[36px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
-              <span>{t('serviceHub.backToHubBtn')}</span>
+              <span className="truncate max-w-[135px] sm:max-w-none">{backLabel}</span>
             </Link>
             <NexoraBrandLockup compact />
+            <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#101B35] text-white text-[11px] font-display font-bold tracking-wide shrink-0">
+              <NexoraConnectIcon className="w-4 h-4" />
+              <span>{t('nexoraConnect.brandTitle')}</span>
+            </span>
           </div>
 
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={t('common.theme')}
-            className="w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center"
-          >
-            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center bg-slate-100 dark:bg-slate-800 rounded-xl p-0.5 border border-slate-200 dark:border-slate-700">
+              {(['sw', 'en', 'fr'] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => void changeLanguage(code)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-semibold uppercase transition-colors ${
+                    language === code
+                      ? 'bg-white dark:bg-slate-900 text-[#079B87] shadow-2xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={t('common.theme')}
+              className="w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 max-w-6xl w-full mx-auto p-3 sm:p-5">{content}</main>

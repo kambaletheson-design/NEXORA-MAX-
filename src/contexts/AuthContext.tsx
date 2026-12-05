@@ -58,8 +58,10 @@ import {
 } from '../lib/draftStorage';
 import {
   clearOfflineSessionCacheOnSignOut,
+  listMessagingOutboxForUser,
   listQueuedOperationsForScope,
   loadWorkspaceSnapshot,
+  resetStaleSyncingMessagingOutbox,
   saveWorkspaceSnapshot,
 } from '../lib/offlineDb';
 import {
@@ -72,8 +74,13 @@ import {
   computeDebtDashboardMetrics,
   generateDebtReminders,
 } from '../../shared/debtEngine';
-import { computeMessagingUnreadSummary } from '../../shared/messagingEngine';
 import {
+  computeMessagingUnreadSummary,
+  isMessagingOutboxItemDueForSync,
+  MESSAGING_OUTBOX_MAX_AUTO_RETRIES,
+} from '../../shared/messagingEngine';
+import {
+  emitMessagingOutboxEvent,
   flushMessagingOutbox,
   subscribeDirectConversations,
   subscribeGroupMemberships,
@@ -426,13 +433,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const syncNetworkState = () => {
+      if (typeof navigator !== 'undefined') {
+        setIsOnline(navigator.onLine);
+      }
+    };
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('focus', syncNetworkState);
+    document.addEventListener('visibilitychange', syncNetworkState);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('focus', syncNetworkState);
+      document.removeEventListener('visibilitychange', syncNetworkState);
     };
   }, []);
 
@@ -2360,9 +2376,57 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [user?.uid, directConversations, groupMemberships, pendingGroupInvites, messagingBlocks],
   );
 
-  // Sync messaging presence (online status + last seen) & flush messaging outbox on reconnect
+  // Sync messaging presence (online status + last seen) & flush IndexedDB messaging outbox automatically
   useEffect(() => {
     if (!authReady || !user || !emailVerified || !profile) return;
+
+    let retryTimer: number | null = null;
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const scheduleOutboxRetryIfNeeded = async () => {
+      clearRetryTimer();
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const items = await listMessagingOutboxForUser(user.uid);
+      if (items.length === 0) return;
+
+      const nowMs = Date.now();
+      const hasImmediatePending = items.some((i) =>
+        isMessagingOutboxItemDueForSync(i, { nowMs, force: false }),
+      );
+      if (hasImmediatePending) {
+        retryTimer = window.setTimeout(() => {
+          void flushMessagingOutbox(user.uid, { force: false }).then(() => {
+            void scheduleOutboxRetryIfNeeded();
+          });
+        }, 550);
+        return;
+      }
+
+      const nextBackoffMs = items
+        .filter(
+          (i) =>
+            !i.permanentFailure &&
+            i.status === 'failed' &&
+            i.attemptCount < MESSAGING_OUTBOX_MAX_AUTO_RETRIES &&
+            typeof i.nextRetryAtMs === 'number',
+        )
+        .map((i) => i.nextRetryAtMs as number)
+        .sort((a, b) => a - b)[0];
+
+      if (nextBackoffMs) {
+        const delayMs = Math.max(1500, Math.min(60_000, nextBackoffMs - nowMs));
+        retryTimer = window.setTimeout(() => {
+          void flushMessagingOutbox(user.uid, { force: false }).then(() => {
+            void scheduleOutboxRetryIfNeeded();
+          });
+        }, delayMs);
+      }
+    };
 
     const pushPresence = (onlineFlag: boolean) => {
       void syncMessagingProfilePresence({
@@ -2379,7 +2443,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (isOnline) {
       pushPresence(true);
-      void flushMessagingOutbox(user.uid);
+      void flushMessagingOutbox(user.uid, { force: true }).then(() => {
+        void scheduleOutboxRetryIfNeeded();
+      });
+    } else {
+      void resetStaleSyncingMessagingOutbox(user.uid).then((changed) => {
+        if (changed > 0) emitMessagingOutboxEvent();
+      });
     }
 
     const heartbeat = window.setInterval(() => {
@@ -2392,7 +2462,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!navigator.onLine) return;
       if (document.visibilityState === 'visible') {
         pushPresence(true);
-        void flushMessagingOutbox(user.uid);
+        void flushMessagingOutbox(user.uid, { force: true }).then(() => {
+          void scheduleOutboxRetryIfNeeded();
+        });
+      }
+    };
+
+    const handleOutboxUpdated = () => {
+      if (navigator.onLine) {
+        void scheduleOutboxRetryIfNeeded();
       }
     };
 
@@ -2401,11 +2479,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('nexora:messaging-outbox-updated', handleOutboxUpdated);
     window.addEventListener('pagehide', handlePageHide);
 
     return () => {
+      clearRetryTimer();
       window.clearInterval(heartbeat);
       document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('nexora:messaging-outbox-updated', handleOutboxUpdated);
       window.removeEventListener('pagehide', handlePageHide);
     };
   }, [

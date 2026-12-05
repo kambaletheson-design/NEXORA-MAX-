@@ -74,7 +74,10 @@ export interface MessagingOutboxItem {
   language?: string;
   status: 'pending' | 'syncing' | 'failed';
   attemptCount: number;
+  nextRetryAtMs?: number;
+  permanentFailure?: boolean;
   lastError?: string;
+  updatedAtMs?: number;
   createdAtMs: number;
   createdAtIso: string;
 }
@@ -762,19 +765,47 @@ export async function clearOfflineSessionCacheOnSignOut(
 }
 
 // ---------------------------------------------------------------------------
-// Offline Messaging Outbox
+// Offline Messaging Outbox (IndexedDB Cache + Auto-Sync Queue)
 // ---------------------------------------------------------------------------
 
-export async function enqueueMessagingOutboxItem(item: MessagingOutboxItem): Promise<void> {
-  const existing = await activeDriver.get<MessagingOutboxItem>('messaging_outbox', item.id);
-  if (existing) return;
+export async function getMessagingOutboxItem(id: string): Promise<MessagingOutboxItem | null> {
+  if (!id) return null;
+  return activeDriver.get<MessagingOutboxItem>('messaging_outbox', id);
+}
+
+export async function enqueueMessagingOutboxItem(
+  item: MessagingOutboxItem,
+): Promise<{ queued: boolean; deduplicated: boolean }> {
+  const existingById = await activeDriver.get<MessagingOutboxItem>('messaging_outbox', item.id);
+  if (existingById) {
+    return { queued: true, deduplicated: true };
+  }
+  const all = await activeDriver.getAll<MessagingOutboxItem>('messaging_outbox');
+  const duplicateByClientId = all.find(
+    (cur) => cur.uid === item.uid && cur.clientMessageId === item.clientMessageId,
+  );
+  if (duplicateByClientId) {
+    return { queued: true, deduplicated: true };
+  }
+
+  const normalized: MessagingOutboxItem = {
+    ...item,
+    nextRetryAtMs: item.nextRetryAtMs ?? item.createdAtMs,
+    updatedAtMs: item.updatedAtMs ?? item.createdAtMs,
+  };
+
   try {
-    await activeDriver.put('messaging_outbox', item);
+    await activeDriver.put('messaging_outbox', normalized);
+    return { queued: true, deduplicated: false };
   } catch (err) {
     if (isQuotaError(err) || err instanceof OfflineQuotaExceededError) {
       await pruneOldNonEssentialCaches();
-      await activeDriver.put('messaging_outbox', item);
-      return;
+      try {
+        await activeDriver.put('messaging_outbox', normalized);
+        return { queued: true, deduplicated: false };
+      } catch {
+        throw new OfflineQuotaExceededError();
+      }
     }
     throw err;
   }
@@ -786,8 +817,73 @@ export async function listMessagingOutboxForUser(uid: string): Promise<Messaging
   return all.filter((item) => item.uid === uid).sort((a, b) => a.createdAtMs - b.createdAtMs);
 }
 
+export async function listMessagingOutboxForThread(
+  uid: string,
+  conversationOrGroupId: string,
+): Promise<MessagingOutboxItem[]> {
+  if (!uid || !conversationOrGroupId) return [];
+  const all = await listMessagingOutboxForUser(uid);
+  return all.filter((item) => item.conversationOrGroupId === conversationOrGroupId);
+}
+
 export async function updateMessagingOutboxItem(item: MessagingOutboxItem): Promise<void> {
-  await activeDriver.put('messaging_outbox', item);
+  await activeDriver.put('messaging_outbox', {
+    ...item,
+    updatedAtMs: Date.now(),
+  });
+}
+
+export async function resetStaleSyncingMessagingOutbox(uid: string): Promise<number> {
+  if (!uid) return 0;
+  const items = await listMessagingOutboxForUser(uid);
+  let resetCount = 0;
+  for (const item of items) {
+    if (item.status === 'syncing') {
+      await activeDriver.put('messaging_outbox', {
+        ...item,
+        status: 'pending',
+        updatedAtMs: Date.now(),
+      });
+      resetCount += 1;
+    }
+  }
+  return resetCount;
+}
+
+export async function markAllRetryableOutboxPending(uid: string): Promise<number> {
+  if (!uid) return 0;
+  const items = await listMessagingOutboxForUser(uid);
+  let resetCount = 0;
+  const nowMs = Date.now();
+  for (const item of items) {
+    if (item.permanentFailure) continue;
+    if (item.status === 'failed' || item.status === 'syncing') {
+      await activeDriver.put('messaging_outbox', {
+        ...item,
+        status: 'pending',
+        nextRetryAtMs: nowMs,
+        updatedAtMs: nowMs,
+      });
+      resetCount += 1;
+    }
+  }
+  return resetCount;
+}
+
+export async function retryMessagingOutboxItem(id: string, uid: string): Promise<boolean> {
+  const existing = await activeDriver.get<MessagingOutboxItem>('messaging_outbox', id);
+  if (!existing || existing.uid !== uid) return false;
+  const nowMs = Date.now();
+  await activeDriver.put('messaging_outbox', {
+    ...existing,
+    status: 'pending',
+    attemptCount: 0,
+    nextRetryAtMs: nowMs,
+    permanentFailure: false,
+    lastError: undefined,
+    updatedAtMs: nowMs,
+  });
+  return true;
 }
 
 export async function removeMessagingOutboxItem(id: string): Promise<void> {

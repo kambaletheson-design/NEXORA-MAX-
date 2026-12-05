@@ -12,6 +12,7 @@ import {
   clearOfflineSessionCacheOnSignOut,
   getOfflineStorageUsage,
   listConflictsForScope,
+  listMessagingOutboxForUser,
   listQueuedOperationsForScope,
   OFFLINE_STORAGE_BUDGET_BYTES,
   removeQueuedOperation,
@@ -23,6 +24,7 @@ import {
   syncPendingOperationsForScope,
   type SyncProgressUpdate,
 } from '../services/offlineSyncService';
+import { flushMessagingOutbox } from '../services/messagingService';
 import { getQueuedOfflineGpsPings } from '../services/nexoraTrackService';
 import type {
   OfflineConflictRecord,
@@ -45,6 +47,7 @@ interface OfflineContextValue {
   queue: OfflineQueuedOperation[];
   conflicts: OfflineConflictRecord[];
   gpsQueuedCount: number;
+  messagingOutboxCount: number;
   totalPendingCount: number;
   lastVerifiedSyncAtIso: string | null;
   storageUsage: OfflineStorageUsage;
@@ -79,6 +82,7 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
   const [queue, setQueue] = useState<OfflineQueuedOperation[]>([]);
   const [conflicts, setConflicts] = useState<OfflineConflictRecord[]>([]);
   const [gpsQueuedCount, setGpsQueuedCount] = useState(0);
+  const [messagingOutboxCount, setMessagingOutboxCount] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [syncProgress, setSyncProgress] = useState<SyncProgressUpdate | null>(null);
   const [lastVerifiedSyncAtIso, setLastVerifiedSyncAtIso] = useState<string | null>(null);
@@ -93,10 +97,21 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
   const businessId = activeBusiness?.id || '';
 
   const refreshLocalState = useCallback(async () => {
-    if (!uid || !businessId) {
+    if (!uid) {
       setQueue([]);
       setConflicts([]);
-      setGpsQueuedCount(uid ? getQueuedOfflineGpsPings(uid).length : 0);
+      setGpsQueuedCount(0);
+      setMessagingOutboxCount(0);
+      setStorageUsage(DEFAULT_USAGE);
+      return;
+    }
+    const msgOutbox = await listMessagingOutboxForUser(uid);
+    setMessagingOutboxCount(msgOutbox.length);
+
+    if (!businessId) {
+      setQueue([]);
+      setConflicts([]);
+      setGpsQueuedCount(getQueuedOfflineGpsPings(uid).length);
       setStorageUsage(DEFAULT_USAGE);
       return;
     }
@@ -121,14 +136,18 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
       void refreshLocalState();
     };
     window.addEventListener('nexora:offline-queue-updated', handler);
-    return () => window.removeEventListener('nexora:offline-queue-updated', handler);
+    window.addEventListener('nexora:messaging-outbox-updated', handler);
+    return () => {
+      window.removeEventListener('nexora:offline-queue-updated', handler);
+      window.removeEventListener('nexora:messaging-outbox-updated', handler);
+    };
   }, [refreshLocalState]);
 
   const effectiveLastSyncIso = lastVerifiedSyncAtIso || lastLiveSyncAtIso;
 
   const syncNow = useCallback(
     async (forceAllFailed = false) => {
-      if (!uid || !businessId || !navigator.onLine || syncingRef.current) {
+      if (!uid || !navigator.onLine || syncingRef.current) {
         return;
       }
       syncingRef.current = true;
@@ -136,26 +155,40 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
       setSyncProgress(null);
 
       try {
-        const result = await syncPendingOperationsForScope({
-          uid,
-          businessId,
-          forceAllFailed,
-          onProgress: (p) => setSyncProgress(p),
-        });
-        if (result.lastVerifiedSyncAtIso) {
-          setLastVerifiedSyncAtIso(result.lastVerifiedSyncAtIso);
+        let totalSynced = 0;
+        let totalConflicts = 0;
+        let totalFailed = 0;
+
+        if (businessId) {
+          const result = await syncPendingOperationsForScope({
+            uid,
+            businessId,
+            forceAllFailed,
+            onProgress: (p) => setSyncProgress(p),
+          });
+          if (result.lastVerifiedSyncAtIso) {
+            setLastVerifiedSyncAtIso(result.lastVerifiedSyncAtIso);
+          }
+          totalSynced += result.syncedCount;
+          totalConflicts += result.conflictCount;
+          totalFailed += result.failedCount;
         }
-        if (result.syncedCount > 0 || result.conflictCount > 0 || result.failedCount > 0) {
-          if (result.conflictCount > 0) {
+
+        const msgResult = await flushMessagingOutbox(uid, { force: forceAllFailed });
+        totalSynced += msgResult.syncedCount;
+        totalFailed += msgResult.failedCount;
+
+        if (totalSynced > 0 || totalConflicts > 0 || totalFailed > 0) {
+          if (totalConflicts > 0) {
             setLastSyncMessage(
-              `${result.syncedCount} synced · ${result.conflictCount} conflict(s) require your decision.`,
+              `${totalSynced} synced · ${totalConflicts} conflict(s) require your decision.`,
             );
-          } else if (result.failedCount > 0) {
+          } else if (totalFailed > 0) {
             setLastSyncMessage(
-              `${result.syncedCount} synced · ${result.failedCount} item(s) waiting for retry.`,
+              `${totalSynced} synced · ${totalFailed} item(s) waiting for retry.`,
             );
-          } else if (result.syncedCount > 0) {
-            setLastSyncMessage(`${result.syncedCount} offline record(s) synchronized cleanly.`);
+          } else if (totalSynced > 0) {
+            setLastSyncMessage(`${totalSynced} offline record(s) synchronized cleanly.`);
           }
         }
       } finally {
@@ -268,8 +301,8 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
   }, [uid, refreshLocalState]);
 
   const totalPendingCount = useMemo(
-    () => queue.filter((q) => q.status !== 'conflict').length + gpsQueuedCount,
-    [queue, gpsQueuedCount],
+    () => queue.filter((q) => q.status !== 'conflict').length + gpsQueuedCount + messagingOutboxCount,
+    [queue, gpsQueuedCount, messagingOutboxCount],
   );
 
   const connectionState: OfflineConnectionBadgeState = useMemo(() => {
@@ -294,6 +327,7 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
       queue,
       conflicts,
       gpsQueuedCount,
+      messagingOutboxCount,
       totalPendingCount,
       lastVerifiedSyncAtIso: effectiveLastSyncIso,
       storageUsage,
@@ -315,6 +349,7 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
       queue,
       conflicts,
       gpsQueuedCount,
+      messagingOutboxCount,
       totalPendingCount,
       effectiveLastSyncIso,
       storageUsage,
