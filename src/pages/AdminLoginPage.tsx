@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   getRedirectResult,
   signInWithEmailAndPassword,
@@ -34,12 +34,10 @@ import { useAuth } from '../contexts/AuthContext';
 import { verifyAdminSessionServer } from '../services/adminService';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../types/domain';
 
-const adminLoginSchema = z.object({
-  email: z.string().trim().email('Please enter a valid email address.'),
-  password: z.string().min(6, 'Password must be at least 6 characters.'),
-});
-
-type AdminLoginFormValues = z.infer<typeof adminLoginSchema>;
+interface AdminLoginFormValues {
+  email: string;
+  password: string;
+}
 
 function mapAdminLoginError(err: unknown, _fallback: string): string {
   return getFriendlyAuthErrorMessage(err).message;
@@ -66,6 +64,15 @@ export function AdminLoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const adminLoginSchema = useMemo(
+    () =>
+      z.object({
+        email: z.string().trim().email(t('auth.validEmail')),
+        password: z.string().min(6, t('auth.minPassword')),
+      }),
+    [t],
+  );
+
   const form = useForm<AdminLoginFormValues>({
     resolver: zodResolver(adminLoginSchema),
     defaultValues: { email: '', password: '' },
@@ -74,7 +81,8 @@ export function AdminLoginPage() {
   // Handle Google Redirect flow if browser fell back to redirect
   useEffect(() => {
     let active = true;
-    getRedirectResult(auth)
+    void authPersistencePromise
+      .then(() => getRedirectResult(auth))
       .then((res) => {
         if (active && res?.user) {
           setCheckingServer(true);
@@ -83,6 +91,11 @@ export function AdminLoginPage() {
       .catch((err) => {
         if (active) {
           setError(mapAdminLoginError(err, t('common.errorOccurred')));
+        }
+      })
+      .finally(() => {
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.removeItem('nexora_google_redirect_pending');
         }
       });
     return () => {
@@ -124,7 +137,11 @@ export function AdminLoginPage() {
     setBusy(true);
     try {
       await authPersistencePromise;
-      const cred = await signInWithEmailAndPassword(auth, values.email.trim(), values.password);
+      const cred = await signInWithEmailAndPassword(
+        auth,
+        values.email.trim().toLowerCase(),
+        values.password,
+      );
       await cred.user.getIdToken(true);
       const check = await verifyAdminSessionServer();
       if (!check.authorized) {
@@ -143,8 +160,8 @@ export function AdminLoginPage() {
     setError(null);
     setBusy(true);
     try {
-      await authPersistencePromise;
       try {
+        // Call signInWithPopup synchronously in click handler for mobile browser compatibility
         const cred = await signInWithPopup(auth, googleProvider);
         await cred.user.getIdToken(true);
         const check = await verifyAdminSessionServer();
@@ -155,8 +172,16 @@ export function AdminLoginPage() {
         navigate('/admin', { replace: true });
       } catch (popupErr) {
         const code = (popupErr as { code?: string })?.code || '';
+        const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
         if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
-          await signInWithRedirect(auth, googleProvider);
+          if (isTopLevelWindow) {
+            if (typeof window !== 'undefined') {
+              window.sessionStorage.setItem('nexora_google_redirect_pending', '1');
+            }
+            await signInWithRedirect(auth, googleProvider);
+            return;
+          }
+          setError(t('auth.popupBlockedIframe'));
           return;
         }
         throw popupErr;
@@ -286,7 +311,7 @@ export function AdminLoginPage() {
             type="button"
             disabled={busy || checkingServer}
             onClick={() => void handleGoogleSignIn()}
-            className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
+            className="w-full min-h-[44px] flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
               <path
@@ -326,7 +351,11 @@ export function AdminLoginPage() {
                 <Mail className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="email"
+                  inputMode="email"
                   autoComplete="email"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   {...form.register('email')}
                   placeholder="admin@nexoramaxi.com"
                   className="w-full ps-9 pe-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
@@ -352,7 +381,7 @@ export function AdminLoginPage() {
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
-                  aria-label="Toggle password visibility"
+                  aria-label={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
                   className="absolute end-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -366,9 +395,9 @@ export function AdminLoginPage() {
             <button
               type="submit"
               disabled={busy || checkingServer}
-              className="w-full py-2.5 px-4 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50"
+              className="w-full min-h-[44px] py-2.5 px-4 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50"
             >
-              {busy ? '...' : t('admin.signInBtn')}
+              {busy ? t('auth.signingIn') : t('admin.signInBtn')}
             </button>
           </form>
 

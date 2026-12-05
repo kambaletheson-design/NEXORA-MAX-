@@ -2,9 +2,14 @@ import { getAnalytics, isSupported, type Analytics } from 'firebase/analytics';
 import { getApp, getApps, initializeApp, type FirebaseOptions } from 'firebase/app';
 import {
   browserLocalPersistence,
+  browserPopupRedirectResolver,
+  browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
   setPersistence,
+  type Auth,
 } from 'firebase/auth';
 import {
   doc,
@@ -82,6 +87,38 @@ export const firebaseProjectInfo = {
   measurementId: firebaseConfig.measurementId,
 } as const;
 
+export function getAuthEnvironmentDiagnostics() {
+  const hasWindow = typeof window !== 'undefined';
+  const currentOrigin = hasWindow ? window.location.origin : '';
+  const currentHost = hasWindow ? window.location.hostname.toLowerCase() : '';
+  const isLocalhost =
+    currentHost === 'localhost' ||
+    currentHost === '127.0.0.1' ||
+    currentHost === '0.0.0.0' ||
+    currentHost.endsWith('.local');
+  const isConfiguredDomain =
+    currentHost === EXPECTED_AUTH_DOMAIN.toLowerCase() ||
+    currentHost === `${EXPECTED_PROJECT_ID.toLowerCase()}.web.app` ||
+    currentHost === `${EXPECTED_PROJECT_ID.toLowerCase()}.firebaseapp.com`;
+  let isIframe = false;
+  if (hasWindow) {
+    try {
+      isIframe = window.self !== window.top;
+    } catch {
+      isIframe = true;
+    }
+  }
+  return {
+    projectId: EXPECTED_PROJECT_ID,
+    authDomain: EXPECTED_AUTH_DOMAIN,
+    currentOrigin,
+    currentHost,
+    isLocalhost,
+    isConfiguredDomain,
+    isIframe,
+  };
+}
+
 function canUseBrowserPersistentCache(): boolean {
   try {
     if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
@@ -138,8 +175,26 @@ function initResilientFirestore(): Firestore {
 const RAW_STORAGE_BUCKET = (firebaseConfig.storageBucket || '').trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
 const STORAGE_BUCKET_URL = RAW_STORAGE_BUCKET ? `gs://${RAW_STORAGE_BUCKET}` : undefined;
 
+function initResilientAuth(): Auth {
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeAuth(app, {
+        persistence: [
+          indexedDBLocalPersistence,
+          browserLocalPersistence,
+          browserSessionPersistence,
+        ],
+        popupRedirectResolver: browserPopupRedirectResolver,
+      });
+    } catch {
+      return getAuth(app);
+    }
+  }
+  return getAuth(app);
+}
+
 export const db: Firestore = initResilientFirestore();
-export const auth = getAuth(app);
+export const auth: Auth = initResilientAuth();
 export const storage = STORAGE_BUCKET_URL ? getStorage(app, STORAGE_BUCKET_URL) : getStorage(app);
 storage.maxUploadRetryTime = 120_000;
 storage.maxOperationRetryTime = 45_000;
@@ -161,9 +216,11 @@ export const analyticsPromise: Promise<Analytics | null> =
     : Promise.resolve(null);
 export const authPersistencePromise: Promise<void> =
   typeof window !== 'undefined'
-    ? setPersistence(auth, browserLocalPersistence).catch((err) => {
-        logDevWarn('authPersistence', err);
-      })
+    ? setPersistence(auth, indexedDBLocalPersistence)
+        .catch(() => setPersistence(auth, browserLocalPersistence))
+        .catch((err) => {
+          logDevWarn('authPersistence', err);
+        })
     : Promise.resolve();
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });

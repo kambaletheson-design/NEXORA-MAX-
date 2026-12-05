@@ -472,6 +472,51 @@ export function getFriendlyAuthErrorMessage(
     };
   }
 
+  if (code === 'auth/popup-blocked') {
+    return {
+      code,
+      message: isSw
+        ? 'Dirisha la kuingia na Google limezuiwa na kivinjari. Tafadhali ruhusu madirisha ibukizi kisha ujaribu tena.'
+        : 'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.',
+    };
+  }
+
+  if (code === 'auth/cancelled-popup-request') {
+    return {
+      code,
+      message: isSw
+        ? 'Ombi la kuingia lilifutwa. Tafadhali bofya tena kuendelea.'
+        : 'Sign-in request was interrupted. Please tap again to continue.',
+    };
+  }
+
+  if (code === 'auth/operation-not-supported-in-this-environment') {
+    return {
+      code,
+      message: isSw
+        ? 'Njia hii ya kuingia haipatikani kwenye kivinjari hiki. Tafadhali tumia barua pepe na nenosiri.'
+        : 'This sign-in method is not supported in this browser mode. Please sign in with email and password.',
+    };
+  }
+
+  if (code === 'auth/expired-action-code' || code === 'auth/invalid-action-code') {
+    return {
+      code,
+      message: isSw
+        ? 'Kiungo hiki cha uthibitisho kimeisha muda au kimekwishatumika. Tafadhali omba kiungo kipya.'
+        : 'This verification or reset link has expired or already been used. Please request a new link.',
+    };
+  }
+
+  if (code === 'auth/missing-password') {
+    return {
+      code,
+      message: isSw
+        ? 'Tafadhali weka nenosiri lako.'
+        : 'Please enter your password.',
+    };
+  }
+
   if (code === 'auth/account-exists-with-different-credential') {
     return {
       code,

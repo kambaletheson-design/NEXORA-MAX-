@@ -1,6 +1,6 @@
-# Security Summary & System Audit Walkthrough
+# Security Summary
 
-This walkthrough documents the system-wide reliability audit, security hardening, and NEXORA TRACK map configuration improvements applied to NEXORA MAX.
+This walkthrough documents the system-wide reliability audit, authentication & registration security repair, and NEXORA TRACK map configuration improvements applied to NEXORA MAX.
 
 ## Verified Repairs & Improvements
 
@@ -33,6 +33,14 @@ This walkthrough documents the system-wide reliability audit, security hardening
    - Added Firestore `limit(...)` bounds to `community_likes`, `community_reports`, and `community_suspensions` listeners in `src/pages/CommunityPage.tsx`, and to `users`, `businesses`, and `community_suspensions` queries in `src/services/adminService.ts`.
    - Cleared overlapping toast auto-dismiss timeouts on repeated triggers and component unmount in `src/pages/SocialPage.tsx` and `src/pages/CommunityPage.tsx`.
 
+7. **Registration, Login & Session Persistence Audit Repair**
+   - Updated `src/lib/firebase.ts` to initialize Firebase Auth with IndexedDB-first persistence (`indexedDBLocalPersistence`, falling back to `browserLocalPersistence` and `browserSessionPersistence`) and `browserPopupRedirectResolver` so sessions survive page reloads and Android/PWA restarts reliably.
+   - Made new user profile creation in `src/services/firestoreService.ts` (`upsertUserProfile`) transactional (`runTransaction`) with normalized lowercase emails and a `private/info` email length guard, preventing duplicate user profiles or accidental overwrites of `createdAt`, `role`, or `accountStatus`.
+   - Updated `src/contexts/AuthContext.tsx` to verify missing profile snapshots against the Firestore server (`getDocFromServer`) before auto-creating a profile (preventing cold offline cache misses from overwriting existing accounts), clear stale pending registration values (`nexora_pending_role`, `nexora_pending_name`) once profiles load, purge temporary auth session keys on logout, and fix the inactivity auto-logout timer reference.
+   - Updated `src/pages/AuthPage.tsx` and `src/pages/AdminLoginPage.tsx` to invoke `signInWithPopup` synchronously on click (preserving transient user activation on Android mobile browsers), guard redirect fallback behind top-level window checks (`window.self === window.top`), localize all form validation and error messages (`en`, `sw`, `fr`, plus expanded `getFriendlyAuthErrorMessage`), and normalize email inputs across login, signup, and password reset.
+   - Added a 45-second verification email resend cooldown in `src/pages/VerifyEmailPage.tsx` and excluded `/__/` Firebase Auth handler paths from the PWA service worker fallback (`vite.config.ts`).
+   - Hardened `canBizUpdate` in `firestore.rules` to require verified admin claims (`isAdmin()`), deployed the updated rules, and enforced active verified-account checks (`disabled` and `emailVerified`) on `GET /api/notifications/push-status` in `api/_app.ts`.
+
 ---
 
 ## PoC Verification
@@ -49,7 +57,11 @@ All checks were executed against the final codebase (`npx tsx`, `npx eslint`, an
 3. **Video Upload Deduplication & Mobile Decoder Cleanup**
    - Verified `tests/socialVideoUpload.test.ts` confirms `retry()` called during an active or paused upload resumes/reuses the existing task without starting a second Storage upload or duplicate post publish, and confirms decoder cleanup, frame-rate throttling, and `AbortSignal` wiring.
 
-4. **Firestore Rules, TypeScript Check & Full Module Regression Suite**
-   - Ran `npx eslint firestore.rules` (0 errors, 0 warnings).
-   - Ran all 14 automated test suites across offline-first sync, GPS logging, tracking security, daily notifications, NEXORA AI, NEXORA Social video upload, header responsiveness, and map configuration — all passed.
-   - Ran `npm run build` (`vite build` + Workbox PWA precache generation) with 0 errors.
+4. **Authentication, Registration & Server Access Verification**
+   - Ran `tests/authAuditAndRepair.test.ts` (5/5 passed): verified password complexity rules, friendly EN/SW error mapping without internal leakage, 100% EN/SW/FR auth locale parity, source invariants, and live HTTP Express rejection (`401`) on unauthenticated and forged-token requests across all protected `/api/*` endpoints.
+   - Executed live non-destructive verification against Firebase Auth (`nexora-max`) and the running server on port 3000: verified new registration, duplicate email rejection (`EMAIL_EXISTS`), invalid-password rejection, valid login token issuance, server-side rejection of unauthenticated (`401`), unverified (`403`), and non-admin (`403`) sessions, password reset dispatch, and clean deletion of the ephemeral test account.
+
+5. **Firestore Rules, TypeScript Check & Full Module Regression Suite**
+   - Ran `npx eslint firestore.rules` (0 errors, 0 warnings) and deployed rules via Firebase RPC.
+   - Ran `npx tsc --noEmit` and regression suites (`friendlyError`, `entryServicesHub`, `securityModule`, `offlineFirst`, `driverTrackingAndRules`, `multiBusiness`, `salesSaveFlow`, `messagingSystem`) — all passed.
+   - Co-executed `npm run build` (`vite build` + Workbox PWA precache generation) and `npm run lint` cleanly with 0 errors.

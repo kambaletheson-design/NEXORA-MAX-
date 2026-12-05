@@ -16,23 +16,34 @@ export function VerifyEmailPage() {
   const { user, language, changeLanguage, refreshAuthUser, logout } = useAuth();
   const [notice, setNotice] = useState<string | null>(() => {
     const status = sessionStorage.getItem('nexora_verify_status');
-    sessionStorage.removeItem('nexora_verify_status');
-    if (status === 'sent') return t('auth.verifySent');
+    if (status === 'sent') {
+      sessionStorage.removeItem('nexora_verify_status');
+      return t('auth.verifySent');
+    }
     return null;
   });
   const [error, setError] = useState<string | null>(() => {
     const status = sessionStorage.getItem('nexora_verify_status');
     if (status === 'rate_limited') {
       sessionStorage.removeItem('nexora_verify_status');
-      return 'Too many verification requests recently. Wait a moment and click Resend verification email.';
+      return t('auth.verifyRateLimited');
     }
     if (status === 'send_failed') {
       sessionStorage.removeItem('nexora_verify_status');
-      return 'Could not send the initial verification email automatically. Click Resend verification email below.';
+      return t('auth.verifySendFailed');
     }
     return null;
   });
   const [busy, setBusy] = useState(false);
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
+
+  useEffect(() => {
+    if (resendCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldownSec]);
 
   useEffect(() => {
     let active = true;
@@ -66,6 +77,7 @@ export function VerifyEmailPage() {
   }, [refreshAuthUser]);
 
   const handleResend = async () => {
+    if (resendCooldownSec > 0) return;
     const targetUser = auth.currentUser ?? user;
     if (!targetUser) return;
     setError(null);
@@ -74,6 +86,7 @@ export function VerifyEmailPage() {
     try {
       await sendEmailVerification(targetUser);
       setNotice(t('auth.verifySent'));
+      setResendCooldownSec(45);
     } catch (err) {
       setError(mapVerifyError(err, t('common.errorOccurred')));
     } finally {
@@ -151,7 +164,7 @@ export function VerifyEmailPage() {
             type="button"
             disabled={busy}
             onClick={() => void handleCheck()}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50"
+            className="w-full min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-slate-900 dark:bg-teal-600 text-white text-sm font-medium hover:bg-slate-800 dark:hover:bg-teal-700 transition-colors disabled:opacity-50"
           >
             <RefreshCw className="w-4 h-4" />
             <span>{t('auth.checkVerify')}</span>
@@ -159,17 +172,19 @@ export function VerifyEmailPage() {
 
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || resendCooldownSec > 0}
             onClick={() => void handleResend()}
-            className="w-full py-2.5 px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
+            className="w-full min-h-[44px] py-2.5 px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
           >
-            {t('auth.resendVerify')}
+            {resendCooldownSec > 0
+              ? t('auth.resendCooldown', { seconds: resendCooldownSec })
+              : t('auth.resendVerify')}
           </button>
 
           <button
             type="button"
             onClick={() => void logout()}
-            className="w-full flex items-center justify-center gap-2 py-2 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+            className="w-full min-h-[44px] flex items-center justify-center gap-2 py-2 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>{t('common.signOut')}</span>

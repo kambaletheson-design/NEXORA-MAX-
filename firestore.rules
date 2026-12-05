@@ -126,7 +126,7 @@ service cloud.firestore {
     }
 
     function canBizUpdate(perm, keys) {
-      return isAdminCore() || ((existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, perm)) && sameBizCore() && incoming().diff(existing()).affectedKeys().hasOnly(keys));
+      return isAdmin() || ((existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, perm)) && sameBizCore() && incoming().diff(existing()).affectedKeys().hasOnly(keys));
     }
 
     function canBizDelete() {

@@ -106,45 +106,85 @@ export async function upsertUserProfile(params: {
 }) {
   const userRef = doc(db, 'users', params.uid);
   const privateRef = doc(db, 'users', params.uid, 'private', 'info');
-  const batch = writeBatch(db);
 
   const safeName = clampStr(params.displayName || 'Nexora User', FIELD_LIMITS.DISPLAY_NAME_MAX);
-  const safeEmail = clampStr(params.email, 254);
+  const safeEmail = clampStr(params.email, 254).toLowerCase();
+  const safePhone =
+    params.phone !== undefined ? clampStr(params.phone, FIELD_LIMITS.PHONE_MAX) : undefined;
 
   if (params.isNewUser) {
-    batch.set(userRef, {
-      uid: params.uid,
-      displayName: safeName,
-      role: params.role,
-      language: params.language,
-      accountStatus: 'active',
-      lastLoginAt: serverTimestamp(),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    const privatePayload: Record<string, unknown> = {
-      uid: params.uid,
-      email: safeEmail,
-      updatedAt: serverTimestamp(),
-    };
-    if (params.phone && params.phone.trim()) {
-      privatePayload.phone = clampStr(params.phone, FIELD_LIMITS.PHONE_MAX);
+    try {
+      await runTransaction(db, async (tx) => {
+        const userSnap = await tx.get(userRef);
+        const privateSnap = safeEmail.length >= 3 ? await tx.get(privateRef) : null;
+
+        if (!userSnap.exists()) {
+          tx.set(userRef, {
+            uid: params.uid,
+            displayName: safeName,
+            role: params.role,
+            language: params.language,
+            accountStatus: 'active',
+            lastLoginAt: serverTimestamp(),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.update(userRef, {
+            displayName: safeName,
+            language: params.language,
+            lastLoginAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        if (safeEmail.length >= 3) {
+          const privatePayload: Record<string, unknown> = {
+            uid: params.uid,
+            email: safeEmail,
+            updatedAt: serverTimestamp(),
+          };
+          if (safePhone && safePhone.length > 0) {
+            privatePayload.phone = safePhone;
+          }
+          if (!privateSnap?.exists()) {
+            tx.set(privateRef, privatePayload);
+          } else {
+            const updatePayload: Record<string, unknown> = {
+              email: safeEmail,
+              updatedAt: serverTimestamp(),
+            };
+            if (safePhone && safePhone.length > 0) {
+              updatePayload.phone = safePhone;
+            }
+            tx.update(privateRef, updatePayload);
+          }
+        }
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${params.uid}`);
     }
-    batch.set(privateRef, privatePayload);
-  } else {
-    batch.update(userRef, {
-      displayName: safeName,
-      language: params.language,
-      updatedAt: serverTimestamp(),
-    });
+    return;
+  }
+
+  const batch = writeBatch(db);
+  batch.update(userRef, {
+    displayName: safeName,
+    language: params.language,
+    updatedAt: serverTimestamp(),
+  });
+  if (safeEmail.length >= 3 || safePhone !== undefined) {
     const privateUpdate: Record<string, unknown> = {
-      email: safeEmail,
+      uid: params.uid,
       updatedAt: serverTimestamp(),
     };
-    if (params.phone !== undefined) {
-      privateUpdate.phone = clampStr(params.phone, FIELD_LIMITS.PHONE_MAX);
+    if (safeEmail.length >= 3) {
+      privateUpdate.email = safeEmail;
     }
-    batch.set(privateRef, { uid: params.uid, ...privateUpdate }, { merge: true });
+    if (safePhone !== undefined) {
+      privateUpdate.phone = safePhone;
+    }
+    batch.set(privateRef, privateUpdate, { merge: true });
   }
 
   try {

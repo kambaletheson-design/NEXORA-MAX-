@@ -2935,6 +2935,10 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
         return;
       }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: 'Verified active account required.' });
+        return;
+      }
 
       const rawSa =
         process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';

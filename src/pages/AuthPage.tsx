@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   fetchSignInMethodsForEmail,
@@ -14,7 +14,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
@@ -55,37 +55,22 @@ interface AuthErrorState {
   email?: string;
 }
 
-const signInSchema = z.object({
-  email: z.string().trim().email('Please enter a valid email address.'),
-  password: z.string().min(6, 'Password must be at least 6 characters.'),
-});
+interface SignInFormValues {
+  email: string;
+  password: string;
+}
 
-const signUpSchema = z.object({
-  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(100),
-  email: z.string().trim().email('Please enter a valid email address.'),
-  password: z
-    .string()
-    .min(8, 'Password must be at least 8 characters.')
-    .max(128)
-    .refine(
-      (val) => validatePasswordStrength(val).valid,
-      'Include uppercase, lowercase, number, symbol, and avoid common passwords.',
-    ),
-  role: z.enum([
-    'business_owner',
-    'employee',
-    'farmer',
-    'buyer',
-    'supplier',
-    'driver',
-    'logistics_manager',
-  ]),
-  language: z.enum(['en', 'sw', 'fr', 'ar', 'es', 'pt', 'de', 'zh', 'hi', 'it']),
-});
+interface SignUpFormValues {
+  fullName: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  language: SupportedLanguage;
+}
 
-const resetSchema = z.object({
-  email: z.string().trim().email('Please enter a valid email address.'),
-});
+interface ResetFormValues {
+  email: string;
+}
 
 function mapFirebaseAuthError(
   err: unknown,
@@ -124,11 +109,11 @@ function mapFirebaseAuthError(
 export function AuthPage() {
   const { t } = useTranslation();
   const { theme, toggleTheme, language, changeLanguage } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [mode, setMode] = useState<AuthMode>(() => {
-    if (typeof window !== 'undefined') {
-      const param = new URLSearchParams(window.location.search).get('mode');
-      if (param === 'signup') return 'signup';
-    }
+    const param = searchParams.get('mode');
+    if (param === 'signup') return 'signup';
+    if (param === 'reset') return 'reset';
     return 'signin';
   });
   const [authError, setAuthError] = useState<AuthErrorState | null>(null);
@@ -136,7 +121,59 @@ export function AuthPage() {
   const [showSignInPassword, setShowSignInPassword] = useState(false);
   const [showSignUpPassword, setShowSignUpPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [redirectPending, setRedirectPending] = useState(() =>
+    typeof window !== 'undefined' &&
+    window.sessionStorage.getItem('nexora_google_redirect_pending') === '1',
+  );
   const [resetCooldownSec, setResetCooldownSec] = useState(0);
+
+  const signInSchema = useMemo(
+    () =>
+      z.object({
+        email: z.string().trim().email(t('auth.validEmail')),
+        password: z.string().min(6, t('auth.minPassword')),
+      }),
+    [t],
+  );
+
+  const signUpSchema = useMemo(
+    () =>
+      z.object({
+        fullName: z.string().trim().min(2, t('auth.fullNameMin')).max(100),
+        email: z.string().trim().email(t('auth.validEmail')),
+        password: z
+          .string()
+          .min(8, t('auth.minSignUpPassword'))
+          .max(128)
+          .refine((val) => validatePasswordStrength(val).valid, t('auth.passwordRules')),
+        role: z.enum([
+          'business_owner',
+          'employee',
+          'farmer',
+          'buyer',
+          'supplier',
+          'driver',
+          'logistics_manager',
+        ]),
+        language: z.enum(['en', 'sw', 'fr', 'ar', 'es', 'pt', 'de', 'zh', 'hi', 'it']),
+      }),
+    [t],
+  );
+
+  const resetSchema = useMemo(
+    () =>
+      z.object({
+        email: z.string().trim().email(t('auth.validEmail')),
+      }),
+    [t],
+  );
+
+  useEffect(() => {
+    const param = searchParams.get('mode');
+    if (param === 'signup' || param === 'reset' || param === 'signin') {
+      setMode((prev) => (prev === param ? prev : param));
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     if (resetCooldownSec <= 0) return;
@@ -146,12 +183,12 @@ export function AuthPage() {
     return () => window.clearInterval(timer);
   }, [resetCooldownSec]);
 
-  const signInForm = useForm<z.infer<typeof signInSchema>>({
+  const signInForm = useForm<SignInFormValues>({
     resolver: zodResolver(signInSchema),
     defaultValues: { email: '', password: '' },
   });
 
-  const signUpForm = useForm<z.infer<typeof signUpSchema>>({
+  const signUpForm = useForm<SignUpFormValues>({
     resolver: zodResolver(signUpSchema),
     defaultValues: {
       fullName: '',
@@ -166,7 +203,7 @@ export function AuthPage() {
     signUpForm.setValue('language', language);
   }, [language, signUpForm]);
 
-  const resetForm = useForm<z.infer<typeof resetSchema>>({
+  const resetForm = useForm<ResetFormValues>({
     resolver: zodResolver(resetSchema),
     defaultValues: { email: '' },
   });
@@ -187,43 +224,64 @@ export function AuthPage() {
       if (nextMode === 'reset') resetForm.setValue('email', activeEmail);
     }
     setMode(nextMode);
+    setSearchParams({ mode: nextMode }, { replace: true });
   };
 
   useEffect(() => {
     let active = true;
-    void authPersistencePromise.then(() =>
-      getRedirectResult(auth).catch((err) => {
+    void authPersistencePromise
+      .then(() => getRedirectResult(auth))
+      .catch((err) => {
         if (active && err) {
-          setAuthError(mapFirebaseAuthError(err, 'Google sign-in redirect failed.'));
+          setAuthError(mapFirebaseAuthError(err, t('common.errorOccurred')));
         }
-      }),
-    );
+      })
+      .finally(() => {
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.removeItem('nexora_google_redirect_pending');
+        }
+        if (active) {
+          setRedirectPending(false);
+        }
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [t]);
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
     setAuthNotice(null);
     setBusy(true);
     try {
-      await authPersistencePromise;
+      // Invoke signInWithPopup synchronously inside the click gesture so mobile browsers preserve popup activation
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
-      if (
-        isTopLevelWindow &&
-        (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
-      ) {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          setAuthError(mapFirebaseAuthError(redirectErr, t('common.errorOccurred')));
-          return;
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        if (isTopLevelWindow) {
+          try {
+            if (typeof window !== 'undefined') {
+              window.sessionStorage.setItem('nexora_google_redirect_pending', '1');
+            }
+            setRedirectPending(true);
+            await signInWithRedirect(auth, googleProvider);
+            return;
+          } catch (redirectErr) {
+            if (typeof window !== 'undefined') {
+              window.sessionStorage.removeItem('nexora_google_redirect_pending');
+            }
+            setRedirectPending(false);
+            setAuthError(mapFirebaseAuthError(redirectErr, t('common.errorOccurred')));
+            return;
+          }
         }
+        setAuthError({
+          code,
+          message: t('auth.popupBlockedIframe'),
+        });
+        return;
       }
       setAuthError(mapFirebaseAuthError(err, t('common.errorOccurred')));
     } finally {
@@ -231,8 +289,8 @@ export function AuthPage() {
     }
   };
 
-  const handleSignIn = async (values: z.infer<typeof signInSchema>) => {
-    const email = values.email.trim();
+  const handleSignIn = async (values: SignInFormValues) => {
+    const email = values.email.trim().toLowerCase();
     setAuthError(null);
     setAuthNotice(null);
     setBusy(true);
@@ -246,18 +304,17 @@ export function AuthPage() {
               code: 'auth/account-exists-with-different-credential',
               action: 'reset',
               email,
-              message:
-                'This email uses Google Sign-In. Click "Continue with Google" above or reset your password to add email login.',
+              message: t('auth.googleMethodOnly'),
             });
             return;
           }
           setAuthError({
-            message: `This email is registered using another method (${methods.join(', ')}).`,
+            message: t('auth.otherMethodOnly', { methods: methods.join(', ') }),
           });
           return;
         }
       } catch {
-        // Proceed with signInWithEmailAndPassword if method lookup is restricted
+        // Proceed with signInWithEmailAndPassword if method lookup is restricted by email enumeration protection
       }
 
       await signInWithEmailAndPassword(auth, email, values.password);
@@ -268,20 +325,26 @@ export function AuthPage() {
     }
   };
 
-  const handleSignUp = async (values: z.infer<typeof signUpSchema>) => {
-    const email = values.email.trim();
+  const handleSignUp = async (values: SignUpFormValues) => {
+    const email = values.email.trim().toLowerCase();
     const trimmedName = values.fullName.trim();
     setAuthError(null);
     setAuthNotice(null);
     setBusy(true);
     try {
       await authPersistencePromise;
-      localStorage.setItem('nexora_pending_role', values.role);
-      localStorage.setItem('nexora_pending_name', trimmedName);
       await changeLanguage(values.language as SupportedLanguage);
 
       const cred = await createUserWithEmailAndPassword(auth, email, values.password);
-      await updateProfile(cred.user, { displayName: trimmedName });
+      localStorage.setItem('nexora_pending_role', values.role);
+      localStorage.setItem('nexora_pending_name', trimmedName);
+
+      try {
+        await updateProfile(cred.user, { displayName: trimmedName });
+      } catch {
+        // Non-blocking; profile displayName is persisted to Firestore as well
+      }
+
       try {
         await sendEmailVerification(cred.user);
         sessionStorage.setItem('nexora_verify_status', 'sent');
@@ -292,11 +355,12 @@ export function AuthPage() {
           verifyCode === 'auth/too-many-requests' ? 'rate_limited' : 'send_failed',
         );
       }
+
       if (cred.user.emailVerified) {
         await upsertUserProfile({
           uid: cred.user.uid,
           displayName: trimmedName,
-          email: cred.user.email || email,
+          email: (cred.user.email || email).toLowerCase(),
           role: values.role as UserRole,
           language: values.language as SupportedLanguage,
           isNewUser: true,
@@ -305,15 +369,17 @@ export function AuthPage() {
         localStorage.removeItem('nexora_pending_name');
       }
     } catch (err) {
+      localStorage.removeItem('nexora_pending_role');
+      localStorage.removeItem('nexora_pending_name');
       setAuthError(mapFirebaseAuthError(err, t('common.errorOccurred'), email));
     } finally {
       setBusy(false);
     }
   };
 
-  const handlePasswordReset = async (values: z.infer<typeof resetSchema>) => {
+  const handlePasswordReset = async (values: ResetFormValues) => {
     if (resetCooldownSec > 0) return;
-    const email = values.email.trim();
+    const email = values.email.trim().toLowerCase();
     setAuthError(null);
     setAuthNotice(null);
     setBusy(true);
@@ -488,6 +554,12 @@ export function AuthPage() {
             </div>
           )}
 
+          {redirectPending && !authError && (
+            <div className="mb-5 p-3.5 rounded-lg border border-teal-200 dark:border-teal-900/60 bg-teal-50 dark:bg-teal-950/40 text-xs text-teal-800 dark:text-teal-200">
+              {t('auth.verifyingGoogle')}
+            </div>
+          )}
+
           {authNotice && (
             <div className="mb-5 p-3.5 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2.5">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
@@ -499,9 +571,9 @@ export function AuthPage() {
             <>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || redirectPending}
                 onClick={() => void handleGoogleSignIn()}
-                className="w-full flex items-center justify-center gap-3 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition-colors disabled:opacity-50"
+                className="w-full min-h-[44px] flex items-center justify-center gap-3 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition-colors disabled:opacity-50"
               >
                 <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
                   <path
@@ -542,6 +614,11 @@ export function AuthPage() {
                   <Mail className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     {...signInForm.register('email')}
                     className="w-full ps-9 pe-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                     placeholder="name@company.com"
@@ -571,6 +648,7 @@ export function AuthPage() {
                   <Lock className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
                   <input
                     type={showSignInPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
                     {...signInForm.register('password')}
                     className="w-full ps-9 pe-10 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                     placeholder="••••••••"
@@ -578,7 +656,7 @@ export function AuthPage() {
                   <button
                     type="button"
                     onClick={() => setShowSignInPassword((v) => !v)}
-                    aria-label={showSignInPassword ? 'Hide password' : 'Show password'}
+                    aria-label={showSignInPassword ? t('auth.hidePassword') : t('auth.showPassword')}
                     className="absolute end-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
                   >
                     {showSignInPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -593,10 +671,10 @@ export function AuthPage() {
 
               <button
                 type="submit"
-                disabled={busy}
-                className="w-full py-2.5 px-4 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
+                disabled={busy || redirectPending}
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
               >
-                {busy ? '...' : t('auth.signInBtn')}
+                {busy ? t('auth.signingIn') : t('auth.signInBtn')}
               </button>
 
               <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-2">
@@ -622,6 +700,7 @@ export function AuthPage() {
                   <User className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
+                    autoComplete="name"
                     {...signUpForm.register('fullName')}
                     className="w-full ps-9 pe-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                     placeholder="Amina Hassan"
@@ -640,6 +719,11 @@ export function AuthPage() {
                 </label>
                 <input
                   type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   {...signUpForm.register('email')}
                   className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                   placeholder="name@company.com"
@@ -658,6 +742,7 @@ export function AuthPage() {
                 <div className="relative">
                   <input
                     type={showSignUpPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
                     {...signUpForm.register('password')}
                     className="w-full ps-3 pe-10 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                     placeholder="••••••••"
@@ -665,7 +750,7 @@ export function AuthPage() {
                   <button
                     type="button"
                     onClick={() => setShowSignUpPassword((v) => !v)}
-                    aria-label={showSignUpPassword ? 'Hide password' : 'Show password'}
+                    aria-label={showSignUpPassword ? t('auth.hidePassword') : t('auth.showPassword')}
                     className="absolute end-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
                   >
                     {showSignUpPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -769,10 +854,10 @@ export function AuthPage() {
 
               <button
                 type="submit"
-                disabled={busy}
-                className="w-full py-2.5 px-4 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
+                disabled={busy || redirectPending}
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
               >
-                {busy ? '...' : t('auth.signUpBtn')}
+                {busy ? t('auth.creatingAccount') : t('auth.signUpBtn')}
               </button>
 
               <p className="text-center text-xs text-slate-500 dark:text-slate-400 pt-2">
@@ -796,6 +881,11 @@ export function AuthPage() {
                 </label>
                 <input
                   type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   {...resetForm.register('email')}
                   className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                   placeholder="name@company.com"
@@ -810,10 +900,10 @@ export function AuthPage() {
               <button
                 type="submit"
                 disabled={busy || resetCooldownSec > 0}
-                className="w-full py-2.5 px-4 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
               >
                 {busy
-                  ? '...'
+                  ? t('auth.sendingLink')
                   : resetCooldownSec > 0
                     ? `${t('auth.resetBtn')} (${resetCooldownSec}s)`
                     : t('auth.resetBtn')}

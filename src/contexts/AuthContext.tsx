@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, getDocFromServer, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { useQueryClient } from '@tanstack/react-query';
 import i18n, { isSupportedLanguage, setAppLanguage, syncDocumentDirection } from '../lib/i18n';
 import { auth, db } from '../lib/firebase';
@@ -322,6 +322,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [adminReady, setAdminReady] = useState(false);
   const loginRecordedUidRef = useRef<string | null>(null);
   const autoInitProfileUidRef = useRef<string | null>(null);
+  const profileFromCacheRef = useRef<boolean>(false);
+  const logoutRef = useRef<() => Promise<void>>(async () => {});
 
   const [profile, setProfile] = useState<UserPublic | null>(null);
   const [privateInfo, setPrivateInfo] = useState<UserPrivate | null>(null);
@@ -467,6 +469,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAdminReady(true);
         loginRecordedUidRef.current = null;
         autoInitProfileUidRef.current = null;
+        profileFromCacheRef.current = false;
         setProfile(null);
         setPrivateInfo(null);
         setProfileLoaded(false);
@@ -556,27 +559,65 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (!profile) {
       if (autoInitProfileUidRef.current === user.uid) return;
+      // Avoid overwriting an existing account when local cache returns !exists() offline
+      if (profileFromCacheRef.current && !isOnline) return;
+
+      let cancelled = false;
       autoInitProfileUidRef.current = user.uid;
-      const pendingRoleRaw = localStorage.getItem('nexora_pending_role') as UserRole | null;
-      const role: UserRole =
-        pendingRoleRaw && USER_ROLES.includes(pendingRoleRaw) ? pendingRoleRaw : 'business_owner';
-      const displayName =
-        localStorage.getItem('nexora_pending_name') ||
-        user.displayName ||
-        user.email?.split('@')[0] ||
-        'Nexora User';
-      void upsertUserProfile({
-        uid: user.uid,
-        displayName,
-        email: user.email || '',
-        role,
-        language,
-        isNewUser: true,
-      }).catch(() => {
-        autoInitProfileUidRef.current = null;
+
+      const ensureProfileExists = async () => {
+        if (profileFromCacheRef.current) {
+          try {
+            const serverSnap = await getDocFromServer(doc(db, 'users', user.uid));
+            if (cancelled) return;
+            if (serverSnap.exists()) {
+              setProfile(serverSnap.data() as UserPublic);
+              localStorage.removeItem('nexora_pending_role');
+              localStorage.removeItem('nexora_pending_name');
+              return;
+            }
+          } catch {
+            // Transient server check error — allow retry once online/next snapshot
+            if (!cancelled) {
+              autoInitProfileUidRef.current = null;
+            }
+            return;
+          }
+        }
+
+        const pendingRoleRaw = localStorage.getItem('nexora_pending_role') as UserRole | null;
+        const role: UserRole =
+          pendingRoleRaw && USER_ROLES.includes(pendingRoleRaw) ? pendingRoleRaw : 'business_owner';
+        const displayName =
+          localStorage.getItem('nexora_pending_name') ||
+          user.displayName ||
+          user.email?.split('@')[0] ||
+          'Nexora User';
+        await upsertUserProfile({
+          uid: user.uid,
+          displayName,
+          email: user.email || '',
+          role,
+          language,
+          isNewUser: true,
+        });
+        localStorage.removeItem('nexora_pending_role');
+        localStorage.removeItem('nexora_pending_name');
+      };
+
+      void ensureProfileExists().catch(() => {
+        if (!cancelled) {
+          autoInitProfileUidRef.current = null;
+        }
       });
-      return;
+
+      return () => {
+        cancelled = true;
+      };
     }
+
+    localStorage.removeItem('nexora_pending_role');
+    localStorage.removeItem('nexora_pending_name');
 
     if (loginRecordedUidRef.current !== user.uid) {
       loginRecordedUidRef.current = user.uid;
@@ -595,11 +636,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
       }
     }
-  }, [authReady, user, emailVerified, profileLoaded, profile, language]);
+  }, [authReady, user, emailVerified, profileLoaded, profile, language, isOnline]);
 
   // Listen to user public + private profile + businesses when verified
   useEffect(() => {
     if (!authReady || !user || !emailVerified) {
+      profileFromCacheRef.current = false;
       setProfile(null);
       setPrivateInfo(null);
       setProfileLoaded(false);
@@ -619,9 +661,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubProfile = onSnapshot(
       doc(db, 'users', user.uid),
       (snap) => {
+        profileFromCacheRef.current = Boolean(snap.metadata.fromCache);
         if (snap.exists()) {
           const data = snap.data() as UserPublic;
           setProfile(data);
+          localStorage.removeItem('nexora_pending_role');
+          localStorage.removeItem('nexora_pending_name');
           setOptimisticActiveBizId((prev) =>
             prev && data.activeBusinessId === prev ? null : prev,
           );
@@ -641,6 +686,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       },
       (error) => {
         logDevWarn(`Firestore read fallback for ${userPath}`, error);
+        profileFromCacheRef.current = true;
         setProfile(null);
         setProfileLoaded(true);
       },
@@ -2534,11 +2580,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Non-fatal IndexedDB cleanup failure
       }
     }
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.removeItem('nexora_verify_status');
+      window.sessionStorage.removeItem('nexora_google_redirect_pending');
+    }
     clearAllNexoraDrafts();
+    lastActivityAtRef.current = Date.now();
     setIdleWarningSecondsLeft(null);
     queryClient.clear();
     await signOut(auth);
   };
+
+  logoutRef.current = logout;
 
   // Automatic inactivity timeout & 60-second pre-expiry warning countdown
   useEffect(() => {
@@ -2569,7 +2622,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const remaining = timeoutMs - elapsed;
       if (remaining <= 0) {
         setIdleWarningSecondsLeft((prev) => (prev === null ? prev : null));
-        void logout();
+        void logoutRef.current();
       } else if (remaining <= 60_000) {
         const nextSec = Math.ceil(remaining / 1000);
         setIdleWarningSecondsLeft((prev) => (prev === nextSec ? prev : nextSec));
