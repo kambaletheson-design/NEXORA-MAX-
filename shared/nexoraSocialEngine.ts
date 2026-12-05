@@ -54,8 +54,25 @@ export interface FileValidationResult {
   message?: string;
 }
 
+export function normalizeImageMimeType(fileName?: string, mimeType?: string): string {
+  const cleanMime = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if (cleanMime === 'image/jpg') return 'image/jpeg';
+  if ((ALLOWED_SOCIAL_IMAGE_MIME_TYPES as readonly string[]).includes(cleanMime)) {
+    return cleanMime;
+  }
+  if (!cleanMime || cleanMime === 'application/octet-stream') {
+    const ext = (fileName || '').split('.').pop()?.trim().toLowerCase();
+    if (ext === 'jpg' || ext === 'jpeg' || ext === 'jfif') return 'image/jpeg';
+    if (ext === 'png') return 'image/png';
+    if (ext === 'webp') return 'image/webp';
+    if (ext === 'gif') return 'image/gif';
+  }
+  return cleanMime;
+}
+
 export function normalizeVideoMimeType(fileName?: string, mimeType?: string): string {
   const cleanMime = (mimeType || '').split(';')[0].trim().toLowerCase();
+  if (cleanMime === 'video/x-m4v') return 'video/mp4';
   if ((ALLOWED_SOCIAL_VIDEO_MIME_TYPES as readonly string[]).includes(cleanMime)) {
     return cleanMime;
   }
@@ -72,11 +89,12 @@ export function normalizeVideoMimeType(fileName?: string, mimeType?: string): st
 export function validateSocialImageFile(file: {
   size: number;
   type: string;
+  name?: string;
 }): FileValidationResult {
   if (!file || file.size <= 0) {
     return { valid: false, errorCode: 'empty_file', message: 'Image file is empty.' };
   }
-  const normalizedType = (file.type || '').toLowerCase();
+  const normalizedType = normalizeImageMimeType(file.name, file.type);
   if (!(ALLOWED_SOCIAL_IMAGE_MIME_TYPES as readonly string[]).includes(normalizedType)) {
     return {
       valid: false,

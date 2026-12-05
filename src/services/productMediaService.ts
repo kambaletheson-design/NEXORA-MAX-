@@ -1,5 +1,6 @@
 import { optimizeImageForUpload } from '../lib/imageOptimizer';
 import { uploadBlobWithProgress } from '../lib/mediaOptimizer';
+import { normalizeUploadMimeType, sanitizeStorageSegment } from '../lib/storageUpload';
 import { validateSocialImageFile } from '../../shared/nexoraSocialEngine';
 
 export interface OptimizedProductMedia {
@@ -44,8 +45,16 @@ export async function uploadProductImageBlob(params: {
   mimeType: string;
   fileName: string;
   onProgress?: (pct: number) => void;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<string> {
-  const safeName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'product.webp';
-  const path = `social_media/${params.uid}/products/${params.productId}_${safeName}`;
-  return uploadBlobWithProgress(path, params.blob, params.mimeType, params.onProgress);
+  const safeProductId = sanitizeStorageSegment(params.productId, 'prod', 64);
+  const safeName = sanitizeStorageSegment(params.fileName, 'product.webp', 64);
+  const path = `social_media/${params.uid}/products/${safeProductId}_${safeName}`;
+  const normalizedMime = normalizeUploadMimeType(params.mimeType, safeName);
+  return uploadBlobWithProgress(path, params.blob, normalizedMime, params.onProgress, {
+    expectedUid: params.uid,
+    signal: params.signal,
+    timeoutMs: params.timeoutMs,
+  });
 }

@@ -204,11 +204,15 @@ export async function compressVideoIfNeeded(
 
     stream = new MediaStream(tracks);
     const chunks: BlobPart[] = [];
-    recorder = new MediaRecorder(stream, {
-      mimeType: recorderMime,
-      videoBitsPerSecond: decision.targetVideoBitrateBps,
-      audioBitsPerSecond: decision.targetAudioBitrateBps,
-    });
+    try {
+      recorder = new MediaRecorder(stream, {
+        mimeType: recorderMime,
+        videoBitsPerSecond: decision.targetVideoBitrateBps,
+        audioBitsPerSecond: decision.targetAudioBitrateBps,
+      });
+    } catch {
+      recorder = new MediaRecorder(stream, { mimeType: recorderMime });
+    }
     recorder.ondataavailable = (evt) => {
       if (evt.data && evt.data.size > 0) {
         chunks.push(evt.data);
@@ -226,12 +230,28 @@ export async function compressVideoIfNeeded(
 
       let rafId = 0;
       let vfcId = 0;
+      const maxEncodeMs = Math.min(180_000, Math.max(30_000, Math.round(totalDuration * 3500)));
+      const encodeTimeoutId = window.setTimeout(() => {
+        if (!stopped) {
+          stopped = true;
+          cleanupTimers();
+          try {
+            video.pause();
+            if (recorder && recorder.state !== 'inactive') recorder.stop();
+          } catch {
+            // ignore
+          }
+          reject(new Error('Video optimization timed out.'));
+        }
+      }, maxEncodeMs);
+
       const vidWithVfc = video as HTMLVideoElement & {
         requestVideoFrameCallback?: (cb: () => void) => number;
         cancelVideoFrameCallback?: (id: number) => void;
       };
 
       const cleanupTimers = () => {
+        window.clearTimeout(encodeTimeoutId);
         if (rafId) window.cancelAnimationFrame(rafId);
         if (vfcId && vidWithVfc.cancelVideoFrameCallback) {
           vidWithVfc.cancelVideoFrameCallback(vfcId);
@@ -307,8 +327,17 @@ export async function compressVideoIfNeeded(
       };
 
       recorder.start(500);
-      void video
-        .play()
+      const startPlayback = async () => {
+        try {
+          await video.play();
+        } catch {
+          // Mobile Safari/Chrome block unmuted async playback; retry muted cleanly
+          video.muted = true;
+          await video.play();
+        }
+      };
+
+      void startPlayback()
         .then(() => {
           drawFrame();
         })

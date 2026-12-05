@@ -864,17 +864,15 @@ export async function createProductOfflineFirst(params: {
     if (!isNavigatorOffline()) {
       try {
         if (preparedMedia && !uploadedUrl) {
-          uploadedUrl = await withNetworkTimeout(
-            uploadProductImageBlob({
-              uid: scopeActorUid,
-              productId,
-              blob: preparedMedia.blob,
-              mimeType: preparedMedia.mimeType,
-              fileName: preparedMedia.fileName,
-              onProgress: params.onUploadProgress,
-            }),
-            20000,
-          );
+          uploadedUrl = await uploadProductImageBlob({
+            uid: scopeActorUid,
+            productId,
+            blob: preparedMedia.blob,
+            mimeType: preparedMedia.mimeType,
+            fileName: preparedMedia.fileName,
+            onProgress: params.onUploadProgress,
+            timeoutMs: 45_000,
+          });
         }
         await withNetworkTimeout(params.liveCommitFn(productId, uploadedUrl));
         await markTxApplied({
@@ -1017,17 +1015,15 @@ export async function updateProductOfflineFirst(params: {
     if (!isNavigatorOffline()) {
       try {
         if (preparedMedia) {
-          resolvedImageUrl = await withNetworkTimeout(
-            uploadProductImageBlob({
-              uid: scopeActorUid,
-              productId: params.product.id,
-              blob: preparedMedia.blob,
-              mimeType: preparedMedia.mimeType,
-              fileName: preparedMedia.fileName,
-              onProgress: params.onUploadProgress,
-            }),
-            20000,
-          );
+          resolvedImageUrl = await uploadProductImageBlob({
+            uid: scopeActorUid,
+            productId: params.product.id,
+            blob: preparedMedia.blob,
+            mimeType: preparedMedia.mimeType,
+            fileName: preparedMedia.fileName,
+            onProgress: params.onUploadProgress,
+            timeoutMs: 45_000,
+          });
         }
         await withNetworkTimeout(params.liveCommitFn(resolvedImageUrl));
         await markTxApplied({
@@ -3613,6 +3609,7 @@ async function replaySingleOperationToFirestore(
             posterRec.blob,
             posterRec.mimeType || 'image/jpeg',
             (pct) => onMediaPct?.(Math.round(pct * 0.15)),
+            { expectedUid: sp.authorUid },
           );
           await persistSocialMediaUrls();
         }
@@ -3631,6 +3628,7 @@ async function replaySingleOperationToFirestore(
             blobRec.blob,
             mime,
             (pct) => onMediaPct?.(posterUrl ? 15 + Math.round(pct * 0.85) : pct),
+            { expectedUid: sp.authorUid },
           );
         } else {
           mediaUrl = await uploadBlobWithProgress(
@@ -3638,6 +3636,7 @@ async function replaySingleOperationToFirestore(
             blobRec.blob,
             blobRec.mimeType || 'image/webp',
             onMediaPct,
+            { expectedUid: sp.authorUid },
           );
         }
         await persistSocialMediaUrls();
@@ -3741,6 +3740,7 @@ async function replaySingleOperationToFirestore(
             posterRec.blob,
             posterRec.mimeType || 'image/jpeg',
             (pct) => onMediaPct?.(Math.round(pct * 0.15)),
+            { expectedUid: ss.authorUid },
           );
           await persistStatusMediaUrls();
         }
@@ -3757,6 +3757,7 @@ async function replaySingleOperationToFirestore(
             blobRec.blob,
             mime,
             (pct) => onMediaPct?.(posterUrl ? 15 + Math.round(pct * 0.85) : pct),
+            { expectedUid: ss.authorUid },
           );
         } else {
           mediaUrl = await uploadBlobWithProgress(
@@ -3764,6 +3765,7 @@ async function replaySingleOperationToFirestore(
             blobRec.blob,
             blobRec.mimeType,
             onMediaPct,
+            { expectedUid: ss.authorUid },
           );
         }
         await persistStatusMediaUrls();

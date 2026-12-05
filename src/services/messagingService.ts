@@ -17,10 +17,10 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
-import { auth, db, storage } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import { logDevWarn } from '../lib/friendlyError';
 import { optimizeImageForUpload } from '../lib/imageOptimizer';
+import { normalizeUploadMimeType, uploadBlobWithRetry } from '../lib/storageUpload';
 import {
   enqueueMessagingOutboxItem,
   getOfflineMediaBlob,
@@ -416,29 +416,14 @@ export async function uploadChatAttachmentBlob(params: {
   const safeTarget = clampStr(params.targetId.replace(/[^a-zA-Z0-9_-]/g, '_'), 120) || 'thread';
   const safeFile = `${Date.now()}_${sanitizeStorageFileName(params.fileName, 'file')}`;
   const path = `${params.scopePath}/${params.uid}/${safeTarget}/${safeFile}`;
-  const storageRef = ref(storage, path);
+  const contentType = normalizeUploadMimeType(params.mimeType, params.fileName);
 
-  return new Promise<string>((resolve, reject) => {
-    const task = uploadBytesResumable(storageRef, params.blob, {
-      contentType: params.mimeType,
-    });
-    task.on(
-      'state_changed',
-      (snap) => {
-        if (params.onProgress && snap.totalBytes > 0) {
-          params.onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
-        }
-      },
-      (err) => reject(err),
-      async () => {
-        try {
-          const url = await getDownloadURL(task.snapshot.ref);
-          resolve(url);
-        } catch (err) {
-          reject(err);
-        }
-      },
-    );
+  return uploadBlobWithRetry({
+    path,
+    blob: params.blob,
+    contentType,
+    expectedUid: params.uid,
+    onProgress: params.onProgress ? (info) => params.onProgress?.(info.pct) : undefined,
   });
 }
 

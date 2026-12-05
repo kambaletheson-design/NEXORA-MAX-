@@ -9,7 +9,8 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { updateProfile } from 'firebase/auth';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   generateEntityId,
   generateInvoiceNumber,
@@ -21,6 +22,9 @@ import {
 } from '../lib/format';
 import { prepareProductImageBlob } from './productMediaService';
 import { uploadBlobWithProgress } from '../lib/mediaOptimizer';
+import { optimizeImageForUpload } from '../lib/imageOptimizer';
+import { buildUserProfilePicturePath, sanitizeStorageSegment } from '../lib/storageUpload';
+import { validateSocialImageFile } from '../../shared/nexoraSocialEngine';
 import { reconcileDebtNotificationsAfterMutation } from './smartAlertsService';
 import {
   generateNxTrackingNumber,
@@ -190,10 +194,42 @@ export async function uploadBusinessLogoFile(params: {
   onProgress?: (pct: number) => void;
 }): Promise<string> {
   const prepared = await prepareProductImageBlob(params.file);
-  const safeName = prepared.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'logo.webp';
-  const bizSegment = (params.businessId || 'biz').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'biz';
+  const safeName = sanitizeStorageSegment(prepared.fileName, 'logo.webp', 64);
+  const bizSegment = sanitizeStorageSegment(params.businessId || 'biz', 'biz', 40);
   const path = `social_media/${params.uid}/logos/${bizSegment}_${Date.now()}_${safeName}`;
-  return uploadBlobWithProgress(path, prepared.blob, prepared.mimeType, params.onProgress);
+  return uploadBlobWithProgress(path, prepared.blob, prepared.mimeType, params.onProgress, {
+    expectedUid: params.uid,
+  });
+}
+
+export async function uploadUserProfilePhoto(params: {
+  uid: string;
+  file: File;
+  onProgress?: (pct: number) => void;
+}): Promise<string> {
+  const validation = validateSocialImageFile(params.file);
+  if (!validation.valid) {
+    throw new Error(validation.message || 'Please select a valid JPG, PNG, WebP, or GIF image (max 8 MB).');
+  }
+  const optimized = await optimizeImageForUpload(params.file, {
+    maxDimension: 512,
+    quality: 0.82,
+    preferWebp: true,
+  });
+  const path = buildUserProfilePicturePath(params.uid, optimized.fileName);
+  const photoURL = await uploadBlobWithProgress(path, optimized.blob, optimized.mimeType, params.onProgress, {
+    expectedUid: params.uid,
+  });
+  if (auth.currentUser && auth.currentUser.uid === params.uid) {
+    await updateProfile(auth.currentUser, { photoURL });
+  }
+  return photoURL;
+}
+
+export async function removeUserProfilePhoto(uid: string): Promise<void> {
+  if (auth.currentUser && auth.currentUser.uid === uid) {
+    await updateProfile(auth.currentUser, { photoURL: '' });
+  }
 }
 
 export async function createBusinessWorkspace(params: {

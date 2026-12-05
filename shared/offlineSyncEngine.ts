@@ -244,13 +244,40 @@ export function isLikelyNetworkFailure(err: unknown): boolean {
     err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
       ? (err as { code: string }).code.toLowerCase()
       : '';
+  const serverResponse =
+    err && typeof err === 'object' && 'customData' in err
+      ? String((err as { customData?: { serverResponse?: unknown } }).customData?.serverResponse || '').toLowerCase()
+      : '';
   if (
     code === 'permission-denied' ||
     code === 'unauthenticated' ||
     code === 'invalid-argument' ||
     code === 'failed-precondition' ||
     code === 'already-exists' ||
-    code === 'resource-exhausted'
+    code === 'resource-exhausted' ||
+    code === 'storage/unauthorized' ||
+    code === 'storage/unauthenticated' ||
+    code === 'storage/bucket-not-found' ||
+    code === 'storage/project-not-found' ||
+    code === 'storage/app-not-authorized' ||
+    code === 'storage/no-default-bucket' ||
+    code === 'storage/invalid-argument' ||
+    code === 'storage/quota-exceeded' ||
+    code === 'storage/canceled' ||
+    code === 'auth/email-not-verified' ||
+    code === 'auth/unauthenticated' ||
+    code === 'auth/user-token-expired'
+  ) {
+    return false;
+  }
+  if (
+    code === 'storage/unknown' &&
+    (serverResponse.includes('"code": 404') ||
+      serverResponse.includes('not found') ||
+      serverResponse.includes('specified bucket does not exist') ||
+      serverResponse.includes('permission denied') ||
+      serverResponse.includes('"code": 403') ||
+      serverResponse.includes('"code": 401'))
   ) {
     return false;
   }
@@ -259,13 +286,18 @@ export function isLikelyNetworkFailure(err: unknown): boolean {
     msg.includes('permission_denied') ||
     msg.includes('permission-denied') ||
     msg.includes('insufficient permissions') ||
-    msg.includes('insufficient stock')
+    msg.includes('insufficient stock') ||
+    msg.includes('specified bucket does not exist') ||
+    msg.includes('storage bucket is not configured') ||
+    msg.includes('verify your email') ||
+    msg.includes('email not verified')
   ) {
     return false;
   }
   return (
     code === 'unavailable' ||
     code === 'deadline-exceeded' ||
+    code === 'storage/retry-limit-exceeded' ||
     code === 'auth/network-request-failed' ||
     msg.includes('offline') ||
     msg.includes('unavailable') ||

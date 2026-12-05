@@ -33,10 +33,13 @@ import { getModuleTheme } from '../lib/moduleTheme';
 import { formatLiveTimezoneClock } from '../lib/format';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
+  removeUserProfilePhoto,
   updateBusinessWorkspace,
   uploadBusinessLogoFile,
+  uploadUserProfilePhoto,
   upsertUserProfile,
 } from '../services/firestoreService';
+import { syncMessagingProfilePresence } from '../services/messagingService';
 import {
   deleteUserAccountAndWorkspaceData,
   exportOwnerWorkspaceData,
@@ -139,6 +142,10 @@ export function ProfileSettingsPage() {
   const [logoUploading, setLogoUploading] = useState(false);
   const [logoUploadPct, setLogoUploadPct] = useState(0);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const [avatarUrl, setAvatarUrl] = useState<string>(user?.photoURL || '');
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [avatarUploadPct, setAvatarUploadPct] = useState(0);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [privacyMsg, setPrivacyMsg] = useState<string | null>(null);
   const [privacyError, setPrivacyError] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState<'json' | 'csv' | null>(null);
@@ -340,6 +347,64 @@ export function ProfileSettingsPage() {
       setProfileError(getFriendlyErrorMessage(err));
     } finally {
       setProfileBusy(false);
+    }
+  };
+
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !user) return;
+    setProfileSaved(false);
+    setProfileError(null);
+    setAvatarUploading(true);
+    setAvatarUploadPct(0);
+    try {
+      const uploadedPhotoUrl = await uploadUserProfilePhoto({
+        uid: user.uid,
+        file,
+        onProgress: setAvatarUploadPct,
+      });
+      setAvatarUrl(uploadedPhotoUrl);
+      if (profile) {
+        await syncMessagingProfilePresence({
+          uid: user.uid,
+          displayName: profile.displayName || user.displayName || user.email?.split('@')[0] || 'NEXORA User',
+          photoUrl: uploadedPhotoUrl,
+          role: profile.role,
+          businessName: activeBusiness?.name,
+          country: activeBusiness?.country,
+          isOnline: true,
+        }).catch(() => undefined);
+      }
+      setProfileSaved(true);
+    } catch (err) {
+      setProfileError(getFriendlyErrorMessage(err));
+    } finally {
+      setAvatarUploading(false);
+      if (avatarInputRef.current) avatarInputRef.current.value = '';
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!user || avatarUploading) return;
+    setProfileSaved(false);
+    setProfileError(null);
+    try {
+      await removeUserProfilePhoto(user.uid);
+      setAvatarUrl('');
+      if (profile) {
+        await syncMessagingProfilePresence({
+          uid: user.uid,
+          displayName: profile.displayName || user.displayName || user.email?.split('@')[0] || 'NEXORA User',
+          photoUrl: undefined,
+          role: profile.role,
+          businessName: activeBusiness?.name,
+          country: activeBusiness?.country,
+          isOnline: true,
+        }).catch(() => undefined);
+      }
+      setProfileSaved(true);
+    } catch (err) {
+      setProfileError(getFriendlyErrorMessage(err));
     }
   };
 
@@ -790,6 +855,58 @@ export function ProfileSettingsPage() {
               <span>{profileError}</span>
             </div>
           )}
+
+          {/* User Profile Picture */}
+          <div className="flex flex-wrap items-center gap-3.5 p-3.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
+            <BusinessAvatar
+              name={profile?.displayName || user.displayName || user.email || 'U'}
+              logoUrl={avatarUrl || undefined}
+              size="lg"
+            />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                {t('settings.avatarLabel')}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  onChange={(e) => void handleAvatarUpload(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={avatarUploading}
+                  onClick={() => avatarInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {avatarUploading ? (
+                    <Upload className="w-3.5 h-3.5 animate-pulse text-[#079B87]" />
+                  ) : (
+                    <ImagePlus className="w-3.5 h-3.5 text-[#079B87]" />
+                  )}
+                  <span>
+                    {avatarUploading
+                      ? `${avatarUploadPct}%`
+                      : avatarUrl
+                        ? t('settings.changeAvatar')
+                        : t('settings.uploadAvatar')}
+                  </span>
+                </button>
+                {avatarUrl && (
+                  <button
+                    type="button"
+                    disabled={avatarUploading}
+                    onClick={() => void handleRemoveAvatar()}
+                    className="px-2.5 min-h-[38px] rounded-lg text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
+                  >
+                    {t('settings.removeAvatar')}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>

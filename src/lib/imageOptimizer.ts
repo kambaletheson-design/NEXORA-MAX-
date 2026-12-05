@@ -1,3 +1,5 @@
+import { normalizeImageMimeType, SOCIAL_MAX_IMAGE_BYTES } from '../../shared/nexoraSocialEngine';
+
 export interface ImageOptimizeOptions {
   maxDimension?: number;
   quality?: number;
@@ -25,15 +27,20 @@ export async function optimizeImageForUpload(
   const quality = options.quality ?? 0.78;
   const preferWebp = options.preferWebp ?? true;
 
-  if (!file.type.startsWith('image/')) {
+  if (!file || file.size <= 0) {
+    throw new Error('Selected image file is empty.');
+  }
+
+  const normalizedMime = normalizeImageMimeType(file.name, file.type);
+  if (!normalizedMime.startsWith('image/')) {
     throw new Error('Only image files are supported.');
   }
 
   // Animated GIFs cannot be cleanly re-encoded via single-frame Canvas
-  if (file.type === 'image/gif') {
+  if (normalizedMime === 'image/gif') {
     return {
       blob: file,
-      mimeType: file.type,
+      mimeType: 'image/gif',
       fileName: file.name,
       originalBytes: file.size,
       optimizedBytes: file.size,
@@ -62,7 +69,7 @@ export async function optimizeImageForUpload(
     if (!ctx) {
       return {
         blob: file,
-        mimeType: file.type,
+        mimeType: normalizedMime,
         fileName: file.name,
         originalBytes: file.size,
         optimizedBytes: file.size,
@@ -72,9 +79,9 @@ export async function optimizeImageForUpload(
     ctx.drawImage(img, 0, 0, dstW, dstH);
 
     const targetMime =
-      preferWebp && file.type !== 'image/png'
+      preferWebp && normalizedMime !== 'image/png'
         ? 'image/webp'
-        : file.type === 'image/png'
+        : normalizedMime === 'image/png'
           ? 'image/png'
           : 'image/jpeg';
 
@@ -85,27 +92,39 @@ export async function optimizeImageForUpload(
     let outMime = targetMime;
 
     // Fallback to JPEG if browser Canvas does not encode WebP
-    if (!outBlob || (outMime === 'image/webp' && outBlob.type !== 'image/webp')) {
+    if (!outBlob || outBlob.size <= 0 || (outMime === 'image/webp' && outBlob.type !== 'image/webp')) {
       outMime = 'image/jpeg';
       outBlob = await encode('image/jpeg', quality);
     }
 
-    if (!outBlob) {
+    if (!outBlob || outBlob.size <= 0) {
       return {
         blob: file,
-        mimeType: file.type,
+        mimeType: normalizedMime,
         fileName: file.name,
         originalBytes: file.size,
         optimizedBytes: file.size,
       };
     }
 
-    // If re-encoding lossless PNG made it larger without resizing, re-encode as JPEG if opaque/larger
+    // If re-encoding lossless PNG made it larger without resizing, re-encode as JPEG if smaller
     if (outMime === 'image/png' && outBlob.size > file.size && scale === 1) {
       const jpgBlob = await encode('image/jpeg', quality);
-      if (jpgBlob && jpgBlob.size < outBlob.size) {
+      if (jpgBlob && jpgBlob.size > 0 && jpgBlob.size < outBlob.size) {
         outBlob = jpgBlob;
         outMime = 'image/jpeg';
+      }
+    }
+
+    // Ensure compressed image never exceeds Firebase Storage rules limit
+    if (outBlob.size > SOCIAL_MAX_IMAGE_BYTES) {
+      for (const fallbackQuality of [0.65, 0.5, 0.35]) {
+        const smaller = await encode('image/jpeg', fallbackQuality);
+        if (smaller && smaller.size > 0) {
+          outBlob = smaller;
+          outMime = 'image/jpeg';
+          if (outBlob.size <= SOCIAL_MAX_IMAGE_BYTES) break;
+        }
       }
     }
 

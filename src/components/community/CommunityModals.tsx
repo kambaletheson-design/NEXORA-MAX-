@@ -59,6 +59,7 @@ export function PostComposerModal({
   const [partnershipNeed, setPartnershipNeed] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadPct, setUploadPct] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -93,13 +94,15 @@ export function PostComposerModal({
     if (!file) return;
     setError('');
     setUploading(true);
+    setUploadPct(0);
     try {
-      const url = await uploadCommunityImage(file, uid);
+      const url = await uploadCommunityImage(file, uid, setUploadPct);
       setImageUrl(url);
     } catch (err) {
       setError(getFriendlyErrorMessage(err));
     } finally {
       setUploading(false);
+      e.target.value = '';
     }
   };
 
@@ -282,7 +285,7 @@ export function PostComposerModal({
             <label className="inline-flex items-center gap-2 px-3.5 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
               {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImagePlus className="w-4 h-4 text-teal-600" />}
               <span>
-                {uploading ? t('community.composer.uploadingImage') : t('community.composer.addImage')}
+                {uploading ? `${t('community.composer.uploadingImage')} (${uploadPct}%)` : t('community.composer.addImage')}
               </span>
               <input
                 type="file"

@@ -7,6 +7,8 @@ import {
 } from '../../shared/nexoraSocialEngine';
 import { isLikelyNetworkFailure } from '../../shared/offlineSyncEngine';
 import { optimizeImageForUpload } from '../lib/imageOptimizer';
+import { getFriendlyStorageErrorMessage } from '../lib/friendlyError';
+import { classifyStorageError } from '../lib/storageUpload';
 import {
   createResumableStorageUpload,
   inspectVideoAndExtractPoster,
@@ -195,16 +197,18 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 export function isNonRetryableMediaError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
-  const e = err as { code?: string; name?: string; message?: string };
-  if (e.name === 'AbortError' || e.code === 'storage/canceled') return true;
+  const classified = classifyStorageError(err);
   if (
-    e.code === 'storage/unauthorized' ||
-    e.code === 'storage/unauthenticated' ||
-    e.code === 'storage/invalid-argument' ||
-    e.code === 'permission-denied'
+    classified.kind === 'canceled' ||
+    classified.kind === 'bucket_not_found' ||
+    classified.kind === 'auth_required' ||
+    classified.kind === 'permission_denied' ||
+    classified.kind === 'file_too_large' ||
+    classified.kind === 'unsupported_type'
   ) {
     return true;
   }
+  const e = err as { code?: string; name?: string; message?: string };
   const msg = (e.message || '').toLowerCase();
   if (
     msg.includes('exceeds') ||
@@ -641,7 +645,7 @@ export function createSocialPostUploadPipelineExecutor(
               return snapshot;
             }
             if (isNonRetryableMediaError(err)) {
-              const msg = err instanceof Error ? err.message : 'Upload rejected due to invalid media or permissions.';
+              const msg = getFriendlyStorageErrorMessage(err);
               emit({ stage: 'failed', errorMessage: msg, etaSeconds: null });
               return snapshot;
             }
@@ -674,7 +678,7 @@ export function createSocialPostUploadPipelineExecutor(
               }
             }
 
-            const msg = err instanceof Error ? err.message : 'Video upload failed.';
+            const msg = getFriendlyStorageErrorMessage(err);
             emit({ stage: 'failed', errorMessage: msg, etaSeconds: null });
             return snapshot;
           }

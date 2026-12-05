@@ -135,9 +135,19 @@ function initResilientFirestore(): Firestore {
   return getFirestore(app, firebaseConfig.firestoreDatabaseId);
 }
 
+const RAW_STORAGE_BUCKET = (firebaseConfig.storageBucket || '').trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
+const STORAGE_BUCKET_URL = RAW_STORAGE_BUCKET ? `gs://${RAW_STORAGE_BUCKET}` : undefined;
+
 export const db: Firestore = initResilientFirestore();
 export const auth = getAuth(app);
-export const storage = getStorage(app);
+export const storage = STORAGE_BUCKET_URL ? getStorage(app, STORAGE_BUCKET_URL) : getStorage(app);
+storage.maxUploadRetryTime = 120_000;
+storage.maxOperationRetryTime = 45_000;
+
+export const firebaseStorageInfo = {
+  bucket: RAW_STORAGE_BUCKET,
+  bucketUrl: STORAGE_BUCKET_URL || '',
+} as const;
 export let analytics: Analytics | null = null;
 export const analyticsPromise: Promise<Analytics | null> =
   typeof window !== 'undefined' && firebaseConfig.measurementId

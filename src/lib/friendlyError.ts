@@ -3,11 +3,15 @@ export type FriendlyErrorKind =
   | 'auth_required'
   | 'not_found'
   | 'network'
+  | 'storage_config'
+  | 'storage_size'
+  | 'storage_type'
+  | 'storage_canceled'
   | 'general';
 
 export interface FriendlyErrorOptions {
   language?: string;
-  context?: 'report' | 'general' | 'auth';
+  context?: 'report' | 'general' | 'auth' | 'storage';
   operation?: 'read' | 'write';
   fallback?: string;
   allowCleanValidationMessage?: boolean;
@@ -57,11 +61,22 @@ function extractRawErrorDetails(error: unknown): {
   code: string;
   rawMessage: string;
   parsedInnerError: string;
+  serverResponse: string;
 } {
   let code = '';
   if (error && typeof error === 'object' && 'code' in error) {
     const c = (error as { code?: unknown }).code;
     if (typeof c === 'string') code = c.toLowerCase();
+  }
+
+  let serverResponse = '';
+  if (error && typeof error === 'object') {
+    const customData = (error as { customData?: { serverResponse?: unknown } }).customData;
+    if (customData && typeof customData.serverResponse === 'string') {
+      serverResponse = customData.serverResponse;
+    } else if ('serverResponse' in error && typeof (error as { serverResponse?: unknown }).serverResponse === 'string') {
+      serverResponse = (error as { serverResponse: string }).serverResponse;
+    }
   }
 
   const rawMessage =
@@ -87,7 +102,7 @@ function extractRawErrorDetails(error: unknown): {
     }
   }
 
-  return { code, rawMessage, parsedInnerError };
+  return { code, rawMessage, parsedInnerError, serverResponse };
 }
 
 export function containsSensitiveOrTechnicalDetails(text: string): boolean {
@@ -100,7 +115,7 @@ export function containsSensitiveOrTechnicalDetails(text: string): boolean {
   }
 
   const technicalPattern =
-    /(firebase|firestore|firebaseerror|permission[-_\s]?denied|insufficient permissions|missing or insufficient|unauthenticated|operationtype|authinfo|userid|providerinfo|daily_business_reports\/|notification_preferences\/|business_notifications\/|fcm_tokens\/|businesses\/|users\/|projects\/|databases\/|documents\/|auth\/[a-z-]+|typeerror|referenceerror|syntaxerror|rangeerror|cannot read propert|cannot set propert|undefined is not|null is not|failed to fetch|networkerror|network request failed|grpc|quota|deadline-exceeded|failed-precondition|already-exists|resource-exhausted|\bat\s+[a-zA-Z0-9_$.]+\s*\()/i;
+    /(firebase|firestore|firebaseerror|firebasestorage|storage\/[a-z-]+|permission[-_\s]?denied|insufficient permissions|missing or insufficient|unauthenticated|operationtype|authinfo|userid|providerinfo|daily_business_reports\/|notification_preferences\/|business_notifications\/|fcm_tokens\/|businesses\/|users\/|projects\/|databases\/|documents\/|auth\/[a-z-]+|typeerror|referenceerror|syntaxerror|rangeerror|cannot read propert|cannot set propert|undefined is not|null is not|failed to fetch|networkerror|network request failed|grpc|quota|deadline-exceeded|failed-precondition|already-exists|resource-exhausted|\bat\s+[a-zA-Z0-9_$.]+\s*\()/i;
   if (technicalPattern.test(trimmed)) {
     return true;
   }
@@ -117,30 +132,70 @@ export function containsSensitiveOrTechnicalDetails(text: string): boolean {
 }
 
 export function classifyErrorKind(error: unknown): FriendlyErrorKind {
-  const { code, rawMessage, parsedInnerError } = extractRawErrorDetails(error);
-  const combined = `${code} ${parsedInnerError} ${rawMessage}`.toLowerCase();
+  const { code, rawMessage, parsedInnerError, serverResponse } = extractRawErrorDetails(error);
+  const combined = `${code} ${parsedInnerError} ${rawMessage} ${serverResponse}`.toLowerCase();
+
+  if (
+    code === 'storage/canceled' ||
+    (error instanceof Error && error.name === 'AbortError')
+  ) {
+    return 'storage_canceled';
+  }
+
+  if (
+    code === 'storage/bucket-not-found' ||
+    code === 'storage/project-not-found' ||
+    code === 'storage/app-not-authorized' ||
+    code === 'storage/no-default-bucket' ||
+    combined.includes('specified bucket does not exist') ||
+    combined.includes('storage bucket is not configured') ||
+    (code === 'storage/unknown' &&
+      (combined.includes('"code": 404') || combined.includes('404') || combined.includes('not found')))
+  ) {
+    return 'storage_config';
+  }
+
+  if (
+    code === 'storage/quota-exceeded' ||
+    combined.includes('exceeds') ||
+    combined.includes('too large')
+  ) {
+    return 'storage_size';
+  }
+
+  if (
+    code === 'storage/invalid-argument' ||
+    combined.includes('unsupported') ||
+    combined.includes('only jpeg') ||
+    combined.includes('only mp4')
+  ) {
+    return 'storage_type';
+  }
 
   if (
     code.includes('permission-denied') ||
     code.includes('permission_denied') ||
+    code === 'storage/unauthorized' ||
     code === 'auth/insufficient-permission' ||
+    code === 'auth/email-not-verified' ||
     combined.includes('missing or insufficient permissions') ||
     combined.includes('insufficient permissions') ||
-    combined.includes('permission denied')
+    combined.includes('permission denied') ||
+    combined.includes('verify your email') ||
+    combined.includes('email not verified')
   ) {
     return 'permission_denied';
   }
 
   if (
     code.includes('unauthenticated') ||
+    code === 'storage/unauthenticated' ||
     code === 'auth/user-token-expired' ||
     code === 'auth/requires-recent-login' ||
     code === 'auth/invalid-user-token' ||
     code === 'auth/no-current-user' ||
     combined.includes('unauthenticated') ||
     combined.includes('not signed in') ||
-    combined.includes('verify your email') ||
-    combined.includes('email not verified') ||
     combined.includes('session expired')
   ) {
     return 'auth_required';
@@ -149,6 +204,7 @@ export function classifyErrorKind(error: unknown): FriendlyErrorKind {
   if (
     code.includes('not-found') ||
     code.includes('not_found') ||
+    code === 'storage/object-not-found' ||
     combined.includes('no document to update') ||
     combined.includes('not found')
   ) {
@@ -159,14 +215,120 @@ export function classifyErrorKind(error: unknown): FriendlyErrorKind {
     code.includes('unavailable') ||
     code.includes('deadline-exceeded') ||
     code === 'auth/network-request-failed' ||
+    code === 'storage/retry-limit-exceeded' ||
+    code === 'storage/invalid-checksum' ||
+    code === 'storage/server-file-wrong-size' ||
     combined.includes('client is offline') ||
     combined.includes('network') ||
-    combined.includes('failed to fetch')
+    combined.includes('failed to fetch') ||
+    combined.includes('timed out')
   ) {
     return 'network';
   }
 
   return 'general';
+}
+
+export function getFriendlyStorageErrorMessage(
+  error: unknown,
+  language?: string,
+): string {
+  const lang = resolveActiveLanguage(language);
+  const isSw = lang.startsWith('sw');
+  const isFr = lang.startsWith('fr');
+  const { code, rawMessage } = extractRawErrorDetails(error);
+  const kind = classifyErrorKind(error);
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return isSw
+      ? 'Hakuna muunganisho wa intaneti. Washa intaneti kisha ujaribu kupakia tena.'
+      : isFr
+        ? 'Pas de connexion Internet. Reconnectez-vous puis réessayez.'
+        : 'No internet connection. Please reconnect and try uploading again.';
+  }
+
+  if (kind === 'storage_config') {
+    return isSw
+      ? 'Huduma ya kuhifadhi picha na video haijawashwa bado kwenye mfumo huu. Tafadhali wasiliana na msimamizi kuiwasha kisha ujaribu tena.'
+      : isFr
+        ? "Le service de stockage des médias n'est pas encore activé pour cet espace. Veuillez contacter l'administrateur."
+        : 'Media file storage is not initialized yet for this project. Please ask your administrator to enable cloud storage and try again.';
+  }
+
+  if (kind === 'permission_denied' || code === 'auth/email-not-verified') {
+    if (code === 'auth/email-not-verified' || rawMessage.toLowerCase().includes('verify your email')) {
+      return isSw
+        ? 'Tafadhali thibitisha barua pepe yako kwanza kabla ya kupakia picha au video.'
+        : isFr
+          ? 'Veuillez vérifier votre adresse e-mail avant de téléverser des médias.'
+          : 'Please verify your email address before uploading media.';
+    }
+    return isSw
+      ? 'Huna ruhusa ya kupakia faili hili. Hakikisha umeingia na akaunti sahihi.'
+      : isFr
+        ? "Permission refusée pour téléverser ce fichier."
+        : 'Permission denied while uploading this file. Please confirm your account permissions.';
+  }
+
+  if (kind === 'auth_required') {
+    return isSw
+      ? 'Kipindi chako kimeisha. Tafadhali ingia tena kisha ujaribu kupakia.'
+      : isFr
+        ? 'Session expirée. Veuillez vous reconnecter puis réessayer.'
+        : 'Your session expired. Please sign in again before uploading.';
+  }
+
+  if (kind === 'storage_size') {
+    return isSw
+      ? 'Faili ni kubwa mno. Tafadhali chagua faili dogo au lipunguze ukubwa kabla ya kupakia.'
+      : isFr
+        ? 'Fichier trop volumineux. Choisissez un fichier plus léger.'
+        : 'File is too large to upload. Please select a smaller file or shorter clip.';
+  }
+
+  if (kind === 'storage_type') {
+    return isSw
+      ? 'Aina hii ya faili haiungwi mkono. Tumia JPG, PNG, WebP, MP4, WebM au nyaraka zinazoruhusiwa.'
+      : isFr
+        ? 'Format de fichier non pris en charge.'
+        : 'Unsupported file type. Please use JPG, PNG, WebP, MP4, WebM, or a supported document.';
+  }
+
+  if (kind === 'storage_canceled') {
+    return isSw
+      ? 'Upakiaji umesitishwa.'
+      : isFr
+        ? 'Téléversement annulé.'
+        : 'Upload was cancelled.';
+  }
+
+  if (
+    kind === 'network' ||
+    code === 'storage/unknown' ||
+    code === 'storage/invalid-checksum' ||
+    code === 'storage/server-file-wrong-size'
+  ) {
+    return isSw
+      ? 'Upakiaji umekatizwa au mtandao umesuasua. Hakikisha intaneti yako ipo imara kisha ubofye Jaribu Tena.'
+      : isFr
+        ? 'Téléversement interrompu. Vérifiez votre connexion Internet et réessayez.'
+        : 'Upload was interrupted or failed to reach Storage. Check your connection and try again.';
+  }
+
+  if (
+    rawMessage &&
+    rawMessage.trim().length > 0 &&
+    rawMessage.trim().length <= 180 &&
+    !containsSensitiveOrTechnicalDetails(rawMessage)
+  ) {
+    return rawMessage.trim();
+  }
+
+  return isSw
+    ? 'Imeshindikana kupakia faili. Tafadhali jaribu tena.'
+    : isFr
+      ? 'Échec du téléversement du fichier. Veuillez réessayer.'
+      : 'Could not upload file. Please try again.';
 }
 
 export function getFriendlyErrorMessage(
@@ -175,8 +337,17 @@ export function getFriendlyErrorMessage(
 ): string {
   const lang = resolveActiveLanguage(options.language);
   const isSw = lang.startsWith('sw');
+  const { code, rawMessage } = extractRawErrorDetails(error);
+
+  if (options.context === 'storage' || code.startsWith('storage/') || code === 'auth/email-not-verified') {
+    return getFriendlyStorageErrorMessage(error, lang);
+  }
+
   const kind = classifyErrorKind(error);
-  const { rawMessage } = extractRawErrorDetails(error);
+
+  if (kind === 'storage_config' || kind === 'storage_size' || kind === 'storage_type' || kind === 'storage_canceled') {
+    return getFriendlyStorageErrorMessage(error, lang);
+  }
 
   if (kind === 'permission_denied') {
     if (options.operation === 'write') {

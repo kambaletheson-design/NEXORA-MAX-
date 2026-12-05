@@ -15,7 +15,7 @@ service firebase.storage {
     function isValidSocialImage() {
       return request.resource != null
         && request.resource.size > 0
-        && request.resource.size <= 8 * 1024 * 1024
+        && request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType != null
         && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|gif)');
     }
@@ -26,6 +26,57 @@ service firebase.storage {
         && request.resource.size <= 25 * 1024 * 1024
         && request.resource.contentType != null
         && request.resource.contentType.matches('video/(mp4|webm|quicktime)');
+    }
+
+    function isValidBusinessVideo() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 50 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('video/(mp4|webm|quicktime)');
+    }
+
+    function isValidBusinessDocument() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 15 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType in [
+          'application/pdf',
+          'application/msword',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'application/vnd.ms-excel',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'text/csv',
+          'text/plain'
+        ];
+    }
+
+    // User profile avatars
+    match /profile_pictures/{uid}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isVerifiedOwner(uid)
+        && fileName.size() >= 3
+        && fileName.size() <= 180
+        && isValidSocialImage();
+      allow delete: if isVerifiedOwner(uid);
+    }
+
+    // Scoped business media (logos, banners, product images, posts, and documents)
+    match /business_media/{uid}/{businessId}/{folder}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isVerifiedOwner(uid)
+        && businessId.size() >= 1
+        && businessId.size() <= 128
+        && folder in ['logos', 'covers', 'products', 'posts', 'documents']
+        && fileName.size() >= 3
+        && fileName.size() <= 180
+        && (
+          (folder == 'documents' && (isValidBusinessDocument() || isValidSocialImage()))
+          || (folder == 'posts' && (isValidSocialImage() || isValidBusinessVideo()))
+          || (folder in ['logos', 'covers', 'products'] && isValidSocialImage())
+        );
+      allow delete: if isVerifiedOwner(uid);
     }
 
     // Short-form vertical commerce videos & status videos

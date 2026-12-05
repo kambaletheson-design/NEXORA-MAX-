@@ -1,14 +1,13 @@
-import {
-  getDownloadURL,
-  ref,
-  uploadBytesResumable,
-  type UploadTask,
-} from 'firebase/storage';
-import { storage } from './firebase';
 import { optimizeImageForUpload } from './imageOptimizer';
+import {
+  buildBusinessMediaPath,
+  createResumableStorageUploadTask,
+  normalizeUploadMimeType,
+  sanitizeStorageSegment,
+  uploadBlobWithRetry,
+} from './storageUpload';
 import { compressVideoIfNeeded } from './videoCompressor';
 import {
-  computeUploadEtaSeconds,
   validateRawSocialVideoFile,
   validateSocialImageFile,
   validateSocialVideoFile,
@@ -197,87 +196,30 @@ export function createResumableStorageUpload(
   blob: Blob,
   contentType: string,
   onProgress?: (progress: UploadTransferProgress) => void,
+  options?: {
+    expectedUid?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
 ): ResumableUploadController {
-  const storageRef = ref(storage, path);
-  const task: UploadTask = uploadBytesResumable(storageRef, blob, {
-    contentType,
-    cacheControl: 'public, max-age=31536000',
-  });
-
-  let lastSampleTimeMs = Date.now();
-  let lastSampleBytes = 0;
-  let smoothedBytesPerSec = 0;
-  let lastEmittedPct = -1;
   let lastProgressEmitMs = 0;
-
-  const promise = new Promise<string>((resolve, reject) => {
-    task.on(
-      'state_changed',
-      (snapshot) => {
-        const now = Date.now();
-        const elapsedSec = (now - lastSampleTimeMs) / 1000;
-        const deltaBytes = snapshot.bytesTransferred - lastSampleBytes;
-
-        if (elapsedSec >= 0.35 && deltaBytes >= 0) {
-          const instantRate = deltaBytes / elapsedSec;
-          smoothedBytesPerSec =
-            smoothedBytesPerSec > 0
-              ? smoothedBytesPerSec * 0.65 + instantRate * 0.35
-              : instantRate;
-          lastSampleTimeMs = now;
-          lastSampleBytes = snapshot.bytesTransferred;
-        }
-
-        if (snapshot.totalBytes > 0 && onProgress) {
-          const pct = Math.min(
-            99,
-            Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100),
-          );
-          if (pct !== lastEmittedPct || now - lastProgressEmitMs >= 250) {
-            lastEmittedPct = pct;
+  return createResumableStorageUploadTask({
+    path,
+    blob,
+    contentType: normalizeUploadMimeType(contentType, path),
+    expectedUid: options?.expectedUid,
+    signal: options?.signal,
+    timeoutMs: options?.timeoutMs,
+    onProgress: onProgress
+      ? (info) => {
+          const now = Date.now();
+          if (info.pct === 100 || now - lastProgressEmitMs >= 150) {
             lastProgressEmitMs = now;
-            const etaSeconds = computeUploadEtaSeconds(
-              snapshot.bytesTransferred,
-              snapshot.totalBytes,
-              smoothedBytesPerSec,
-            );
-            onProgress({
-              pct,
-              bytesTransferred: snapshot.bytesTransferred,
-              totalBytes: snapshot.totalBytes,
-              bytesPerSecond: smoothedBytesPerSec,
-              etaSeconds,
-            });
+            onProgress(info);
           }
         }
-      },
-      (error) => {
-        reject(error);
-      },
-      async () => {
-        try {
-          const url = await getDownloadURL(task.snapshot.ref);
-          onProgress?.({
-            pct: 100,
-            bytesTransferred: blob.size,
-            totalBytes: blob.size,
-            bytesPerSecond: smoothedBytesPerSec,
-            etaSeconds: 0,
-          });
-          resolve(url);
-        } catch (err) {
-          reject(err);
-        }
-      },
-    );
+      : undefined,
   });
-
-  return {
-    promise,
-    pause: () => task.pause(),
-    resume: () => task.resume(),
-    cancel: () => task.cancel(),
-  };
 }
 
 export function uploadBlobWithProgress(
@@ -285,10 +227,25 @@ export function uploadBlobWithProgress(
   blob: Blob,
   contentType: string,
   onProgress?: (pct: number) => void,
+  options?: {
+    expectedUid?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    maxRetries?: number;
+  },
 ): Promise<string> {
-  return createResumableStorageUpload(path, blob, contentType, (info) =>
-    onProgress?.(info.pct),
-  ).promise;
+  return uploadBlobWithRetry(
+    {
+      path,
+      blob,
+      contentType: normalizeUploadMimeType(contentType, path),
+      expectedUid: options?.expectedUid,
+      signal: options?.signal,
+      timeoutMs: options?.timeoutMs,
+      onProgress: onProgress ? (info) => onProgress(info.pct) : undefined,
+    },
+    options?.maxRetries ?? 2,
+  );
 }
 
 export async function uploadSocialImage(
@@ -309,15 +266,17 @@ export async function uploadSocialImage(
     preferWebp: true,
   });
 
+  const safeBaseName = sanitizeStorageSegment(optimized.fileName, 'image.webp', 80);
   const safeName = deterministicId
-    ? `${deterministicId}_${optimized.fileName}`
-    : `${Date.now()}_${optimized.fileName}`;
+    ? `${sanitizeStorageSegment(deterministicId, 'post', 64)}_${safeBaseName}`
+    : `${Date.now()}_${safeBaseName}`;
   const path = `social_media/${uid}/${folder}/${safeName}`;
   const mediaUrl = await uploadBlobWithProgress(
     path,
     optimized.blob,
     optimized.mimeType,
     onProgress,
+    { expectedUid: uid },
   );
 
   return {
@@ -384,14 +343,9 @@ export async function uploadSocialVideo(
       meta.posterBlob,
       meta.posterMimeType,
       (info) => onProgress?.(15 + Math.round(info.pct * 0.1)),
+      { expectedUid: uid, signal: options?.signal },
     );
-    const onPosterAbort = () => posterController.cancel();
-    options?.signal?.addEventListener('abort', onPosterAbort, { once: true });
-    try {
-      posterUrl = await posterController.promise;
-    } finally {
-      options?.signal?.removeEventListener('abort', onPosterAbort);
-    }
+    posterUrl = await posterController.promise;
   }
 
   if (options?.signal?.aborted) {
@@ -407,15 +361,9 @@ export async function uploadSocialVideo(
       options?.onStageChange?.('uploading_video', info);
       onProgress?.(videoStartPct + Math.round((info.pct / 100) * (100 - videoStartPct)));
     },
+    { expectedUid: uid, signal: options?.signal },
   );
-  const onVideoAbort = () => controller.cancel();
-  options?.signal?.addEventListener('abort', onVideoAbort, { once: true });
-  let mediaUrl: string;
-  try {
-    mediaUrl = await controller.promise;
-  } finally {
-    options?.signal?.removeEventListener('abort', onVideoAbort);
-  }
+  const mediaUrl = await controller.promise;
 
   return {
     mediaUrl,
@@ -426,4 +374,39 @@ export async function uploadSocialVideo(
     compressed: compressed.compressed,
     durationSec: Math.round(meta.durationSec * 10) / 10,
   };
+}
+
+const ALLOWED_DOCUMENT_TYPES = new Set([
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/csv',
+  'text/plain',
+]);
+
+export async function uploadBusinessDocument(params: {
+  uid: string;
+  businessId: string;
+  file: File;
+  onProgress?: (pct: number) => void;
+  signal?: AbortSignal;
+}): Promise<{ url: string; mimeType: string; sizeBytes: number }> {
+  const mimeType = normalizeUploadMimeType(params.file.type, params.file.name);
+  if (!ALLOWED_DOCUMENT_TYPES.has(mimeType) && !mimeType.startsWith('image/')) {
+    throw new Error('Unsupported document type. Upload PDF, Word, Excel, CSV, TXT, or an image.');
+  }
+  if (params.file.size <= 0) {
+    throw new Error('Selected document is empty (0 bytes).');
+  }
+  if (params.file.size > 15 * 1024 * 1024) {
+    throw new Error('Document must be 15 MB or smaller.');
+  }
+  const path = buildBusinessMediaPath(params.uid, params.businessId, 'documents', params.file.name);
+  const url = await uploadBlobWithProgress(path, params.file, mimeType, params.onProgress, {
+    expectedUid: params.uid,
+    signal: params.signal,
+  });
+  return { url, mimeType, sizeBytes: params.file.size };
 }

@@ -8,9 +8,10 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { auth, db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { optimizeImageForUpload } from '../lib/imageOptimizer';
+import { sanitizeStorageSegment, uploadBlobWithRetry } from '../lib/storageUpload';
+import { validateSocialImageFile } from '../../shared/nexoraSocialEngine';
 import type {
   CommunityCategory,
   CommunityComment,
@@ -103,21 +104,29 @@ export async function upsertCommunityProfile(params: {
   }
 }
 
-export async function uploadCommunityImage(file: File, uid: string): Promise<string> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Only image files (PNG, JPG, WebP, GIF) are allowed.');
-  }
-  if (file.size > 10 * 1024 * 1024) {
-    throw new Error('Image must be 10 MB or smaller.');
+export async function uploadCommunityImage(
+  file: File,
+  uid: string,
+  onProgress?: (pct: number) => void,
+): Promise<string> {
+  const validation = validateSocialImageFile(file);
+  if (!validation.valid) {
+    throw new Error(validation.message || 'Only image files (PNG, JPG, WebP, GIF) up to 8 MB are allowed.');
   }
   const optimized = await optimizeImageForUpload(file, {
     maxDimension: 1280,
     quality: 0.78,
+    preferWebp: true,
   });
-  const safeName = optimized.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64);
-  const storageRef = ref(storage, `community_posts/${uid}/${Date.now()}_${safeName}`);
-  await uploadBytes(storageRef, optimized.blob, { contentType: optimized.mimeType });
-  return getDownloadURL(storageRef);
+  const safeName = sanitizeStorageSegment(optimized.fileName, 'community.webp', 64);
+  const path = `community_posts/${uid}/${Date.now()}_${safeName}`;
+  return uploadBlobWithRetry({
+    path,
+    blob: optimized.blob,
+    contentType: optimized.mimeType,
+    expectedUid: uid,
+    onProgress: onProgress ? (info) => onProgress(info.pct) : undefined,
+  });
 }
 
 export async function createCommunityPost(params: {
