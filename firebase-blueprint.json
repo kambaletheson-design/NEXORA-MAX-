@@ -1588,6 +1588,53 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "reporterUid", "reporterName", "targetType", "targetId", "targetPreview", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "WeeklyBusinessReport": {
+      "title": "WeeklyBusinessReport",
+      "description": "Archived or active Monday-Sunday (Africa/Dar_es_Salaam) weekly business closing report computed strictly from actual records.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 10, "maxLength": 200, "pattern": "^wrep_[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "timezone": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "currency": { "type": "string", "enum": ["USD", "KES", "TZS", "UGX", "EUR", "GBP", "NGN", "ZAR", "JPY", "CNY", "INR", "BRL", "AED", "SAR", "CAD", "AUD", "CHF", "MXN"] },
+        "weekStartDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "weekEndDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "weekStartIso": { "type": "string", "maxLength": 40 },
+        "weekEndIso": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "generationSource": { "type": "string", "enum": ["auto_catchup", "manual", "scheduled_cron", "scheduled_cloud_function", "offline_reconcile"] },
+        "totalSales": { "type": "number" },
+        "salesCount": { "type": "integer" },
+        "otherIncome": { "type": "number" },
+        "cogs": { "type": "number" },
+        "totalExpenses": { "type": "number" },
+        "expensesCount": { "type": "integer" },
+        "expenseByCategory": { "type": "object" },
+        "grossProfit": { "type": "number" },
+        "netProfit": { "type": "number" },
+        "profitMarginPct": { "type": "number" },
+        "productsSold": { "type": "array" },
+        "outstandingCustomerDebts": { "type": "number" },
+        "unpaidCustomerDebtsCount": { "type": "integer" },
+        "supplierDebts": { "type": "number" },
+        "unpaidSupplierDebtsCount": { "type": "integer" },
+        "paymentsReceived": { "type": "number" },
+        "paymentsReceivedCount": { "type": "integer" },
+        "supplierPaymentsMade": { "type": "number" },
+        "inventoryMovements": { "type": "object" },
+        "businessStats": { "type": "object" },
+        "previousWeekComparison": { "type": "object" },
+        "aiInsights": { "type": "object" },
+        "txFingerprint": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "syncRevision": { "type": "integer" },
+        "closedAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "businessName", "timezone", "currency", "weekStartDate", "weekEndDate", "weekStartIso", "weekEndIso", "status", "generationSource", "totalSales", "salesCount", "otherIncome", "cogs", "totalExpenses", "expensesCount", "expenseByCategory", "grossProfit", "netProfit", "profitMarginPct", "productsSold", "outstandingCustomerDebts", "unpaidCustomerDebtsCount", "supplierDebts", "unpaidSupplierDebtsCount", "paymentsReceived", "paymentsReceivedCount", "supplierPaymentsMade", "inventoryMovements", "businessStats", "txFingerprint", "syncRevision", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1664,6 +1711,7 @@
     "/business_groups/{groupId}/members/{memberUid}": { "schema": { "$ref": "#/entities/BusinessGroupMember" }, "description": "Members and admins of a business group." },
     "/business_groups/{groupId}/messages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Real-time messages inside a business group." },
     "/group_memberships/{membershipId}": { "schema": { "$ref": "#/entities/GroupMembershipLink" }, "description": "Indexed group membership links per user." },
-    "/group_invites/{inviteId}": { "schema": { "$ref": "#/entities/GroupInvite" }, "description": "Business group invitations awaiting accept/decline." }
+    "/group_invites/{inviteId}": { "schema": { "$ref": "#/entities/GroupInvite" }, "description": "Business group invitations awaiting accept/decline." },
+    "/weekly_business_reports/{reportId}": { "schema": { "$ref": "#/entities/WeeklyBusinessReport" }, "description": "Completed Monday-Sunday weekly closing reports and archived performance statistics." }
   }
 }

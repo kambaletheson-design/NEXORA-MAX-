@@ -109,7 +109,7 @@ export const es = {
   dashboard: {
     title: 'Inteligencia Empresarial',
     subtitle: 'Métricas financieras y operativas en tiempo real.',
-    ranges: { '7d': '7 días', '30d': '30 días', '90d': '90 días', all: 'Todo' },
+    ranges: { week: 'Esta semana', '7d': '7 días', '30d': '30 días', '90d': '90 días', all: 'Todo' },
     kpis: {
       revenue: 'Ingresos totales',
       expenses: 'Gastos operativos',

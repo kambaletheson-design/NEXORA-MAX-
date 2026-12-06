@@ -109,7 +109,7 @@ export const de = {
   dashboard: {
     title: 'Business Intelligence',
     subtitle: 'Finanz- und Betriebskennzahlen in Echtzeit aus Ihrem Hauptbuch.',
-    ranges: { '7d': '7 Tage', '30d': '30 Tage', '90d': '90 Tage', all: 'Gesamt' },
+    ranges: { week: 'Diese Woche', '7d': '7 Tage', '30d': '30 Tage', '90d': '90 Tage', all: 'Gesamt' },
     kpis: {
       revenue: 'Gesamtumsatz',
       expenses: 'Betriebsausgaben',

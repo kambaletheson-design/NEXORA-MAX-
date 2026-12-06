@@ -3,6 +3,7 @@ import type {
   BusinessSmartAlertEvaluation,
   Crop,
   DateRangePreset,
+  DebtPaymentRecord,
   DebtRecord,
   Expense,
   ExpenseCategory,
@@ -14,7 +15,9 @@ import type {
   Purchase,
   Sale,
   Shipment,
+  StockMovementRecord,
   Vehicle,
+  WeeklyBusinessReport,
 } from '../types/domain';
 import {
   roundCurrency,
@@ -24,6 +27,11 @@ import {
   safeSumMoney,
   todayIsoDate,
 } from './format';
+import {
+  WEEKLY_CYCLE_TIMEZONE,
+  computeWeeklyBusinessReport,
+  getWeeklyCycleBounds,
+} from '../../shared/weeklyCycleEngine';
 
 export interface DailyTrendPoint {
   date: string;
@@ -72,10 +80,18 @@ export interface BusinessAnalytics {
   filteredExpenses: Expense[];
 }
 
-export function getCutoffDate(range: DateRangePreset, timezone = 'UTC'): string | null {
+export function getCutoffDate(
+  range: DateRangePreset,
+  timezone = 'UTC',
+  referenceDate?: Date,
+): string | null {
   if (range === 'all') return null;
+  if (range === 'week') {
+    const effectiveTz = timezone === 'UTC' ? WEEKLY_CYCLE_TIMEZONE : timezone;
+    return getWeeklyCycleBounds(referenceDate || new Date(), effectiveTz).weekStartDate;
+  }
   const days = range === '7d' ? 7 : range === '30d' ? 30 : 90;
-  const today = todayIsoDate(timezone);
+  const today = referenceDate ? getWeeklyCycleBounds(referenceDate, timezone).referenceDateKey : todayIsoDate(timezone);
   const d = new Date(`${today}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() - (days - 1));
   const y = d.getUTCFullYear();
@@ -92,13 +108,26 @@ export function computeBusinessAnalytics(
   incomes: Income[] = [],
   purchases: Purchase[] = [],
   timezone = 'UTC',
+  referenceDate?: Date,
 ): BusinessAnalytics {
-  const cutoff = getCutoffDate(range, timezone);
+  const effectiveWeekTz = timezone === 'UTC' ? WEEKLY_CYCLE_TIMEZONE : timezone;
+  const weekBounds =
+    range === 'week' ? getWeeklyCycleBounds(referenceDate || new Date(), effectiveWeekTz) : null;
+  const cutoff = weekBounds ? weekBounds.weekStartDate : getCutoffDate(range, timezone, referenceDate);
+  const upperBound = weekBounds ? weekBounds.weekEndDate : null;
 
-  const filteredSales = cutoff ? sales.filter((s) => s.saleDate >= cutoff) : sales;
-  const filteredIncomes = cutoff ? incomes.filter((i) => i.incomeDate >= cutoff) : incomes;
-  const filteredExpenses = cutoff ? expenses.filter((e) => e.expenseDate >= cutoff) : expenses;
-  const filteredPurchases = cutoff ? purchases.filter((p) => p.purchaseDate >= cutoff) : purchases;
+  const filteredSales = cutoff
+    ? sales.filter((s) => s.saleDate >= cutoff && (!upperBound || s.saleDate <= upperBound))
+    : sales;
+  const filteredIncomes = cutoff
+    ? incomes.filter((i) => i.incomeDate >= cutoff && (!upperBound || i.incomeDate <= upperBound))
+    : incomes;
+  const filteredExpenses = cutoff
+    ? expenses.filter((e) => e.expenseDate >= cutoff && (!upperBound || e.expenseDate <= upperBound))
+    : expenses;
+  const filteredPurchases = cutoff
+    ? purchases.filter((p) => p.purchaseDate >= cutoff && (!upperBound || p.purchaseDate <= upperBound))
+    : purchases;
 
   const salesRevenue = safeSumMoney(filteredSales, (s) => s.totalAmount || 0);
   const otherIncomeTotal = safeSumMoney(filteredIncomes, (i) => i.amount || 0);
@@ -239,6 +268,9 @@ export function buildBusinessAiSnapshot(
     incomes?: Income[];
     purchases?: Purchase[];
     debts?: DebtRecord[];
+    debtPayments?: DebtPaymentRecord[];
+    stockMovements?: StockMovementRecord[];
+    weeklyReports?: WeeklyBusinessReport[];
     smartAlertEvaluation?: BusinessSmartAlertEvaluation | null;
     todayDate?: string;
   },
@@ -391,6 +423,31 @@ export function buildBusinessAiSnapshot(
       }
     : undefined;
 
+  const closedWeeklyReports = (extra?.weeklyReports || [])
+    .filter((w) => w.businessId === business.id && w.status === 'closed')
+    .sort((a, b) => b.weekStartDate.localeCompare(a.weekStartDate));
+
+  const currentWeekBounds = getWeeklyCycleBounds(todayIso, WEEKLY_CYCLE_TIMEZONE);
+  const currentWeekLive = computeWeeklyBusinessReport({
+    businessId: business.id,
+    ownerId: business.ownerId,
+    businessName: business.name,
+    currency: business.currency,
+    timezone: WEEKLY_CYCLE_TIMEZONE,
+    weekStartDate: currentWeekBounds.weekStartDate,
+    status: 'open',
+    generationSource: 'manual',
+    sales: allSales,
+    expenses: allExpenses,
+    incomes: allIncomes,
+    purchases: extra?.purchases ?? [],
+    products: allProducts.length > 0 ? allProducts : analytics.lowStockProducts,
+    debts: bizDebtsList,
+    debtPayments: extra?.debtPayments ?? [],
+    stockMovements: extra?.stockMovements ?? [],
+    previousWeekReport: closedWeeklyReports[0] ?? null,
+  });
+
   return {
     businessId: business.id,
     businessName: business.name,
@@ -400,13 +457,15 @@ export function buildBusinessAiSnapshot(
     timezone: tz,
     todayDate: todayIso,
     dateRangeLabel:
-      range === '7d'
-        ? 'Last 7 days'
-        : range === '30d'
-          ? 'Last 30 days'
-          : range === '90d'
-            ? 'Last 90 days'
-            : 'All recorded history',
+      range === 'week'
+        ? 'Current Week (Mon–Sun)'
+        : range === '7d'
+          ? 'Last 7 days'
+          : range === '30d'
+            ? 'Last 30 days'
+            : range === '90d'
+              ? 'Last 90 days'
+              : 'All recorded history',
     todayMetrics: {
       date: todayIso,
       salesCount: todaySales.length,
@@ -438,6 +497,34 @@ export function buildBusinessAiSnapshot(
           },
         }
       : {}),
+    weeklyCycle: {
+      timezone: WEEKLY_CYCLE_TIMEZONE,
+      currentWeek: {
+        weekStartDate: currentWeekLive.weekStartDate,
+        weekEndDate: currentWeekLive.weekEndDate,
+        totalSales: currentWeekLive.totalSales,
+        salesCount: currentWeekLive.salesCount,
+        totalExpenses: currentWeekLive.totalExpenses,
+        netProfit: currentWeekLive.netProfit,
+        paymentsReceived: currentWeekLive.paymentsReceived,
+        outstandingCustomerDebts: currentWeekLive.outstandingCustomerDebts,
+        supplierDebts: currentWeekLive.supplierDebts,
+        topProducts: currentWeekLive.productsSold.slice(0, 5),
+        previousWeekComparison: currentWeekLive.previousWeekComparison ?? null,
+      },
+      recentClosedWeeks: closedWeeklyReports.slice(0, 4).map((w) => ({
+        weekStartDate: w.weekStartDate,
+        weekEndDate: w.weekEndDate,
+        totalSales: w.totalSales,
+        salesCount: w.salesCount,
+        totalExpenses: w.totalExpenses,
+        netProfit: w.netProfit,
+        paymentsReceived: w.paymentsReceived,
+        outstandingCustomerDebts: w.outstandingCustomerDebts,
+        supplierDebts: w.supplierDebts,
+        topSellingProduct: w.businessStats.topSellingProduct,
+      })),
+    },
     totals: {
       salesRevenue: analytics.salesRevenue,
       otherIncome: analytics.otherIncomeTotal,

@@ -54,6 +54,15 @@ import {
   resolveBusinessNotification,
 } from '../services/smartAlertsService';
 import {
+  computeWeeklyBusinessReport,
+  getWeeklyCycleBounds,
+  WEEKLY_CYCLE_TIMEZONE,
+} from '../../shared/weeklyCycleEngine';
+import {
+  requestWeeklyAiAnalysis,
+  syncBusinessWeeklyCycle,
+} from '../services/weeklyCycleService';
+import {
   clearAllNexoraDrafts,
 } from '../lib/draftStorage';
 import {
@@ -142,6 +151,7 @@ import {
   Purchase,
   Sale,
   Shipment,
+  StockMovementRecord,
   Supplier,
   SupportedCurrency,
   SupportedLanguage,
@@ -149,6 +159,9 @@ import {
   UserPublic,
   UserRole,
   Vehicle,
+  WeeklyAiInsights,
+  WeeklyBusinessReport,
+  WeeklyReportGenerationSource,
 } from '../types/domain';
 
 interface AuthContextValue {
@@ -231,6 +244,12 @@ interface AuthContextValue {
   workspaceDataLoading: boolean;
   notificationPreferences: NotificationPreferences | null;
   dailyReports: DailyBusinessReport[];
+  weeklyReports: WeeklyBusinessReport[];
+  currentWeekPreview: WeeklyBusinessReport | null;
+  stockMovements: StockMovementRecord[];
+  weeklyClosingBusy: boolean;
+  refreshWeeklyCycleNow: (source?: WeeklyReportGenerationSource) => Promise<void>;
+  runWeeklyAiAnalysis: (report: WeeklyBusinessReport) => Promise<WeeklyAiInsights>;
   businessNotifications: BusinessNotification[];
   smartAlertEvaluation: BusinessSmartAlertEvaluation | null;
   fcmTokens: FcmDeviceToken[];
@@ -364,6 +383,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     useState<NotificationPreferences | null>(null);
   const [notificationPrefLoaded, setNotificationPrefLoaded] = useState(false);
   const [dailyReports, setDailyReports] = useState<DailyBusinessReport[]>([]);
+  const [weeklyReports, setWeeklyReports] = useState<WeeklyBusinessReport[]>([]);
+  const [stockMovements, setStockMovements] = useState<StockMovementRecord[]>([]);
+  const [weeklyClosingBusy, setWeeklyClosingBusy] = useState(false);
   const [businessNotifications, setBusinessNotifications] = useState<BusinessNotification[]>([]);
   const [fcmTokens, setFcmTokens] = useState<FcmDeviceToken[]>([]);
   const [generatingDailyReport, setGeneratingDailyReport] = useState(false);
@@ -399,6 +421,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const lastActivityAtRef = useRef<number>(Date.now());
   const autoCatchupRunKeyRef = useRef<string>('');
   const seededPrefBizRef = useRef<string>('');
+  const autoCloseWeeklyKeyRef = useRef<string>('');
+  const inFlightWeeklySyncRef = useRef<Promise<void> | null>(null);
   const inFlightDailyReportRef = useRef<Promise<{
     report: DailyBusinessReport;
     notifications: BusinessNotification[];
@@ -978,6 +1002,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setNotificationPreferences(null);
       setNotificationPrefLoaded(false);
       setDailyReports([]);
+      setWeeklyReports([]);
+      setStockMovements([]);
       setBusinessNotifications([]);
       setFcmTokens([]);
       setWorkspaceDataLoading(false);
@@ -1033,6 +1059,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setMarketplaceOrders((prev) => (prev.length === 0 ? snap.data.marketplaceOrders || [] : prev));
       setShipments((prev) => (prev.length === 0 ? snap.data.shipments || [] : prev));
       setDailyReports((prev) => (prev.length === 0 ? snap.data.dailyReports || [] : prev));
+      setWeeklyReports((prev) => (prev.length === 0 ? snap.data.weeklyReports || [] : prev));
       setWorkspaceDataLoading(false);
     });
 
@@ -1364,6 +1391,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         true,
         [where('ownerId', '==', actorUid)],
       );
+      listenBizCollection<WeeklyBusinessReport>(
+        'weekly_business_reports',
+        setWeeklyReports,
+        (a, b) => b.weekStartDate.localeCompare(a.weekStartDate),
+        52,
+        false,
+        hasPerm('reports', 'ai'),
+      );
+      listenBizCollection<StockMovementRecord>(
+        'stock_movements',
+        setStockMovements,
+        (a, b) => b.id.localeCompare(a.id),
+        400,
+        false,
+        hasPerm('inventory', 'reports', 'ai'),
+      );
 
       unsubs.push(
         onSnapshot(
@@ -1462,6 +1505,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           marketplaceOrders,
           shipments,
           dailyReports,
+          weeklyReports,
         },
         lastVerifiedSyncAtIso: lastLiveSyncAtIso || undefined,
       }).then(() => {
@@ -1483,6 +1527,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     marketplaceOrders,
     shipments,
     dailyReports,
+    weeklyReports,
     lastLiveSyncAtIso,
   ]);
 
@@ -1564,6 +1609,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }),
     [overlaidWorkspace.debts, overlaidWorkspace.debtPayments, todayBizDate, activeBusiness?.id],
   );
+
+  const currentWeekPreview = useMemo<WeeklyBusinessReport | null>(() => {
+    if (!activeBusiness) return null;
+    const tz =
+      activeBusiness.timezone && activeBusiness.timezone.trim().length >= 2
+        ? activeBusiness.timezone.trim()
+        : WEEKLY_CYCLE_TIMEZONE;
+    const bounds = getWeeklyCycleBounds(new Date(), tz);
+    const prevClosed =
+      weeklyReports.find(
+        (r) =>
+          r.businessId === activeBusiness.id &&
+          r.status === 'closed' &&
+          r.weekStartDate === bounds.previousWeekStartDate,
+      ) || null;
+    return computeWeeklyBusinessReport({
+      businessId: activeBusiness.id,
+      ownerId: activeBusiness.ownerId,
+      businessName: activeBusiness.name,
+      currency: activeBusiness.currency,
+      timezone: tz,
+      weekStartDate: bounds.weekStartDate,
+      status: 'open',
+      generationSource: 'manual',
+      sales: overlaidWorkspace.sales,
+      expenses: overlaidWorkspace.expenses,
+      incomes: verifiedWorkspace.incomes,
+      purchases: verifiedWorkspace.purchases,
+      products: overlaidWorkspace.products,
+      debts: overlaidWorkspace.debts,
+      debtPayments: overlaidWorkspace.debtPayments,
+      stockMovements,
+      previousWeekReport: prevClosed,
+    });
+  }, [
+    activeBusiness,
+    weeklyReports,
+    overlaidWorkspace.sales,
+    overlaidWorkspace.expenses,
+    overlaidWorkspace.products,
+    overlaidWorkspace.debts,
+    overlaidWorkspace.debtPayments,
+    verifiedWorkspace.incomes,
+    verifiedWorkspace.purchases,
+    stockMovements,
+  ]);
 
   const debtReminders = useMemo(
     () =>
@@ -1989,6 +2080,139 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     profile?.accountStatus,
     todayBizDate,
     generateDailyReportNow,
+  ]);
+
+  const refreshWeeklyCycleNow = useCallback(
+    async (source: WeeklyReportGenerationSource = 'manual') => {
+      if (!user || !emailVerified || !activeBusiness || !isOnline) return;
+      if (!canAccessModule('reports')) return;
+      if (inFlightWeeklySyncRef.current) {
+        return inFlightWeeklySyncRef.current;
+      }
+
+      const task = (async () => {
+        setWeeklyClosingBusy(true);
+        try {
+          const result = await syncBusinessWeeklyCycle({
+            business: activeBusiness,
+            sales: verifiedWorkspace.sales,
+            expenses: verifiedWorkspace.expenses,
+            incomes: verifiedWorkspace.incomes,
+            purchases: verifiedWorkspace.purchases,
+            products: verifiedWorkspace.products,
+            debts: verifiedWorkspace.debts,
+            debtPayments: verifiedWorkspace.debtPayments,
+            stockMovements,
+            existingReports: weeklyReports,
+            source,
+          });
+          if (result.createdReports.length > 0 || result.reconciledReports.length > 0) {
+            setWeeklyReports(result.allClosedReports);
+          }
+        } catch (err) {
+          logDevWarn('Weekly cycle sync skipped', err);
+        } finally {
+          setWeeklyClosingBusy(false);
+          inFlightWeeklySyncRef.current = null;
+        }
+      })();
+
+      inFlightWeeklySyncRef.current = task;
+      return task;
+    },
+    [
+      user,
+      emailVerified,
+      activeBusiness,
+      isOnline,
+      canAccessModule,
+      verifiedWorkspace.sales,
+      verifiedWorkspace.expenses,
+      verifiedWorkspace.incomes,
+      verifiedWorkspace.purchases,
+      verifiedWorkspace.products,
+      verifiedWorkspace.debts,
+      verifiedWorkspace.debtPayments,
+      stockMovements,
+      weeklyReports,
+    ],
+  );
+
+  const runWeeklyAiAnalysis = useCallback(
+    async (report: WeeklyBusinessReport): Promise<WeeklyAiInsights> => {
+      if (!user) {
+        throw new Error('Authentication required');
+      }
+      const insights = await requestWeeklyAiAnalysis({
+        user,
+        report,
+        language,
+        persistToFirestore: report.status === 'closed' && isOnline,
+      });
+      if (report.status === 'closed') {
+        setWeeklyReports((prev) =>
+          prev.map((item) => (item.id === report.id ? { ...item, aiInsights: insights } : item)),
+        );
+      }
+      return insights;
+    },
+    [user, language, isOnline],
+  );
+
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !emailVerified ||
+      !activeBusiness ||
+      !businessesSynced ||
+      workspaceDataLoading ||
+      !isOnline ||
+      profile?.accountStatus === 'suspended' ||
+      !canAccessModule('reports')
+    ) {
+      return;
+    }
+    const tz =
+      activeBusiness.timezone && activeBusiness.timezone.trim().length >= 2
+        ? activeBusiness.timezone.trim()
+        : WEEKLY_CYCLE_TIMEZONE;
+    const bounds = getWeeklyCycleBounds(new Date(), tz);
+    const sig = [
+      activeBusiness.id,
+      bounds.weekStartDate,
+      verifiedWorkspace.sales.length,
+      verifiedWorkspace.expenses.length,
+      verifiedWorkspace.incomes.length,
+      verifiedWorkspace.purchases.length,
+      verifiedWorkspace.debtPayments.length,
+      weeklyReports.length,
+    ].join('|');
+
+    if (autoCloseWeeklyKeyRef.current === sig) return;
+    autoCloseWeeklyKeyRef.current = sig;
+
+    const timer = window.setTimeout(() => {
+      void refreshWeeklyCycleNow('auto_catchup');
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [
+    authReady,
+    user,
+    emailVerified,
+    activeBusiness,
+    businessesSynced,
+    workspaceDataLoading,
+    isOnline,
+    profile?.accountStatus,
+    canAccessModule,
+    verifiedWorkspace.sales.length,
+    verifiedWorkspace.expenses.length,
+    verifiedWorkspace.incomes.length,
+    verifiedWorkspace.purchases.length,
+    verifiedWorkspace.debtPayments.length,
+    weeklyReports.length,
+    refreshWeeklyCycleNow,
   ]);
 
   // Debounced verified-change BI alert refresh: refreshes today's daily business alerts
@@ -2702,6 +2926,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       workspaceDataLoading,
       notificationPreferences,
       dailyReports,
+      weeklyReports,
+      currentWeekPreview,
+      stockMovements,
+      weeklyClosingBusy,
+      refreshWeeklyCycleNow,
+      runWeeklyAiAnalysis,
       businessNotifications,
       smartAlertEvaluation,
       fcmTokens,
@@ -2786,6 +3016,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       workspaceDataLoading,
       notificationPreferences,
       dailyReports,
+      weeklyReports,
+      currentWeekPreview,
+      stockMovements,
+      weeklyClosingBusy,
+      refreshWeeklyCycleNow,
+      runWeeklyAiAnalysis,
       businessNotifications,
       smartAlertEvaluation,
       fcmTokens,

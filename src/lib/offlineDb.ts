@@ -468,6 +468,7 @@ export async function saveWorkspaceSnapshot(params: {
     marketplaceOrders: (params.data.marketplaceOrders || []).slice(0, 300),
     shipments: (params.data.shipments || []).slice(0, 300),
     dailyReports: (params.data.dailyReports || []).slice(0, 30),
+    weeklyReports: (params.data.weeklyReports || []).slice(0, 24),
     debts: (params.data.debts || []).slice(0, 400),
     debtPayments: (params.data.debtPayments || []).slice(0, 500),
     socialPosts: (params.data.socialPosts || []).slice(0, 40),

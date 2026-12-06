@@ -277,6 +277,141 @@ export interface UserPublic {
   updatedAt?: unknown;
 }
 
+// ---------------------------------------------------------------------------
+// AUTOMATIC WEEKLY BUSINESS CYCLE (Africa/Dar_es_Salaam · Mon 00:00 – Sun 23:59)
+// ---------------------------------------------------------------------------
+
+export type WeeklyReportGenerationSource =
+  | 'auto_catchup'
+  | 'manual'
+  | 'scheduled_cron'
+  | 'scheduled_cloud_function'
+  | 'offline_reconcile';
+
+export interface WeeklyProductSoldSummary {
+  productId: string;
+  productName: string;
+  sku?: string;
+  unit?: string;
+  unitsSold: number;
+  revenue: number;
+  cogs: number;
+  remainingStock: number;
+}
+
+export interface WeeklyInventoryMovements {
+  unitsSoldInWeek: number;
+  unitsPurchasedInWeek: number;
+  stockAdjustmentsAdded: number;
+  stockAdjustmentsRemoved: number;
+  movementsCount: number;
+  closingStockUnits: number;
+  stockCostValue: number;
+  stockRetailValue: number;
+  lowStockCount: number;
+  outOfStockCount: number;
+}
+
+export interface WeeklyBusinessStats {
+  averageOrderValue: number;
+  collectionRatePct: number;
+  topSellingProduct: string | null;
+  topSellingUnits: number;
+  bestDayDate: string | null;
+  bestDaySales: number;
+  activeSaleDays: number;
+}
+
+export interface WeeklyPreviousComparisonSummary {
+  previousWeekStartDate: string;
+  previousWeekEndDate: string;
+  salesDelta: number;
+  salesChangePct: number;
+  expensesDelta: number;
+  expensesChangePct: number;
+  netProfitDelta: number;
+  netProfitChangePct: number;
+  salesCountDelta: number;
+  paymentsReceivedDelta: number;
+}
+
+export interface WeeklyAiInsights {
+  headline: string;
+  executiveSummary: string;
+  salesTrendDirection: 'rose' | 'fell' | 'stable';
+  salesComparisonNote: string;
+  topProductsSummary: string;
+  expenseTrendNote: string;
+  debtObservation: string;
+  recommendations: string[];
+  model: string;
+  language: 'en' | 'sw' | 'fr';
+  generatedAt: string;
+}
+
+export interface WeeklyBusinessReport {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  businessName: string;
+  timezone: string;
+  currency: SupportedCurrency;
+  weekStartDate: string; // Monday YYYY-MM-DD
+  weekEndDate: string; // Sunday YYYY-MM-DD
+  weekStartIso: string;
+  weekEndIso: string;
+  status: 'open' | 'closed';
+  generationSource: WeeklyReportGenerationSource;
+  totalSales: number;
+  salesCount: number;
+  otherIncome: number;
+  cogs: number;
+  totalExpenses: number;
+  expensesCount: number;
+  expenseByCategory: Record<string, number>;
+  grossProfit: number;
+  netProfit: number;
+  profitMarginPct: number;
+  productsSold: WeeklyProductSoldSummary[];
+  outstandingCustomerDebts: number;
+  unpaidCustomerDebtsCount: number;
+  supplierDebts: number;
+  unpaidSupplierDebtsCount: number;
+  paymentsReceived: number;
+  paymentsReceivedCount: number;
+  supplierPaymentsMade: number;
+  inventoryMovements: WeeklyInventoryMovements;
+  businessStats: WeeklyBusinessStats;
+  previousWeekComparison?: WeeklyPreviousComparisonSummary;
+  aiInsights?: WeeklyAiInsights;
+  txFingerprint: string;
+  syncRevision: number;
+  closedAtIso?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface WeeklyComparisonResult {
+  primaryWeekStart: string;
+  primaryWeekEnd: string;
+  baselineWeekStart: string;
+  baselineWeekEnd: string;
+  salesDelta: number;
+  salesChangePct: number;
+  expensesDelta: number;
+  expensesChangePct: number;
+  netProfitDelta: number;
+  netProfitChangePct: number;
+  salesCountDelta: number;
+  salesCountChangePct: number;
+  paymentsReceivedDelta: number;
+  paymentsReceivedChangePct: number;
+  customerDebtsDelta: number;
+  supplierDebtsDelta: number;
+  unitsSoldDelta: number;
+}
+
+
 export interface UserPrivate {
   uid: string;
   email: string;
@@ -832,7 +967,7 @@ export interface AuditLog {
   createdAt?: unknown;
 }
 
-export type DateRangePreset = '7d' | '30d' | '90d' | 'all';
+export type DateRangePreset = 'week' | '7d' | '30d' | '90d' | 'all';
 
 export type DailyAiFocusArea = 'all' | 'cashflow' | 'inventory' | 'operations';
 

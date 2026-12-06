@@ -109,7 +109,7 @@ export const pt = {
   dashboard: {
     title: 'Inteligência Empresarial',
     subtitle: 'Métricas financeiras e operacionais em tempo real do seu livro-razão.',
-    ranges: { '7d': '7 Dias', '30d': '30 Dias', '90d': '90 Dias', all: 'Todo Período' },
+    ranges: { week: 'Esta Semana', '7d': '7 Dias', '30d': '30 Dias', '90d': '90 Dias', all: 'Todo Período' },
     kpis: {
       revenue: 'Receita Total',
       expenses: 'Despesas Operacionais',

@@ -27,6 +27,7 @@ import type {
   SocialStatusType,
   SocialVisibility,
   SupportedCurrency,
+  WeeklyBusinessReport,
 } from '../src/types/domain';
 import {
   applyDebtPaymentMath,
@@ -144,6 +145,7 @@ export interface WorkspaceOfflineSnapshot {
     marketplaceOrders: MarketplaceOrder[];
     shipments: Shipment[];
     dailyReports: DailyBusinessReport[];
+    weeklyReports?: WeeklyBusinessReport[];
     debts?: DebtRecord[];
     debtPayments?: DebtPaymentRecord[];
     socialPosts?: SocialPost[];

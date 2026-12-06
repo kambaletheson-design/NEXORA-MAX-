@@ -109,7 +109,7 @@ export const zh = {
   dashboard: {
     title: '商业智能看板',
     subtitle: '来自您企业账本的实时财务与运营指标。',
-    ranges: { '7d': '近7天', '30d': '近30天', '90d': '近90天', all: '全部时间' },
+    ranges: { week: '本周', '7d': '近7天', '30d': '近30天', '90d': '近90天', all: '全部时间' },
     kpis: {
       revenue: '总收入',
       expenses: '运营支出',

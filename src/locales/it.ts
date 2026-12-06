@@ -109,7 +109,7 @@ export const it = {
   dashboard: {
     title: 'Business Intelligence',
     subtitle: 'Metriche finanziarie e operative in tempo reale dal tuo registro.',
-    ranges: { '7d': '7 Giorni', '30d': '30 Giorni', '90d': '90 Giorni', all: 'Tutto' },
+    ranges: { week: 'Questa settimana', '7d': '7 Giorni', '30d': '30 Giorni', '90d': '90 Giorni', all: 'Tutto' },
     kpis: {
       revenue: 'Fatturato Totale',
       expenses: 'Spese Operative',
