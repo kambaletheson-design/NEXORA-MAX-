@@ -1381,6 +1381,8 @@ export const sw = {
     openGuardBtn: 'Fungua NEXORA GUARD',
     openNotifBtn: 'Mipangilio ya Arifa za AI',
     noItems: 'Hakuna bidhaa katika kundi hili bado.',
+    newChat: 'Mazungumzo Mapya',
+    retry: 'Jaribu Tena',
   },
   trackPublic: {
     portalTag: 'Tovuti ya Umma ya Ufuatiliaji',
@@ -2186,6 +2188,8 @@ export const sw = {
     openPublicTrackBtn: 'Ukurasa wa Ufuatiliaji',
     backToHubBtn: 'Kituo cha Huduma',
     menuLink: 'Badili Huduma (Kituo)',
+    profileCardLabel: 'Akaunti Iliyoingia',
+    businessSelectionTitle: 'Uchaguzi wa Biashara',
   },
   nexoraConnect: {
     brandTitle: 'NEXORA CONNECT',

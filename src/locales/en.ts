@@ -1381,6 +1381,8 @@ export const en = {
     openGuardBtn: 'Open NEXORA GUARD',
     openNotifBtn: 'Configure AI Notifications',
     noItems: 'No items in this category yet.',
+    newChat: 'New Chat',
+    retry: 'Retry',
   },
   trackPublic: {
     portalTag: 'Public Shipment Tracking Portal',
@@ -2186,6 +2188,8 @@ export const en = {
     openPublicTrackBtn: 'Tracking Portal',
     backToHubBtn: 'Service Hub',
     menuLink: 'Switch Service (Hub)',
+    profileCardLabel: 'Signed-in Account',
+    businessSelectionTitle: 'Business Selection',
   },
   nexoraConnect: {
     brandTitle: 'NEXORA CONNECT',

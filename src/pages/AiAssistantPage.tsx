@@ -9,6 +9,7 @@ import {
   Lightbulb,
   Loader2,
   MessageSquare,
+  RotateCcw,
   Send,
   ShieldAlert,
   Trash2,
@@ -22,6 +23,11 @@ import {
   StatusBadge,
 } from '../components/ui/ModuleChrome';
 import { markAiUnavailable, useAiAvailability } from '../lib/aiConfig';
+import {
+  normalizeAiLanguage,
+  requestNexoraAiAnalyze,
+  requestNexoraAiChat,
+} from '../lib/aiClient';
 import { buildBusinessAiSnapshot, computeBusinessAnalytics } from '../lib/analytics';
 import { computeBusinessIntelligence } from '../../shared/businessIntelligence';
 import { deleteAiReport, saveAiReport } from '../services/firestoreService';
@@ -43,6 +49,8 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   note?: string;
+  isError?: boolean;
+  retryPrompt?: string;
 }
 
 export function AiAssistantPage() {
@@ -65,6 +73,8 @@ export function AiAssistantPage() {
     vehicles,
     shipments,
     marketplaceOrders,
+    debts,
+    todayBizDate,
     aiReports,
     smartAlertEvaluation,
     language,
@@ -80,16 +90,47 @@ export function AiAssistantPage() {
   const [envMode, setEnvMode] = useState<'production' | 'sandbox'>('production');
   const [customPrompt, setCustomPrompt] = useState('');
   const [loading, setLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Live security & stock movement subscriptions for Fraud AI & Smart Inventory
   const [securityAlerts, setSecurityAlerts] = useState<SecurityAlertRecord[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovementRecord[]>([]);
 
-  // Interactive AI Chat state
+  // Interactive AI Chat state (isolated strictly per active business)
   const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const chatSessionKey = activeBusiness ? `nexora_ai_session_${activeBusiness.id}` : '';
+
+  useEffect(() => {
+    if (!chatSessionKey) {
+      setChatMessages([]);
+      return;
+    }
+    try {
+      const saved = sessionStorage.getItem(chatSessionKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as ChatMessage[];
+        if (Array.isArray(parsed)) {
+          setChatMessages(parsed);
+          return;
+        }
+      }
+    } catch {
+      // Ignore storage parse error
+    }
+    setChatMessages([]);
+  }, [chatSessionKey]);
+
+  useEffect(() => {
+    if (!chatSessionKey) return;
+    try {
+      sessionStorage.setItem(chatSessionKey, JSON.stringify(chatMessages.slice(-24)));
+    } catch {
+      // Ignore storage quota error
+    }
+  }, [chatSessionKey, chatMessages]);
 
   useEffect(() => {
     if (focusSection === 'reports') {
@@ -145,7 +186,9 @@ export function AiAssistantPage() {
 
   if (!activeBusiness || !user) return null;
 
-  const isSw = language === 'sw';
+  const aiLang = normalizeAiLanguage(language);
+  const isSw = aiLang === 'sw';
+  const isFr = aiLang === 'fr';
 
   const handleDeleteReport = async (reportId: string) => {
     if (deletingId) return;
@@ -159,125 +202,83 @@ export function AiAssistantPage() {
     }
   };
 
-  const handleSendChat = async (promptText?: string) => {
+  const buildGroundedSnapshot = () =>
+    buildBusinessAiSnapshot(activeBusiness, analytics, range, {
+      farms,
+      crops,
+      harvests,
+      vehicles,
+      shipments,
+      orders: marketplaceOrders,
+      products,
+      sales,
+      expenses,
+      incomes,
+      purchases,
+      debts,
+      smartAlertEvaluation,
+      todayDate: todayBizDate,
+    });
+
+  const handleSendChat = async (promptText?: string, isRetry = false) => {
     const text = (promptText ?? chatInput).trim();
     if (!text || chatLoading) return;
-    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: 'user', text };
-    const nextHistory = [...chatMessages, userMsg];
-    setChatMessages(nextHistory);
-    setChatInput('');
+
+    const cleanHistory = chatMessages.filter((m) => !m.isError);
+    let nextHistory = cleanHistory;
+    if (!isRetry || cleanHistory[cleanHistory.length - 1]?.text !== text) {
+      const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: 'user', text };
+      nextHistory = [...cleanHistory, userMsg];
+      setChatMessages(nextHistory);
+    } else {
+      setChatMessages(cleanHistory);
+    }
+
+    if (!promptText) {
+      setChatInput('');
+    }
     setChatLoading(true);
 
     try {
-      const idToken = await user.getIdToken();
-      const baseContext = buildBusinessAiSnapshot(activeBusiness, analytics, range, {
-        farms,
-        crops,
-        harvests,
-        vehicles,
-        shipments,
-        orders: marketplaceOrders,
-      });
-
-      const smartAlertsSnapshot = smartAlertEvaluation
-        ? {
-            countsBySeverity: smartAlertEvaluation.countsBySeverity,
-            topAlerts: smartAlertEvaluation.alerts.slice(0, 6).map((a) => ({
-              category: a.category,
-              severity: a.severity,
-              title: a.title,
-              message: a.message,
-              metricValue: a.metricValue,
-              dueDate: a.dueDate,
-            })),
-            debtPortfolio: {
-              totalCustomerDebts: smartAlertEvaluation.debtPortfolio.totalCustomerDebts,
-              openDebtsCount: smartAlertEvaluation.debtPortfolio.openDebtsCount,
-              overdueAmount: smartAlertEvaluation.debtPortfolio.overdueAmount,
-              overdueCount: smartAlertEvaluation.debtPortfolio.overdueCount,
-              approachingAmount: smartAlertEvaluation.debtPortfolio.approachingAmount,
-              paidDebtsAmount: smartAlertEvaluation.debtPortfolio.paidDebtsAmount,
-              topDebtors: smartAlertEvaluation.debtPortfolio.debtors.slice(0, 5).map((d) => ({
-                customerName: d.customerName,
-                totalBalance: d.totalBalance,
-                overdueBalance: d.overdueBalance,
-                nextDueDate: d.nextDueDate,
-              })),
-            },
-            obligationsSummary: {
-              totalPayableAmount: smartAlertEvaluation.obligationsSummary.totalPayableAmount,
-              overdueCount: smartAlertEvaluation.obligationsSummary.overdueCount,
-              overdueAmount: smartAlertEvaluation.obligationsSummary.overdueAmount,
-              upcomingCount: smartAlertEvaluation.obligationsSummary.upcomingCount,
-              upcomingAmount: smartAlertEvaluation.obligationsSummary.upcomingAmount,
-            },
-            expiringProductsCount: smartAlertEvaluation.expiringProducts.length,
-            expiringProducts: smartAlertEvaluation.expiringProducts.slice(0, 5),
-            unifiedDebtMetrics: smartAlertEvaluation.unifiedDebtMetrics,
-            debtReminders: (smartAlertEvaluation.debtReminders || []).slice(0, 6).map((r) => ({
-              debtType: r.debtType,
-              counterpartyName: r.counterpartyName,
-              remainingBalance: r.remainingBalance,
-              dueDate: r.dueDate,
-              urgency: r.urgency,
-              message: r.message,
-            })),
-            budgetStatus: smartAlertEvaluation.budgetStatus,
-            salesComparison: smartAlertEvaluation.salesComparison,
-          }
-        : undefined;
-
-      const res = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          message: text,
-          language: isSw ? 'sw' : 'en',
-          history: nextHistory.slice(-6).map((m) => ({ role: m.role, text: m.text })),
-          businessContext: {
-            ...baseContext,
-            smartAlertsSnapshot,
-            intelligenceSummary: {
-              restockCount: intelligence.inventory.restockQueue.length,
-              forecastMid30d: intelligence.forecast.estimatedNext30DaysMid,
-              openSecurityAlerts: intelligence.fraudSummary.openAlerts,
-            },
+      const baseContext = buildGroundedSnapshot();
+      const result = await requestNexoraAiChat({
+        user,
+        businessId: activeBusiness.id,
+        message: text,
+        language: aiLang,
+        history: nextHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+        businessContext: {
+          ...baseContext,
+          intelligenceSummary: {
+            restockCount: intelligence.inventory.restockQueue.length,
+            forecastMid30d: intelligence.forecast.estimatedNext30DaysMid,
+            openSecurityAlerts: intelligence.fraudSummary.openAlerts,
           },
-        }),
+        },
       });
 
-      const payload = (await res.json().catch(() => null)) as {
-        reply?: string;
-        isEstimateNote?: string;
-      } | null;
-
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          text:
-            payload?.reply ||
-            (isSw
-              ? 'Samahani, sijaweza kukamilisha jibu kwa sasa. Tafadhali jaribu tena.'
-              : 'Unable to complete the response right now. Please try again.'),
-          note: payload?.isEstimateNote,
-        },
-      ]);
-    } catch {
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          text: isSw
-            ? 'Hitilafu ya mtandao imetokea. Hakuna data ya biashara iliyobadilishwa.'
-            : 'A network error occurred. No business records were modified.',
-        },
-      ]);
+      if (result.ok) {
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            text: result.reply,
+            note: result.isEstimateNote,
+          },
+        ]);
+      } else {
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            text: result.errorMessage,
+            isError: true,
+            retryPrompt: result.retryable ? text : undefined,
+          },
+        ]);
+      }
     } finally {
       setChatLoading(false);
     }
@@ -286,71 +287,23 @@ export function AiAssistantPage() {
   const runAiAnalysis = async (reportType: AiReportType, promptLabel: string) => {
     if (aiStatus !== 'available') return;
     setLoading(true);
+    setAnalysisError(null);
     try {
-      const idToken = await user.getIdToken();
-      const baseContext = buildBusinessAiSnapshot(activeBusiness, analytics, range, {
-        farms,
-        crops,
-        harvests,
-        vehicles,
-        shipments,
-        orders: marketplaceOrders,
+      const businessContext = buildGroundedSnapshot();
+      const result = await requestNexoraAiAnalyze({
+        user,
+        businessId: activeBusiness.id,
+        reportType,
+        language: aiLang,
+        prompt: promptLabel,
+        businessContext,
       });
 
-      const businessContext = smartAlertEvaluation
-        ? {
-            ...baseContext,
-            smartAlertsSnapshot: {
-              countsBySeverity: smartAlertEvaluation.countsBySeverity,
-              debtPortfolio: {
-                totalCustomerDebts: smartAlertEvaluation.debtPortfolio.totalCustomerDebts,
-                overdueAmount: smartAlertEvaluation.debtPortfolio.overdueAmount,
-                paidDebtsAmount: smartAlertEvaluation.debtPortfolio.paidDebtsAmount,
-              },
-              obligationsSummary: {
-                totalPayableAmount: smartAlertEvaluation.obligationsSummary.totalPayableAmount,
-                overdueAmount: smartAlertEvaluation.obligationsSummary.overdueAmount,
-              },
-              expiringProductsCount: smartAlertEvaluation.expiringProducts.length,
-              unifiedDebtMetrics: smartAlertEvaluation.unifiedDebtMetrics,
-              debtReminders: (smartAlertEvaluation.debtReminders || []).slice(0, 6).map((r) => ({
-                debtType: r.debtType,
-                counterpartyName: r.counterpartyName,
-                remainingBalance: r.remainingBalance,
-                dueDate: r.dueDate,
-                urgency: r.urgency,
-                message: r.message,
-              })),
-              budgetStatus: smartAlertEvaluation.budgetStatus,
-              salesComparison: smartAlertEvaluation.salesComparison,
-            },
-          }
-        : baseContext;
-
-      const res = await fetch('/api/ai/analyze', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          reportType,
-          language,
-          prompt: promptLabel,
-          businessContext,
-        }),
-      });
-
-      const payload = (await res.json().catch(() => null)) as {
-        summary?: string;
-        model?: string;
-        aiConfigured?: boolean;
-      } | null;
-
-      if (!res.ok || !payload?.summary) {
-        if (res.status === 503 || res.status === 403 || payload?.aiConfigured === false) {
+      if (!result.ok) {
+        if (result.errorCode === 'AI_NOT_CONFIGURED') {
           markAiUnavailable();
         }
+        setAnalysisError(result.errorMessage);
         return;
       }
 
@@ -361,8 +314,8 @@ export function AiAssistantPage() {
           actorUid: user.uid,
           reportType,
           prompt: promptLabel,
-          summary: payload.summary,
-          model: payload.model || 'gemini-4-hydrogen',
+          summary: result.summary,
+          model: result.model || 'gemini-4-hydrogen',
         });
       }
 
@@ -370,7 +323,13 @@ export function AiAssistantPage() {
         setCustomPrompt('');
       }
     } catch {
-      // Fail gracefully without exposing red error UI
+      setAnalysisError(
+        isSw
+          ? 'Imeshindikana kuhifadhi au kuandaa ripoti ya AI. Jaribu tena.'
+          : isFr
+            ? 'Impossible d’enregistrer ou de préparer le rapport IA. Veuillez réessayer.'
+            : 'Unable to save or prepare the AI report right now. Please try again.',
+      );
     } finally {
       setLoading(false);
     }
@@ -394,15 +353,24 @@ export function AiAssistantPage() {
 
   const starterQuestions = isSw
     ? [
-        'Hali ya mauzo na faida yangu ikoje sasa?',
-        'Ni bidhaa zipi ninapaswa kuongeza stoo haraka?',
-        'Nawezaje kupunguza matumizi yasiyo ya lazima?',
+        'Hali ya biashara yangu ikoje leo?',
+        'Bidhaa gani imeuzwa zaidi wiki hii?',
+        'Nina madeni kiasi gani?',
+        'Nimepata faida kiasi gani wiki hii?',
       ]
-    : [
-        'How are my sales and profit performing?',
-        'Which products should I restock first?',
-        'How can I reduce unnecessary expenses?',
-      ];
+    : isFr
+      ? [
+          'Quel est l’état de mon entreprise aujourd’hui ?',
+          'Quel produit s’est le mieux vendu cette semaine ?',
+          'Quel est le montant total de mes dettes ?',
+          'Quel bénéfice ai-je réalisé cette semaine ?',
+        ]
+      : [
+          'How is my business performing today?',
+          'Which product sold the most this week?',
+          'How much do customers and suppliers owe or are owed?',
+          'How much profit did I make this week?',
+        ];
 
   return (
     <div className="space-y-6">
@@ -444,7 +412,7 @@ export function AiAssistantPage() {
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                {isSw ? 'Uzalishaji (Live)' : 'Production (Live)'}
+                {isSw ? 'Uzalishaji (Live)' : isFr ? 'Production (Live)' : 'Production (Live)'}
               </button>
               <button
                 type="button"
@@ -455,7 +423,7 @@ export function AiAssistantPage() {
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                {isSw ? 'Majaribio (Sandbox)' : 'Sandbox (No Write)'}
+                {isSw ? 'Majaribio (Sandbox)' : isFr ? 'Bac à sable (Lecture seule)' : 'Sandbox (No Write)'}
               </button>
             </div>
             <button
@@ -482,10 +450,14 @@ export function AiAssistantPage() {
           {envMode === 'production'
             ? isSw
               ? 'Hali ya Uzalishaji: Imeunganishwa na data halisi ya Firebase ya biashara hii pekee.'
-              : 'Production Mode: Connected to live business-isolated Firebase records.'
+              : isFr
+                ? 'Mode Production : connecté uniquement aux données Firebase réelles de cette entreprise.'
+                : 'Production Mode: Connected to live business-isolated Firebase records.'
             : isSw
               ? 'Hali ya Majaribio (Sandbox): Hakuna data ya majaribio itakayoandikwa kwenye Firebase ya uzalishaji.'
-              : 'Sandbox Mode: Read-only testing active — zero test data is written to production Firebase.'}
+              : isFr
+                ? 'Mode Bac à sable : test en lecture seule actif — aucune donnée de test n’est écrite dans Firebase.'
+                : 'Sandbox Mode: Read-only testing active — zero test data is written to production Firebase.'}
         </span>
         <span className="font-mono text-[11px] font-semibold uppercase">
           {envMode === 'production' ? 'PRODUCTION · LIVE' : 'SANDBOX · READ-ONLY'}
@@ -574,9 +546,22 @@ export function AiAssistantPage() {
                 <p className="text-xs text-slate-500 dark:text-slate-400">{t('nexoraBi.chatWelcome')}</p>
               </div>
             </div>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              {t('nexoraBi.approvalNotice')}
-            </span>
+            <div className="flex items-center gap-2">
+              {chatMessages.length > 0 && (
+                <button
+                  type="button"
+                  disabled={chatLoading}
+                  onClick={() => setChatMessages([])}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{t('nexoraBi.newChat')}</span>
+                </button>
+              )}
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t('nexoraBi.approvalNotice')}
+              </span>
+            </div>
           </div>
 
           {chatMessages.length === 0 && (
@@ -594,17 +579,32 @@ export function AiAssistantPage() {
             </div>
           )}
 
-          <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+          <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
             {chatMessages.map((msg) => (
               <div
                 key={msg.id}
-                className={`p-3.5 rounded-xl text-xs leading-relaxed whitespace-pre-wrap ${
+                className={`p-3.5 rounded-xl text-xs leading-relaxed whitespace-pre-wrap break-words ${
                   msg.role === 'user'
                     ? 'bg-gradient-to-r from-[#0891B2] to-[#079B87] text-white ml-8 shadow-xs'
-                    : 'bg-slate-50 dark:bg-slate-800/60 border border-cyan-200/60 dark:border-slate-700 text-slate-800 dark:text-slate-100 mr-8'
+                    : msg.isError
+                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800 text-amber-950 dark:text-amber-100 mr-8'
+                      : 'bg-slate-50 dark:bg-slate-800/60 border border-cyan-200/60 dark:border-slate-700 text-slate-800 dark:text-slate-100 mr-8'
                 }`}
               >
                 <div>{msg.text}</div>
+                {msg.retryPrompt && (
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={chatLoading}
+                      onClick={() => void handleSendChat(msg.retryPrompt, true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{t('nexoraBi.retry')}</span>
+                    </button>
+                  </div>
+                )}
                 {msg.note && (
                   <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-700 text-[11px] text-slate-500 dark:text-slate-400">
                     {msg.note}
@@ -631,7 +631,7 @@ export function AiAssistantPage() {
               type="text"
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
-              maxLength={800}
+              maxLength={1500}
               placeholder={t('nexoraBi.chatPlaceholder')}
               className="flex-1 px-3.5 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#06B6D4]/30 focus:border-[#06B6D4]"
             />
@@ -855,7 +855,9 @@ export function AiAssistantPage() {
               <p className="text-xs text-emerald-700 dark:text-emerald-400 py-2">
                 {isSw
                   ? 'Hakuna tahadhari za udanganyifu au kasoro zilizo wazi kwa sasa.'
-                  : 'No open anomaly or fraud-review alerts right now.'}
+                  : isFr
+                    ? 'Aucune alerte d’anomalie ou de fraude ouverte pour le moment.'
+                    : 'No open anomaly or fraud-review alerts right now.'}
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -924,6 +926,11 @@ export function AiAssistantPage() {
                   <span>{loading ? t('ai.generating') : t('ai.ask')}</span>
                 </button>
               </form>
+              {analysisError && (
+                <div className="p-3 rounded-lg border border-amber-300/80 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-xs text-amber-950 dark:text-amber-100">
+                  {analysisError}
+                </div>
+              )}
             </div>
           )}
 

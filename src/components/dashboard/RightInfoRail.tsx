@@ -13,8 +13,8 @@ import {
   Truck,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { requestNexoraAiChat } from '../../lib/aiClient';
 import { buildBusinessAiSnapshot, type BusinessAnalytics } from '../../lib/analytics';
-import { computeBusinessIntelligence } from '../../../shared/businessIntelligence';
 import { getLocalizedStatusLabel, getStatusMeta, isTerminalShipmentStatus } from '../../../shared/nexoraTrackEngine';
 import type { GroundedInsightCard } from '../../../shared/dashboardFeed';
 import type { Product, Sale, Shipment } from '../../types/domain';
@@ -28,10 +28,16 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
   const { t } = useTranslation();
   const navigate = useNavigate();
   const {
+    user,
     activeBusiness,
     products,
     sales,
     expenses,
+    incomes,
+    purchases,
+    debts,
+    smartAlertEvaluation,
+    todayBizDate,
     farms,
     crops,
     harvests,
@@ -47,6 +53,7 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
 
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiReply, setAiReply] = useState<string | null>(null);
+  const [aiReplyError, setAiReplyError] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
 
   const unpaidSales: Sale[] = sales
@@ -64,19 +71,9 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
   const handleQuickAiAsk = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = aiPrompt.trim();
-    if (!clean || !activeBusiness || aiBusy) return;
+    if (!clean || !activeBusiness || !user || aiBusy) return;
     setAiBusy(true);
-    const bi = computeBusinessIntelligence({
-      products,
-      sales,
-      expenses,
-      lookbackDays: 30,
-    });
-    const topAdvice = bi.advisor[0];
-    const fallbackReply =
-      language === 'sw'
-        ? `Mapato: ${fmtMoney(analytics.revenue)} · Faida halisi: ${fmtMoney(analytics.netProfit)} · Stoo ndogo: ${analytics.lowStockProducts.length}.${topAdvice ? ` ${topAdvice.rationaleSw}` : ''}`
-        : `Revenue: ${fmtMoney(analytics.revenue)} · Net profit: ${fmtMoney(analytics.netProfit)} · Low stock: ${analytics.lowStockProducts.length}.${topAdvice ? ` ${topAdvice.rationaleEn}` : ''}`;
+    setAiReplyError(false);
 
     try {
       const snapshot = buildBusinessAiSnapshot(activeBusiness, analytics, '30d', {
@@ -86,26 +83,33 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
         vehicles,
         shipments,
         orders: marketplaceOrders,
+        products,
+        sales,
+        expenses,
+        incomes,
+        purchases,
+        debts,
+        smartAlertEvaluation,
+        todayDate: todayBizDate,
       });
-      const res = await fetch('/api/ai/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          reportType: 'custom_query',
-          language,
-          businessSnapshot: snapshot,
-          prompt: `${clean}\n\nVerified baseline: Revenue ${fmtMoney(analytics.revenue)}, Profit ${fmtMoney(analytics.netProfit)}, Low-stock ${analytics.lowStockProducts.length}, Restock queue ${bi.inventory.restockQueue.length}`,
-        }),
+
+      const result = await requestNexoraAiChat({
+        user,
+        businessId: activeBusiness.id,
+        message: clean,
+        language,
+        history: [],
+        businessContext: snapshot,
       });
-      if (res.ok) {
-        const data = (await res.json()) as { analysis?: string };
-        setAiReply(data.analysis || fallbackReply);
+
+      if (result.ok) {
+        setAiReply(result.reply);
+        setAiReplyError(false);
+        setAiPrompt('');
       } else {
-        setAiReply(fallbackReply);
+        setAiReply(result.errorMessage);
+        setAiReplyError(true);
       }
-      setAiPrompt('');
-    } catch {
-      setAiReply(fallbackReply);
     } finally {
       setAiBusy(false);
     }
@@ -154,9 +158,14 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
           </form>
 
           {aiReply ? (
-            <div className="p-3 rounded-lg bg-cyan-50/40 dark:bg-cyan-950/25 border border-cyan-200/80 dark:border-cyan-900/60 text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
-              {aiReply.slice(0, 320)}
-              {aiReply.length > 320 ? '...' : ''}
+            <div
+              className={`p-3 rounded-lg text-xs leading-relaxed whitespace-pre-wrap break-words max-h-56 overflow-y-auto ${
+                aiReplyError
+                  ? 'bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800 text-amber-950 dark:text-amber-100'
+                  : 'bg-cyan-50/40 dark:bg-cyan-950/25 border border-cyan-200/80 dark:border-cyan-900/60 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {aiReply}
             </div>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">

@@ -3,6 +3,24 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { computeBusinessIntelligence } from '../shared/businessIntelligence.js';
 import { createApiApp } from '../api/_app.js';
+import { aiChatRequestSchema } from '../api/_securityMiddleware.js';
+import { buildBusinessAiSnapshot, computeBusinessAnalytics } from '../src/lib/analytics.js';
+import { formatAiErrorForUser, normalizeAiLanguage } from '../src/lib/aiClient.js';
+import type { Business, DebtRecord, Expense, Product, Sale } from '../src/types/domain.js';
+
+async function withTestServer(
+  app: ReturnType<typeof createApiApp>,
+  fn: (baseUrl: string) => Promise<void>,
+) {
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    await fn(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+  }
+}
 
 async function runNexoraAiTests() {
   let passed = 0;
@@ -60,7 +78,18 @@ async function runNexoraAiTests() {
           createdBy: 'u1',
           invoiceNumber: 'INV-1',
           customerName: 'Amina',
-          items: [{ productId: 'p1', productName: 'Maize Flour 25kg', sku: 'MZ-25', unit: 'bags', quantity: 20, unitPrice: 28000, costPrice: 20000, lineTotal: 560000 }],
+          items: [
+            {
+              productId: 'p1',
+              productName: 'Maize Flour 25kg',
+              sku: 'MZ-25',
+              unit: 'bags',
+              quantity: 20,
+              unitPrice: 28000,
+              costPrice: 20000,
+              lineTotal: 560000,
+            },
+          ],
           subtotal: 560000,
           discountAmount: 0,
           taxAmount: 0,
@@ -116,18 +145,483 @@ async function runNexoraAiTests() {
 
   await test('POST /api/ai/chat enforces Firebase authentication', async () => {
     const app = createApiApp();
-    const server = http.createServer(app);
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const port = (server.address() as AddressInfo).port;
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/api/ai/chat`, {
+    await withTestServer(app, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/ai/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: 'How are my sales?' }),
       });
       assert.equal(res.status, 401);
-    } finally {
-      await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+      const body = (await res.json()) as { errorCode?: string };
+      assert.equal(body.errorCode, 'AUTH_REQUIRED');
+    });
+  });
+
+  await test('aiChatRequestSchema and POST /api/ai/chat support long multi-turn conversation history (>2500 chars)', async () => {
+    const longReply = 'Uchambuzi wa kina: '.repeat(180); // ~3,420 chars
+    const schemaResult = aiChatRequestSchema.safeParse({
+      businessId: 'biz-1',
+      message: 'Pendekeza hatua 3 za kuongeza faida.',
+      language: 'sw',
+      history: [
+        { role: 'user', text: 'Hali ya biashara ikoje?' },
+        { role: 'assistant', text: longReply },
+      ],
+      businessContext: { businessId: 'biz-1', businessName: 'Duka Kuu' },
+    });
+    assert.equal(schemaResult.success, true);
+
+    let capturedContents: unknown = null;
+    let capturedSystemInstruction = '';
+    const app = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({
+          uid: 'user-owner',
+          email: 'owner@example.com',
+          emailVerified: true,
+          disabled: false,
+        }),
+        verifyBusinessAccess: async (_base, _tok, uid, businessId) => {
+          assert.equal(uid, 'user-owner');
+          assert.equal(businessId, 'biz-1');
+          return { ok: true, ownerId: 'user-owner', isOwner: true };
+        },
+        generateContent: async (params) => {
+          capturedContents = params.contents;
+          capturedSystemInstruction = String(params.config?.systemInstruction || '');
+          return { text: 'Hatua ya 1: Fuatilia madeni ya wateja leo.' };
+        },
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-token',
+        },
+        body: JSON.stringify({
+          businessId: 'biz-1',
+          message: 'Pendekeza hatua 3 za kuongeza faida.',
+          language: 'sw',
+          history: [
+            { role: 'user', text: 'Hali ya biashara ikoje?' },
+            { role: 'assistant', text: longReply },
+          ],
+          businessContext: {
+            businessId: 'biz-1',
+            businessName: 'Duka Kuu',
+            currency: 'TZS',
+            todayMetrics: { salesCount: 2, revenue: 120000 },
+          },
+        }),
+      });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { reply?: string; language?: string; isEstimateNote?: string };
+      assert.equal(body.language, 'sw');
+      assert.ok(body.reply?.includes('Fuatilia madeni'));
+      assert.ok(body.isEstimateNote?.includes('Takwimu halisi'));
+      assert.ok(capturedSystemInstruction.includes('Swahili'));
+      assert.ok(Array.isArray(capturedContents));
+      assert.equal((capturedContents as Array<{ role: string }>).length, 3);
+      assert.equal((capturedContents as Array<{ role: string }>)[1].role, 'model');
+    });
+  });
+
+  await test('AI endpoints strictly enforce business-level data isolation across /chat, /analyze, and /daily-summary', async () => {
+    const app = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({
+          uid: 'user-a',
+          email: 'usera@example.com',
+          emailVerified: true,
+          disabled: false,
+        }),
+        verifyBusinessAccess: async (_base, _tok, uid, businessId) => {
+          if (uid === 'user-a' && businessId === 'biz-b') {
+            return { ok: false, status: 403, error: 'Forbidden: Business access denied.' };
+          }
+          return { ok: true, ownerId: uid, isOwner: true };
+        },
+        generateContent: async () => ({ text: 'Should never be called for unauthorized business' }),
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      // Missing businessId with populated context is rejected
+      const missingBizRes = await fetch(`${baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-token',
+        },
+        body: JSON.stringify({
+          message: 'Nionyeshe mapato',
+          language: 'sw',
+          businessContext: { businessName: 'Secret Biz', currency: 'TZS' },
+        }),
+      });
+      assert.equal(missingBizRes.status, 400);
+
+      // Cross-business chat query blocked with 403 BUSINESS_ACCESS_DENIED
+      const chatRes = await fetch(`${baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-token',
+        },
+        body: JSON.stringify({
+          businessId: 'biz-b',
+          message: 'How much profit?',
+          language: 'en',
+          businessContext: { businessId: 'biz-b', businessName: 'Business B' },
+        }),
+      });
+      assert.equal(chatRes.status, 403);
+      const chatBody = (await chatRes.json()) as { errorCode?: string };
+      assert.equal(chatBody.errorCode, 'BUSINESS_ACCESS_DENIED');
+
+      // Cross-business analyze blocked with 403
+      const analyzeRes = await fetch(`${baseUrl}/api/ai/analyze`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-token',
+        },
+        body: JSON.stringify({
+          businessId: 'biz-b',
+          reportType: 'daily_brief',
+          language: 'en',
+          prompt: 'Daily brief',
+          businessContext: { businessId: 'biz-b', businessName: 'Business B', currency: 'TZS' },
+        }),
+      });
+      assert.equal(analyzeRes.status, 403);
+
+      // Cross-business daily-summary blocked with 403
+      const dailyRes = await fetch(`${baseUrl}/api/ai/daily-summary`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-token',
+        },
+        body: JSON.stringify({
+          businessId: 'biz-b',
+          language: 'en',
+          businessContext: { businessId: 'biz-b', businessName: 'Business B', currency: 'TZS' },
+        }),
+      });
+      assert.equal(dailyRes.status, 403);
+    });
+  });
+
+  await test('POST /api/ai/chat propagates real upstream error codes (429, 503, 504) instead of masking with fake replies', async () => {
+    let nextError: Error = new Error('placeholder');
+    const app = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({
+          uid: 'user-owner',
+          email: 'owner@example.com',
+          emailVerified: true,
+          disabled: false,
+        }),
+        verifyBusinessAccess: async () => ({ ok: true, ownerId: 'user-owner', isOwner: true }),
+        generateContent: async () => {
+          throw nextError;
+        },
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      const sendReq = () =>
+        fetch(`${baseUrl}/api/ai/chat`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer test-token',
+          },
+          body: JSON.stringify({
+            businessId: 'biz-1',
+            message: 'Test',
+            language: 'sw',
+            businessContext: { businessId: 'biz-1', businessName: 'Duka' },
+          }),
+        });
+
+      nextError = Object.assign(new Error('Quota limit reached'), { status: 429, statusCode: 429 });
+      const res429 = await sendReq();
+      assert.equal(res429.status, 429);
+      const body429 = (await res429.json()) as { errorCode?: string; reply?: string };
+      assert.equal(body429.errorCode, 'AI_RATE_LIMIT');
+      assert.equal(body429.reply, undefined);
+
+      nextError = Object.assign(
+        new Error(
+          JSON.stringify({
+            error: {
+              code: 503,
+              message: 'This model is currently experiencing high demand.',
+              status: 'UNAVAILABLE',
+            },
+          }),
+        ),
+        { status: 503 },
+      );
+      const res503 = await sendReq();
+      assert.equal(res503.status, 503);
+      const body503 = (await res503.json()) as { errorCode?: string; reply?: string };
+      assert.equal(body503.errorCode, 'AI_UNAVAILABLE');
+      assert.equal(body503.reply, undefined);
+
+      nextError = new Error('Gemini request timed out after 20000ms');
+      const res504 = await sendReq();
+      assert.equal(res504.status, 504);
+      const body504 = (await res504.json()) as { errorCode?: string; reply?: string };
+      assert.equal(body504.errorCode, 'AI_TIMEOUT');
+      assert.equal(body504.reply, undefined);
+    });
+  });
+
+  await test('POST /api/ai/chat supports English, Kiswahili, and French cleanly', async () => {
+    const seenInstructions: string[] = [];
+    const app = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({
+          uid: 'u1',
+          email: 'u1@example.com',
+          emailVerified: true,
+          disabled: false,
+        }),
+        verifyBusinessAccess: async () => ({ ok: true, ownerId: 'u1', isOwner: true }),
+        generateContent: async (params) => {
+          seenInstructions.push(String(params.config?.systemInstruction || ''));
+          return { text: 'Réponse vérifiée' };
+        },
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      for (const lang of ['en', 'sw', 'fr'] as const) {
+        const res = await fetch(`${baseUrl}/api/ai/chat`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer test-token',
+          },
+          body: JSON.stringify({
+            businessId: 'biz-1',
+            message: 'Status?',
+            language: lang,
+            businessContext: { businessId: 'biz-1', businessName: 'Boutique' },
+          }),
+        });
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as { language?: string; isEstimateNote?: string };
+        assert.equal(body.language, lang);
+        assert.ok(Boolean(body.isEstimateNote));
+      }
+      assert.ok(seenInstructions[0].includes('English'));
+      assert.ok(seenInstructions[1].includes('Swahili'));
+      assert.ok(seenInstructions[2].includes('French'));
+    });
+  });
+
+  await test('buildBusinessAiSnapshot accurately computes todayMetrics, weeklyMetrics, and MADENI YA WATEJA/BIASHARA', () => {
+    const business: Business = {
+      id: 'biz-snap-1',
+      ownerId: 'u1',
+      name: 'Kilimo Traders',
+      industry: 'Retail',
+      country: 'Tanzania',
+      currency: 'TZS',
+      timezone: 'UTC',
+      taxRate: 0,
+      lowStockThreshold: 5,
+      subscriptionPlan: 'starter',
+      subscriptionStatus: 'active',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    };
+    const todayDate = new Date().toISOString().slice(0, 10);
+    const oldDate = '2026-01-05';
+    const products: Product[] = [
+      {
+        id: 'p-rice',
+        businessId: 'biz-snap-1',
+        ownerId: 'u1',
+        createdBy: 'u1',
+        name: 'Rice 50kg',
+        sku: 'RC-50',
+        category: 'Food',
+        costPrice: 80000,
+        sellingPrice: 100000,
+        quantity: 2,
+        minStockLevel: 5,
+        status: 'active',
+        unit: 'bags',
+        createdAt: oldDate,
+        updatedAt: todayDate,
+      },
+    ];
+    const sales: Sale[] = [
+      {
+        id: 's-today',
+        businessId: 'biz-snap-1',
+        ownerId: 'u1',
+        createdBy: 'u1',
+        invoiceNumber: 'INV-T1',
+        customerName: 'Juma',
+        items: [
+          {
+            productId: 'p-rice',
+            productName: 'Rice 50kg',
+            sku: 'RC-50',
+            unit: 'bags',
+            quantity: 3,
+            unitPrice: 100000,
+            costPrice: 80000,
+            lineTotal: 300000,
+          },
+        ],
+        subtotal: 300000,
+        discountAmount: 0,
+        taxAmount: 0,
+        totalAmount: 300000,
+        totalCost: 240000,
+        amountPaid: 200000,
+        balanceDue: 100000,
+        paymentMethod: 'cash',
+        paymentStatus: 'partial',
+        saleDate: todayDate,
+        createdAt: `${todayDate}T09:00:00Z`,
+        updatedAt: `${todayDate}T09:00:00Z`,
+      },
+      {
+        id: 's-old',
+        businessId: 'biz-snap-1',
+        ownerId: 'u1',
+        createdBy: 'u1',
+        invoiceNumber: 'INV-OLD',
+        customerName: 'Zamani',
+        items: [
+          {
+            productId: 'p-rice',
+            productName: 'Rice 50kg',
+            sku: 'RC-50',
+            unit: 'bags',
+            quantity: 10,
+            unitPrice: 100000,
+            costPrice: 80000,
+            lineTotal: 1000000,
+          },
+        ],
+        subtotal: 1000000,
+        discountAmount: 0,
+        taxAmount: 0,
+        totalAmount: 1000000,
+        totalCost: 800000,
+        amountPaid: 1000000,
+        balanceDue: 0,
+        paymentMethod: 'cash',
+        paymentStatus: 'paid',
+        saleDate: oldDate,
+        createdAt: `${oldDate}T09:00:00Z`,
+        updatedAt: `${oldDate}T09:00:00Z`,
+      },
+    ];
+    const expenses: Expense[] = [
+      {
+        id: 'e-today',
+        businessId: 'biz-snap-1',
+        ownerId: 'u1',
+        createdBy: 'u1',
+        title: 'Transport',
+        category: 'transport',
+        amount: 20000,
+        paymentMethod: 'cash',
+        expenseDate: todayDate,
+        createdAt: `${todayDate}T10:00:00Z`,
+        updatedAt: `${todayDate}T10:00:00Z`,
+      },
+    ];
+    const debts: DebtRecord[] = [
+      {
+        id: 'd-cust',
+        businessId: 'biz-snap-1',
+        ownerId: 'u1',
+        createdBy: 'u1',
+        debtType: 'customer',
+        counterpartyName: 'Asha',
+        originalAmount: 150000,
+        amountPaid: 50000,
+        remainingBalance: 100000,
+        debtDate: todayDate,
+        dueDate: '2026-01-10',
+        status: 'overdue',
+        createdAt: todayDate,
+        updatedAt: todayDate,
+      },
+      {
+        id: 'd-biz',
+        businessId: 'biz-snap-1',
+        ownerId: 'u1',
+        createdBy: 'u1',
+        debtType: 'business',
+        counterpartyName: 'Supplier Wholesale Ltd',
+        originalAmount: 250000,
+        amountPaid: 0,
+        remainingBalance: 250000,
+        debtDate: todayDate,
+        dueDate: '2099-01-10',
+        status: 'pending',
+        createdAt: todayDate,
+        updatedAt: todayDate,
+      },
+    ];
+
+    const analytics = computeBusinessAnalytics(products, sales, expenses, '30d', [], [], 'UTC');
+    const snapshot = buildBusinessAiSnapshot(business, analytics, '30d', {
+      products,
+      sales,
+      expenses,
+      debts,
+      todayDate,
+    });
+
+    assert.equal(snapshot.businessId, 'biz-snap-1');
+    assert.equal(snapshot.todayMetrics.revenue, 300000);
+    assert.equal(snapshot.todayMetrics.netProfit, 40000);
+    assert.equal(snapshot.weeklyMetrics?.revenue, 300000);
+    assert.equal(snapshot.weeklyMetrics?.topProductsByUnits[0]?.name, 'Rice 50kg');
+    assert.equal(snapshot.debtSummary.customerDebts.label, 'MADENI YA WATEJA');
+    assert.equal(snapshot.debtSummary.customerDebts.totalAmount, 100000);
+    assert.equal(snapshot.debtSummary.customerDebts.overdueCount, 1);
+    assert.equal(snapshot.debtSummary.businessDebts.label, 'MADENI YA BIASHARA');
+    assert.equal(snapshot.debtSummary.businessDebts.totalAmount, 250000);
+  });
+
+  await test('formatAiErrorForUser provides clear localized messages for EN, SW, and FR', () => {
+    assert.equal(normalizeAiLanguage('fr-FR'), 'fr');
+    assert.equal(normalizeAiLanguage('sw-TZ'), 'sw');
+    assert.equal(normalizeAiLanguage('en-US'), 'en');
+
+    const cases = [
+      { isNetworkOffline: true },
+      { isTimeout: true, status: 504 },
+      { status: 401, errorCode: 'AUTH_INVALID' },
+      { status: 403, errorCode: 'BUSINESS_ACCESS_DENIED' },
+      { status: 429, errorCode: 'AI_RATE_LIMIT' },
+      { status: 503, errorCode: 'AI_UNAVAILABLE' },
+      { status: 400, errorCode: 'AI_INVALID_REQUEST' },
+    ];
+    for (const lang of ['en', 'sw', 'fr'] as const) {
+      for (const c of cases) {
+        const msg = formatAiErrorForUser({ ...c, language: lang });
+        assert.ok(msg.length > 20);
+        assert.ok(!msg.includes('undefined'));
+        assert.ok(!msg.includes('Samahani, sijaweza kukamilisha jibu'));
+      }
     }
   });
 

@@ -1381,6 +1381,8 @@ export const fr = {
     openGuardBtn: 'Ouvrir NEXORA GUARD',
     openNotifBtn: 'Configurer alertes IA',
     noItems: 'Aucun élément dans cette catégorie.',
+    newChat: 'Nouvelle discussion',
+    retry: 'Réessayer',
   },
   trackPublic: {
     portalTag: 'Portail Public de Suivi de Colis',
@@ -2186,6 +2188,8 @@ export const fr = {
     openPublicTrackBtn: 'Page de suivi',
     backToHubBtn: 'Accueil Services',
     menuLink: 'Changer de service',
+    profileCardLabel: 'Compte connecté',
+    businessSelectionTitle: 'Sélection d’entreprise',
   },
   nexoraConnect: {
     brandTitle: 'NEXORA CONNECT',

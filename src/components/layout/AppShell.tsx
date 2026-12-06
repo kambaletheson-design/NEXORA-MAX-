@@ -48,6 +48,7 @@ import { useOffline } from '../../contexts/OfflineContext';
 import { CurrencySelector } from '../ui/CurrencySelector';
 import { NotificationCenter } from './NotificationCenter';
 import { GlobalSearchBar } from './GlobalSearchBar';
+import { HeaderLanguageToggle } from './HeaderLanguageToggle';
 import { ConnectionStatusBadge } from '../offline/ConnectionStatusBadge';
 import { OfflineSyncDrawer } from '../offline/OfflineSyncDrawer';
 import { PWAInstallButton } from '../offline/PWAInstallButton';
@@ -60,11 +61,10 @@ import { CreateBusinessModal } from '../business/CreateBusinessModal';
 import { MultiBusinessOverviewModal } from '../business/MultiBusinessOverviewModal';
 import { buildNexoraConnectUrl } from '../../../shared/messagingEngine';
 import { getModuleTheme, type ModuleKey } from '../../lib/moduleTheme';
-import {
-  LANGUAGE_OPTIONS,
-  type BusinessModulePermission,
-  type SupportedCurrency,
-  type SupportedLanguage,
+import type {
+  BusinessModulePermission,
+  SupportedCurrency,
+  SupportedLanguage,
 } from '../../types/domain';
 
 function getInitials(name: string | undefined): string {
@@ -78,6 +78,7 @@ function getInitials(name: string | undefined): string {
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation();
   const {
+    user,
     isAdmin,
     profile,
     privateInfo,
@@ -686,17 +687,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen flex flex-col overflow-x-clip bg-slate-100/80 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      {/* Top Navigation Header */}
-      <header className="no-print h-14 sm:h-[60px] lg:h-16 px-2.5 min-[360px]:px-3 sm:px-5 lg:px-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-800/90 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-40 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        {/* Left Zone: Mobile Drawer Trigger + Clear Brand Lockup + Desktop Search */}
+    <div className="min-h-screen flex flex-col overflow-x-clip bg-[#F1F5F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Official Responsive NEXORA MAX Header */}
+      <header className="no-print h-14 sm:h-[60px] lg:h-16 px-2 min-[360px]:px-3 sm:px-5 lg:px-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-800/90 flex items-center justify-between gap-1.5 sm:gap-4 sticky top-0 z-40 shadow-[0_1px_2px_rgba(16,27,53,0.04)]">
+        {/* Left Zone: Mobile Drawer Trigger + Brand Logo + Desktop Search */}
         <div className="flex items-center gap-1.5 min-[360px]:gap-2 sm:gap-3 flex-1 min-w-0">
           <button
             type="button"
             onClick={() => setMobileNavOpen((v) => !v)}
             aria-label="Toggle navigation menu"
             aria-expanded={mobileNavOpen}
-            className="lg:hidden w-9 h-9 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+            className="lg:hidden w-8 h-8 min-[360px]:w-9 min-[360px]:h-9 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 flex items-center justify-center text-[#101B35] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
           >
             {mobileNavOpen ? <X className="w-[18px] h-[18px]" /> : <Menu className="w-[18px] h-[18px]" />}
           </button>
@@ -705,7 +706,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={() => navigate('/dashboard')}
             aria-label="NEXORA MAX"
-            className="inline-flex items-center shrink-0 text-start rounded-xl px-1 py-1 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+            className="inline-flex items-center shrink-0 text-start rounded-xl px-0.5 py-1 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
           >
             <NexoraBrandLockup />
           </button>
@@ -715,21 +716,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
 
-        {/* Right Zone: Responsive Utility Controls & Account Menu */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Mobile Search Trigger */}
+        {/* Right Zone: Strictly 6-item Mobile Header / Clean Desktop Utility Bar */}
+        <div className="flex items-center gap-1 min-[360px]:gap-1.5 sm:gap-2 shrink-0">
+          {/* Mobile Search Icon */}
           <button
             type="button"
             onClick={() => setMobileSearchOpen((v) => !v)}
             aria-label={t('common.search')}
             aria-expanded={mobileSearchOpen}
-            className="md:hidden w-9 h-9 flex items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+            className="md:hidden w-8 h-8 min-[360px]:w-9 min-[360px]:h-9 flex items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 text-[#101B35] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
           >
             <Search className="w-4 h-4" />
           </button>
 
-          {/* Workspace Preferences Group (Tablet/Desktop) */}
-          <div className="hidden sm:flex items-center gap-1.5 sm:gap-2">
+          {/* Desktop Controls: Currency + Connection + SW/EN/FR Language Selector + Dark Mode Toggle */}
+          <div className="hidden md:flex items-center gap-2">
             {activeBusiness && canAccessModule('settings') && (
               <CurrencySelector
                 compact
@@ -741,36 +742,37 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               />
             )}
 
-            <div className="relative inline-flex items-center">
-              <Globe className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 absolute start-2.5 pointer-events-none" />
-              <select
-                aria-label={t('common.language')}
-                value={language}
-                onChange={(e) => void handleHeaderLanguageChange(e.target.value as SupportedLanguage)}
-                className="ps-8 pe-2.5 h-9 sm:h-10 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-              >
-                {LANGUAGE_OPTIONS.map((opt) => (
-                  <option key={opt.code} value={opt.code}>
-                    {opt.nativeName}
-                  </option>
-                ))}
-              </select>
-            </div>
-
             <div className="hidden xl:flex items-center">
               <PWAInstallButton compact />
             </div>
 
-            <ConnectionStatusBadge compact />
+            <div className="hidden lg:flex items-center">
+              <ConnectionStatusBadge compact />
+            </div>
+
+            <HeaderLanguageToggle
+              language={language}
+              onSelect={(lang) => void handleHeaderLanguageChange(lang)}
+              ariaLabel={t('common.language')}
+            />
           </div>
 
           <span
             aria-hidden="true"
-            className="hidden sm:block w-px h-5 bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0"
+            className="hidden md:block w-px h-5 bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0"
           />
 
-          {/* Quick Actions Group */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* Shared Actions: Dark Mode (Desktop), NEXORA CONNECT, Notification Bell */}
+          <div className="flex items-center gap-1 min-[360px]:gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? t('common.lightMode') : t('common.darkMode')}
+              className="hidden md:flex w-10 h-10 items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 text-[#101B35] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+
             <NexoraConnectButton
               onClick={() => navigate(buildNexoraConnectUrl({ from: 'biashara' }))}
               unreadCount={messagingUnreadCount}
@@ -780,57 +782,45 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             />
 
             {activeBusiness && <NotificationCenter />}
-
-            {canAccessModule('settings') && (
-              <button
-                type="button"
-                onClick={() => navigate('/settings')}
-                aria-label={t('nav.settings')}
-                className="hidden sm:flex w-9 h-9 sm:w-10 sm:h-10 items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-              >
-                <Settings className="w-4 h-4" />
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={theme === 'dark' ? t('common.lightMode') : t('common.darkMode')}
-              className="hidden min-[390px]:flex w-9 h-9 sm:w-10 sm:h-10 items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
           </div>
 
           <span
             aria-hidden="true"
-            className="hidden sm:block w-px h-5 bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0"
+            className="hidden md:block w-px h-5 bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0"
           />
 
-          {/* User Account Menu */}
+          {/* User Profile Avatar & Menu */}
           <div ref={profileMenuRef} className="relative shrink-0">
             <button
               type="button"
               onClick={() => setProfileMenuOpen((v) => !v)}
               aria-expanded={profileMenuOpen}
               aria-label={profile?.displayName || 'User menu'}
-              className="relative flex items-center gap-2 ps-1.5 pe-1.5 sm:pe-2.5 h-9 sm:h-10 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+              className="relative flex items-center justify-center md:justify-start gap-2 w-8 h-8 min-[360px]:w-9 min-[360px]:h-9 md:w-auto md:h-10 md:ps-1.5 md:pe-2.5 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
             >
-              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-[#101B35] text-[#079B87] dark:bg-[#079B87] dark:text-white text-[11px] font-bold flex items-center justify-center shrink-0">
-                {getInitials(profile?.displayName)}
-              </div>
+              {user?.photoURL ? (
+                <img
+                  src={user.photoURL}
+                  alt={profile?.displayName || 'User avatar'}
+                  className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg object-cover shrink-0"
+                />
+              ) : (
+                <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-[#101B35] text-[#079B87] dark:bg-[#079B87] dark:text-white text-[10px] sm:text-[11px] font-bold flex items-center justify-center shrink-0">
+                  {getInitials(profile?.displayName)}
+                </div>
+              )}
               <span className="hidden xl:inline text-xs font-semibold text-slate-800 dark:text-slate-100 max-w-[110px] truncate">
                 {profile?.displayName || 'Account'}
               </span>
               <ChevronDown
-                className={`w-3.5 h-3.5 text-slate-400 hidden sm:block shrink-0 transition-transform ${
+                className={`w-3.5 h-3.5 text-slate-400 hidden md:block shrink-0 transition-transform ${
                   profileMenuOpen ? 'rotate-180' : ''
                 }`}
               />
               {(!isOnline || totalPendingCount > 0 || connectionState === 'conflict' || connectionState === 'failed') && (
                 <span
                   aria-hidden="true"
-                  className={`sm:hidden absolute -top-1 -end-1 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-slate-900 ${
+                  className={`md:hidden absolute -top-1 -end-1 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-slate-900 ${
                     connectionState === 'conflict' || connectionState === 'failed'
                       ? 'bg-rose-500'
                       : 'bg-amber-500'
@@ -840,18 +830,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
 
             {profileMenuOpen && (
-              <div className="absolute end-0 top-full mt-2 w-64 max-w-[calc(100vw-1.5rem)] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-2">
-                <div className="px-3.5 py-2 border-b border-slate-100 dark:border-slate-800">
-                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                    {profile?.displayName}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    {privateInfo?.email || t(`roles.${profile?.role || 'business_owner'}`)}
+              <div className="absolute end-0 top-full mt-2 w-72 max-w-[calc(100vw-1rem)] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl py-2">
+                <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2.5">
+                  {user?.photoURL ? (
+                    <img
+                      src={user.photoURL}
+                      alt={profile?.displayName || 'User avatar'}
+                      className="w-9 h-9 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-xl bg-[#101B35] text-[#079B87] dark:bg-[#079B87] dark:text-white text-xs font-bold flex items-center justify-center shrink-0">
+                      {getInitials(profile?.displayName)}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {profile?.displayName}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {privateInfo?.email || t(`roles.${profile?.role || 'business_owner'}`)}
+                    </div>
                   </div>
                 </div>
 
-                {/* Mobile Quick Status, Theme, Currency & Language Controls */}
-                <div className="sm:hidden px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 space-y-2">
+                {/* Mobile & Small Tablet Quick Preferences (Offline, Dark Mode, Currency, SW/EN/FR) */}
+                <div className="md:hidden px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -859,7 +862,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         setProfileMenuOpen(false);
                         setDrawerOpen(true);
                       }}
-                      className={`flex-1 min-w-0 h-8 px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-between gap-1.5 transition-colors ${
+                      className={`flex-1 min-w-0 h-9 px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-1.5 transition-colors ${
                         connectionState === 'conflict' || connectionState === 'failed'
                           ? 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200'
                           : !isOnline || totalPendingCount > 0
@@ -892,38 +895,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       type="button"
                       onClick={toggleTheme}
                       aria-label={theme === 'dark' ? t('common.lightMode') : t('common.darkMode')}
-                      className="min-[390px]:hidden h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0"
+                      className="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 text-xs font-medium shrink-0"
                     >
                       {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
                     </button>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2">
-                    {activeBusiness && (
+                  <HeaderLanguageToggle
+                    language={language}
+                    onSelect={(lang) => void handleHeaderLanguageChange(lang)}
+                    ariaLabel={t('common.language')}
+                    fullWidth
+                  />
+
+                  {activeBusiness && canAccessModule('settings') && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        {t('onboarding.currency')}
+                      </span>
                       <CurrencySelector
                         compact
-                        align="start"
+                        align="end"
                         value={activeBusiness.currency}
                         onChange={handleHeaderCurrencyChange}
                         ariaLabel={t('onboarding.currency')}
                         searchPlaceholder={t('settings.searchCurrency')}
                       />
-                    )}
-                    <select
-                      aria-label={t('common.language')}
-                      value={language}
-                      onChange={(e) =>
-                        void handleHeaderLanguageChange(e.target.value as SupportedLanguage)
-                      }
-                      className="px-2 h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium flex-1 min-w-0"
-                    >
-                      {LANGUAGE_OPTIONS.map((opt) => (
-                        <option key={opt.code} value={opt.code}>
-                          {opt.nativeName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="py-1">
@@ -1212,7 +1211,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Mobile Compact Bottom Navigation */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 shadow-[0_-2px_10px_rgba(16,27,53,0.05)] pb-safe"
       >
         <div className={`grid ${mobileGridClass} items-center h-14 max-w-xl mx-auto px-1`}>
           {visibleMobileBottomItems.map((item) => {
@@ -1224,7 +1223,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={() => navigate(item.to)}
                 aria-current={item.active ? 'page' : undefined}
-                className={`relative flex flex-col items-center justify-center min-h-[48px] px-1 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] ${
+                className={`relative flex flex-col items-center justify-center min-h-[48px] px-0.5 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] ${
                   item.active
                     ? themeCfg.navIconActive + ' font-semibold'
                     : 'text-slate-500 dark:text-slate-400 hover:text-[#101B35] dark:hover:text-slate-200'
@@ -1238,7 +1237,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   />
                 )}
                 <Icon className="w-5 h-5 shrink-0" />
-                <span className="text-[10px] font-medium tracking-tight mt-0.5 truncate max-w-full">
+                <span className="text-[10px] min-[360px]:text-[11px] font-medium tracking-tight mt-0.5 truncate max-w-full">
                   {item.label}
                 </span>
               </button>

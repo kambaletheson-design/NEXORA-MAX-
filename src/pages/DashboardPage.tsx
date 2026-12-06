@@ -8,6 +8,7 @@ import {
   ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
+  BarChart3,
   Bell,
   BellRing,
   Bot,
@@ -18,6 +19,7 @@ import {
   Circle,
   Clock,
   FileText,
+  Home,
   Info,
   Layers,
   MapPin,
@@ -644,40 +646,50 @@ export function DashboardPage() {
         </div>
       </section>
 
-      {/* Mode & Date Filter Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
+      {/* Business Overview Tabs & Reporting Period Filters */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div
+          role="tablist"
+          aria-label={t('homeFeed.tabs.homeFeed')}
+          className="inline-flex items-center p-1 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(16,27,53,0.04)] max-w-full overflow-x-auto"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={viewMode === 'home'}
             onClick={() => switchDashboardView('home')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
               viewMode === 'home'
-                ? 'bg-[#101B35] dark:bg-[#079B87] text-white'
+                ? 'bg-[#101B35] dark:bg-[#079B87] text-white shadow-2xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-[#101B35] dark:hover:text-slate-100'
             }`}
           >
-            {t('homeFeed.tabs.homeFeed')}
+            <Home className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('homeFeed.tabs.homeFeed')}</span>
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={viewMode === 'analytics'}
             onClick={() => switchDashboardView('analytics')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
               viewMode === 'analytics'
-                ? 'bg-[#101B35] dark:bg-[#079B87] text-white'
+                ? 'bg-[#101B35] dark:bg-[#079B87] text-white shadow-2xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-[#101B35] dark:hover:text-slate-100'
             }`}
           >
-            {t('homeFeed.tabs.analytics')}
+            <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('homeFeed.tabs.analytics')}</span>
           </button>
         </div>
 
-        <div className="inline-flex items-center p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
+        <div className="inline-flex items-center p-1 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(16,27,53,0.04)] max-w-full overflow-x-auto">
           {(['7d', '30d', '90d', 'all'] as DateRangePreset[]).map((preset) => (
             <button
               key={preset}
               type="button"
               onClick={() => setRange(preset)}
-              className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+              className={`px-2.5 sm:px-3 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
                 range === preset
                   ? 'bg-teal-50 dark:bg-teal-950/60 text-[#079B87] dark:text-teal-300 font-semibold border border-teal-200/80 dark:border-teal-800'
                   : 'text-slate-600 dark:text-slate-400 hover:text-[#101B35] dark:hover:text-slate-100 border border-transparent'
@@ -696,8 +708,8 @@ export function DashboardPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* CENTRAL HOME FEED */}
           <div className="lg:col-span-7 xl:col-span-8 space-y-4 min-w-0">
-            {/* 1. Welcome & Quick Actions Card (Navy & Teal Identity) */}
-            <section className="relative overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl shadow-[0_1px_3px_rgba(16,27,53,0.04)]">
+            {/* 1. Welcome, Daily Business Summary & Quick Actions Card */}
+            <section className="relative overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-[0_1px_3px_rgba(16,27,53,0.05)]">
               <div aria-hidden="true" className={`h-1 w-full ${dashTheme.topBarClass}`} />
               <div className={`p-4 sm:p-5 space-y-4 ${dashTheme.headerGradient}`}>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -706,6 +718,10 @@ export function DashboardPage() {
                       <span>{activeBusiness.name}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono">{activeBusiness.currency}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+                        {todayBizDate}
+                      </span>
                     </div>
                     <h1 className="text-xl sm:text-2xl font-display font-bold tracking-tight text-[#101B35] dark:text-white mt-0.5 truncate">
                       {t(`homeFeed.greeting.${greetingKey}`, {
@@ -738,6 +754,82 @@ export function DashboardPage() {
                         {fmtNum(salesAgg.todayTransactionsCount)}
                       </div>
                     </div>
+                  </div>
+                </div>
+
+                {/* Daily Business Summary 4-Tile Band */}
+                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {t('settings.notificationPreferences.dailySummaryLabel')} · {todayBizDate}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowFullAiBrief((v) => !v)}
+                      className="text-xs font-semibold text-[#079B87] dark:text-teal-400 hover:underline whitespace-nowrap"
+                    >
+                      {showFullAiBrief ? t('homeFeed.hideDailyBrief') : t('homeFeed.showDailyBrief')}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => navigate('/sales')}
+                      className="p-3 rounded-xl bg-white/95 dark:bg-slate-800/80 border border-emerald-200/80 dark:border-emerald-900/60 text-start hover:border-emerald-400 transition-colors"
+                    >
+                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                        {t('homeFeed.todaySales')}
+                      </div>
+                      <MoneyText
+                        value={fmtMoney(todaySummary.todaySalesRevenue)}
+                        size="card"
+                        className="text-emerald-700 dark:text-emerald-400 mt-0.5"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/expenses')}
+                      className="p-3 rounded-xl bg-white/95 dark:bg-slate-800/80 border border-violet-200/80 dark:border-violet-900/60 text-start hover:border-violet-400 transition-colors"
+                    >
+                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                        {t('homeFeed.cards.expenses')}
+                      </div>
+                      <MoneyText
+                        value={fmtMoney(todaySummary.todayExpensesTotal)}
+                        size="card"
+                        className="text-violet-700 dark:text-violet-400 mt-0.5"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/reports')}
+                      className="p-3 rounded-xl bg-white/95 dark:bg-slate-800/80 border border-teal-200/80 dark:border-teal-900/60 text-start hover:border-[#079B87] transition-colors"
+                    >
+                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                        {t('homeFeed.cards.estimatedProfit')}
+                      </div>
+                      <MoneyText
+                        value={fmtMoney(todaySummary.todayEstimatedProfit)}
+                        size="card"
+                        className={
+                          todaySummary.todayEstimatedProfit >= 0
+                            ? 'text-[#079B87] dark:text-teal-400 mt-0.5'
+                            : 'text-rose-600 dark:text-rose-400 mt-0.5'
+                        }
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/inventory')}
+                      className="p-3 rounded-xl bg-white/95 dark:bg-slate-800/80 border border-blue-200/80 dark:border-blue-900/60 text-start hover:border-blue-400 transition-colors"
+                    >
+                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                        {t('homeFeed.cards.availableStock')}
+                      </div>
+                      <div className="text-sm sm:text-base font-display font-bold font-mono-tabular text-[#2563EB] dark:text-blue-400 mt-0.5">
+                        {fmtNum(todaySummary.availableStockUnits)}
+                      </div>
+                    </button>
                   </div>
                 </div>
 
@@ -1210,6 +1302,172 @@ export function DashboardPage() {
                 </>
               )}
             </section>
+
+            {/* 4b. Recent Sales History (Responsive Mobile Cards + Desktop Table) */}
+            {canAccessModule('sales') && (() => {
+              const recentSalesList = (
+                analytics.filteredSales.length > 0 ? analytics.filteredSales : sales
+              ).slice(0, 5);
+              return (
+                <section
+                  aria-label={t('dashboard.recentSalesTitle')}
+                  className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(16,27,53,0.03)]"
+                >
+                  <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-emerald-50/40 dark:bg-emerald-950/15 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                        <Receipt className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h2 className="text-sm sm:text-base font-display font-bold text-[#101B35] dark:text-slate-100 truncate">
+                          {t('dashboard.recentSalesTitle')}
+                        </h2>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {t(`dashboard.ranges.${range}`)} · {fmtNum(recentSalesList.length)}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/sales')}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0"
+                    >
+                      <span>{t('salesSummary.viewSalesHistory')}</span>
+                      <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
+                    </button>
+                  </div>
+
+                  {recentSalesList.length === 0 ? (
+                    <div className="p-6 text-center space-y-2.5">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {t('dashboard.emptySales')}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/sales?new=1')}
+                        className="inline-flex items-center gap-1.5 px-4 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{t('homeFeed.quickActions.addSale')}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Mobile Stacked Sales Rows */}
+                      <div className="sm:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                        {recentSalesList.map((sale) => (
+                          <button
+                            key={sale.id}
+                            type="button"
+                            onClick={() => setSelectedSale(sale)}
+                            className="w-full px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-emerald-50/30 dark:hover:bg-slate-800/40 transition-colors"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="text-xs font-semibold text-[#101B35] dark:text-slate-100 truncate">
+                                {sale.customerName}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                                <span>{sale.invoiceNumber}</span>
+                                <span aria-hidden="true">·</span>
+                                <span>{fmtDate(sale.saleDate)}</span>
+                              </div>
+                            </div>
+                            <div className="flex flex-col items-end gap-1 shrink-0">
+                              <span className="text-xs font-mono-tabular font-bold text-[#101B35] dark:text-slate-100">
+                                {fmtMoney(sale.totalAmount, sale.currency)}
+                              </span>
+                              <StatusBadge
+                                tone={
+                                  sale.paymentStatus === 'paid'
+                                    ? 'success'
+                                    : sale.paymentStatus === 'partial'
+                                      ? 'warning'
+                                      : 'danger'
+                                }
+                              >
+                                {t(`sales.${sale.paymentStatus}`)}
+                              </StatusBadge>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Desktop Compact Table */}
+                      <div className="hidden sm:block overflow-x-auto">
+                        <table className="w-full text-xs sm:text-sm">
+                          <thead className="bg-slate-50/90 dark:bg-slate-800/50 text-xs text-slate-500 dark:text-slate-400">
+                            <tr>
+                              <th className="text-start py-2.5 px-4 font-medium">
+                                {t('sales.invoiceNo')}
+                              </th>
+                              <th className="text-start py-2.5 px-4 font-medium">
+                                {t('sales.customerName')}
+                              </th>
+                              <th className="text-start py-2.5 px-4 font-medium">
+                                {t('common.date')}
+                              </th>
+                              <th className="text-start py-2.5 px-4 font-medium">
+                                {t('common.status')}
+                              </th>
+                              <th className="text-end py-2.5 px-4 font-medium">
+                                {t('sales.total')}
+                              </th>
+                              <th className="text-end py-2.5 px-4 font-medium">
+                                {t('sales.viewInvoice')}
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {recentSalesList.map((sale) => (
+                              <tr
+                                key={sale.id}
+                                className="hover:bg-emerald-50/25 dark:hover:bg-slate-800/40 transition-colors"
+                              >
+                                <td className="py-2.5 px-4 font-mono-tabular font-semibold text-[#101B35] dark:text-slate-100 whitespace-nowrap">
+                                  {sale.invoiceNumber}
+                                </td>
+                                <td className="py-2.5 px-4 text-slate-700 dark:text-slate-200 truncate max-w-[160px]">
+                                  {sale.customerName}
+                                </td>
+                                <td className="py-2.5 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                                  {fmtDate(sale.saleDate)}
+                                </td>
+                                <td className="py-2.5 px-4">
+                                  <StatusBadge
+                                    tone={
+                                      sale.paymentStatus === 'paid'
+                                        ? 'success'
+                                        : sale.paymentStatus === 'partial'
+                                          ? 'warning'
+                                          : 'danger'
+                                    }
+                                  >
+                                    {t(`sales.${sale.paymentStatus}`)}
+                                  </StatusBadge>
+                                </td>
+                                <td className="py-2.5 px-4 text-end font-mono-tabular font-semibold text-[#101B35] dark:text-slate-100 whitespace-nowrap">
+                                  {fmtMoney(sale.totalAmount, sale.currency)}
+                                </td>
+                                <td className="py-2.5 px-4 text-end whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedSale(sale)}
+                                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#079B87] dark:text-teal-400 hover:underline"
+                                  >
+                                    <FileText className="w-3.5 h-3.5" />
+                                    <span>{t('sales.viewInvoice')}</span>
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                </section>
+              );
+            })()}
 
             {/* 5. Lazy-Loaded Revenue Trend Snapshot */}
             <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5">

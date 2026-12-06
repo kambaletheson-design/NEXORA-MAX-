@@ -70,8 +70,10 @@ export function NexoraConnectButton({
 
   const badgeLabel = unreadCount > 99 ? '99+' : String(unreadCount);
 
-  const baseClasses = `relative inline-flex items-center justify-center gap-2 min-h-[40px] sm:min-h-[42px] ${
-    compactOnMobile ? 'px-2.5 sm:px-3' : 'px-3 sm:px-3.5'
+  const baseClasses = `relative inline-flex items-center justify-center gap-2 ${
+    compactOnMobile && !showLabelOnMobile
+      ? 'w-8 h-8 min-[360px]:w-9 min-[360px]:h-9 md:w-auto md:h-10 md:px-3'
+      : 'h-9 sm:h-10 px-3 sm:px-3.5'
   } rounded-xl border transition-all shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] active:scale-[0.98] ${
     active
       ? 'border-[#079B87] bg-[#101B35] text-white dark:bg-[#079B87] dark:text-white shadow-xs'
@@ -81,13 +83,13 @@ export function NexoraConnectButton({
   const innerContent = (
     <>
       <span
-        className={`relative w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
+        className={`relative w-5 h-5 min-[360px]:w-6 min-[360px]:h-6 rounded-lg flex items-center justify-center shrink-0 ${
           active
             ? 'bg-white/15 text-teal-200 dark:text-white'
             : 'bg-[#101B35] dark:bg-[#079B87] text-[#079B87] dark:text-white'
         }`}
       >
-        <NexoraConnectIcon className="w-4 h-4" />
+        <NexoraConnectIcon className="w-3.5 h-3.5 min-[360px]:w-4 min-[360px]:h-4" />
       </span>
 
       <span
@@ -105,7 +107,11 @@ export function NexoraConnectButton({
       {unreadCount > 0 && (
         <span
           aria-hidden="true"
-          className="min-w-[19px] h-[19px] px-1 rounded-full bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold inline-flex items-center justify-center ring-2 ring-white dark:ring-slate-900"
+          className={`${
+            compactOnMobile && !showLabelOnMobile
+              ? 'absolute -top-1 -end-1 md:static'
+              : ''
+          } min-w-[18px] h-[18px] px-1 rounded-full bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold inline-flex items-center justify-center ring-2 ring-white dark:ring-slate-900`}
         >
           {badgeLabel}
         </span>

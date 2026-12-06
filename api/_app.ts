@@ -149,6 +149,7 @@ const LANGUAGE_NAMES: Record<string, string> = {
 };
 
 interface BusinessAiSnapshot {
+  businessId?: string;
   businessName: string;
   industry: string;
   country: string;
@@ -217,6 +218,7 @@ interface BusinessAiSnapshot {
 }
 
 interface AnalyzeRequestBody {
+  businessId?: string;
   reportType?: string;
   language?: string;
   prompt?: string;
@@ -224,6 +226,7 @@ interface AnalyzeRequestBody {
 }
 
 interface DailySummaryRequestBody {
+  businessId?: string;
   language?: string;
   todayDate?: string;
   focusArea?: 'all' | 'cashflow' | 'inventory' | 'operations';
@@ -381,6 +384,12 @@ function parseGeminiUpstreamError(error: unknown, fallbackMessage: string): Pars
       httpStatus = 403;
     } else if (errorStatus === 'RESOURCE_EXHAUSTED' || rawMessage.includes('RESOURCE_EXHAUSTED')) {
       httpStatus = 429;
+    } else if (
+      errorStatus === 'UNAVAILABLE' ||
+      rawMessage.includes('UNAVAILABLE') ||
+      /high demand|service unavailable|overloaded/i.test(rawMessage)
+    ) {
+      httpStatus = 503;
     } else if (errorStatus === 'NOT_FOUND' || rawMessage.includes('NOT_FOUND')) {
       httpStatus = 404;
     } else if (
@@ -389,7 +398,7 @@ function parseGeminiUpstreamError(error: unknown, fallbackMessage: string): Pars
       rawMessage.includes('API_KEY_INVALID')
     ) {
       httpStatus = 400;
-    } else if (/timeout|timed out|abort/i.test(rawMessage)) {
+    } else if (/timeout|timed out|abort|deadline/i.test(rawMessage)) {
       httpStatus = 504;
     }
   }
@@ -405,14 +414,63 @@ function parseGeminiUpstreamError(error: unknown, fallbackMessage: string): Pars
   };
 }
 
+function isRetryableGeminiError(parsed: ParsedGeminiErrorDetails): boolean {
+  return (
+    parsed.httpStatus === 503 ||
+    parsed.httpStatus === 502 ||
+    parsed.httpStatus === 504 ||
+    parsed.httpStatus === 408 ||
+    parsed.httpStatus === 429 ||
+    parsed.errorStatus === 'UNAVAILABLE' ||
+    parsed.errorStatus === 'RESOURCE_EXHAUSTED' ||
+    /high demand|temporarily|try again|econnreset|socket hang up|etimedout|fetch failed|timeout|timed out|aborted/i.test(
+      parsed.cleanMessage,
+    )
+  );
+}
+
+async function generateWithTimeout(
+  client: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+  timeoutMs: number,
+) {
+  const controller = new AbortController();
+  const existingSignal = params.config?.abortSignal;
+  const onParentAbort = () => controller.abort();
+  if (existingSignal) {
+    if (existingSignal.aborted) controller.abort();
+    else existingSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(new Error('Gemini request timed out')), timeoutMs);
+  try {
+    return await client.models.generateContent({
+      ...params,
+      config: {
+        ...(params.config || {}),
+        abortSignal: controller.signal,
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+    if (existingSignal) {
+      existingSignal.removeEventListener('abort', onParentAbort);
+    }
+  }
+}
+
 async function runGeminiGenerateContent(
   params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+  opts?: { timeoutMs?: number; maxAttempts?: number; totalBudgetMs?: number },
 ) {
   const keys = getResolvedGeminiApiKeys();
   if (keys.length === 0) {
     throw new Error('No Gemini API key configured.');
   }
 
+  const perAttemptTimeoutMs = Math.max(5_000, opts?.timeoutMs ?? 11_500);
+  const totalBudgetMs = Math.max(perAttemptTimeoutMs, opts?.totalBudgetMs ?? 25_000);
+  const maxAttempts = Math.max(1, Math.min(3, opts?.maxAttempts ?? 3));
+  const startedAt = Date.now();
   const vertexOverride = resolveVertexOverrideFlag();
   // Always prefer Gemini Developer API (generativelanguage.googleapis.com) for both AIza* and AQ.*
   // AI Studio keys unless GOOGLE_GENAI_USE_VERTEXAI=true is explicitly set.
@@ -423,43 +481,60 @@ async function runGeminiGenerateContent(
   let lastError: unknown = null;
 
   for (const apiKey of keys) {
-    try {
-      const primaryClient = buildGeminiClientForKey(apiKey, primaryMode);
-      const response = await primaryClient.models.generateContent(params);
-      if ((response.text || '').trim()) {
-        return response;
-      }
-      lastError = new Error('Gemini returned an empty response.');
-    } catch (err: unknown) {
-      lastError = err;
-      const parsed = parseGeminiUpstreamError(err, 'Gemini generation failed');
-      const shouldTryFallbackEndpoint =
-        vertexOverride === null &&
-        (parsed.reason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
-          parsed.reason === 'SERVICE_DISABLED' ||
-          parsed.httpStatus === 401 ||
-          parsed.httpStatus === 403);
+    const primaryClient = buildGeminiClientForKey(apiKey, primaryMode);
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+      if (remainingMs < 3_500) break;
+      const attemptTimeout = Math.min(perAttemptTimeoutMs, remainingMs);
 
-      if (shouldTryFallbackEndpoint) {
-        try {
-          const alternateClient = buildGeminiClientForKey(apiKey, fallbackMode);
-          const altResponse = await alternateClient.models.generateContent(params);
-          if ((altResponse.text || '').trim()) {
-            return altResponse;
+      try {
+        const response = await generateWithTimeout(primaryClient, params, attemptTimeout);
+        if ((response.text || '').trim()) {
+          return response;
+        }
+        lastError = new Error('Gemini returned an empty response.');
+      } catch (err: unknown) {
+        lastError = err;
+        const parsed = parseGeminiUpstreamError(err, 'Gemini generation failed');
+        const shouldTryFallbackEndpoint =
+          attempt === 1 &&
+          vertexOverride === null &&
+          (parsed.reason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
+            parsed.reason === 'SERVICE_DISABLED' ||
+            parsed.httpStatus === 401 ||
+            parsed.httpStatus === 403);
+
+        if (shouldTryFallbackEndpoint) {
+          try {
+            const alternateClient = buildGeminiClientForKey(apiKey, fallbackMode);
+            const altResponse = await generateWithTimeout(alternateClient, params, attemptTimeout);
+            if ((altResponse.text || '').trim()) {
+              return altResponse;
+            }
+          } catch (altErr: unknown) {
+            const altParsed = parseGeminiUpstreamError(altErr, '');
+            if (altParsed.reason !== 'SERVICE_DISABLED') {
+              lastError = altErr;
+            }
           }
-        } catch (altErr: unknown) {
-          // Keep the primary endpoint error if the fallback endpoint failed with SERVICE_DISABLED
-          const altParsed = parseGeminiUpstreamError(altErr, '');
-          if (altParsed.reason !== 'SERVICE_DISABLED') {
-            lastError = altErr;
+          break;
+        }
+
+        const remainingAfterErr = totalBudgetMs - (Date.now() - startedAt);
+        if (attempt < maxAttempts && remainingAfterErr >= 4_500 && isRetryableGeminiError(parsed)) {
+          const baseDelay = parsed.httpStatus === 504 || parsed.httpStatus === 408 ? 250 : 600;
+          const delayMs = baseDelay * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200);
+          if (remainingAfterErr - delayMs >= 4_000) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            continue;
           }
         }
-      }
 
-      if (!firstAuthOrConfigError) {
-        firstAuthOrConfigError = lastError;
+        if (!firstAuthOrConfigError) {
+          firstAuthOrConfigError = lastError;
+        }
+        break;
       }
-      // Continue to next configured key (e.g. GEMINI_API_KEY -> GOOGLE_API_KEY)
     }
   }
 
@@ -485,11 +560,23 @@ function parseGeminiJsonPayload<T = Record<string, unknown>>(rawText: string): T
   }
 }
 
+export type AiApiErrorCode =
+  | 'AI_NOT_CONFIGURED'
+  | 'AI_UNAVAILABLE'
+  | 'AI_TIMEOUT'
+  | 'AI_RATE_LIMIT'
+  | 'AI_AUTH_INVALID'
+  | 'AI_PERMISSION_DENIED'
+  | 'AI_MODEL_NOT_FOUND'
+  | 'AI_INVALID_REQUEST'
+  | 'AI_SERVER_ERROR';
+
 function formatGeminiErrorResponse(
   error: unknown,
   fallbackMessage: string,
 ): {
   statusCode: number;
+  errorCode: AiApiErrorCode;
   message: string;
   errorStatus?: string;
   errorReason?: string;
@@ -497,38 +584,66 @@ function formatGeminiErrorResponse(
 } {
   const parsed = parseGeminiUpstreamError(error, fallbackMessage);
   let statusCode = parsed.httpStatus;
+  let errorCode: AiApiErrorCode = 'AI_SERVER_ERROR';
   let message = fallbackMessage;
 
-  if (statusCode === 429 || parsed.errorStatus === 'RESOURCE_EXHAUSTED') {
+  if (/no gemini api key configured/i.test(parsed.cleanMessage)) {
+    statusCode = 503;
+    errorCode = 'AI_NOT_CONFIGURED';
+    message = 'AI service is not configured on the server.';
+  } else if (statusCode === 429 || parsed.errorStatus === 'RESOURCE_EXHAUSTED') {
     statusCode = 429;
-    message = 'AI quota or rate limit reached (429 RESOURCE_EXHAUSTED). Please retry shortly or check billing quota.';
-  } else if (statusCode === 408 || statusCode === 504 || /timeout|timed out|abort/i.test(parsed.cleanMessage)) {
+    errorCode = 'AI_RATE_LIMIT';
+    message = 'AI quota or rate limit reached (429 RESOURCE_EXHAUSTED). Please retry shortly.';
+  } else if (
+    statusCode === 408 ||
+    statusCode === 504 ||
+    /timeout|timed out|abort|deadline/i.test(parsed.cleanMessage)
+  ) {
     statusCode = 504;
-    message = 'Request timed out while contacting the Gemini AI service. Please retry.';
-  } else if (statusCode === 400 && (parsed.reason === 'API_KEY_INVALID' || parsed.cleanMessage.includes('API key'))) {
-    message = 'Invalid Gemini API key rejected by Google (400 API_KEY_INVALID). Check GEMINI_API_KEY in server environment settings.';
+    errorCode = 'AI_TIMEOUT';
+    message = 'Request timed out while contacting the AI service. Please retry.';
+  } else if (statusCode === 503 || parsed.errorStatus === 'UNAVAILABLE') {
+    statusCode = 503;
+    errorCode = 'AI_UNAVAILABLE';
+    message = 'The AI model is temporarily experiencing high demand. Please try again shortly.';
+  } else if (
+    statusCode === 400 &&
+    (parsed.reason === 'API_KEY_INVALID' || parsed.cleanMessage.includes('API key'))
+  ) {
+    errorCode = 'AI_AUTH_INVALID';
+    message = 'Invalid Gemini API key rejected by provider (400 API_KEY_INVALID).';
+  } else if (statusCode === 400) {
+    errorCode = 'AI_INVALID_REQUEST';
+    message = 'Invalid request sent to the AI service.';
   } else if (statusCode === 401 || parsed.errorStatus === 'UNAUTHENTICATED') {
     statusCode = 401;
-    message =
-      'Gemini API authentication failed (401 UNAUTHENTICATED). Ensure GEMINI_API_KEY is a valid Google AI Studio key for this endpoint.';
+    errorCode = 'AI_AUTH_INVALID';
+    message = 'AI provider authentication failed (401 UNAUTHENTICATED).';
   } else if (statusCode === 403 || parsed.errorStatus === 'PERMISSION_DENIED') {
     statusCode = 403;
+    errorCode = 'AI_PERMISSION_DENIED';
     message =
       parsed.reason === 'SERVICE_DISABLED'
-        ? `Gemini API permission denied (403 SERVICE_DISABLED on ${parsed.service || 'Google AI service'}). Enable the API on the key project or use a Google AI Studio key.`
-        : 'Gemini API permission denied (403 PERMISSION_DENIED). Verify GEMINI_API_KEY permissions and API enablement in server environment settings.';
+        ? `AI provider permission denied (403 SERVICE_DISABLED on ${parsed.service || 'Google AI service'}).`
+        : 'AI provider permission denied (403 PERMISSION_DENIED).';
   } else if (statusCode === 404 || parsed.errorStatus === 'NOT_FOUND') {
     statusCode = 404;
-    message = 'Configured Gemini AI model or endpoint was not found (404 NOT_FOUND).';
+    errorCode = 'AI_MODEL_NOT_FOUND';
+    message = 'Configured AI model or endpoint was not found (404 NOT_FOUND).';
+  } else if (statusCode === 502) {
+    errorCode = 'AI_UNAVAILABLE';
+    message = 'AI provider returned an incomplete response. Please try again.';
   }
 
   console.error(
-    `Gemini API failure (${statusCode}${parsed.errorStatus ? ` ${parsed.errorStatus}` : ''}${parsed.reason ? `/${parsed.reason}` : ''}${parsed.service ? ` @ ${parsed.service}` : ''}):`,
+    `Gemini API failure (${statusCode}/${errorCode}${parsed.errorStatus ? ` ${parsed.errorStatus}` : ''}${parsed.reason ? `/${parsed.reason}` : ''}${parsed.service ? ` @ ${parsed.service}` : ''}):`,
     parsed.cleanMessage,
   );
 
   return {
     statusCode,
+    errorCode,
     message,
     ...(parsed.errorStatus ? { errorStatus: parsed.errorStatus } : {}),
     ...(parsed.reason ? { errorReason: parsed.reason } : {}),
@@ -768,6 +883,19 @@ export interface CreateApiAppOptions {
     verifyToken?: (token: string) => Promise<VerifiedApiAccount | null>;
     fetchFn?: typeof fetch;
     yearProvider?: () => number;
+  };
+  aiDeps?: {
+    verifyToken?: (token: string) => Promise<VerifiedApiAccount | null>;
+    verifyBusinessAccess?: (
+      firestoreBase: string,
+      token: string,
+      uid: string,
+      businessId: string,
+      requiredPerm?: ApiBusinessModulePerm,
+    ) => Promise<{ ok: true; ownerId: string; isOwner: boolean } | { ok: false; status: number; error: string }>;
+    generateContent?: (
+      params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+    ) => Promise<{ text?: string }>;
   };
 }
 
@@ -1157,30 +1285,37 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
   app.post('/api/ai/analyze', async (req: Request, res: Response) => {
     try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        res.status(401).json({ error: 'Authentication required to access NEXORA AI.' });
+        res.status(401).json({ errorCode: 'AUTH_REQUIRED', error: 'Authentication required to access NEXORA AI.' });
         return;
       }
 
       const token = authHeader.slice(7).trim();
-      const verifiedAccount = await verifyFirebaseIdToken(token);
+      const verifiedAccount = await verifyAiToken(token);
       if (!verifiedAccount) {
-        res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        res.status(401).json({ errorCode: 'AUTH_INVALID', error: 'Invalid or expired authentication token.' });
         return;
       }
       if (verifiedAccount.disabled) {
-        res.status(403).json({ error: 'Account has been disabled.' });
+        res.status(403).json({ errorCode: 'ACCOUNT_DISABLED', error: 'Account has been disabled.' });
         return;
       }
       if (!verifiedAccount.emailVerified) {
-        res.status(403).json({ error: 'Please verify your email address before running NEXORA AI reports.' });
+        res.status(403).json({
+          errorCode: 'EMAIL_NOT_VERIFIED',
+          error: 'Please verify your email address before running NEXORA AI reports.',
+        });
         return;
       }
 
       const parsedBody = analyzeRequestSchema.safeParse(req.body);
       if (!parsedBody.success) {
-        res.status(400).json({ error: 'Invalid request payload for AI analysis.' });
+        res.status(400).json({ errorCode: 'AI_INVALID_REQUEST', error: 'Invalid request payload for AI analysis.' });
         return;
       }
 
@@ -1192,13 +1327,35 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       const businessContext = body.businessContext;
 
       if (!businessContext || !businessContext.businessName) {
-        res.status(400).json({ error: 'Missing authorized business context.' });
+        res.status(400).json({ errorCode: 'AI_INVALID_REQUEST', error: 'Missing authorized business context.' });
         return;
       }
 
-      if (getResolvedGeminiApiKeys().length === 0) {
+      const requestedBusinessId = String(body.businessId || businessContext.businessId || '').trim();
+      if (requestedBusinessId) {
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+        const accessCheck = await verifyAiBusiness(
+          firestoreBase,
+          token,
+          verifiedAccount.uid,
+          requestedBusinessId,
+          'ai',
+        );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({
+            errorCode: 'BUSINESS_ACCESS_DENIED',
+            error: accessCheck.error,
+          });
+          return;
+        }
+      }
+
+      if (!options?.aiDeps?.generateContent && getResolvedGeminiApiKeys().length === 0) {
         res.status(503).json({
           aiConfigured: false,
+          errorCode: 'AI_NOT_CONFIGURED',
           error: 'AI analysis requires a configured Gemini API key.',
         });
         return;
@@ -1260,44 +1417,51 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           : `${bizName} Summary (${reportType}):\n• Sales revenue (Actual): ${rev.toLocaleString()} ${cur}\n• Expenses (Actual): ${exp.toLocaleString()} ${cur}\n• Net profit (Actual): ${profit.toLocaleString()} ${cur}\n• Recommendation: Review low-stock products and expense ratios before approving any financial or stock changes.`;
       };
 
-      try {
-        const response = await runGeminiGenerateContent({
-          model: 'gemini-4-hydrogen',
-          contents: fullPrompt,
-          config: {
-            systemInstruction,
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW,
-            },
+      const response = await generateAiContent({
+        model: 'gemini-4-hydrogen',
+        contents: fullPrompt,
+        config: {
+          systemInstruction,
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.LOW,
           },
-        });
+        },
+      });
 
-        const summaryText = (response.text || '').trim() || buildAnalyzeFallback();
-        res.json({
-          summary: summaryText,
-          model: 'gemini-4-hydrogen',
-          language: langCode,
-          generatedAt: new Date().toISOString(),
+      const summaryText = (response.text || '').trim();
+      if (!summaryText) {
+        res.status(502).json({
+          errorCode: 'AI_UNAVAILABLE',
+          error: 'AI service returned an empty analysis response. Please try again.',
         });
-      } catch {
-        res.json({
-          summary: buildAnalyzeFallback(),
-          model: 'grounded-fallback',
-          language: langCode,
-          generatedAt: new Date().toISOString(),
-        });
+        return;
       }
+
+      res.json({
+        summary: summaryText,
+        model: 'gemini-4-hydrogen',
+        language: langCode,
+        generatedAt: new Date().toISOString(),
+      });
     } catch (error) {
-      const { statusCode, message } = formatGeminiErrorResponse(
+      const formatted = formatGeminiErrorResponse(
         error,
         'Unexpected server error while generating AI analysis.',
       );
-      res.status(statusCode).json({ error: message });
+      res.status(formatted.statusCode).json({
+        errorCode: formatted.errorCode,
+        error: formatted.message,
+        ...(formatted.errorStatus ? { errorStatus: formatted.errorStatus } : {}),
+        ...(formatted.errorReason ? { errorReason: formatted.errorReason } : {}),
+      });
     }
   });
 
   app.post('/api/ai/daily-summary', async (req: Request, res: Response) => {
     try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
         res.status(401).json({ error: 'Authentication required to generate the Daily AI Summary.' });
@@ -1305,7 +1469,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       }
 
       const token = authHeader.slice(7).trim();
-      const verifiedAccount = await verifyFirebaseIdToken(token);
+      const verifiedAccount = await verifyAiToken(token);
       if (!verifiedAccount) {
         res.status(401).json({ error: 'Invalid or expired authentication token.' });
         return;
@@ -1338,6 +1502,24 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       if (!businessContext || !businessContext.businessName) {
         res.status(400).json({ error: 'Missing authorized business context.' });
         return;
+      }
+
+      const requestedBusinessId = String(body.businessId || businessContext.businessId || '').trim();
+      if (requestedBusinessId) {
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+        const accessCheck = await verifyAiBusiness(
+          firestoreBase,
+          token,
+          verifiedAccount.uid,
+          requestedBusinessId,
+          'ai',
+        );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({ error: accessCheck.error });
+          return;
+        }
       }
 
       const fallbackBrief = buildGroundedDailySummaryBrief(
@@ -3268,132 +3450,212 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   // ---------------------------------------------------------------------------
   app.post('/api/ai/chat', async (req: Request, res: Response) => {
     try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        res.status(401).json({ error: 'Authentication required to access NEXORA AI Chat.' });
+        res.status(401).json({
+          errorCode: 'AUTH_REQUIRED',
+          error: 'Authentication required to access NEXORA AI Chat.',
+        });
         return;
       }
       const token = authHeader.slice(7).trim();
-      const verified = await verifyFirebaseIdToken(token);
+      const verified = await verifyAiToken(token);
       if (!verified) {
-        res.status(401).json({ error: 'Invalid or expired authentication token.' });
+        res.status(401).json({
+          errorCode: 'AUTH_INVALID',
+          error: 'Invalid or expired authentication token.',
+        });
         return;
       }
-      if (verified.disabled || !verified.emailVerified) {
-        res.status(403).json({ error: 'Verified active account required.' });
+      if (verified.disabled) {
+        res.status(403).json({
+          errorCode: 'ACCOUNT_DISABLED',
+          error: 'Account has been disabled.',
+        });
+        return;
+      }
+      if (!verified.emailVerified) {
+        res.status(403).json({
+          errorCode: 'EMAIL_NOT_VERIFIED',
+          error: 'Verified email address required to use NEXORA AI.',
+        });
         return;
       }
 
       const parsedBody = aiChatRequestSchema.safeParse(req.body);
       if (!parsedBody.success) {
-        res.status(400).json({ error: 'Message is required and must be valid.' });
+        res.status(400).json({
+          errorCode: 'AI_INVALID_REQUEST',
+          error: 'Message is required and must be valid.',
+        });
         return;
       }
 
       const body = parsedBody.data;
-
-      const message = String(body.message || '').trim().slice(0, 800);
+      const message = String(body.message || '').trim().slice(0, 1800);
       if (!message) {
-        res.status(400).json({ error: 'Message is required.' });
-        return;
-      }
-
-      const langCode = body.language === 'sw' ? 'sw' : 'en';
-      const businessContext = body.businessContext || {};
-      const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
-
-      const buildGroundedChatFallback = () => {
-        const fin = (businessContext.financials || {}) as Record<string, unknown>;
-        const rev = Number(fin.revenue || 0);
-        const exp = Number(fin.expensesTotal || 0);
-        const profit = Number(fin.netProfit || 0);
-        const cur = String((businessContext.business as Record<string, unknown> | undefined)?.currency || '');
-        const alertsSnap = (businessContext.smartAlertsSnapshot || {}) as Record<string, unknown>;
-        const unifiedDebts = (alertsSnap.unifiedDebtMetrics || {}) as Record<string, unknown>;
-        const custDebts = Number(unifiedDebts.totalCustomerDebts || 0);
-        const bizDebts = Number(unifiedDebts.totalBusinessDebts || 0);
-        const debtNoteSw =
-          custDebts > 0 || bizDebts > 0
-            ? ` Madeni ya wateja: ${custDebts.toLocaleString()} ${cur}; madeni ya biashara: ${bizDebts.toLocaleString()} ${cur}.`
-            : '';
-        const debtNoteEn =
-          custDebts > 0 || bizDebts > 0
-            ? ` Customer debts: ${custDebts.toLocaleString()} ${cur}; business debts: ${bizDebts.toLocaleString()} ${cur}.`
-            : '';
-        if (langCode === 'sw') {
-          return rev === 0
-            ? `Kulingana na rekodi zako halisi za biashara, mauzo yaliyorekodiwa ni 0 ${cur} na matumizi ni ${exp.toLocaleString()} ${cur}.${debtNoteSw} Anza kwa kurekodi mauzo na stoo yako ya kila siku ili nipate kukupa uchambuzi wa kina zaidi. Kumbuka mabadiliko yoyote ya kifedha au stoo yanahitaji idhini yako.`
-            : `Kulingana na rekodi zako halisi: Mapato ya mauzo ni ${rev.toLocaleString()} ${cur}, matumizi ni ${exp.toLocaleString()} ${cur}, na faida halisi ni ${profit.toLocaleString()} ${cur}.${debtNoteSw} Tafadhali kagua sehemu ya Stoo, Madeni, na NEXORA GUARD kwa hatua za haraka — hakuna mabadiliko yanayofanywa bila idhini yako.`;
-        }
-        return rev === 0
-          ? `Based on your actual business records, recorded sales are 0 ${cur} and expenses are ${exp.toLocaleString()} ${cur}.${debtNoteEn} Start logging daily sales and inventory to unlock deeper trend analysis. All financial and stock changes require your explicit approval.`
-          : `Based on your actual records: Sales revenue is ${rev.toLocaleString()} ${cur}, expenses are ${exp.toLocaleString()} ${cur}, and net profit is ${profit.toLocaleString()} ${cur}.${debtNoteEn} Review Smart Inventory, Debts, and NEXORA GUARD for prioritized actions — no changes are made without your approval.`;
-      };
-
-      if (getResolvedGeminiApiKeys().length === 0) {
-        res.json({
-          reply: buildGroundedChatFallback(),
-          model: 'grounded-fallback',
-          isEstimateNote: langCode === 'sw'
-            ? 'Takwimu halisi zinatoka kwenye rekodi zako za Firebase; mapendekezo ya AI yanahitaji idhini yako.'
-            : 'Actual figures come from your Firebase records; AI estimates and recommendations require human approval.',
+        res.status(400).json({
+          errorCode: 'AI_INVALID_REQUEST',
+          error: 'Message is required.',
         });
         return;
       }
+
+      const langCode = body.language === 'sw' ? 'sw' : body.language === 'fr' ? 'fr' : 'en';
+      const targetLanguage = LANGUAGE_NAMES[langCode] || 'English';
+      const businessContext = (body.businessContext || {}) as Record<string, unknown>;
+      const nestedBiz = (businessContext.business || {}) as Record<string, unknown>;
+      const requestedBusinessId = String(
+        body.businessId || businessContext.businessId || nestedBiz.id || '',
+      ).trim();
+
+      if (!requestedBusinessId && Object.keys(businessContext).length > 0) {
+        res.status(400).json({
+          errorCode: 'AI_INVALID_REQUEST',
+          error: 'Missing active business identifier for NEXORA AI query.',
+        });
+        return;
+      }
+
+      if (requestedBusinessId) {
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+        const accessCheck = await verifyAiBusiness(
+          firestoreBase,
+          token,
+          verified.uid,
+          requestedBusinessId,
+          'ai',
+        );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({
+            errorCode: 'BUSINESS_ACCESS_DENIED',
+            error: accessCheck.error,
+          });
+          return;
+        }
+      }
+
+      if (!options?.aiDeps?.generateContent && getResolvedGeminiApiKeys().length === 0) {
+        res.status(503).json({
+          aiConfigured: false,
+          errorCode: 'AI_NOT_CONFIGURED',
+          error: 'NEXORA AI is not configured on the server right now.',
+        });
+        return;
+      }
+
+      const serializedContext = (() => {
+        const raw = JSON.stringify(businessContext);
+        if (raw.length <= 26_000) return raw;
+        const compact: Record<string, unknown> = { ...businessContext };
+        delete compact.recentTrend;
+        const secondPass = JSON.stringify(compact);
+        if (secondPass.length <= 26_000) return secondPass;
+        return JSON.stringify({
+          businessId: businessContext.businessId,
+          businessName: businessContext.businessName,
+          currency: businessContext.currency,
+          dateRangeLabel: businessContext.dateRangeLabel,
+          todayMetrics: businessContext.todayMetrics,
+          weeklyMetrics: businessContext.weeklyMetrics,
+          totals: businessContext.totals,
+          debtSummary: businessContext.debtSummary,
+          topProducts: Array.isArray(businessContext.topProducts) ? businessContext.topProducts.slice(0, 5) : [],
+          lowStockProducts: Array.isArray(businessContext.lowStockProducts)
+            ? businessContext.lowStockProducts.slice(0, 6)
+            : [],
+          expenseByCategory: businessContext.expenseByCategory,
+        });
+      })();
 
       const systemInstruction = [
-        'You are NEXORA AI, an advanced Business Intelligence assistant inside NEXORA MAX.',
-        `Respond strictly in ${langCode === 'sw' ? 'Kiswahili (Swahili)' : 'English'}.`,
-        'RULES:',
-        '1. Use ONLY the actual business figures provided in the JSON context. NEVER invent missing financial numbers.',
-        '2. Clearly distinguish ACTUAL recorded figures from AI ESTIMATES or projections.',
-        '3. Never present forecasts as guaranteed results; state uncertainty clearly.',
-        '4. Never accuse any employee of fraud; only explain objective anomalies for human review.',
-        '5. Remind the user when recommending stock or financial actions that human approval is required.',
-        '6. Even when sales are 0, provide helpful, actionable starter guidance.',
+        'You are NEXORA AI, the intelligent multilingual Business Intelligence Advisor inside NEXORA MAX.',
+        `LANGUAGE REQUIREMENT: Respond naturally and thoroughly in ${targetLanguage}. If the user asks in Kiswahili, English, or French, ensure your entire response is clear, helpful, and grammatically natural in ${targetLanguage}.`,
+        'STRICT BUSINESS ISOLATION & DATA GROUNDING RULES:',
+        '1. Use ONLY the verified numbers, dates, product names, customer names, creditor names, and debt balances inside the AUTHORIZED BUSINESS DATA SNAPSHOT below for this single business.',
+        '2. NEVER invent, fabricate, or guess missing revenue, profits, expenses, stock counts, or debts. If a metric is 0 or not yet recorded, state the exact 0 value clearly and explain next practical steps.',
+        '3. Pay careful attention to time windows: use `todayMetrics` for questions about today ("leo"/"today"/"aujourd’hui"), `weeklyMetrics` and `smartAlertsSnapshot.salesComparison` for questions about this week / last 7 days ("wiki hii"/"this week"/"cette semaine"), and `totals` for the selected range.',
+        '4. For debt questions ("madeni"/"debts"/"dettes"), distinguish clearly between customer debts (`MADENI YA WATEJA` — money owed TO the business) and business/supplier debts (`MADENI YA BIASHARA` — money the business owes), citing exact amounts and overdue counts from `debtSummary` / `smartAlertsSnapshot`.',
+        '5. Clearly distinguish ACTUAL recorded Firebase figures from directional AI ESTIMATES or forecasts. Never present forecasts as guaranteed results.',
+        '6. Never accuse any employee of fraud; only highlight objective anomalies for human review.',
+        '7. Remind the user when recommending stock or financial actions that human approval is required before any changes are applied.',
+        '8. For detailed or multi-part questions, provide a well-structured, comprehensive answer with clear headings or bullet points.',
+        '',
+        `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):\n${serializedContext}`,
       ].join('\n');
 
-      const conversationText = history
-        .map((h) => `${h.role === 'user' ? 'User' : 'NEXORA AI'}: ${String(h.text || '').slice(0, 400)}`)
-        .join('\n');
-
-      const prompt = [
-        `ACTUAL BUSINESS DATA SNAPSHOT:\n${JSON.stringify(businessContext).slice(0, 12000)}`,
-        conversationText ? `RECENT CONVERSATION:\n${conversationText}` : '',
-        `USER QUESTION:\n${message}`,
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-
-      try {
-        const response = await runGeminiGenerateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        });
-        const reply = (response.text || '').trim() || buildGroundedChatFallback();
-        res.json({
-          reply,
-          model: 'gemini-4-hydrogen',
-          isEstimateNote: langCode === 'sw'
-            ? 'Takwimu halisi zinatoka Firebase; makadirio ya AI si ya uhakika wa 100% na yanahitaji idhini yako.'
-            : 'Actual figures come from Firebase; AI estimates are directional and require human approval.',
-        });
-      } catch {
-        res.json({
-          reply: buildGroundedChatFallback(),
-          model: 'grounded-fallback',
-          isEstimateNote: langCode === 'sw'
-            ? 'Takwimu halisi zinatoka kwenye rekodi zako za Firebase.'
-            : 'Actual figures come directly from your Firebase records.',
-        });
+      // Build valid alternating user/model multi-turn contents for @google/genai
+      const rawHistory = Array.isArray(body.history) ? body.history.slice(-12) : [];
+      const turns: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+      for (const item of rawHistory) {
+        const cleanText = String(item.text || '').trim().slice(0, 3500);
+        if (!cleanText) continue;
+        const role: 'user' | 'model' = item.role === 'assistant' ? 'model' : 'user';
+        // Avoid trailing duplicate of current user message if frontend included it in history
+        if (turns.length === 0 && role !== 'user') continue;
+        const prev = turns[turns.length - 1];
+        if (prev && prev.role === role) {
+          prev.parts[0].text = `${prev.parts[0].text}\n\n${cleanText}`;
+        } else {
+          turns.push({ role, parts: [{ text: cleanText }] });
+        }
       }
+
+      const lastTurn = turns[turns.length - 1];
+      if (!lastTurn || lastTurn.role !== 'user' || lastTurn.parts[0].text !== message) {
+        if (lastTurn && lastTurn.role === 'user') {
+          lastTurn.parts[0].text = message;
+        } else {
+          turns.push({ role: 'user', parts: [{ text: message }] });
+        }
+      }
+
+      const response = await generateAiContent({
+        model: 'gemini-4-hydrogen',
+        contents: turns,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const reply = (response.text || '').trim();
+      if (!reply) {
+        res.status(502).json({
+          errorCode: 'AI_UNAVAILABLE',
+          error: 'AI returned an empty response. Please try again.',
+        });
+        return;
+      }
+
+      const isEstimateNote =
+        langCode === 'sw'
+          ? 'Takwimu halisi zinatoka kwenye rekodi zako za Firebase; mapendekezo ya AI yanahitaji idhini yako.'
+          : langCode === 'fr'
+            ? 'Les chiffres réels proviennent de vos écritures Firebase ; les estimations IA restent indicatives et exigent votre validation.'
+            : 'Actual figures come from your Firebase records; AI estimates are directional and require human approval.';
+
+      res.json({
+        reply,
+        model: 'gemini-4-hydrogen',
+        language: langCode,
+        businessId: requestedBusinessId || undefined,
+        isEstimateNote,
+      });
     } catch (err) {
-      console.error('NEXORA AI Chat Error:', err);
-      res.status(500).json({ error: 'Unable to process AI chat right now.' });
+      const formatted = formatGeminiErrorResponse(err, 'Unable to process AI chat right now.');
+      res.status(formatted.statusCode).json({
+        errorCode: formatted.errorCode,
+        error: formatted.message,
+        ...(formatted.errorStatus ? { errorStatus: formatted.errorStatus } : {}),
+        ...(formatted.errorReason ? { errorReason: formatted.errorReason } : {}),
+      });
     }
   });
 

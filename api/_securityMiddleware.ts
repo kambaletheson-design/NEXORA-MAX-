@@ -194,6 +194,7 @@ export class IdempotencyGuard {
 
 const businessSnapshotSchema = z
   .object({
+    businessId: z.string().trim().min(1).max(128).optional(),
     businessName: z.string().trim().min(1).max(160),
     industry: z.string().max(100).optional(),
     country: z.string().max(100).optional(),
@@ -204,6 +205,7 @@ const businessSnapshotSchema = z
   .passthrough();
 
 export const analyzeRequestSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).optional(),
   reportType: z.string().max(64).optional(),
   language: z.string().max(16).optional(),
   prompt: z.string().max(1000).optional(),
@@ -211,6 +213,7 @@ export const analyzeRequestSchema = z.object({
 });
 
 export const dailySummaryRequestSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).optional(),
   language: z.string().max(16).optional(),
   todayDate: z.string().max(32).optional(),
   focusArea: z.enum(['all', 'cashflow', 'inventory', 'operations']).optional(),
@@ -238,13 +241,14 @@ export const communityAiRequestSchema = z.object({
 });
 
 export const aiChatRequestSchema = z.object({
-  message: z.string().trim().min(1).max(1200),
+  businessId: z.string().trim().min(1).max(128).optional(),
+  message: z.string().trim().min(1).max(2000),
   language: z.string().max(16).optional(),
   history: z
     .array(
       z.object({
         role: z.enum(['user', 'assistant']),
-        text: z.string().max(1000),
+        text: z.string().max(8000),
       }),
     )
     .max(20)

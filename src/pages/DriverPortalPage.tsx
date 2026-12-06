@@ -29,6 +29,8 @@ import { useOffline } from '../contexts/OfflineContext';
 import { ConnectionStatusBadge } from '../components/offline/ConnectionStatusBadge';
 import { OfflineSyncDrawer } from '../components/offline/OfflineSyncDrawer';
 import { PWAInstallButton } from '../components/offline/PWAInstallButton';
+import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
+import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 import {
   acceptAssignedShipmentAtomic,
   completeProofOfDeliveryAtomic,
@@ -613,50 +615,34 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+    <div className="min-h-screen overflow-x-clip bg-[#F1F5F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {standalone && (
-        <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 z-30">
+        <header className="border-b border-slate-200/90 dark:border-slate-800/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md sticky top-0 z-30 shadow-[0_1px_2px_rgba(16,27,53,0.04)]">
           <div aria-hidden="true" className={`h-1 w-full ${trackingTheme.topBarClass}`} />
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-[#101B35] dark:bg-[#F59E0B] text-[#F59E0B] dark:text-[#101B35] flex items-center justify-center font-display font-bold text-sm shrink-0">
-                N
-              </div>
+          <div className="max-w-5xl mx-auto px-2.5 min-[360px]:px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <NexoraLogoMark className="w-7 h-7 sm:w-8 sm:h-8 shrink-0" />
               <div className="min-w-0">
-                <span className="font-display font-bold text-sm tracking-tight block truncate text-[#101B35] dark:text-white">
-                  NEXORA DRIVER
+                <span className="font-display font-bold text-xs sm:text-sm tracking-tight block truncate text-[#101B35] dark:text-white">
+                  NEXORA <span className="text-[#079B87] dark:text-teal-400">TRACK</span>
                 </span>
-                <span className="text-[11px] text-slate-500 truncate block">{actorEmail}</span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate block">{actorEmail}</span>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <div className="hidden sm:flex items-center">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div className="hidden xl:flex items-center">
                 <PWAInstallButton compact />
               </div>
-              <ConnectionStatusBadge compact />
-              <div
-                role="group"
-                aria-label={t('common.language')}
-                className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-              >
-                {(['sw', 'en', 'fr'] as const).map((code) => {
-                  const active = (language || 'sw').split('-')[0].toLowerCase() === code;
-                  return (
-                    <button
-                      key={code}
-                      type="button"
-                      onClick={() => void changeLanguage(code)}
-                      className={`px-2 min-h-[32px] rounded text-[11px] font-bold transition-colors ${
-                        active
-                          ? 'bg-[#079B87] text-white'
-                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {code.toUpperCase()}
-                    </button>
-                  );
-                })}
+              <div className="hidden sm:flex items-center">
+                <ConnectionStatusBadge compact />
+              </div>
+              <div className="hidden md:flex items-center">
+                <HeaderLanguageToggle
+                  language={language}
+                  onSelect={(code) => void changeLanguage(code)}
+                  ariaLabel={t('common.language')}
+                />
               </div>
               <NexoraConnectButton
                 to={buildNexoraConnectUrl({
@@ -676,20 +662,21 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
               />
               <Link
                 to="/hub"
-                className="hidden md:inline-flex items-center px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="inline-flex items-center px-2.5 sm:px-3 h-9 sm:h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
               >
                 {t('serviceHub.backToHubBtn')}
               </Link>
               <Link
                 to="/onboarding"
-                className="hidden lg:inline-flex items-center px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="hidden lg:inline-flex items-center px-3 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
               >
                 {t('driverPortal.switchToBusinessSetup')}
               </Link>
               <button
                 type="button"
                 onClick={() => void logout()}
-                className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-rose-200 dark:border-rose-900 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                aria-label={t('common.signOut')}
+                className="inline-flex items-center justify-center gap-1.5 w-9 sm:w-auto sm:px-3 h-9 sm:h-10 rounded-xl border border-rose-200 dark:border-rose-900 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">{t('common.signOut')}</span>

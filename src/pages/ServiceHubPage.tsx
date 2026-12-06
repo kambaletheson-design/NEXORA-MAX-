@@ -1,44 +1,56 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  ArrowLeftRight,
   ArrowRight,
   Bot,
   Boxes,
-  Building2,
   CheckCircle2,
+  ChevronDown,
   FileBarChart,
+  Layers,
   LayoutDashboard,
   LogOut,
   MailCheck,
+  MapPin,
   Moon,
   Package,
+  Plus,
   QrCode,
   Search,
+  Settings,
   ShieldCheck,
   ShoppingCart,
   Sun,
   Truck,
-  Users,
+  UserCheck,
   Wallet,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { NexoraBrandLockup } from '../components/layout/NexoraLogo';
+import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
+import { NotificationCenter } from '../components/layout/NotificationCenter';
 import { NexoraConnectButton } from '../components/messaging/NexoraConnectButton';
+import { BusinessAvatar } from '../components/business/BusinessAvatar';
 import { BusinessSwitcherModal } from '../components/business/BusinessSwitcherModal';
 import { CreateBusinessModal } from '../components/business/CreateBusinessModal';
 import { MultiBusinessOverviewModal } from '../components/business/MultiBusinessOverviewModal';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
+import { StatusBadge } from '../components/ui/ModuleChrome';
+import { getModuleTheme, type ModuleKey } from '../lib/moduleTheme';
 import { buildTrackRoute, resolveBiasharaYanguRoute } from '../../shared/entryHub';
 import { buildNexoraConnectUrl } from '../../shared/messagingEngine';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
-import type { BusinessInvite, SupportedLanguage } from '../types/domain';
+import type { BusinessInvite, BusinessModulePermission } from '../types/domain';
 
-const PRIMARY_LANGS: Array<{ code: SupportedLanguage; label: string }> = [
-  { code: 'sw', label: 'SW' },
-  { code: 'en', label: 'EN' },
-  { code: 'fr', label: 'FR' },
-];
+function getInitials(name: string | undefined): string {
+  const clean = (name || '').trim();
+  if (!clean) return 'NX';
+  const parts = clean.split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[1][0] || ''}`.toUpperCase();
+}
 
 export function ServiceHubPage() {
   const { t } = useTranslation();
@@ -46,9 +58,11 @@ export function ServiceHubPage() {
   const {
     user,
     profile,
+    privateInfo,
     isAdmin,
     businesses,
     activeBusiness,
+    canAccessModule,
     pendingBusinessInvites,
     messagingUnreadCount,
     acceptPendingInvite,
@@ -65,12 +79,31 @@ export function ServiceHubPage() {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [createBizOpen, setCreateBizOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [acceptingInviteId, setAcceptingInviteId] = useState<string | null>(null);
   const [inviteError, setInviteError] = useState<string | null>(null);
 
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProfileMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, []);
+
   const hasBusinesses = businesses.length > 0;
   const biasharaTarget = resolveBiasharaYanguRoute(businesses.length);
-  const currentLangBase = (language || 'sw').split('-')[0].toLowerCase();
 
   const handleTrackSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,115 +129,392 @@ export function ServiceHubPage() {
     }
   };
 
-  const biasharaModules = [
-    { label: t('nav.dashboard'), path: '/dashboard', icon: LayoutDashboard },
-    { label: t('nav.sales'), path: '/sales', icon: ShoppingCart },
-    { label: t('nav.inventory'), path: '/inventory', icon: Boxes },
-    { label: t('nav.debts'), path: '/debts', icon: Wallet },
-    { label: t('nav.expenses'), path: '/expenses', icon: Package },
-    { label: t('nav.partners'), path: '/partners', icon: Users },
-    { label: t('nav.reports'), path: '/reports', icon: FileBarChart },
-    { label: t('nav.ai'), path: '/ai', icon: Bot },
+  const biasharaModules: Array<{
+    label: string;
+    path: string;
+    icon: typeof LayoutDashboard;
+    module: ModuleKey;
+    perm?: BusinessModulePermission;
+    anyPerm?: BusinessModulePermission[];
+  }> = [
+    { label: t('nav.dashboard'), path: '/dashboard', icon: LayoutDashboard, module: 'dashboard' },
+    { label: t('nav.sales'), path: '/sales', icon: ShoppingCart, module: 'sales', perm: 'sales' },
+    { label: t('nav.inventory'), path: '/inventory', icon: Boxes, module: 'inventory', perm: 'inventory' },
+    {
+      label: t('nav.debts'),
+      path: '/debts',
+      icon: Wallet,
+      module: 'debts',
+      anyPerm: ['sales', 'finance', 'reports', 'customers'],
+    },
+    { label: t('nav.expenses'), path: '/expenses', icon: Package, module: 'finance', perm: 'finance' },
+    { label: t('nav.customers'), path: '/crm', icon: UserCheck, module: 'customers', perm: 'customers' },
+    { label: t('nav.reports'), path: '/reports', icon: FileBarChart, module: 'reports', perm: 'reports' },
+    { label: t('nav.ai'), path: '/ai', icon: Bot, module: 'ai', perm: 'ai' },
   ];
 
+  const visibleBiasharaModules = hasBusinesses
+    ? biasharaModules.filter((mod) => {
+        if (mod.anyPerm) return mod.anyPerm.some((p) => canAccessModule(p));
+        return !mod.perm || canAccessModule(mod.perm);
+      })
+    : biasharaModules;
+
   const displayName = profile?.displayName || user?.displayName || user?.email || '';
+  const accountEmail = privateInfo?.email || user?.email || '';
+  const currentWorkspace = activeBusiness || businesses[0] || null;
+  const workspaceStatus = currentWorkspace?.status || 'active';
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
-      {/* Header */}
-      <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sticky top-0 z-30">
+    <div className="min-h-screen overflow-x-clip bg-[#F1F5F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      {/* Official Standardized Responsive Header */}
+      <header className="border-b border-slate-200/90 dark:border-slate-800/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md sticky top-0 z-40 shadow-[0_1px_2px_rgba(16,27,53,0.04)]">
         <div
           aria-hidden="true"
           className="h-1 w-full bg-gradient-to-r from-[#101B35] via-[#079B87] to-[#F59E0B]"
         />
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <Link to="/hub" className="shrink-0">
+        <div className="max-w-6xl mx-auto px-2.5 min-[360px]:px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+          <Link to="/hub" className="shrink-0 rounded-xl px-0.5 py-1 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition-colors">
             <NexoraBrandLockup />
           </Link>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Language Switcher: SW | EN | FR */}
-            <div
-              role="group"
-              aria-label={t('common.language')}
-              className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-            >
-              {PRIMARY_LANGS.map((opt) => {
-                const active = currentLangBase === opt.code;
-                return (
-                  <button
-                    key={opt.code}
-                    type="button"
-                    onClick={() => void changeLanguage(opt.code)}
-                    className={`px-2.5 min-h-[34px] rounded-md text-xs font-bold transition-colors ${
-                      active
-                        ? 'bg-[#079B87] text-white'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Desktop Language & Dark Mode */}
+            <div className="hidden md:flex items-center gap-2">
+              <HeaderLanguageToggle
+                language={language}
+                onSelect={(code) => void changeLanguage(code)}
+                ariaLabel={t('common.language')}
+              />
+
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={theme === 'dark' ? t('common.lightMode') : t('common.darkMode')}
+                className="w-10 h-10 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-[#101B35] dark:text-slate-200 inline-flex items-center justify-center transition-colors"
+              >
+                {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={t('common.theme')}
-              className="p-2 min-h-[38px] min-w-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center"
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
+            {/* NEXORA CONNECT */}
             <NexoraConnectButton
               to={buildNexoraConnectUrl({ from: 'hub' })}
               unreadCount={messagingUnreadCount}
+              compactOnMobile
               ariaLabel={t('nexoraConnect.openAria')}
             />
 
-            {isAdmin && (
-              <Link
-                to="/admin"
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-teal-200 dark:border-teal-800 text-xs font-semibold text-[#066B5D] dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/40"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{t('nav.admin')}</span>
-              </Link>
-            )}
+            {/* Notification Bell */}
+            {activeBusiness && <NotificationCenter />}
 
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-rose-200 dark:border-rose-900 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{t('common.signOut')}</span>
-            </button>
+            {/* User Profile Avatar & Menu */}
+            <div ref={profileMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setProfileMenuOpen((v) => !v)}
+                aria-expanded={profileMenuOpen}
+                aria-label={displayName || 'Account menu'}
+                className="flex items-center justify-center md:justify-start gap-2 w-8 h-8 min-[360px]:w-9 min-[360px]:h-9 md:w-auto md:h-10 md:ps-1.5 md:pe-2.5 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
+              >
+                {user?.photoURL ? (
+                  <img
+                    src={user.photoURL}
+                    alt={displayName || 'User avatar'}
+                    className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg object-cover shrink-0"
+                  />
+                ) : (
+                  <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-[#101B35] text-[#079B87] dark:bg-[#079B87] dark:text-white text-[10px] sm:text-[11px] font-bold flex items-center justify-center shrink-0">
+                    {getInitials(displayName)}
+                  </div>
+                )}
+                <span className="hidden xl:inline text-xs font-semibold text-slate-800 dark:text-slate-100 max-w-[120px] truncate">
+                  {displayName}
+                </span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 hidden md:block shrink-0 transition-transform ${
+                    profileMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {profileMenuOpen && (
+                <div className="absolute end-0 top-full mt-2 w-72 max-w-[calc(100vw-1rem)] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl py-2">
+                  <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2.5">
+                    {user?.photoURL ? (
+                      <img
+                        src={user.photoURL}
+                        alt={displayName || 'User avatar'}
+                        className="w-9 h-9 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-xl bg-[#101B35] text-[#079B87] dark:bg-[#079B87] dark:text-white text-xs font-bold flex items-center justify-center shrink-0">
+                        {getInitials(displayName)}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {displayName}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {accountEmail || t(`roles.${profile?.role || 'business_owner'}`)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Mobile Language & Dark Mode Controls */}
+                  <div className="md:hidden px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        {t('common.theme')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={toggleTheme}
+                        aria-label={theme === 'dark' ? t('common.lightMode') : t('common.darkMode')}
+                        className="h-8 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 text-xs font-medium"
+                      >
+                        {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                        <span>{theme === 'dark' ? t('common.lightMode') : t('common.darkMode')}</span>
+                      </button>
+                    </div>
+                    <HeaderLanguageToggle
+                      language={language}
+                      onSelect={(code) => void changeLanguage(code)}
+                      ariaLabel={t('common.language')}
+                      fullWidth
+                    />
+                  </div>
+
+                  <div className="py-1">
+                    {hasBusinesses && canAccessModule('settings') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          navigate('/settings');
+                        }}
+                        className="w-full px-3.5 py-2 text-start text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                      >
+                        <Settings className="w-4 h-4 text-slate-400" />
+                        <span>{t('nav.settings')}</span>
+                      </button>
+                    )}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          navigate('/admin');
+                        }}
+                        className="w-full px-3.5 py-2 text-start text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                      >
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>{t('nav.admin')}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        void logout();
+                      }}
+                      className="w-full px-3.5 py-2 text-start text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2.5"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>{t('common.signOut')}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>
 
       {/* Main Hub Content */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-7">
-        {/* Welcome Banner */}
-        <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
-          <div className="space-y-1.5 max-w-2xl">
-            <p className="text-xs font-mono uppercase tracking-[0.16em] text-[#066B5D] dark:text-teal-400 font-semibold">
-              {t('serviceHub.eyebrow')}
-            </p>
-            <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-[#101B35] dark:text-white">
-              {t('serviceHub.welcomeHeading', { name: displayName })}
-            </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              {t('serviceHub.welcomeSubtitle')}
-            </p>
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-6 py-6 sm:py-9 space-y-6">
+        {/* Welcome Banner + User Profile Information Card */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+          <div className="lg:col-span-7 xl:col-span-8 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden shadow-[0_1px_3px_rgba(16,27,53,0.05)] flex flex-col justify-center">
+            <div aria-hidden="true" className="h-1 w-full bg-gradient-to-r from-[#101B35] via-[#079B87] to-teal-400" />
+            <div className="p-5 sm:p-6 space-y-2">
+              <p className="text-[11px] font-mono uppercase tracking-[0.16em] text-[#066B5D] dark:text-teal-400 font-semibold">
+                {t('serviceHub.eyebrow')}
+              </p>
+              <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-[#101B35] dark:text-white">
+                {t('serviceHub.welcomeHeading', { name: displayName })}
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+                {t('serviceHub.welcomeSubtitle')}
+              </p>
+            </div>
           </div>
 
-          {user?.email && (
-            <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 shrink-0">
-              <CheckCircle2 className="w-4 h-4 text-[#079B87] shrink-0" />
-              <span className="font-mono truncate max-w-[240px]">{user.email}</span>
+          {/* User Profile Information Card */}
+          <div className="lg:col-span-5 xl:col-span-4 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-5 shadow-[0_1px_3px_rgba(16,27,53,0.05)] flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {t('serviceHub.profileCardLabel')}
+              </span>
+              <StatusBadge tone="success">
+                <CheckCircle2 className="w-3 h-3" />
+                {t(`roles.${profile?.role || 'business_owner'}`)}
+              </StatusBadge>
+            </div>
+
+            <div className="flex items-center gap-3 min-w-0">
+              {user?.photoURL ? (
+                <img
+                  src={user.photoURL}
+                  alt={displayName || 'User avatar'}
+                  className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-xl bg-[#101B35] text-[#079B87] dark:bg-[#079B87] dark:text-white font-display font-bold text-base flex items-center justify-center shrink-0">
+                  {getInitials(displayName)}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-sm sm:text-base font-display font-bold text-[#101B35] dark:text-white truncate">
+                  {displayName}
+                </div>
+                {accountEmail && (
+                  <div className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {accountEmail}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+              <span className="text-slate-500 dark:text-slate-400 font-medium">
+                {hasBusinesses
+                  ? t('serviceHub.savedBusinessesCount', { count: businesses.length })
+                  : t('serviceHub.setupNeededLabel')}
+              </span>
+              {hasBusinesses && canAccessModule('settings') && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/settings')}
+                  className="inline-flex items-center gap-1 font-semibold text-[#079B87] dark:text-teal-400 hover:underline"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>{t('nav.settings')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Dedicated Business Selection Card */}
+        <section
+          aria-label={t('serviceHub.businessSelectionTitle')}
+          className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-[0_1px_3px_rgba(16,27,53,0.05)] flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+        >
+          {currentWorkspace ? (
+            <>
+              <div className="flex items-center gap-3.5 min-w-0">
+                <BusinessAvatar
+                  name={currentWorkspace.name}
+                  logoUrl={currentWorkspace.logoUrl}
+                  size="md"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#066B5D] dark:text-teal-400">
+                    {t('serviceHub.businessSelectionTitle')} · {t('serviceHub.activeWorkspaceLabel')}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                    <span className="text-base sm:text-lg font-display font-bold text-[#101B35] dark:text-white truncate">
+                      {currentWorkspace.name}
+                    </span>
+                    <StatusBadge
+                      tone={
+                        workspaceStatus === 'active'
+                          ? 'success'
+                          : workspaceStatus === 'inactive'
+                            ? 'warning'
+                            : 'neutral'
+                      }
+                    >
+                      {workspaceStatus === 'active'
+                        ? t('multiBusiness.statusActive')
+                        : workspaceStatus === 'inactive'
+                          ? t('multiBusiness.statusInactive')
+                          : t('multiBusiness.statusArchived')}
+                    </StatusBadge>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      {currentWorkspace.industry}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono font-semibold text-[#079B87] dark:text-teal-400">
+                      {currentWorkspace.currency}
+                    </span>
+                    {currentWorkspace.location && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 truncate">
+                          <MapPin className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{currentWorkspace.location}</span>
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSwitcherOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#101B35] hover:bg-[#19284C] dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-xs font-semibold transition-colors"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('multiBusiness.switchBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreateBizOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-xs font-semibold text-[#066B5D] dark:text-teal-300 hover:bg-teal-100/80 dark:hover:bg-teal-900/40 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('multiBusiness.addNewBtn')}</span>
+                </button>
+                {businesses.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setOverviewOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-[#079B87] shrink-0" />
+                    <span>{t('multiBusiness.overviewBtn')}</span>
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#066B5D] dark:text-teal-400">
+                  {t('serviceHub.businessSelectionTitle')}
+                </div>
+                <p className="text-sm font-medium text-[#101B35] dark:text-white">
+                  {t('serviceHub.newBusinessCue')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/onboarding')}
+                className="inline-flex items-center justify-center gap-1.5 px-5 min-h-[44px] rounded-xl bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold shrink-0 transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t('serviceHub.setupBiasharaBtn')}</span>
+              </button>
             </div>
           )}
         </section>
@@ -216,9 +526,7 @@ export function ServiceHubPage() {
               <MailCheck className="w-4 h-4 shrink-0" />
               <span>{t('multiBusiness.pendingInvitesBannerTitle')}</span>
             </div>
-            {inviteError && (
-              <p className="text-xs text-rose-300">{inviteError}</p>
-            )}
+            {inviteError && <p className="text-xs text-rose-300">{inviteError}</p>}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {pendingBusinessInvites.map((inv) => (
                 <div
@@ -245,18 +553,18 @@ export function ServiceHubPage() {
           </div>
         )}
 
-        {/* Two Main Service Cards */}
+        {/* Two Main Service Cards (Strictly BIASHARA YANGU & FATILIA MZIGO) */}
         <section
           aria-label={t('serviceHub.servicesAriaLabel')}
           className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch"
         >
           {/* SERVICE 1: BIASHARA YANGU */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-[0_1px_3px_rgba(16,27,53,0.04)]">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-[0_1px_3px_rgba(16,27,53,0.05)]">
             <div
               aria-hidden="true"
               className="h-1.5 w-full bg-gradient-to-r from-[#101B35] via-[#079B87] to-teal-400"
             />
-            <div className="p-6 sm:p-7 flex-1 flex flex-col justify-between gap-6">
+            <div className="p-5 sm:p-7 flex-1 flex flex-col justify-between gap-6">
               <div className="space-y-5">
                 <div className="flex items-start justify-between gap-4">
                   <div className="w-12 h-12 rounded-xl bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-[#079B87] dark:text-teal-400 flex items-center justify-center shrink-0">
@@ -278,59 +586,27 @@ export function ServiceHubPage() {
                   </p>
                 </div>
 
-                {/* Existing Business Summary or First-Time Setup Cue */}
-                {hasBusinesses ? (
-                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Building2 className="w-4 h-4 text-[#079B87] shrink-0" />
-                      <div className="min-w-0">
-                        <span className="text-[11px] text-slate-500 block">
-                          {t('serviceHub.activeWorkspaceLabel')}
-                        </span>
-                        <span className="text-sm font-semibold truncate block">
-                          {activeBusiness?.name || businesses[0]?.name}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSwitcherOpen(true)}
-                        className="px-3 min-h-[34px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold"
-                      >
-                        {t('multiBusiness.switchBtn')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCreateBizOpen(true)}
-                        className="px-3 min-h-[34px] rounded-lg border border-teal-200 dark:border-teal-800 text-xs font-semibold text-[#066B5D] dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/40"
-                      >
-                        {t('multiBusiness.addNewBtn')}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="p-3.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900 text-xs text-teal-900 dark:text-teal-200">
-                    {t('serviceHub.newBusinessCue')}
-                  </div>
-                )}
-
-                {/* Quick Module Shortcuts */}
+                {/* Available Module Cards (Each With Its Distinct Module Accent Color) */}
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2.5">
                     {t('serviceHub.includedToolsLabel')}
                   </p>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {biasharaModules.map((mod) => {
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {visibleBiasharaModules.map((mod) => {
                       const ModIcon = mod.icon;
+                      const modTheme = getModuleTheme(mod.module);
                       return (
                         <button
                           key={mod.path}
                           type="button"
                           onClick={() => navigate(hasBusinesses ? mod.path : '/onboarding')}
-                          className="px-2.5 py-2 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 hover:border-[#079B87] dark:hover:border-teal-500 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 text-start transition-colors"
+                          className={`group px-2.5 py-2.5 min-h-[48px] rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/80 hover:bg-white dark:hover:bg-slate-800 ${modTheme.cardHoverBorder} text-xs font-semibold text-[#101B35] dark:text-slate-100 flex items-center gap-2 text-start transition-all nx-card-hover`}
                         >
-                          <ModIcon className="w-3.5 h-3.5 text-[#079B87] shrink-0" />
+                          <span
+                            className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${modTheme.iconBoxClass}`}
+                          >
+                            <ModIcon className="w-3.5 h-3.5 shrink-0" />
+                          </span>
                           <span className="truncate">{mod.label}</span>
                         </button>
                       );
@@ -342,25 +618,25 @@ export function ServiceHubPage() {
               <button
                 type="button"
                 onClick={() => navigate(biasharaTarget)}
-                className="w-full inline-flex items-center justify-center gap-2 px-6 min-h-[48px] rounded-xl bg-[#079B87] hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors"
+                className="w-full inline-flex items-center justify-center gap-2 px-6 min-h-[48px] rounded-xl bg-[#079B87] hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors shadow-xs"
               >
                 <span>
                   {hasBusinesses
                     ? t('serviceHub.openBiasharaBtn')
                     : t('serviceHub.setupBiasharaBtn')}
                 </span>
-                <ArrowRight className="w-4 h-4" />
+                <ArrowRight className="w-4 h-4 rtl:rotate-180" />
               </button>
             </div>
           </div>
 
           {/* SERVICE 2: FATILIA MZIGO */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-[0_1px_3px_rgba(16,27,53,0.04)]">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-[0_1px_3px_rgba(16,27,53,0.05)]">
             <div
               aria-hidden="true"
               className="h-1.5 w-full bg-gradient-to-r from-[#101B35] via-[#F59E0B] to-amber-400"
             />
-            <div className="p-6 sm:p-7 flex-1 flex flex-col justify-between gap-6">
+            <div className="p-5 sm:p-7 flex-1 flex flex-col justify-between gap-6">
               <div className="space-y-5">
                 <div className="flex items-start justify-between gap-4">
                   <div className="w-12 h-12 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
@@ -384,7 +660,7 @@ export function ServiceHubPage() {
                 <form onSubmit={handleTrackSubmit} className="space-y-2.5">
                   <label
                     htmlFor="hub-tracking-input"
-                    className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                    className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
                   >
                     {t('serviceHub.trackInputLabel')}
                   </label>
@@ -426,10 +702,10 @@ export function ServiceHubPage() {
 
                 {/* Verified Cargo Features Info */}
                 <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1 text-xs text-slate-600 dark:text-slate-400">
-                  <p className="font-semibold text-slate-800 dark:text-slate-200">
+                  <p className="font-semibold text-[#101B35] dark:text-slate-200">
                     {t('serviceHub.transporterCardTitle')}
                   </p>
-                  <p>{t('serviceHub.transporterCardDesc')}</p>
+                  <p className="leading-relaxed">{t('serviceHub.transporterCardDesc')}</p>
                 </div>
               </div>
 
@@ -437,11 +713,11 @@ export function ServiceHubPage() {
                 <button
                   type="button"
                   onClick={() => navigate('/driver')}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-5 min-h-[48px] rounded-xl bg-[#101B35] hover:bg-[#19284D] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-[#101B35] text-sm font-semibold transition-colors"
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-5 min-h-[48px] rounded-xl bg-[#101B35] hover:bg-[#19284D] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-[#101B35] text-sm font-semibold transition-colors shadow-xs"
                 >
                   <Truck className="w-4 h-4" />
                   <span>{t('serviceHub.openTransporterBtn')}</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <ArrowRight className="w-4 h-4 rtl:rotate-180" />
                 </button>
                 <Link
                   to="/track"

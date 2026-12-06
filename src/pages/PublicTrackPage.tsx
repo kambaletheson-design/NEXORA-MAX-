@@ -27,6 +27,8 @@ import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { useRoadRoute } from '../lib/useRoadRoute';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
 import { NexoraConnectButton, NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
+import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
+import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 import {
   buildNexoraConnectUrl,
   resolveShipmentChatPeer,
@@ -43,7 +45,7 @@ import {
   isValidTrackingCodeFormat,
 } from '../../shared/nexoraTrackEngine';
 import type { CorridorMapRouteItem } from '../components/logistics/LeafletRouteCanvas';
-import type { NxShipmentStatus, PublicShipmentRecord, Shipment } from '../types/domain';
+import type { NxShipmentStatus, PublicShipmentRecord, Shipment, SupportedLanguage } from '../types/domain';
 
 const LeafletRouteCanvas = lazy(() =>
   import('../components/logistics/LeafletRouteCanvas').then((m) => ({
@@ -228,7 +230,7 @@ export function PublicTrackPage() {
     navigate(`/track/${encodeURIComponent(cleaned)}`);
   };
 
-  const handleSelectLanguage = (code: 'sw' | 'en' | 'fr') => {
+  const handleSelectLanguage = (code: SupportedLanguage) => {
     if (user) {
       void changeLanguage(code);
     } else {
@@ -418,58 +420,42 @@ export function PublicTrackPage() {
   }, [record, gpsStatus.isLive, gpsStatus.reason, t]);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+    <div className="min-h-screen overflow-x-clip bg-[#F1F5F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Header */}
-      <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+      <header className="border-b border-slate-200/90 dark:border-slate-800/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md sticky top-0 z-30 shadow-[0_1px_2px_rgba(16,27,53,0.04)]">
         <div aria-hidden="true" className="h-1 w-full bg-gradient-to-r from-[#101B35] via-[#F59E0B] to-amber-400" />
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <Link to="/" className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#101B35] dark:bg-[#F59E0B] text-[#F59E0B] dark:text-[#101B35] flex items-center justify-center font-display font-bold text-sm">
-              N
-            </div>
-            <div>
-              <span className="font-display font-bold text-sm tracking-tight block leading-none text-[#101B35] dark:text-white">
-                NEXORA TRACK
+        <div className="max-w-5xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <Link to="/" className="flex items-center gap-2 min-w-0 shrink-0">
+            <NexoraLogoMark className="w-7 h-7 sm:w-8 sm:h-8 shrink-0" />
+            <div className="min-w-0">
+              <span className="font-display font-bold text-xs sm:text-sm tracking-tight block leading-none text-[#101B35] dark:text-white truncate">
+                NEXORA <span className="text-[#F59E0B]">TRACK</span>
               </span>
-              <span className="text-[11px] text-slate-500">{t('trackPublic.portalTag')}</span>
+              <span className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 block truncate">
+                {t('trackPublic.portalTag')}
+              </span>
             </div>
           </Link>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <NexoraConnectButton
               to={nexoraConnectTrackHref}
               unreadCount={user ? messagingUnreadCount : 0}
               compactOnMobile
               ariaLabel={t('nexoraConnect.openAria')}
             />
-            <div
-              role="group"
-              aria-label={t('common.language')}
-              className="inline-flex items-center p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
-            >
-              {(['sw', 'en', 'fr'] as const).map((code) => {
-                const active = (i18n.language || 'sw').split('-')[0].toLowerCase() === code;
-                return (
-                  <button
-                    key={code}
-                    type="button"
-                    onClick={() => handleSelectLanguage(code)}
-                    className={`px-2.5 min-h-[32px] rounded-md text-xs font-bold transition-colors ${
-                      active
-                        ? 'bg-[#079B87] text-white'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {code.toUpperCase()}
-                  </button>
-                );
-              })}
+            <div className="hidden sm:flex items-center">
+              <HeaderLanguageToggle
+                language={i18n.language}
+                onSelect={(code) => handleSelectLanguage(code)}
+                ariaLabel={t('common.language')}
+              />
             </div>
             <Link
               to={user ? '/hub' : '/auth'}
-              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg bg-[#101B35] dark:bg-teal-600 text-white text-xs font-semibold hover:opacity-90"
+              className="inline-flex items-center gap-1.5 px-3 h-9 sm:h-10 rounded-xl bg-[#101B35] dark:bg-[#079B87] text-white text-xs font-semibold hover:opacity-90 whitespace-nowrap"
             >
-              <span className="hidden min-[420px]:inline">
+              <span className="hidden min-[380px]:inline">
                 {user ? t('serviceHub.backToHubBtn') : t('auth.signInBtn')}
               </span>
               <ArrowRight className="w-3.5 h-3.5" />

@@ -46,14 +46,14 @@ export function NexoraBrandLockup({ compact = false }: NexoraBrandLockupProps) {
         className={
           compact
             ? 'w-7 h-7 sm:w-8 sm:h-8'
-            : 'w-7 h-7 min-[360px]:w-8 min-[360px]:h-8 sm:w-9 sm:h-9'
+            : 'w-6 h-6 min-[360px]:w-7 min-[360px]:h-7 sm:w-9 sm:h-9'
         }
       />
       <span
         className={`font-display font-bold tracking-tight whitespace-nowrap leading-none select-none ${
           compact
             ? 'text-sm'
-            : 'text-[13px] min-[360px]:text-sm sm:text-[15px] lg:text-base'
+            : 'text-[12px] min-[360px]:text-[13px] sm:text-[15px] lg:text-base'
         }`}
       >
         <span className="text-[#101B35] dark:text-white">NEXORA</span>{' '}

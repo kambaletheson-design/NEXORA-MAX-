@@ -1,7 +1,9 @@
 import type {
   Business,
+  BusinessSmartAlertEvaluation,
   Crop,
   DateRangePreset,
+  DebtRecord,
   Expense,
   ExpenseCategory,
   Farm,
@@ -231,14 +233,172 @@ export function buildBusinessAiSnapshot(
     vehicles?: Vehicle[];
     shipments?: Shipment[];
     orders?: MarketplaceOrder[];
+    products?: Product[];
+    sales?: Sale[];
+    expenses?: Expense[];
+    incomes?: Income[];
+    purchases?: Purchase[];
+    debts?: DebtRecord[];
+    smartAlertEvaluation?: BusinessSmartAlertEvaluation | null;
+    todayDate?: string;
   },
 ) {
+  const tz = business.timezone || 'UTC';
+  const todayIso = (extra?.todayDate || todayIsoDate(tz)).slice(0, 10);
+
+  const allSales = (extra?.sales ?? analytics.filteredSales).filter(
+    (s) => !s.businessId || s.businessId === business.id,
+  );
+  const allExpenses = (extra?.expenses ?? analytics.filteredExpenses).filter(
+    (e) => !e.businessId || e.businessId === business.id,
+  );
+  const allIncomes = (extra?.incomes ?? analytics.filteredIncomes).filter(
+    (i) => !i.businessId || i.businessId === business.id,
+  );
+  const allProducts = (extra?.products ?? []).filter(
+    (p) => (!p.businessId || p.businessId === business.id) && p.status !== 'archived',
+  );
+
+  // Today's exact metrics (always computed regardless of selected range filter)
+  const todaySales = allSales.filter((s) => (s.saleDate || '').slice(0, 10) === todayIso);
+  const todayExpensesList = allExpenses.filter((e) => (e.expenseDate || '').slice(0, 10) === todayIso);
+  const todayIncomesList = allIncomes.filter((i) => (i.incomeDate || '').slice(0, 10) === todayIso);
+  const todaySalesRevenue = safeSumMoney(todaySales, (s) => s.totalAmount || 0);
+  const todayOtherIncome = safeSumMoney(todayIncomesList, (i) => i.amount || 0);
+  const todayRevenue = safeAddMoney(todaySalesRevenue, todayOtherIncome);
+  const todayCashCollected = safeAddMoney(
+    safeSumMoney(todaySales, (s) => s.amountPaid || 0),
+    todayOtherIncome,
+  );
+  const todayCogs = safeSumMoney(todaySales, (s) => s.totalCost || 0);
+  const todayExpenses = safeSumMoney(todayExpensesList, (e) => e.amount || 0);
+  const todayNetProfit = safeSubtractMoney(safeSubtractMoney(todayRevenue, todayCogs), todayExpenses);
+
+  const todayProdMap = new Map<string, { name: string; unitsSold: number; revenue: number }>();
+  for (const sale of todaySales) {
+    for (const item of sale.items || []) {
+      const prev = todayProdMap.get(item.productId);
+      if (prev) {
+        prev.unitsSold = safeAddMoney(prev.unitsSold, item.quantity);
+        prev.revenue = safeAddMoney(prev.revenue, item.lineTotal);
+      } else {
+        todayProdMap.set(item.productId, {
+          name: item.productName,
+          unitsSold: item.quantity,
+          revenue: item.lineTotal,
+        });
+      }
+    }
+  }
+  const topProductsToday = Array.from(todayProdMap.values())
+    .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
+    .slice(0, 5);
+
+  // Rolling 7-day ("this week") metrics (always accurate even if UI range is 30d/90d/all)
+  const weeklyAnalytics =
+    extra?.sales || extra?.expenses || extra?.incomes
+      ? computeBusinessAnalytics(
+          allProducts.length > 0 ? allProducts : analytics.lowStockProducts,
+          allSales,
+          allExpenses,
+          '7d',
+          allIncomes,
+          extra?.purchases ?? [],
+          tz,
+        )
+      : range === '7d'
+        ? analytics
+        : null;
+
+  const weeklyTopByUnits = weeklyAnalytics
+    ? [...weeklyAnalytics.topProducts]
+        .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
+        .slice(0, 5)
+        .map((p) => ({
+          name: p.name,
+          unitsSold: p.unitsSold,
+          revenue: p.revenue,
+          currentStock: p.currentStock,
+        }))
+    : [];
+
+  // Unified Debts breakdown (MADENI YA WATEJA vs MADENI YA BIASHARA)
+  const bizDebtsList = (extra?.debts || []).filter((d) => !d.businessId || d.businessId === business.id);
+  const openCustomerDebts = bizDebtsList.filter(
+    (d) => d.debtType === 'customer' && d.status !== 'paid' && d.remainingBalance > 0,
+  );
+  const openBusinessDebts = bizDebtsList.filter(
+    (d) => d.debtType === 'business' && d.status !== 'paid' && d.remainingBalance > 0,
+  );
+
+  const smartEval =
+    extra?.smartAlertEvaluation && extra.smartAlertEvaluation.businessId === business.id
+      ? extra.smartAlertEvaluation
+      : null;
+
+  const customerDebtsTotal =
+    smartEval?.unifiedDebtMetrics?.totalCustomerDebts ??
+    safeSumMoney(openCustomerDebts, (d) => d.remainingBalance);
+  const businessDebtsTotal =
+    smartEval?.unifiedDebtMetrics?.totalBusinessDebts ??
+    safeSumMoney(openBusinessDebts, (d) => d.remainingBalance);
+
+  const smartAlertsSnapshot = smartEval
+    ? {
+        countsBySeverity: smartEval.countsBySeverity,
+        topAlerts: smartEval.alerts.slice(0, 6).map((a) => ({
+          category: a.category,
+          severity: a.severity,
+          title: a.title,
+          message: a.message,
+          metricValue: a.metricValue,
+          dueDate: a.dueDate,
+        })),
+        debtPortfolio: {
+          totalCustomerDebts: smartEval.debtPortfolio.totalCustomerDebts,
+          openDebtsCount: smartEval.debtPortfolio.openDebtsCount,
+          overdueAmount: smartEval.debtPortfolio.overdueAmount,
+          overdueCount: smartEval.debtPortfolio.overdueCount,
+          approachingAmount: smartEval.debtPortfolio.approachingAmount,
+          paidDebtsAmount: smartEval.debtPortfolio.paidDebtsAmount,
+          topDebtors: smartEval.debtPortfolio.debtors.slice(0, 5).map((d) => ({
+            customerName: d.customerName,
+            totalBalance: d.totalBalance,
+            overdueBalance: d.overdueBalance,
+            nextDueDate: d.nextDueDate,
+          })),
+        },
+        obligationsSummary: {
+          totalPayableAmount: smartEval.obligationsSummary.totalPayableAmount,
+          overdueCount: smartEval.obligationsSummary.overdueCount,
+          overdueAmount: smartEval.obligationsSummary.overdueAmount,
+          upcomingCount: smartEval.obligationsSummary.upcomingCount,
+          upcomingAmount: smartEval.obligationsSummary.upcomingAmount,
+        },
+        expiringProductsCount: smartEval.expiringProducts.length,
+        expiringProducts: smartEval.expiringProducts.slice(0, 5),
+        unifiedDebtMetrics: smartEval.unifiedDebtMetrics,
+        debtReminders: (smartEval.debtReminders || []).slice(0, 6).map((r) => ({
+          debtType: r.debtType,
+          counterpartyName: r.counterpartyName,
+          remainingBalance: r.remainingBalance,
+          dueDate: r.dueDate,
+          urgency: r.urgency,
+          message: r.message,
+        })),
+        budgetStatus: smartEval.budgetStatus,
+        salesComparison: smartEval.salesComparison,
+      }
+    : undefined;
+
   return {
+    businessId: business.id,
     businessName: business.name,
     industry: business.industry,
     country: business.country,
     currency: business.currency,
-    timezone: business.timezone || 'UTC',
+    timezone: tz,
+    todayDate: todayIso,
     dateRangeLabel:
       range === '7d'
         ? 'Last 7 days'
@@ -247,6 +407,37 @@ export function buildBusinessAiSnapshot(
           : range === '90d'
             ? 'Last 90 days'
             : 'All recorded history',
+    todayMetrics: {
+      date: todayIso,
+      salesCount: todaySales.length,
+      salesRevenue: todaySalesRevenue,
+      otherIncome: todayOtherIncome,
+      revenue: todayRevenue,
+      cashCollected: todayCashCollected,
+      cogs: todayCogs,
+      expenses: todayExpenses,
+      netProfit: todayNetProfit,
+      topProductsToday,
+    },
+    ...(weeklyAnalytics
+      ? {
+          weeklyMetrics: {
+            periodLabel: 'Last 7 days',
+            salesCount: weeklyAnalytics.salesCount,
+            salesRevenue: weeklyAnalytics.salesRevenue,
+            otherIncome: weeklyAnalytics.otherIncomeTotal,
+            revenue: weeklyAnalytics.revenue,
+            cashCollected: weeklyAnalytics.cashCollected,
+            cogs: weeklyAnalytics.cogs,
+            grossProfit: weeklyAnalytics.grossProfit,
+            expenses: weeklyAnalytics.expensesTotal,
+            netProfit: weeklyAnalytics.netProfit,
+            profitMarginPct: weeklyAnalytics.profitMarginPct,
+            topProductsByUnits: weeklyTopByUnits,
+            expenseByCategory: weeklyAnalytics.expenseByCategory.slice(0, 6),
+          },
+        }
+      : {}),
     totals: {
       salesRevenue: analytics.salesRevenue,
       otherIncome: analytics.otherIncomeTotal,
@@ -266,8 +457,54 @@ export function buildBusinessAiSnapshot(
       productCount: analytics.activeProductCount,
       lowStockCount: analytics.lowStockProducts.length,
     },
+    debtSummary: {
+      customerDebts: {
+        label: 'MADENI YA WATEJA',
+        totalAmount: customerDebtsTotal,
+        openCount: smartEval?.unifiedDebtMetrics?.openCustomerDebtsCount ?? openCustomerDebts.length,
+        overdueAmount:
+          smartEval?.debtPortfolio?.overdueAmount ??
+          safeSumMoney(
+            openCustomerDebts.filter((d) => d.status === 'overdue'),
+            (d) => d.remainingBalance,
+          ),
+        overdueCount:
+          smartEval?.debtPortfolio?.overdueCount ??
+          openCustomerDebts.filter((d) => d.status === 'overdue').length,
+        topOpenDebts: openCustomerDebts
+          .slice()
+          .sort((a, b) => b.remainingBalance - a.remainingBalance)
+          .slice(0, 5)
+          .map((d) => ({
+            counterpartyName: d.counterpartyName,
+            remainingBalance: d.remainingBalance,
+            dueDate: d.dueDate,
+            status: d.status,
+          })),
+      },
+      businessDebts: {
+        label: 'MADENI YA BIASHARA',
+        totalAmount: businessDebtsTotal,
+        openCount: smartEval?.unifiedDebtMetrics?.openBusinessDebtsCount ?? openBusinessDebts.length,
+        overdueAmount: safeSumMoney(
+          openBusinessDebts.filter((d) => d.status === 'overdue'),
+          (d) => d.remainingBalance,
+        ),
+        topOpenDebts: openBusinessDebts
+          .slice()
+          .sort((a, b) => b.remainingBalance - a.remainingBalance)
+          .slice(0, 5)
+          .map((d) => ({
+            counterpartyName: d.counterpartyName,
+            remainingBalance: d.remainingBalance,
+            dueDate: d.dueDate,
+            status: d.status,
+          })),
+      },
+      totalCreditSalesReceivables: analytics.outstandingDebts,
+    },
     recentTrend: analytics.trendSeries.slice(-14),
-    topProducts: analytics.topProducts.slice(0, 5).map((p) => ({
+    topProducts: analytics.topProducts.slice(0, 6).map((p) => ({
       name: p.name,
       unitsSold: p.unitsSold,
       revenue: p.revenue,
@@ -285,6 +522,7 @@ export function buildBusinessAiSnapshot(
       amount: c.amount,
       percentage: c.percentage,
     })),
+    ...(smartAlertsSnapshot ? { smartAlertsSnapshot } : {}),
     agricultureSummary: {
       farmsCount: extra?.farms?.length ?? 0,
       activeCropsCount: extra?.crops?.filter((c) => c.status !== 'harvested').length ?? 0,

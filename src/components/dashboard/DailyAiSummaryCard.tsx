@@ -115,6 +115,13 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
     vehicles,
     shipments,
     marketplaceOrders,
+    products,
+    sales,
+    expenses,
+    incomes,
+    purchases,
+    debts,
+    smartAlertEvaluation,
   } = useAuth();
 
   const aiStatus = useAiAvailability();
@@ -156,6 +163,14 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
           vehicles,
           shipments,
           orders: marketplaceOrders,
+          products,
+          sales,
+          expenses,
+          incomes,
+          purchases,
+          debts,
+          smartAlertEvaluation,
+          todayDate: todayBizDate,
         });
 
         const res = await fetch('/api/ai/daily-summary', {
@@ -165,6 +180,7 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
             Authorization: `Bearer ${idToken}`,
           },
           body: JSON.stringify({
+            businessId: activeBusiness.id,
             language,
             todayDate: todayBizDate,
             focusArea: targetFocus,
@@ -242,14 +258,21 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
       aiStatus,
       analytics,
       crops,
+      debts,
       emailVerified,
+      expenses,
       farms,
       focusArea,
       harvests,
+      incomes,
       language,
       marketplaceOrders,
+      products,
+      purchases,
       range,
+      sales,
       shipments,
+      smartAlertEvaluation,
       todayBizDate,
       user,
       vehicles,
