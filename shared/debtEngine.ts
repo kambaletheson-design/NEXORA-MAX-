@@ -218,42 +218,42 @@ export function generateDebtReminders(
       title =
         lang === 'sw'
           ? isCustomer
-            ? `Deni la Mteja Limechelewa · ${counterparty}`
-            : `Deni la Biashara Limechelewa · ${counterparty}`
+            ? `Deni la mteja limechelewa · ${counterparty}`
+            : `Malipo yamechelewa · ${counterparty}`
           : lang === 'fr'
             ? isCustomer
               ? `Dette client en retard · ${counterparty}`
-              : `Dette entreprise en retard · ${counterparty}`
+              : `Paiement en retard · ${counterparty}`
             : isCustomer
-              ? `Overdue Customer Debt · ${counterparty}`
-              : `Overdue Business Debt · ${counterparty}`;
+              ? `Customer debt overdue · ${counterparty}`
+              : `Payment overdue · ${counterparty}`;
       message =
         lang === 'sw'
-          ? `DENI LIMECHELEWA: Malipo ya ${counterparty} hayajakamilika.`
+          ? `Malipo ya ${counterparty} (${formattedAmt}) yamechelewa kwa siku ${overdueDays}.`
           : lang === 'fr'
-            ? `DETTE EN RETARD : Le paiement de ${counterparty} (${formattedAmt}) a ${overdueDays} jour(s) de retard.`
-            : `OVERDUE DEBT: Payment for ${counterparty} (${formattedAmt}) is ${overdueDays} day(s) overdue.`;
+            ? `Le paiement de ${counterparty} (${formattedAmt}) a ${overdueDays} jour(s) de retard.`
+            : `Payment for ${counterparty} (${formattedAmt}) is ${overdueDays} day(s) overdue.`;
       detailText =
         lang === 'sw'
-          ? `Salio la ${formattedAmt} lilichelewa siku ${overdueDays} zilizopita (Mwisho: ${debt.dueDate}).`
+          ? `Salio la ${formattedAmt} lilipaswa kulipwa tarehe ${debt.dueDate}.`
           : lang === 'fr'
-            ? `Solde restant de ${formattedAmt} en retard de ${overdueDays} jour(s) (${debt.dueDate}).`
-            : `Remaining balance of ${formattedAmt} is ${overdueDays} day(s) past due (${debt.dueDate}).`;
+            ? `Solde restant de ${formattedAmt} (échéance : ${debt.dueDate}).`
+            : `Remaining balance of ${formattedAmt} (due ${debt.dueDate}).`;
     } else if (daysRemaining === 0) {
       urgency = 'due_today';
       severity = 'critical';
       title =
         lang === 'sw'
-          ? `Leo ni Siku ya Malipo · ${counterparty}`
+          ? `Deni linadaiwa leo · ${counterparty}`
           : lang === 'fr'
-            ? `Échéance aujourd'hui · ${counterparty}`
-            : `Due Today · ${counterparty}`;
+            ? `Paiement dû aujourd'hui · ${counterparty}`
+            : `Payment due today · ${counterparty}`;
       message =
         lang === 'sw'
-          ? `LEO NI SIKU YA MALIPO: Deni la ${counterparty} la ${formattedAmt} linatakiwa kulipwa leo.`
+          ? `Deni la ${counterparty} la ${formattedAmt} linatakiwa kulipwa leo.`
           : lang === 'fr'
-            ? `ÉCHÉANCE AUJOURD'HUI : La dette de ${counterparty} (${formattedAmt}) doit être réglée aujourd'hui.`
-            : `PAYMENT DUE TODAY: Debt for ${counterparty} of ${formattedAmt} is due today.`;
+            ? `La dette de ${counterparty} (${formattedAmt}) doit être réglée aujourd'hui.`
+            : `Payment for ${counterparty} (${formattedAmt}) is due today.`;
       detailText =
         lang === 'sw'
           ? isCustomer
@@ -267,19 +267,19 @@ export function generateDebtReminders(
       severity = 'warning';
       title =
         lang === 'sw'
-          ? `Kesho ni Mwisho wa Malipo · ${counterparty}`
+          ? `Malipo ya deni ni kesho · ${counterparty}`
           : lang === 'fr'
-            ? `Échéance demain · ${counterparty}`
-            : `Due Tomorrow · ${counterparty}`;
+            ? `Paiement dû demain · ${counterparty}`
+            : `Payment due tomorrow · ${counterparty}`;
       message =
         lang === 'sw'
-          ? `Tahadhari: Kesho ni siku ya mwisho ya kulipa deni la ${counterparty} (${formattedAmt}).`
+          ? `Kesho ni mwisho wa kulipa deni la ${counterparty} (${formattedAmt}).`
           : lang === 'fr'
-            ? `Alerte : Demain est le dernier jour pour payer la dette de ${counterparty} (${formattedAmt}).`
-            : `Warning: Tomorrow is the final day to pay ${counterparty} (${formattedAmt}).`;
+            ? `Demain est la date limite pour payer ${counterparty} (${formattedAmt}).`
+            : `Tomorrow is the due date for ${counterparty} (${formattedAmt}).`;
       detailText =
         lang === 'sw'
-          ? `${counterparty} · Mwisho wa kulipa: ${debt.dueDate}.`
+          ? `${counterparty} · Tarehe ya mwisho: ${debt.dueDate}.`
           : lang === 'fr'
             ? `${counterparty} · Date d'échéance : ${debt.dueDate}.`
             : `${counterparty} · Due date: ${debt.dueDate}.`;
@@ -288,19 +288,19 @@ export function generateDebtReminders(
       severity = 'warning';
       title =
         lang === 'sw'
-          ? `Malipo Yanakaribia · ${counterparty}`
+          ? `Malipo ya deni yanakaribia · ${counterparty}`
           : lang === 'fr'
-            ? `Paiement imminent · ${counterparty}`
-            : `Payment Approaching · ${counterparty}`;
+            ? `Paiement de dette imminent · ${counterparty}`
+            : `Debt payment due soon · ${counterparty}`;
       message =
         lang === 'sw'
-          ? `Tahadhari: Malipo ya ${formattedAmt} yanakaribia. Siku ${daysRemaining} zimebaki.`
+          ? `Malipo ya ${counterparty} (${formattedAmt}) yanakaribia — siku ${daysRemaining} zimebaki.`
           : lang === 'fr'
-            ? `Alerte : Le paiement de ${formattedAmt} pour ${counterparty} approche. ${daysRemaining} jour(s) restant(s).`
-            : `Warning: Payment of ${formattedAmt} for ${counterparty} is approaching. ${daysRemaining} day(s) left.`;
+            ? `Le paiement de ${formattedAmt} pour ${counterparty} approche (${daysRemaining} jour(s) restant(s)).`
+            : `Payment of ${formattedAmt} for ${counterparty} is due in ${daysRemaining} day(s).`;
       detailText =
         lang === 'sw'
-          ? `${counterparty} · Mwisho wa kulipa: ${debt.dueDate}.`
+          ? `${counterparty} · Tarehe ya mwisho: ${debt.dueDate}.`
           : lang === 'fr'
             ? `${counterparty} · Date d'échéance : ${debt.dueDate}.`
             : `${counterparty} · Due date: ${debt.dueDate}.`;
@@ -309,19 +309,19 @@ export function generateDebtReminders(
       severity = 'upcoming';
       title =
         lang === 'sw'
-          ? `Ukumbusho wa Deni · ${counterparty}`
+          ? `Malipo ya deni yanakaribia · ${counterparty}`
           : lang === 'fr'
-            ? `Rappel de dette · ${counterparty}`
-            : `Debt Reminder · ${counterparty}`;
+            ? `Rappel de paiement · ${counterparty}`
+            : `Upcoming debt payment · ${counterparty}`;
       message =
         lang === 'sw'
-          ? `Ukumbusho: Deni la ${formattedAmt} linatakiwa kulipwa ndani ya siku ${daysRemaining}.`
+          ? `Deni la ${counterparty} (${formattedAmt}) linatakiwa kulipwa ndani ya siku ${daysRemaining}.`
           : lang === 'fr'
-            ? `Rappel : La dette de ${formattedAmt} pour ${counterparty} arrive à échéance dans ${daysRemaining} jour(s).`
-            : `Reminder: Debt of ${formattedAmt} for ${counterparty} is due within ${daysRemaining} day(s).`;
+            ? `La dette de ${formattedAmt} pour ${counterparty} arrive à échéance dans ${daysRemaining} jour(s).`
+            : `Debt of ${formattedAmt} for ${counterparty} is due within ${daysRemaining} day(s).`;
       detailText =
         lang === 'sw'
-          ? `${counterparty} · Mwisho wa kulipa: ${debt.dueDate}.`
+          ? `${counterparty} · Tarehe ya mwisho: ${debt.dueDate}.`
           : lang === 'fr'
             ? `${counterparty} · Date d'échéance : ${debt.dueDate}.`
             : `${counterparty} · Due date: ${debt.dueDate}.`;

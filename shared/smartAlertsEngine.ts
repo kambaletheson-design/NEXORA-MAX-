@@ -24,10 +24,12 @@ import type {
   Purchase,
   Sale,
   Shipment,
+  SimpleAlertCategory,
   SmartAlertCategory,
   SmartAlertDebtorRow,
   SupportedCurrency,
   SupportedLanguage,
+  WeeklyBusinessReport,
 } from '../src/types/domain';
 import { getBusinessDateAndTime } from './dailyReportCalculator';
 import {
@@ -47,6 +49,38 @@ const SEVERITY_RANK: Record<BusinessNotificationSeverity, number> = {
   info: 2,
   success: 1,
 };
+
+/**
+ * Maps internal alert severity to the 3 simplified owner-facing categories
+ * (Red: attention, Orange: reminder, Blue: update) while keeping positive
+ * success notifications strictly separate (Green: success) so successes are
+ * never classified as warnings.
+ */
+export function classifySimpleAlertGroup(
+  alert: Pick<BusinessNotification, 'severity'>,
+): SimpleAlertCategory {
+  switch (alert.severity) {
+    case 'critical':
+      return 'attention';
+    case 'warning':
+    case 'upcoming':
+      return 'reminder';
+    case 'success':
+      return 'success';
+    case 'info':
+    default:
+      return 'update';
+  }
+}
+
+function tr(
+  lang: SupportedLanguage,
+  text: { sw: string; en: string; fr: string },
+): string {
+  if (lang === 'sw') return text.sw;
+  if (lang === 'fr') return text.fr;
+  return text.en;
+}
 
 function round2(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -482,18 +516,19 @@ export function evaluateSmartBusinessAlerts(input: {
   shipments?: Shipment[];
   customers?: Customer[];
   latestReport?: DailyBusinessReport | null;
+  latestWeeklyReport?: WeeklyBusinessReport | null;
   preferences?: NotificationPreferences | null;
   language?: SupportedLanguage;
   now?: Date;
   respectCategoryPreferences?: boolean;
 }): BusinessSmartAlertEvaluation {
   const now = input.now ?? new Date();
+  const evaluatedAtIso = now.toISOString();
   const timezone = input.preferences?.timezone || input.business.timezone || 'Africa/Dar_es_Salaam';
   const currency: SupportedCurrency =
     input.business.currency || input.preferences?.currency || 'TZS';
   const lang: SupportedLanguage =
     input.language || input.preferences?.language || input.business.language || 'sw';
-  const isSw = lang === 'sw';
   const reportDate = getBusinessDateAndTime(timezone, now).isoDate;
   const businessName = input.business.name;
   const businessId = input.business.id;
@@ -536,6 +571,8 @@ export function evaluateSmartBusinessAlerts(input: {
       status: 'active',
       isRead: false,
       pushDelivered: false,
+      createdAt: alert.createdAt ?? evaluatedAtIso,
+      updatedAt: alert.updatedAt ?? evaluatedAtIso,
     });
   };
 
@@ -558,17 +595,23 @@ export function evaluateSmartBusinessAlerts(input: {
   if (debtPortfolio.totalCustomerDebts > 0) {
     const overdueTag =
       debtPortfolio.overdueAmount > 0
-        ? isSw
-          ? ` Kati yake ${formatMoney(debtPortfolio.overdueAmount, currency)} (${debtPortfolio.overdueCount}) yamechelewa.`
-          : ` ${formatMoney(debtPortfolio.overdueAmount, currency)} (${debtPortfolio.overdueCount}) are overdue.`
+        ? tr(lang, {
+            sw: ` Kati yake ${formatMoney(debtPortfolio.overdueAmount, currency)} (${debtPortfolio.overdueCount}) yamechelewa.`,
+            en: ` ${formatMoney(debtPortfolio.overdueAmount, currency)} (${debtPortfolio.overdueCount}) overdue.`,
+            fr: ` Dont ${formatMoney(debtPortfolio.overdueAmount, currency)} (${debtPortfolio.overdueCount}) en retard.`,
+          })
         : debtPortfolio.dueTodayAmount > 0
-          ? isSw
-            ? ` Kati yake ${formatMoney(debtPortfolio.dueTodayAmount, currency)} yanapaswa kulipwa leo.`
-            : ` ${formatMoney(debtPortfolio.dueTodayAmount, currency)} are due today.`
+          ? tr(lang, {
+              sw: ` Kati yake ${formatMoney(debtPortfolio.dueTodayAmount, currency)} yanadaiwa leo.`,
+              en: ` ${formatMoney(debtPortfolio.dueTodayAmount, currency)} due today.`,
+              fr: ` Dont ${formatMoney(debtPortfolio.dueTodayAmount, currency)} à payer aujourd'hui.`,
+            })
           : debtPortfolio.approachingAmount > 0
-            ? isSw
-              ? ` Kati yake ${formatMoney(debtPortfolio.approachingAmount, currency)} yanakaribia tarehe ya malipo.`
-              : ` ${formatMoney(debtPortfolio.approachingAmount, currency)} are due soon.`
+            ? tr(lang, {
+                sw: ` Kati yake ${formatMoney(debtPortfolio.approachingAmount, currency)} yanakaribia kulipwa.`,
+                en: ` ${formatMoney(debtPortfolio.approachingAmount, currency)} due soon.`,
+                fr: ` Dont ${formatMoney(debtPortfolio.approachingAmount, currency)} à échéance proche.`,
+              })
             : '';
 
     const summarySeverity: BusinessNotificationSeverity =
@@ -588,15 +631,28 @@ export function evaluateSmartBusinessAlerts(input: {
       relatedEntityId: businessId,
       metricValue: debtPortfolio.totalCustomerDebts,
       fingerprint: `cust_debt_sum:${debtPortfolio.totalCustomerDebts}:${debtPortfolio.overdueAmount}:${debtPortfolio.openDebtsCount}`,
-      title: isSw
-        ? `TAHADHARI: Madeni ya wateja ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}`
-        : `ALERT: Customer debts total ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}`,
-      message: isSw
-        ? `TAHADHARI: Una madeni ya wateja yenye jumla ya ${formatMoney(debtPortfolio.totalCustomerDebts, currency)} (${debtPortfolio.openDebtsCount} ankara).${overdueTag}`
-        : `You have ${debtPortfolio.openDebtsCount} unpaid customer invoice(s) totaling ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}.${overdueTag}`,
-      recommendedAction: isSw
-        ? 'Fungua orodha ya wateja wanaodaiwa na fuatilia malipo yaliyochelewa kwanza.'
-        : 'Open the debtor watchlist and follow up on overdue accounts first.',
+      title:
+        summarySeverity === 'critical'
+          ? tr(lang, {
+              sw: `Deni la mteja limechelewa (${formatMoney(debtPortfolio.overdueAmount > 0 ? debtPortfolio.overdueAmount : debtPortfolio.dueTodayAmount, currency)})`,
+              en: `Overdue customer debts (${formatMoney(debtPortfolio.overdueAmount > 0 ? debtPortfolio.overdueAmount : debtPortfolio.dueTodayAmount, currency)})`,
+              fr: `Dettes clients en retard (${formatMoney(debtPortfolio.overdueAmount > 0 ? debtPortfolio.overdueAmount : debtPortfolio.dueTodayAmount, currency)})`,
+            })
+          : tr(lang, {
+              sw: `Madeni ya wateja: ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}`,
+              en: `Customer debts: ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}`,
+              fr: `Créances clients : ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}`,
+            }),
+      message: tr(lang, {
+        sw: `Una wateja wenye madeni ya jumla ${formatMoney(debtPortfolio.totalCustomerDebts, currency)} (${debtPortfolio.openDebtsCount} ankara).${overdueTag}`,
+        en: `You have ${debtPortfolio.openDebtsCount} unpaid customer invoice(s) totaling ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}.${overdueTag}`,
+        fr: `Vous avez ${debtPortfolio.openDebtsCount} facture(s) client impayée(s) pour ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}.${overdueTag}`,
+      }),
+      recommendedAction: tr(lang, {
+        sw: 'Fungua orodha ya madeni na fuatilia malipo kwanza.',
+        en: 'Open the debt list and follow up on overdue payments first.',
+        fr: 'Ouvrez la liste des dettes et relancez les paiements en retard.',
+      }),
       route: hasCustomerDebtDocs ? '/debts?type=customer' : '/reports?section=debts',
     });
 
@@ -622,27 +678,39 @@ export function evaluateSmartBusinessAlerts(input: {
         fingerprint: `debtor:${debtor.customerKey}:${debtor.totalBalance}:${debtor.overdueBalance}:${dueStr || ''}`,
         title:
           debtor.overdueBalance > 0
-            ? isSw
-              ? `Deni Limechelewa: ${debtor.customerName}`
-              : `Overdue Debt: ${debtor.customerName}`
-            : isSw
-              ? `Deni Linakaribia: ${debtor.customerName}`
-              : `Debt Due Soon: ${debtor.customerName}`,
+            ? tr(lang, {
+                sw: `Deni la mteja limechelewa · ${debtor.customerName}`,
+                en: `Customer debt overdue · ${debtor.customerName}`,
+                fr: `Dette client en retard · ${debtor.customerName}`,
+              })
+            : tr(lang, {
+                sw: `Malipo ya deni yanakaribia · ${debtor.customerName}`,
+                en: `Debt payment due soon · ${debtor.customerName}`,
+                fr: `Paiement de dette proche · ${debtor.customerName}`,
+              }),
         message:
           debtor.overdueBalance > 0
-            ? isSw
-              ? `${debtor.customerName} anadaiwa ${formatMoney(debtor.totalBalance, currency)} (imechelewa ${formatMoney(debtor.overdueBalance, currency)}${dueStr ? `, tangu ${dueStr}` : ''}).`
-              : `${debtor.customerName} owes ${formatMoney(debtor.totalBalance, currency)} (${formatMoney(debtor.overdueBalance, currency)} overdue${dueStr ? ` since ${dueStr}` : ''}).`
-            : isSw
-              ? `${debtor.customerName} anadaiwa ${formatMoney(debtor.totalBalance, currency)}${dueStr ? ` (malipo ${dueStr})` : ''}.`
-              : `${debtor.customerName} owes ${formatMoney(debtor.totalBalance, currency)}${dueStr ? ` (due ${dueStr})` : ''}.`,
+            ? tr(lang, {
+                sw: `${debtor.customerName} anadaiwa ${formatMoney(debtor.totalBalance, currency)} (${formatMoney(debtor.overdueBalance, currency)} imechelewa${dueStr ? ` tangu ${dueStr}` : ''}).`,
+                en: `${debtor.customerName} owes ${formatMoney(debtor.totalBalance, currency)} (${formatMoney(debtor.overdueBalance, currency)} overdue${dueStr ? ` since ${dueStr}` : ''}).`,
+                fr: `${debtor.customerName} doit ${formatMoney(debtor.totalBalance, currency)} (${formatMoney(debtor.overdueBalance, currency)} en retard${dueStr ? ` depuis ${dueStr}` : ''}).`,
+              })
+            : tr(lang, {
+                sw: `${debtor.customerName} anadaiwa ${formatMoney(debtor.totalBalance, currency)}${dueStr ? ` (mwisho ${dueStr})` : ''}.`,
+                en: `${debtor.customerName} owes ${formatMoney(debtor.totalBalance, currency)}${dueStr ? ` (due ${dueStr})` : ''}.`,
+                fr: `${debtor.customerName} doit ${formatMoney(debtor.totalBalance, currency)}${dueStr ? ` (échéance ${dueStr})` : ''}.`,
+              }),
         recommendedAction: debtor.customerPhone
-          ? isSw
-            ? `Wasiliana na ${debtor.customerName} (${debtor.customerPhone}) kukusanya deni.`
-            : `Contact ${debtor.customerName} (${debtor.customerPhone}) to collect payment.`
-          : isSw
-            ? `Kagua ankara za ${debtor.customerName} katika ripoti ya madeni.`
-            : `Review ${debtor.customerName}'s open invoices in the debt report.`,
+          ? tr(lang, {
+              sw: `Wasiliana na ${debtor.customerName} (${debtor.customerPhone}) kukusanya malipo.`,
+              en: `Contact ${debtor.customerName} (${debtor.customerPhone}) to collect payment.`,
+              fr: `Contactez ${debtor.customerName} (${debtor.customerPhone}) pour encaisser.`,
+            })
+          : tr(lang, {
+              sw: `Kagua deni la ${debtor.customerName} kwenye daftari la madeni.`,
+              en: `Review ${debtor.customerName}'s invoices in the debt ledger.`,
+              fr: `Consultez les factures de ${debtor.customerName} dans les dettes.`,
+            }),
         route: debtor.route,
       });
     }
@@ -727,7 +795,11 @@ export function evaluateSmartBusinessAlerts(input: {
       id: d.id,
       sourceType: 'debt',
       obligationType: 'other',
-      title: isSw ? `Deni la Biashara · ${d.counterpartyName}` : `Business Debt · ${d.counterpartyName}`,
+      title: tr(lang, {
+        sw: `Deni la biashara · ${d.counterpartyName}`,
+        en: `Business debt · ${d.counterpartyName}`,
+        fr: `Dette entreprise · ${d.counterpartyName}`,
+      }),
       counterparty: d.counterpartyName,
       amount: rem,
       dueDate: dueIso,
@@ -778,18 +850,26 @@ export function evaluateSmartBusinessAlerts(input: {
       dueDate: overdueObligations[0]?.dueDate || undefined,
       fingerprint: `payable:${totalPayableAmount}:${overduePayableAmount}:${obligationItems.length}`,
       title: hasOverduePayable
-        ? isSw
-          ? `Madeni ya Kulipa Yamechelewa: ${formatMoney(overduePayableAmount, currency)}`
-          : `Overdue Payables: ${formatMoney(overduePayableAmount, currency)}`
-        : isSw
-          ? `Madeni ya Kulipa: ${formatMoney(totalPayableAmount, currency)}`
-          : `Unpaid Business Payables: ${formatMoney(totalPayableAmount, currency)}`,
-      message: isSw
-        ? `Biashara ina malipo ${obligationItems.length} yanayopaswa kulipwa (${topCounterparties}) yenye jumla ya ${formatMoney(totalPayableAmount, currency)}.`
-        : `${obligationItems.length} unpaid supplier or bill obligation(s) (${topCounterparties}) totaling ${formatMoney(totalPayableAmount, currency)}.`,
-      recommendedAction: isSw
-        ? 'Kagua manunuzi na gharama ambazo hazijalipwa ili kupanga malipo.'
-        : 'Review unpaid purchase orders and bills to schedule settlement.',
+        ? tr(lang, {
+            sw: `Malipo ya biashara yamechelewa (${formatMoney(overduePayableAmount, currency)})`,
+            en: `Overdue business payments (${formatMoney(overduePayableAmount, currency)})`,
+            fr: `Paiements en retard (${formatMoney(overduePayableAmount, currency)})`,
+          })
+        : tr(lang, {
+            sw: `Malipo yanayosubiriwa: ${formatMoney(totalPayableAmount, currency)}`,
+            en: `Pending payments: ${formatMoney(totalPayableAmount, currency)}`,
+            fr: `Paiements en attente : ${formatMoney(totalPayableAmount, currency)}`,
+          }),
+      message: tr(lang, {
+        sw: `Biashara ina malipo ${obligationItems.length} ya kulipa (${topCounterparties}) yenye jumla ya ${formatMoney(totalPayableAmount, currency)}.`,
+        en: `You have ${obligationItems.length} unpaid bill(s) or supplier balance(s) (${topCounterparties}) totaling ${formatMoney(totalPayableAmount, currency)}.`,
+        fr: `Vous avez ${obligationItems.length} facture(s) à régler (${topCounterparties}) pour ${formatMoney(totalPayableAmount, currency)}.`,
+      }),
+      recommendedAction: tr(lang, {
+        sw: 'Fungua rekodi kuangalia ankara ambazo hazijalipwa.',
+        en: 'Open records to review unpaid supplier orders and bills.',
+        fr: 'Ouvrez les dossiers pour vérifier les factures impayées.',
+      }),
       route: obligationItems[0].route,
     });
   }
@@ -809,22 +889,32 @@ export function evaluateSmartBusinessAlerts(input: {
       dueDate: item.dueDate || undefined,
       fingerprint: `upcoming:${item.id}:${item.amount}:${item.dueDate || ''}:${item.status}`,
       title: isDueToday
-        ? isSw
-          ? `Malipo Leo: ${item.title}`
-          : `Payment Due Today: ${item.title}`
-        : isSw
-          ? `Malipo Yanayokaribia: ${item.title}`
-          : `Upcoming Payment: ${item.title}`,
+        ? tr(lang, {
+            sw: `Malipo yanapaswa kulipwa leo · ${item.title}`,
+            en: `Payment due today · ${item.title}`,
+            fr: `Paiement dû aujourd'hui · ${item.title}`,
+          })
+        : tr(lang, {
+            sw: `Malipo ya deni yanakaribia · ${item.title}`,
+            en: `Upcoming payment · ${item.title}`,
+            fr: `Paiement à venir · ${item.title}`,
+          }),
       message: isDueToday
-        ? isSw
-          ? `${item.title} (${item.counterparty}) kiasi cha ${formatMoney(item.amount, currency)} kinapaswa kulipwa leo (${item.dueDate}).`
-          : `${item.title} (${item.counterparty}) for ${formatMoney(item.amount, currency)} is due today (${item.dueDate}).`
-        : isSw
-          ? `${item.title} (${item.counterparty}) kiasi cha ${formatMoney(item.amount, currency)} kinapaswa kulipwa baada ya siku ${item.daysDelta} (${item.dueDate}).`
-          : `${item.title} (${item.counterparty}) for ${formatMoney(item.amount, currency)} is due in ${item.daysDelta} day(s) (${item.dueDate}).`,
-      recommendedAction: isSw
-        ? 'Hakikisha fedha zipo tayari na thibitisha malipo yakikamilika.'
-        : 'Reserve cash and mark the bill paid once settled.',
+        ? tr(lang, {
+            sw: `Malipo ya ${item.counterparty} (${formatMoney(item.amount, currency)}) yanatakiwa kulipwa leo (${item.dueDate}).`,
+            en: `Payment to ${item.counterparty} (${formatMoney(item.amount, currency)}) is due today (${item.dueDate}).`,
+            fr: `Le paiement à ${item.counterparty} (${formatMoney(item.amount, currency)}) est dû aujourd'hui (${item.dueDate}).`,
+          })
+        : tr(lang, {
+            sw: `Malipo ya ${item.counterparty} (${formatMoney(item.amount, currency)}) yanakaribia — siku ${item.daysDelta} zimebaki (${item.dueDate}).`,
+            en: `Payment to ${item.counterparty} (${formatMoney(item.amount, currency)}) is due in ${item.daysDelta} day(s) (${item.dueDate}).`,
+            fr: `Le paiement à ${item.counterparty} (${formatMoney(item.amount, currency)}) est dû dans ${item.daysDelta} jour(s) (${item.dueDate}).`,
+          }),
+      recommendedAction: tr(lang, {
+        sw: 'Andaa malipo na uweke alama imelipwa ukikamilisha.',
+        en: 'Prepare payment and mark it paid once settled.',
+        fr: 'Préparez le règlement et marquez-le comme payé une fois effectué.',
+      }),
       route: item.route,
     });
   }
@@ -858,22 +948,32 @@ export function evaluateSmartBusinessAlerts(input: {
       metricValue: item.quantity,
       fingerprint: `stock:${item.productId}:${item.quantity}:${item.minStockLevel}`,
       title: isOut
-        ? isSw
-          ? `Bidhaa Imeisha Stoo: ${item.name}`
-          : `Out of Stock: ${item.name}`
-        : isSw
-          ? `Stoo Ndogo: ${item.name}`
-          : `Low Stock: ${item.name}`,
+        ? tr(lang, {
+            sw: `Bidhaa ya ${item.name} imeisha stoo`,
+            en: `${item.name} is out of stock`,
+            fr: `${item.name} est en rupture de stock`,
+          })
+        : tr(lang, {
+            sw: `Bidhaa ya ${item.name} imekaribia kuisha`,
+            en: `${item.name} is running low`,
+            fr: `Stock faible : ${item.name}`,
+          }),
       message: isOut
-        ? isSw
-          ? `${item.name} (${item.sku}) imeisha stoo kabisa (0 ${item.unit}). Agiza mzigo mpya haraka.`
-          : `${item.name} (${item.sku}) is completely out of stock (0 ${item.unit}). Reorder urgently.`
-        : isSw
-          ? `${item.name} imebaki ${item.quantity} ${item.unit} (kiwango cha chini ni ${item.minStockLevel} ${item.unit}).`
-          : `${item.name} has ${item.quantity} ${item.unit} left (minimum threshold ${item.minStockLevel} ${item.unit}).`,
-      recommendedAction: isSw
-        ? 'Fungua stoo au weka oda ya ununuzi kwa msambazaji.'
-        : 'Open inventory or create a supplier restock purchase order.',
+        ? tr(lang, {
+            sw: `${item.name} imebaki 0 ${item.unit}. Agiza mzigo mpya mapema ili usikose wateja.`,
+            en: `${item.name} has 0 ${item.unit} left. Restock soon to avoid missed sales.`,
+            fr: `${item.name} n'a plus de stock (0 ${item.unit}). Réapprovisionnez rapidement.`,
+          })
+        : tr(lang, {
+            sw: `${item.name} imebaki ${item.quantity} ${item.unit} (kiwango cha chini ni ${item.minStockLevel} ${item.unit}).`,
+            en: `Only ${item.quantity} ${item.unit} left for ${item.name} (minimum is ${item.minStockLevel} ${item.unit}).`,
+            fr: `Il reste ${item.quantity} ${item.unit} de ${item.name} (seuil minimum : ${item.minStockLevel} ${item.unit}).`,
+          }),
+      recommendedAction: tr(lang, {
+        sw: 'Fungua stoo kuongeza mzigo au kuweka oda mpya.',
+        en: 'Open inventory to restock this product.',
+        fr: 'Ouvrez le stock pour réapprovisionner ce produit.',
+      }),
       route: `/inventory?highlight=${encodeURIComponent(item.productId)}`,
     });
   }
@@ -929,28 +1029,40 @@ export function evaluateSmartBusinessAlerts(input: {
       fingerprint: `expiry:${exp.productId}:${exp.expiryDate}:${exp.daysRemaining <= 0 ? 'exp' : exp.daysRemaining <= 7 ? 'w' : 'u'}`,
       title:
         exp.daysRemaining <= 0
-          ? isSw
-            ? `Muda wa Matumizi Umeisha: ${exp.name}`
-            : `Expired Product: ${exp.name}`
-          : isSw
-            ? `Bidhaa Inakaribia Kuisha Muda: ${exp.name}`
-            : `Expiring Soon: ${exp.name}`,
+          ? tr(lang, {
+              sw: `Bidhaa ya ${exp.name} muda wake umeisha`,
+              en: `Expired product · ${exp.name}`,
+              fr: `Produit expiré · ${exp.name}`,
+            })
+          : tr(lang, {
+              sw: `Bidhaa ya ${exp.name} inakaribia kuisha muda`,
+              en: `Expiring soon · ${exp.name}`,
+              fr: `Expire bientôt · ${exp.name}`,
+            }),
       message:
         exp.daysRemaining <= 0
-          ? isSw
-            ? `${exp.name} (${exp.quantity} ${exp.unit}) ilipita muda wake ${exp.expiryDate}. Ondoa kwenye mauzo.`
-            : `${exp.name} (${exp.quantity} ${exp.unit}) expired on ${exp.expiryDate}. Remove from active shelves.`
-          : isSw
-            ? `${exp.name} (${exp.quantity} ${exp.unit}) inaisha muda baada ya siku ${exp.daysRemaining} (${exp.expiryDate}).`
-            : `${exp.name} (${exp.quantity} ${exp.unit}) expires in ${exp.daysRemaining} day(s) (${exp.expiryDate}).`,
+          ? tr(lang, {
+              sw: `${exp.name} (${exp.quantity} ${exp.unit}) ilipita muda wake ${exp.expiryDate}. Ondoa kwenye mauzo.`,
+              en: `${exp.name} (${exp.quantity} ${exp.unit}) expired on ${exp.expiryDate}. Remove from sale.`,
+              fr: `${exp.name} (${exp.quantity} ${exp.unit}) a expiré le ${exp.expiryDate}. Retirez-le de la vente.`,
+            })
+          : tr(lang, {
+              sw: `${exp.name} (${exp.quantity} ${exp.unit}) inaisha muda baada ya siku ${exp.daysRemaining} (${exp.expiryDate}).`,
+              en: `${exp.name} (${exp.quantity} ${exp.unit}) expires in ${exp.daysRemaining} day(s) (${exp.expiryDate}).`,
+              fr: `${exp.name} (${exp.quantity} ${exp.unit}) expire dans ${exp.daysRemaining} jour(s) (${exp.expiryDate}).`,
+            }),
       recommendedAction:
         exp.daysRemaining <= 0
-          ? isSw
-            ? 'Kagua kundi hili la bidhaa na usiuze bidhaa zilizopitwa na muda.'
-            : 'Inspect this batch and stop selling expired units.'
-          : isSw
-            ? 'Panga punguzo la bei au uza kundi hili kwanza (FEFO).'
-            : 'Prioritize selling this batch first or run a clearance discount.',
+          ? tr(lang, {
+              sw: 'Kagua mzigo huu na usiuze bidhaa zilizopitwa na muda.',
+              en: 'Inspect this batch and stop selling expired units.',
+              fr: 'Vérifiez ce lot et cessez la vente des unités expirées.',
+            })
+          : tr(lang, {
+              sw: 'Uza mzigo huu kwanza au weka ofa kabla ya muda kuisha.',
+              en: 'Sell this batch first or offer a clearance discount.',
+              fr: 'Vendez ce lot en priorité ou proposez une remise.',
+            }),
       route: exp.route,
     });
   }
@@ -1007,15 +1119,21 @@ export function evaluateSmartBusinessAlerts(input: {
         relatedEntityId: businessId,
         metricValue: salesChangePct,
         fingerprint: `sales_drop:${Math.round(dropPctAbs)}:${recentWindowRevenue}:${previousWindowRevenue}`,
-        title: isSw
-          ? `Mauzo Yameshuka kwa ${dropPctAbs.toFixed(0)}%`
-          : `Sales Dropped by ${dropPctAbs.toFixed(0)}%`,
-        message: isSw
-          ? `Mauzo ya siku 7 (${formatMoney(recentWindowRevenue, currency)}) yameshuka kwa ${dropPctAbs.toFixed(1)}% ikilinganishwa na wiki iliyopita (${formatMoney(previousWindowRevenue, currency)}).`
-          : `Last 7 days sales (${formatMoney(recentWindowRevenue, currency)}) fell ${dropPctAbs.toFixed(1)}% compared to the prior 7 days (${formatMoney(previousWindowRevenue, currency)}).`,
-        recommendedAction: isSw
-          ? 'Kagua bidhaa zilizouzwa chini na uhakikishe stoo ya bidhaa zinazotoka haraka haijakauka.'
-          : 'Check top-selling SKUs for stockouts and re-engage repeat buyers.',
+        title: tr(lang, {
+          sw: `Mauzo yameshuka kwa ${dropPctAbs.toFixed(0)}%`,
+          en: `Sales dropped by ${dropPctAbs.toFixed(0)}%`,
+          fr: `Baisse des ventes de ${dropPctAbs.toFixed(0)}%`,
+        }),
+        message: tr(lang, {
+          sw: `Mauzo ya siku 7 (${formatMoney(recentWindowRevenue, currency)}) yameshuka kuliko wiki iliyopita (${formatMoney(previousWindowRevenue, currency)}).`,
+          en: `Sales over the last 7 days (${formatMoney(recentWindowRevenue, currency)}) are lower than the prior week (${formatMoney(previousWindowRevenue, currency)}).`,
+          fr: `Les ventes des 7 derniers jours (${formatMoney(recentWindowRevenue, currency)}) ont baissé par rapport à la semaine précédente (${formatMoney(previousWindowRevenue, currency)}).`,
+        }),
+        recommendedAction: tr(lang, {
+          sw: 'Kagua bidhaa zilizouzwa chini na uhakikishe stoo ipo ya kutosha.',
+          en: 'Check slow items and make sure fast-moving products are in stock.',
+          fr: 'Vérifiez vos produits phares et leur disponibilité en stock.',
+        }),
         route: '/sales',
       });
     } else if (salesChangePct >= 20 && recentWindowRevenue > 0) {
@@ -1029,15 +1147,21 @@ export function evaluateSmartBusinessAlerts(input: {
         relatedEntityId: businessId,
         metricValue: salesChangePct,
         fingerprint: `sales_up:${Math.round(salesChangePct)}:${recentWindowRevenue}`,
-        title: isSw
-          ? `Mauzo Yamepanda kwa +${salesChangePct.toFixed(0)}%`
-          : `Sales Up +${salesChangePct.toFixed(0)}%`,
-        message: isSw
-          ? `Mauzo ya siku 7 (${formatMoney(recentWindowRevenue, currency)}) yamepanda kwa +${salesChangePct.toFixed(1)}% ukilinganisha na wiki iliyopita (${formatMoney(previousWindowRevenue, currency)}).`
-          : `Last 7 days sales (${formatMoney(recentWindowRevenue, currency)}) grew +${salesChangePct.toFixed(1)}% vs prior 7 days (${formatMoney(previousWindowRevenue, currency)}).`,
-        recommendedAction: isSw
-          ? 'Endeleza upatikanaji wa stoo kwa bidhaa zinazoongoza kwa mauzo.'
-          : 'Maintain stock replenishment on your fastest-moving items.',
+        title: tr(lang, {
+          sw: `Mauzo yamepanda kwa +${salesChangePct.toFixed(0)}%`,
+          en: `Sales grew by +${salesChangePct.toFixed(0)}%`,
+          fr: `Ventes en hausse de +${salesChangePct.toFixed(0)}%`,
+        }),
+        message: tr(lang, {
+          sw: `Mauzo ya siku 7 (${formatMoney(recentWindowRevenue, currency)}) yamepanda ukilinganisha na wiki iliyopita (${formatMoney(previousWindowRevenue, currency)}).`,
+          en: `Last 7 days sales (${formatMoney(recentWindowRevenue, currency)}) increased vs prior week (${formatMoney(previousWindowRevenue, currency)}).`,
+          fr: `Les ventes des 7 derniers jours (${formatMoney(recentWindowRevenue, currency)}) ont augmenté par rapport à la semaine précédente (${formatMoney(previousWindowRevenue, currency)}).`,
+        }),
+        recommendedAction: tr(lang, {
+          sw: 'Endeleza upatikanaji wa stoo kwa bidhaa zinazotoka haraka.',
+          en: 'Keep fast-moving products well stocked.',
+          fr: 'Maintenez le stock sur vos articles les plus vendus.',
+        }),
         route: '/sales',
       });
     }
@@ -1096,15 +1220,21 @@ export function evaluateSmartBusinessAlerts(input: {
         relatedEntityId: businessId,
         metricValue: currentMonthExpenses,
         fingerprint: `budget_over:${monthKey}:${currentMonthExpenses}:${configuredBudget}`,
-        title: isSw
-          ? `Bajeti ya Matumizi Imevukwa (${budgetUtilizationPct.toFixed(0)}%)`
-          : `Monthly Expense Budget Exceeded (${budgetUtilizationPct.toFixed(0)}%)`,
-        message: isSw
-          ? `Matumizi ya mwezi ${monthKey} (${formatMoney(currentMonthExpenses, currency)}) yamezidi bajeti ya ${formatMoney(configuredBudget, currency)}.`
-          : `Expenses in ${monthKey} (${formatMoney(currentMonthExpenses, currency)}) have exceeded your ${formatMoney(configuredBudget, currency)} budget.`,
-        recommendedAction: isSw
-          ? 'Punguza matumizi yasiyo ya lazima na kagua gharama kubwa mwezi huu.'
-          : 'Pause non-essential spending and audit top cost categories for this month.',
+        title: tr(lang, {
+          sw: `Matumizi yamezidi bajeti ya mwezi (${budgetUtilizationPct.toFixed(0)}%)`,
+          en: `Monthly expenses exceeded budget (${budgetUtilizationPct.toFixed(0)}%)`,
+          fr: `Budget mensuel dépassé (${budgetUtilizationPct.toFixed(0)}%)`,
+        }),
+        message: tr(lang, {
+          sw: `Matumizi ya mwezi ${monthKey} (${formatMoney(currentMonthExpenses, currency)}) yamezidi bajeti uliyojiwekea (${formatMoney(configuredBudget, currency)}).`,
+          en: `Expenses in ${monthKey} (${formatMoney(currentMonthExpenses, currency)}) exceeded your ${formatMoney(configuredBudget, currency)} limit.`,
+          fr: `Les dépenses de ${monthKey} (${formatMoney(currentMonthExpenses, currency)}) dépassent le plafond de ${formatMoney(configuredBudget, currency)}.`,
+        }),
+        recommendedAction: tr(lang, {
+          sw: 'Kagua matumizi makubwa ya mwezi huu na upunguze gharama zisizo za lazima.',
+          en: 'Review major expenses this month and pause non-essential spending.',
+          fr: 'Vérifiez vos principales dépenses et limitez les coûts non essentiels.',
+        }),
         route: '/expenses',
       });
     } else if (isBudgetApproaching) {
@@ -1118,45 +1248,58 @@ export function evaluateSmartBusinessAlerts(input: {
         relatedEntityId: businessId,
         metricValue: currentMonthExpenses,
         fingerprint: `budget_near:${monthKey}:${currentMonthExpenses}:${configuredBudget}`,
-        title: isSw
-          ? `Matumizi Yanakaribia Bajeti (${budgetUtilizationPct.toFixed(0)}%)`
-          : `Approaching Monthly Expense Budget (${budgetUtilizationPct.toFixed(0)}%)`,
-        message: isSw
-          ? `Matumizi ya mwezi ${monthKey} yamefikia ${formatMoney(currentMonthExpenses, currency)} kati ya bajeti ya ${formatMoney(configuredBudget, currency)}.`
-          : `Expenses in ${monthKey} reached ${formatMoney(currentMonthExpenses, currency)} of your ${formatMoney(configuredBudget, currency)} monthly limit.`,
-        recommendedAction: isSw
-          ? 'Fuatilia matumizi yaliyosalia kwa siku za mwisho za mwezi.'
-          : 'Monitor remaining operating costs carefully through the rest of the month.',
+        title: tr(lang, {
+          sw: `Matumizi yanakaribia bajeti ya mwezi (${budgetUtilizationPct.toFixed(0)}%)`,
+          en: `Approaching monthly expense limit (${budgetUtilizationPct.toFixed(0)}%)`,
+          fr: `Budget mensuel presque atteint (${budgetUtilizationPct.toFixed(0)}%)`,
+        }),
+        message: tr(lang, {
+          sw: `Matumizi ya mwezi ${monthKey} yamefikia ${formatMoney(currentMonthExpenses, currency)} kati ya ${formatMoney(configuredBudget, currency)}.`,
+          en: `Expenses in ${monthKey} reached ${formatMoney(currentMonthExpenses, currency)} of your ${formatMoney(configuredBudget, currency)} monthly limit.`,
+          fr: `Les dépenses de ${monthKey} atteignent ${formatMoney(currentMonthExpenses, currency)} sur ${formatMoney(configuredBudget, currency)}.`,
+        }),
+        recommendedAction: tr(lang, {
+          sw: 'Fuatilia matumizi yaliyosalia hadi mwisho wa mwezi.',
+          en: 'Keep an eye on remaining expenses through month end.',
+          fr: 'Surveillez les dépenses restantes jusqu’à la fin du mois.',
+        }),
         route: '/expenses',
       });
     }
   } else if (baselineDailyAvg > 0 && todayExpenses >= baselineDailyAvg * 1.5) {
     const spikePct = round2(((todayExpenses - baselineDailyAvg) / baselineDailyAvg) * 100);
+    const isExtremeSpike = todayExpenses >= baselineDailyAvg * 2.5;
     pushAlert({
       id: `smart_${businessId}_expense_budget_spike`,
       reportId: `smart_${businessId}_${reportDate}`,
       category: 'expense_budget',
-      severity: 'warning',
-      priority: 'medium',
+      severity: isExtremeSpike ? 'critical' : 'warning',
+      priority: isExtremeSpike ? 'high' : 'medium',
       relatedEntityType: 'business',
       relatedEntityId: businessId,
       metricValue: todayExpenses,
       fingerprint: `exp_spike:${reportDate}:${todayExpenses}:${baselineDailyAvg}`,
-      title: isSw
-        ? `Matumizi ya Leo Yamepanda (+${spikePct.toFixed(0)}%)`
-        : `Daily Expenses Spiked (+${spikePct.toFixed(0)}%)`,
-      message: isSw
-        ? `Matumizi ya leo (${formatMoney(todayExpenses, currency)}) yapo juu ya wastani wa kawaida wa siku (${formatMoney(baselineDailyAvg, currency)}).`
-        : `Today's expenses (${formatMoney(todayExpenses, currency)}) are above your 30-day daily average (${formatMoney(baselineDailyAvg, currency)}).`,
-      recommendedAction: isSw
-        ? 'Thibitisha risiti za matumizi ya leo kwenye moduli ya Fedha.'
-        : 'Verify today’s expense entries and receipts in Finance.',
+      title: tr(lang, {
+        sw: `Matumizi ya leo yamezidi kawaida (+${spikePct.toFixed(0)}%)`,
+        en: `Unusual expense spike today (+${spikePct.toFixed(0)}%)`,
+        fr: `Dépenses inhabituelles aujourd'hui (+${spikePct.toFixed(0)}%)`,
+      }),
+      message: tr(lang, {
+        sw: `Matumizi ya leo (${formatMoney(todayExpenses, currency)}) yapo juu sana kuliko wastani wako wa kawaida (${formatMoney(baselineDailyAvg, currency)}).`,
+        en: `Today's expenses (${formatMoney(todayExpenses, currency)}) are higher than your usual daily average (${formatMoney(baselineDailyAvg, currency)}).`,
+        fr: `Les dépenses d'aujourd'hui (${formatMoney(todayExpenses, currency)}) dépassent votre moyenne habituelle (${formatMoney(baselineDailyAvg, currency)}).`,
+      }),
+      recommendedAction: tr(lang, {
+        sw: 'Fungua matumizi kuhakiki risiti za leo.',
+        en: 'Open Expenses to verify today’s entries.',
+        fr: 'Ouvrez les Dépenses pour vérifier les reçus du jour.',
+      }),
       route: '/expenses',
     });
   }
 
   // -------------------------------------------------------------------------
-  // 8. BUSINESS REPORTS (Ripoti za Biashara)
+  // 8. BUSINESS REPORTS & DAILY UPDATES (Ripoti za Wiki, Ripoti za Siku, Mauzo)
   // -------------------------------------------------------------------------
   const todaySalesList = input.sales.filter((s) => (s.saleDate || '').slice(0, 10) === reportDate);
   const todaySalesTotal = round2(
@@ -1165,6 +1308,37 @@ export function evaluateSmartBusinessAlerts(input: {
   const hasTodayReport = Boolean(
     input.latestReport && input.latestReport.reportDate === reportDate,
   );
+
+  if (input.latestWeeklyReport && input.latestWeeklyReport.status === 'closed') {
+    const wr = input.latestWeeklyReport;
+    pushAlert({
+      id: `smart_${businessId}_weekly_report_${wr.weekStartDate}`,
+      reportId: wr.id,
+      category: 'business_report',
+      severity: 'info',
+      priority: 'low',
+      relatedEntityType: 'report',
+      relatedEntityId: wr.id,
+      metricValue: wr.totalSales,
+      fingerprint: `weekly:${wr.id}:${wr.txFingerprint || `${wr.totalSales}:${wr.totalExpenses}`}`,
+      title: tr(lang, {
+        sw: `Ripoti ya wiki imekamilika (${wr.weekStartDate} – ${wr.weekEndDate})`,
+        en: `Weekly report completed (${wr.weekStartDate} – ${wr.weekEndDate})`,
+        fr: `Rapport hebdomadaire terminé (${wr.weekStartDate} – ${wr.weekEndDate})`,
+      }),
+      message: tr(lang, {
+        sw: `Mauzo: ${formatMoney(wr.totalSales, currency)} · Matumizi: ${formatMoney(wr.totalExpenses, currency)} · Faida halisi: ${formatMoney(wr.netProfit, currency)}.`,
+        en: `Sales: ${formatMoney(wr.totalSales, currency)} · Expenses: ${formatMoney(wr.totalExpenses, currency)} · Net profit: ${formatMoney(wr.netProfit, currency)}.`,
+        fr: `Ventes : ${formatMoney(wr.totalSales, currency)} · Dépenses : ${formatMoney(wr.totalExpenses, currency)} · Bénéfice net : ${formatMoney(wr.netProfit, currency)}.`,
+      }),
+      recommendedAction: tr(lang, {
+        sw: 'Fungua ripoti ya wiki kuona muhtasari kamili wa biashara.',
+        en: 'Open weekly report to review full performance.',
+        fr: 'Ouvrez le rapport hebdomadaire pour voir les détails.',
+      }),
+      route: '/reports?section=weekly',
+    });
+  }
 
   if (hasTodayReport && input.latestReport) {
     const r = input.latestReport;
@@ -1179,15 +1353,27 @@ export function evaluateSmartBusinessAlerts(input: {
       relatedEntityId: r.id,
       metricValue: r.dailyProfitOrLoss,
       fingerprint: `rep:${r.id}:${r.totalDailySales}:${r.totalDailyExpenses}`,
-      title: isSw
-        ? `Ripoti ya Biashara Leo (${reportDate})`
-        : `Daily Business Report Ready (${reportDate})`,
-      message: isSw
-        ? `Mauzo: ${formatMoney(r.totalDailySales, currency)} · Matumizi: ${formatMoney(r.totalDailyExpenses, currency)} · Faida/Hasara: ${formatMoney(r.dailyProfitOrLoss, currency)}.`
-        : `Sales: ${formatMoney(r.totalDailySales, currency)} · Expenses: ${formatMoney(r.totalDailyExpenses, currency)} · Net: ${formatMoney(r.dailyProfitOrLoss, currency)}.`,
-      recommendedAction: isSw
-        ? 'Fungua ripoti ya leo kupata uchambuzi wa AI na muhtasari kamili.'
-        : 'Open today’s report for complete figures and AI recommendations.',
+      title: isProfit
+        ? tr(lang, {
+            sw: `Faida ya biashara leo (${reportDate})`,
+            en: `Profitable business day (${reportDate})`,
+            fr: `Journée rentable (${reportDate})`,
+          })
+        : tr(lang, {
+            sw: `Ripoti ya siku iko tayari (${reportDate})`,
+            en: `Daily report is ready (${reportDate})`,
+            fr: `Rapport du jour prêt (${reportDate})`,
+          }),
+      message: tr(lang, {
+        sw: `Mauzo: ${formatMoney(r.totalDailySales, currency)} · Matumizi: ${formatMoney(r.totalDailyExpenses, currency)} · Faida/Hasara: ${formatMoney(r.dailyProfitOrLoss, currency)}.`,
+        en: `Sales: ${formatMoney(r.totalDailySales, currency)} · Expenses: ${formatMoney(r.totalDailyExpenses, currency)} · Net: ${formatMoney(r.dailyProfitOrLoss, currency)}.`,
+        fr: `Ventes : ${formatMoney(r.totalDailySales, currency)} · Dépenses : ${formatMoney(r.totalDailyExpenses, currency)} · Net : ${formatMoney(r.dailyProfitOrLoss, currency)}.`,
+      }),
+      recommendedAction: tr(lang, {
+        sw: 'Fungua ripoti kuona maelezo kamili na ushauri wa AI.',
+        en: 'Open the report to see complete figures and insights.',
+        fr: 'Ouvrez le rapport pour voir les chiffres complets.',
+      }),
       route: `/notifications?tab=reports&reportDate=${reportDate}`,
     });
   } else if (todaySalesList.length > 0 || todayExpenses > 0) {
@@ -1201,23 +1387,99 @@ export function evaluateSmartBusinessAlerts(input: {
       relatedEntityId: businessId,
       metricValue: todaySalesTotal,
       fingerprint: `rep_pending:${reportDate}:${todaySalesList.length}:${todayExpenses}`,
-      title: isSw
-        ? 'Ripoti ya Leo Ipo Tayari Kutengenezwa'
-        : 'Today’s Business Report Can Be Generated',
-      message: isSw
-        ? `Leo kuna miamala ${todaySalesList.length} ya mauzo (${formatMoney(todaySalesTotal, currency)}). Tengeneza ripoti ya leo kuhifadhi kumbukumbu.`
-        : `${todaySalesList.length} sale(s) (${formatMoney(todaySalesTotal, currency)}) recorded today. Generate today’s daily report.`,
-      recommendedAction: isSw
-        ? 'Bonyeza kutengeneza Ripoti ya Biashara ya Leo.'
-        : 'Generate today’s daily report to archive figures and AI insights.',
+      title: tr(lang, {
+        sw: 'Ripoti ya leo iko tayari kutengenezwa',
+        en: 'Today’s report is ready to generate',
+        fr: 'Le rapport du jour est prêt à être généré',
+      }),
+      message: tr(lang, {
+        sw: `Kuna miamala ${todaySalesList.length} ya mauzo leo (${formatMoney(todaySalesTotal, currency)}). Hifadhi ripoti ya leo.`,
+        en: `${todaySalesList.length} sale(s) (${formatMoney(todaySalesTotal, currency)}) recorded today. Save today’s report.`,
+        fr: `${todaySalesList.length} vente(s) (${formatMoney(todaySalesTotal, currency)}) enregistrée(s) aujourd'hui.`,
+      }),
+      recommendedAction: tr(lang, {
+        sw: 'Fungua ripoti ya leo kuhifadhi muhtasari.',
+        en: 'Open reports to generate today’s summary.',
+        fr: 'Ouvrez les rapports pour générer le résumé du jour.',
+      }),
       route: '/notifications?tab=reports',
     });
   }
 
+  if (todaySalesList.length > 0 && todaySalesTotal > 0) {
+    pushAlert({
+      id: `smart_${businessId}_sales_recorded_${reportDate}`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: 'sales_report',
+      severity: 'info',
+      priority: 'low',
+      relatedEntityType: 'sale',
+      relatedEntityId: todaySalesList[0].id,
+      metricValue: todaySalesTotal,
+      fingerprint: `sales_today:${reportDate}:${todaySalesList.length}:${todaySalesTotal}`,
+      title: tr(lang, {
+        sw: `Mauzo yamerekodiwa leo (${formatMoney(todaySalesTotal, currency)})`,
+        en: `Sales recorded today (${formatMoney(todaySalesTotal, currency)})`,
+        fr: `Ventes enregistrées aujourd'hui (${formatMoney(todaySalesTotal, currency)})`,
+      }),
+      message: tr(lang, {
+        sw: `Miamala ${todaySalesList.length} ya mauzo imehifadhiwa leo kwa jumla ya ${formatMoney(todaySalesTotal, currency)}.`,
+        en: `${todaySalesList.length} sale transaction(s) recorded today totaling ${formatMoney(todaySalesTotal, currency)}.`,
+        fr: `${todaySalesList.length} vente(s) enregistrée(s) aujourd'hui pour ${formatMoney(todaySalesTotal, currency)}.`,
+      }),
+      recommendedAction: tr(lang, {
+        sw: 'Fungua mauzo kuona risiti na rekodi zote.',
+        en: 'Open Sales to review today’s invoices.',
+        fr: 'Ouvrez les Ventes pour consulter les factures du jour.',
+      }),
+      route: '/sales',
+    });
+  }
+
   // -------------------------------------------------------------------------
-  // 9. KEY BUSINESS ACTIVITIES (Shughuli Muhimu)
+  // 9. KEY BUSINESS ACTIVITIES & SUCCESSES (Malipo & Shughuli Muhimu)
   // -------------------------------------------------------------------------
-  if (debtPortfolio.paidDebtsAmount > 0 && debtPortfolio.paidInvoicesCount > 0) {
+  const debtReminders = generateDebtReminders(input.debts || [], {
+    todayIso: reportDate,
+    currency,
+    language: lang,
+    businessId,
+  });
+  const unifiedDebtMetrics = computeDebtDashboardMetrics(
+    input.debts || [],
+    input.debtPayments || [],
+    { todayIso: reportDate, businessId },
+  );
+
+  if (unifiedDebtMetrics.paymentsReceivedTodayAmount > 0) {
+    pushAlert({
+      id: `smart_${businessId}_key_activity_payments_today_${reportDate}`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: 'key_activity',
+      severity: 'success',
+      priority: 'low',
+      relatedEntityType: 'business',
+      relatedEntityId: businessId,
+      metricValue: unifiedDebtMetrics.paymentsReceivedTodayAmount,
+      fingerprint: `pay_today:${reportDate}:${unifiedDebtMetrics.paymentsReceivedTodayAmount}:${unifiedDebtMetrics.paymentsReceivedTodayCount}`,
+      title: tr(lang, {
+        sw: `Malipo yamepokelewa leo: ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}`,
+        en: `Payments received today: ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}`,
+        fr: `Paiements reçus aujourd'hui : ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}`,
+      }),
+      message: tr(lang, {
+        sw: `Umepokea malipo ${unifiedDebtMetrics.paymentsReceivedTodayCount} ya madeni leo yenye jumla ya ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}.`,
+        en: `Received ${unifiedDebtMetrics.paymentsReceivedTodayCount} debt payment(s) today totaling ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}.`,
+        fr: `${unifiedDebtMetrics.paymentsReceivedTodayCount} paiement(s) de dette reçu(s) aujourd'hui pour ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}.`,
+      }),
+      recommendedAction: tr(lang, {
+        sw: 'Fungua rekodi za madeni kuona risiti zilizohifadhiwa.',
+        en: 'Open Debts to view recorded payment receipts.',
+        fr: 'Ouvrez les Dettes pour consulter les reçus enregistrés.',
+      }),
+      route: '/debts',
+    });
+  } else if (debtPortfolio.paidDebtsAmount > 0 && debtPortfolio.paidInvoicesCount > 0) {
     pushAlert({
       id: `smart_${businessId}_key_activity_paid_debts`,
       reportId: `smart_${businessId}_${reportDate}`,
@@ -1228,15 +1490,21 @@ export function evaluateSmartBusinessAlerts(input: {
       relatedEntityId: businessId,
       metricValue: debtPortfolio.paidDebtsAmount,
       fingerprint: `paid_debts:${debtPortfolio.paidDebtsAmount}:${debtPortfolio.paidInvoicesCount}`,
-      title: isSw
-        ? `Madeni Yaliyolipwa: ${formatMoney(debtPortfolio.paidDebtsAmount, currency)}`
-        : `Cleared Customer Debts: ${formatMoney(debtPortfolio.paidDebtsAmount, currency)}`,
-      message: isSw
-        ? `Malipo ya madeni yenye jumla ya ${formatMoney(debtPortfolio.paidDebtsAmount, currency)} (${debtPortfolio.paidInvoicesCount} ankara zilizokamilika) yamekamilishwa.`
-        : `${formatMoney(debtPortfolio.paidDebtsAmount, currency)} in credit/receivable payments (${debtPortfolio.paidInvoicesCount} settled invoice(s)) collected.`,
-      recommendedAction: isSw
-        ? 'Endelea kurekodi makusanyo ya madeni mapya pindi wateja wanapolipa.'
-        : 'Keep recording customer debt payments promptly as balances arrive.',
+      title: tr(lang, {
+        sw: `Malipo ya madeni yamepokelewa: ${formatMoney(debtPortfolio.paidDebtsAmount, currency)}`,
+        en: `Debt payments collected: ${formatMoney(debtPortfolio.paidDebtsAmount, currency)}`,
+        fr: `Paiements de dettes encaissés : ${formatMoney(debtPortfolio.paidDebtsAmount, currency)}`,
+      }),
+      message: tr(lang, {
+        sw: `Wateja wamelipa jumla ya ${formatMoney(debtPortfolio.paidDebtsAmount, currency)} (${debtPortfolio.paidInvoicesCount} ankara zilizokamilika).`,
+        en: `${formatMoney(debtPortfolio.paidDebtsAmount, currency)} collected across ${debtPortfolio.paidInvoicesCount} settled customer invoice(s).`,
+        fr: `${formatMoney(debtPortfolio.paidDebtsAmount, currency)} encaissés sur ${debtPortfolio.paidInvoicesCount} facture(s) soldée(s).`,
+      }),
+      recommendedAction: tr(lang, {
+        sw: 'Fungua daftari la madeni kuangalia historia ya malipo.',
+        en: 'Open the debt ledger to review payment history.',
+        fr: 'Ouvrez le registre des dettes pour voir l’historique.',
+      }),
       route: '/reports?section=debts',
     });
   }
@@ -1257,16 +1525,22 @@ export function evaluateSmartBusinessAlerts(input: {
       relatedEntityId: first.id,
       metricValue: delayedShipments.length,
       fingerprint: `ship_delay:${delayedShipments.length}:${first.id}:${first.status}`,
-      title: isSw
-        ? `Ucheleweshaji wa Usafirishaji (${delayedShipments.length})`
-        : `Shipment Attention Needed (${delayedShipments.length})`,
-      message: isSw
-        ? `Mzigo ${first.trackingCode} (${first.origin} → ${first.destination}) unahitaji ufuatiliaji wa haraka.`
-        : `Shipment ${first.trackingCode} (${first.origin} → ${first.destination}) requires immediate logistics follow-up.`,
-      recommendedAction: isSw
-        ? 'Fungua moduli ya Ufuatiliaji kuwasiliana na dereva au mteja.'
-        : 'Open Tracking to coordinate with the assigned driver or recipient.',
-      route: '/tracking',
+      title: tr(lang, {
+        sw: `Mzigo unahitaji ufuatiliaji (${delayedShipments.length})`,
+        en: `Shipment follow-up needed (${delayedShipments.length})`,
+        fr: `Suivi d'expédition requis (${delayedShipments.length})`,
+      }),
+      message: tr(lang, {
+        sw: `Mzigo ${first.trackingCode} (${first.origin} → ${first.destination}) umechelewa na unahitaji ufuatiliaji.`,
+        en: `Shipment ${first.trackingCode} (${first.origin} → ${first.destination}) is delayed and needs follow-up.`,
+        fr: `L'expédition ${first.trackingCode} (${first.origin} → ${first.destination}) est retardée.`,
+      }),
+      recommendedAction: tr(lang, {
+        sw: 'Fungua ufuatiliaji wa mizigo kuwasiliana na dereva au mteja.',
+        en: 'Open Tracking to coordinate with the driver or customer.',
+        fr: 'Ouvrez le Suivi pour contacter le chauffeur ou le client.',
+      }),
+      route: '/logistics',
     });
   } else {
     const recentDelivered = (input.shipments || []).filter(
@@ -1288,31 +1562,25 @@ export function evaluateSmartBusinessAlerts(input: {
         relatedEntityId: first.id,
         metricValue: recentDelivered.length,
         fingerprint: `ship_ok:${reportDate}:${recentDelivered.length}:${first.id}`,
-        title: isSw
-          ? `Mizigo ${recentDelivered.length} Imefikishwa Leo`
-          : `${recentDelivered.length} Shipment(s) Delivered Today`,
-        message: isSw
-          ? `Mzigo ${first.trackingCode} (${first.destination}) umethibitishwa kufika salama.`
-          : `Shipment ${first.trackingCode} (${first.destination}) confirmed delivered.`,
-        recommendedAction: isSw
-          ? 'Kagua uthibitisho wa kupokelewa (POD) kwenye moduli ya Ufuatiliaji.'
-          : 'Verify proof of delivery details in Tracking.',
-        route: '/tracking',
+        title: tr(lang, {
+          sw: `Mizigo ${recentDelivered.length} imefikishwa salama`,
+          en: `${recentDelivered.length} shipment(s) delivered`,
+          fr: `${recentDelivered.length} expédition(s) livrée(s)`,
+        }),
+        message: tr(lang, {
+          sw: `Mzigo ${first.trackingCode} (${first.destination}) umethibitishwa kufika salama.`,
+          en: `Shipment ${first.trackingCode} (${first.destination}) confirmed delivered.`,
+          fr: `L'expédition ${first.trackingCode} (${first.destination}) a bien été livrée.`,
+        }),
+        recommendedAction: tr(lang, {
+          sw: 'Fungua rekodi ya mzigo kuona uthibitisho wa kupokelewa.',
+          en: 'Open Tracking to view delivery confirmation.',
+          fr: 'Ouvrez le Suivi pour voir la preuve de livraison.',
+        }),
+        route: '/logistics',
       });
     }
   }
-
-  const debtReminders = generateDebtReminders(input.debts || [], {
-    todayIso: reportDate,
-    currency,
-    language: lang,
-    businessId,
-  });
-  const unifiedDebtMetrics = computeDebtDashboardMetrics(
-    input.debts || [],
-    input.debtPayments || [],
-    { todayIso: reportDate, businessId },
-  );
 
   for (const rem of debtReminders.slice(0, 6)) {
     pushAlert({
@@ -1333,7 +1601,7 @@ export function evaluateSmartBusinessAlerts(input: {
     });
   }
 
-  // Sort alerts by severity descending, then metric magnitude descending
+  // Sort alerts by priority: Red (attention) -> Orange (reminder) -> Blue (update) -> Green (success)
   const alerts = candidateAlerts.sort(
     (a, b) =>
       SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] ||
@@ -1347,8 +1615,16 @@ export function evaluateSmartBusinessAlerts(input: {
     info: 0,
     success: 0,
   };
+  const countsBySimpleGroup: Record<SimpleAlertCategory, number> = {
+    attention: 0,
+    reminder: 0,
+    update: 0,
+    success: 0,
+  };
   for (const al of alerts) {
     countsBySeverity[al.severity] = (countsBySeverity[al.severity] || 0) + 1;
+    const grp = classifySimpleAlertGroup(al);
+    countsBySimpleGroup[grp] = (countsBySimpleGroup[grp] || 0) + 1;
   }
 
   return {
@@ -1387,9 +1663,10 @@ export function evaluateSmartBusinessAlerts(input: {
       activeSaleDays: totalActiveSaleDays,
     },
     countsBySeverity,
+    countsBySimpleGroup,
     debtReminders,
     unifiedDebtMetrics,
-    evaluatedAtIso: now.toISOString(),
+    evaluatedAtIso,
   };
 }
 

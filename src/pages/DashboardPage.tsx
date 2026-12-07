@@ -65,8 +65,14 @@ import {
   ModuleStatCard,
   StatusBadge,
 } from '../components/ui/ModuleChrome';
+import { classifySimpleAlertGroup } from '../../shared/smartAlertsEngine';
 import { getModuleTheme, type ModuleKey } from '../lib/moduleTheme';
-import type { BusinessModulePermission, DateRangePreset, Sale } from '../types/domain';
+import type {
+  BusinessModulePermission,
+  DateRangePreset,
+  Sale,
+  SimpleAlertCategory,
+} from '../types/domain';
 
 const RevenueTrendChart = lazy(() =>
   import('../components/ui/RevenueTrendChart').then((m) => ({ default: m.RevenueTrendChart })),
@@ -135,6 +141,7 @@ export function DashboardPage() {
     fmtMoney,
     fmtNum,
     fmtDate,
+    fmtDateTime,
     todayBizDate,
     products,
     sales,
@@ -424,21 +431,30 @@ export function DashboardPage() {
   const dashTheme = getModuleTheme('dashboard');
   const bizStatus = activeBusiness.status || 'active';
 
+  const simpleCounts = smartAlertEvaluation?.countsBySimpleGroup ?? {
+    attention: smartAlertEvaluation?.countsBySeverity.critical || 0,
+    reminder:
+      (smartAlertEvaluation?.countsBySeverity.warning || 0) +
+      (smartAlertEvaluation?.countsBySeverity.upcoming || 0),
+    update: smartAlertEvaluation?.countsBySeverity.info || 0,
+    success: smartAlertEvaluation?.countsBySeverity.success || 0,
+  };
+
   const smartAlertsSummaryPanel = smartAlertEvaluation ? (
     <section
       aria-label={t('smartAlerts.dashboardCardTitle')}
-      className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(16,27,53,0.03)]"
+      className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden shadow-[0_1px_3px_rgba(16,27,53,0.04)]"
     >
-      <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-800/40">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+      <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 bg-slate-50/70 dark:bg-slate-800/40">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-[#101B35] text-white flex items-center justify-center shrink-0">
             <BellRing className="w-4 h-4" />
           </div>
-          <div>
-            <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-white">
+          <div className="min-w-0">
+            <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-white tracking-wide truncate">
               {t('smartAlerts.dashboardCardTitle')}
             </h2>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
               {t('smartAlerts.debtMonitor.totalCustomerDebts')}:{' '}
               <span className="font-semibold text-[#101B35] dark:text-slate-100">
                 {fmtMoney(smartAlertEvaluation.debtPortfolio.totalCustomerDebts)}
@@ -447,7 +463,7 @@ export function DashboardPage() {
               <span
                 className={`font-semibold ${
                   smartAlertEvaluation.debtPortfolio.overdueAmount > 0
-                    ? 'text-rose-600 dark:text-rose-400'
+                    ? 'text-red-600 dark:text-red-400'
                     : 'text-emerald-700 dark:text-emerald-400'
                 }`}
               >
@@ -457,53 +473,96 @@ export function DashboardPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => navigate('/alerts')}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+        >
+          <span>{t('smartAlerts.dashboardViewAll')}</span>
+          <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
+        </button>
+      </div>
+
+      {/* 3 Simplified Business Notification Categories */}
+      <div className="px-4 sm:px-5 py-3 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <button
             type="button"
-            onClick={() => navigate('/debts')}
-            className="text-xs font-semibold text-orange-700 dark:text-orange-400 hover:underline whitespace-nowrap"
+            onClick={() => navigate('/alerts?group=attention')}
+            className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-red-50/80 dark:bg-red-950/30 border border-red-200/90 dark:border-red-900/70 hover:border-red-300 dark:hover:border-red-700 transition-colors text-start"
           >
-            {t('smartAlerts.debtMonitor.openLedgerBtn')}
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-red-100 dark:bg-red-950/80 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-3.5 h-3.5" />
+              </span>
+              <span className="text-xs font-semibold text-red-800 dark:text-red-200 truncate">
+                {t('smartAlerts.simpleGroups.attention')}
+              </span>
+            </div>
+            <span className="text-base font-display font-bold font-mono-tabular text-red-700 dark:text-red-300 shrink-0">
+              {fmtNum(simpleCounts.attention)}
+            </span>
           </button>
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
-            |
-          </span>
+
           <button
             type="button"
-            onClick={() => navigate('/alerts')}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-[#079B87] dark:text-teal-400 hover:underline whitespace-nowrap"
+            onClick={() => navigate('/alerts?group=reminder')}
+            className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-orange-50/80 dark:bg-orange-950/30 border border-orange-200/90 dark:border-orange-900/70 hover:border-orange-300 dark:hover:border-orange-700 transition-colors text-start"
           >
-            <span>{t('smartAlerts.dashboardViewAll')}</span>
-            <ArrowRight className="w-3 h-3 rtl:rotate-180" />
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-orange-100 dark:bg-orange-950/80 border border-orange-200 dark:border-orange-800 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
+                <Clock className="w-3.5 h-3.5" />
+              </span>
+              <span className="text-xs font-semibold text-orange-800 dark:text-orange-200 truncate">
+                {t('smartAlerts.simpleGroups.reminder')}
+              </span>
+            </div>
+            <span className="text-base font-display font-bold font-mono-tabular text-orange-700 dark:text-orange-300 shrink-0">
+              {fmtNum(simpleCounts.reminder)}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('/alerts?group=update')}
+            className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200/90 dark:border-sky-900/70 hover:border-sky-300 dark:hover:border-sky-700 transition-colors text-start"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-sky-100 dark:bg-sky-950/80 border border-sky-200 dark:border-sky-800 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                <Info className="w-3.5 h-3.5" />
+              </span>
+              <span className="text-xs font-semibold text-sky-800 dark:text-sky-200 truncate">
+                {t('smartAlerts.simpleGroups.update')}
+              </span>
+            </div>
+            <span className="text-base font-display font-bold font-mono-tabular text-sky-700 dark:text-sky-300 shrink-0">
+              {fmtNum(simpleCounts.update)}
+            </span>
           </button>
         </div>
+
+        {/* Positive Milestones Displayed Separately in Green */}
+        {simpleCounts.success > 0 && (
+          <button
+            type="button"
+            onClick={() => navigate('/alerts?group=success')}
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/90 dark:border-emerald-900/70 hover:border-emerald-300 dark:hover:border-emerald-700 transition-colors text-start"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="text-xs font-semibold text-emerald-800 dark:text-emerald-200 truncate">
+                {t('smartAlerts.simpleGroups.success')}: {fmtNum(simpleCounts.success)}
+              </span>
+              <span className="hidden sm:inline text-[11px] text-emerald-700/80 dark:text-emerald-300/80 truncate">
+                · {t('smartAlerts.simpleGroups.successHint')}
+              </span>
+            </div>
+            <ArrowRight className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 rtl:rotate-180" />
+          </button>
+        )}
       </div>
 
-      {/* Severity Overview Strip */}
-      <div className="px-4 sm:px-5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
-        <StatusBadge tone="danger">
-          <AlertCircle className="w-3 h-3" />
-          {t('smartAlerts.severities.critical')}: {fmtNum(smartAlertEvaluation.countsBySeverity.critical)}
-        </StatusBadge>
-        <StatusBadge tone="warning">
-          <AlertTriangle className="w-3 h-3" />
-          {t('smartAlerts.severities.warning')}: {fmtNum(smartAlertEvaluation.countsBySeverity.warning)}
-        </StatusBadge>
-        <StatusBadge tone="warning">
-          <Clock className="w-3 h-3" />
-          {t('smartAlerts.severities.upcoming')}: {fmtNum(smartAlertEvaluation.countsBySeverity.upcoming)}
-        </StatusBadge>
-        <StatusBadge tone="info">
-          <Info className="w-3 h-3" />
-          {t('smartAlerts.severities.info')}: {fmtNum(smartAlertEvaluation.countsBySeverity.info)}
-        </StatusBadge>
-        <StatusBadge tone="success">
-          <CheckCircle2 className="w-3 h-3" />
-          {t('smartAlerts.severities.success')}: {fmtNum(smartAlertEvaluation.countsBySeverity.success)}
-        </StatusBadge>
-      </div>
-
-      {/* Top 3 Live Alerts */}
+      {/* Top 3 Most Relevant Notifications */}
       {smartAlertEvaluation.alerts.length === 0 ? (
         <div className="px-5 py-4 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -512,46 +571,86 @@ export function DashboardPage() {
       ) : (
         <div className="divide-y divide-slate-100 dark:divide-slate-800">
           {smartAlertEvaluation.alerts.slice(0, 3).map((al) => {
-            const sevTone =
-              al.severity === 'critical'
-                ? 'danger'
-                : al.severity === 'warning' || al.severity === 'upcoming'
-                  ? 'warning'
-                  : al.severity === 'success'
-                    ? 'success'
-                    : 'info';
-            const SevIcon =
-              al.severity === 'critical'
-                ? AlertCircle
-                : al.severity === 'warning'
-                  ? AlertTriangle
-                  : al.severity === 'upcoming'
-                    ? Clock
-                    : al.severity === 'success'
-                      ? CheckCircle2
-                      : Info;
+            const grp: SimpleAlertCategory = classifySimpleAlertGroup(al);
+            const groupStyles: Record<
+              SimpleAlertCategory,
+              {
+                icon: typeof AlertCircle;
+                iconBox: string;
+                labelCls: string;
+              }
+            > = {
+              attention: {
+                icon: AlertCircle,
+                iconBox:
+                  'bg-red-50 dark:bg-red-950/70 text-red-600 dark:text-red-400 border-red-200 dark:border-red-800',
+                labelCls: 'text-red-700 dark:text-red-300',
+              },
+              reminder: {
+                icon: Clock,
+                iconBox:
+                  'bg-orange-50 dark:bg-orange-950/70 text-orange-600 dark:text-orange-400 border-orange-200 dark:border-orange-800',
+                labelCls: 'text-orange-700 dark:text-orange-300',
+              },
+              update: {
+                icon: Info,
+                iconBox:
+                  'bg-sky-50 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 border-sky-200 dark:border-sky-800',
+                labelCls: 'text-sky-700 dark:text-sky-300',
+              },
+              success: {
+                icon: CheckCircle2,
+                iconBox:
+                  'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800',
+                labelCls: 'text-emerald-700 dark:text-emerald-300',
+              },
+            };
+            const st = groupStyles[grp];
+            const GrpIcon = st.icon;
+            const timestamp = al.updatedAt || al.createdAt || al.reportDate;
+
             return (
               <button
                 key={al.id}
                 type="button"
                 onClick={() => navigate(al.route || '/alerts')}
-                className="w-full px-4 sm:px-5 py-3 text-start hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors flex items-start justify-between gap-3"
+                className="w-full px-4 sm:px-5 py-3.5 text-start hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors flex items-start justify-between gap-3"
               >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <StatusBadge tone={sevTone}>
-                      <SevIcon className="w-3 h-3" />
-                      {t(`smartAlerts.severities.${al.severity}`)}
-                    </StatusBadge>
-                    <span className="text-xs font-semibold text-[#101B35] dark:text-slate-100 truncate">
-                      {al.title}
-                    </span>
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div
+                    className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${st.iconBox}`}
+                  >
+                    <GrpIcon className="w-4 h-4" />
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-1">
-                    {al.message}
-                  </p>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className={`font-semibold ${st.labelCls}`}>
+                        {t(`smartAlerts.simpleGroups.${grp}`)}
+                      </span>
+                      {timestamp && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-400">
+                            ·
+                          </span>
+                          <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+                            {fmtDateTime(timestamp)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <div className="text-xs sm:text-sm font-semibold text-[#101B35] dark:text-slate-100 line-clamp-1">
+                      {al.title}
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                      {al.message}
+                    </p>
+                  </div>
                 </div>
-                <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-1 rtl:rotate-180" />
+
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#079B87] dark:text-teal-400 shrink-0 mt-1 whitespace-nowrap">
+                  <span>{t('smartAlerts.actions.openModule')}</span>
+                  <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
+                </span>
               </button>
             );
           })}

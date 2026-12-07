@@ -1572,6 +1572,8 @@ export interface ExpenseBudgetStatus {
   isBudgetApproaching: boolean;
 }
 
+export type SimpleAlertCategory = 'attention' | 'reminder' | 'update' | 'success';
+
 export interface BusinessSmartAlertEvaluation {
   businessId: string;
   businessName: string;
@@ -1599,6 +1601,7 @@ export interface BusinessSmartAlertEvaluation {
     activeSaleDays: number;
   };
   countsBySeverity: Record<BusinessNotificationSeverity, number>;
+  countsBySimpleGroup?: Record<SimpleAlertCategory, number>;
   debtReminders?: DebtReminderItem[];
   unifiedDebtMetrics?: DebtDashboardMetrics;
   evaluatedAtIso: string;

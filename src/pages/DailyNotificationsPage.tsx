@@ -53,6 +53,7 @@ import {
 } from '../../shared/dailyReportCalculator';
 import { DEFAULT_TIMEZONE } from '../../shared/pushNotificationEngine';
 import {
+  classifySimpleAlertGroup,
   DEFAULT_EXPIRY_ALERT_DAYS,
   DEFAULT_PAYMENT_REMINDER_DAYS,
   DEFAULT_SALES_DROP_THRESHOLD_PCT,
@@ -67,6 +68,7 @@ import {
   type BusinessNotificationStatus,
   type MultiBusinessSmartAlertPortfolio,
   type NotificationCategoriesConfig,
+  type SimpleAlertCategory,
   type SmartAlertCategory,
 } from '../types/domain';
 
@@ -84,25 +86,22 @@ const SMART_ALERT_CATEGORIES: readonly SmartAlertCategory[] = [
   'key_activity',
 ];
 
-const SEVERITIES_ORDER: readonly BusinessNotificationSeverity[] = [
-  'critical',
-  'warning',
-  'upcoming',
-  'info',
-  'success',
+const SIMPLE_MAIN_GROUPS: readonly SimpleAlertCategory[] = [
+  'attention',
+  'reminder',
+  'update',
 ];
 
-const SEVERITY_RANK: Record<BusinessNotificationSeverity, number> = {
-  critical: 5,
-  warning: 4,
-  upcoming: 3,
-  info: 2,
+const SIMPLE_GROUP_RANK: Record<SimpleAlertCategory, number> = {
+  attention: 4,
+  reminder: 3,
+  update: 2,
   success: 1,
 };
 
-function getSeverityVisual(severity: BusinessNotificationSeverity) {
-  switch (severity) {
-    case 'critical':
+function getSimpleGroupVisual(group: SimpleAlertCategory) {
+  switch (group) {
+    case 'attention':
       return {
         icon: AlertCircle,
         cardBg: 'bg-red-50/75 dark:bg-red-950/30 border-red-200 dark:border-red-900/70',
@@ -111,23 +110,14 @@ function getSeverityVisual(severity: BusinessNotificationSeverity) {
         badge: 'bg-red-50 dark:bg-red-950/70 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800',
         countText: 'text-red-700 dark:text-red-300',
       };
-    case 'warning':
+    case 'reminder':
       return {
-        icon: AlertTriangle,
+        icon: Clock,
         cardBg: 'bg-orange-50/75 dark:bg-orange-950/30 border-orange-200 dark:border-orange-900/70',
         activeRing: 'ring-2 ring-orange-500 border-orange-400 dark:border-orange-600',
         iconBox: 'bg-orange-100 dark:bg-orange-950/70 text-orange-600 dark:text-orange-400 border-orange-200 dark:border-orange-800',
         badge: 'bg-orange-50 dark:bg-orange-950/70 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-800',
         countText: 'text-orange-700 dark:text-orange-300',
-      };
-    case 'upcoming':
-      return {
-        icon: Clock,
-        cardBg: 'bg-amber-50/75 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/70',
-        activeRing: 'ring-2 ring-amber-500 border-amber-400 dark:border-amber-600',
-        iconBox: 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800',
-        badge: 'bg-amber-50 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
-        countText: 'text-amber-700 dark:text-amber-300',
       };
     case 'success':
       return {
@@ -138,15 +128,15 @@ function getSeverityVisual(severity: BusinessNotificationSeverity) {
         badge: 'bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
         countText: 'text-emerald-700 dark:text-emerald-300',
       };
-    case 'info':
+    case 'update':
     default:
       return {
         icon: Info,
-        cardBg: 'bg-blue-50/75 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900/70',
-        activeRing: 'ring-2 ring-blue-500 border-blue-400 dark:border-blue-600',
-        iconBox: 'bg-blue-100 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-800',
-        badge: 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800',
-        countText: 'text-blue-700 dark:text-blue-300',
+        cardBg: 'bg-sky-50/75 dark:bg-sky-950/30 border-sky-200 dark:border-sky-900/70',
+        activeRing: 'ring-2 ring-sky-500 border-sky-400 dark:border-sky-600',
+        iconBox: 'bg-sky-100 dark:bg-sky-950/70 text-sky-600 dark:text-sky-400 border-sky-200 dark:border-sky-800',
+        badge: 'bg-sky-50 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800',
+        countText: 'text-sky-700 dark:text-sky-300',
       };
   }
 }
@@ -206,7 +196,15 @@ export function DailyNotificationsPage() {
   const [filterDate, setFilterDate] = useState<string>('');
 
   // Smart Alerts tab filters & state
-  const [severityFilter, setSeverityFilter] = useState<'all' | BusinessNotificationSeverity>('all');
+  const initialGroup = ((): 'all' | SimpleAlertCategory => {
+    const g = urlParams.get('group');
+    if (g === 'attention' || g === 'reminder' || g === 'update' || g === 'success') {
+      return g;
+    }
+    return 'all';
+  })();
+  const [groupFilter, setGroupFilter] = useState<'all' | SimpleAlertCategory>(initialGroup);
+  const [readFilter, setReadFilter] = useState<'all' | 'unread' | 'read'>('all');
   const [alertCategoryFilter, setAlertCategoryFilter] = useState<'all' | SmartAlertCategory>('all');
   const [alertSearch, setAlertSearch] = useState('');
   const [localClosedIds, setLocalClosedIds] = useState<Record<string, 'resolved' | 'dismissed'>>({});
@@ -270,6 +268,15 @@ export function DailyNotificationsPage() {
     if (repParam) {
       setSelectedReportId(repParam);
       setActiveTab('reports');
+    }
+    const gParam = urlParams.get('group');
+    if (
+      gParam === 'attention' ||
+      gParam === 'reminder' ||
+      gParam === 'update' ||
+      gParam === 'success'
+    ) {
+      setGroupFilter(gParam);
     }
   }, [urlParams]);
 
@@ -386,31 +393,62 @@ export function DailyNotificationsPage() {
     }
 
     return merged.sort((a, b) => {
-      const sevDiff = (SEVERITY_RANK[b.severity] || 0) - (SEVERITY_RANK[a.severity] || 0);
-      if (sevDiff !== 0) return sevDiff;
+      const grpA = classifySimpleAlertGroup(a);
+      const grpB = classifySimpleAlertGroup(b);
+      const rankDiff = (SIMPLE_GROUP_RANK[grpB] || 0) - (SIMPLE_GROUP_RANK[grpA] || 0);
+      if (rankDiff !== 0) return rankDiff;
       if (a.isRead !== b.isRead) return a.isRead ? 1 : -1;
-      return (b.reportDate || '').localeCompare(a.reportDate || '');
+      const tsA =
+        typeof a.updatedAt === 'string'
+          ? a.updatedAt
+          : typeof a.createdAt === 'string'
+            ? a.createdAt
+            : a.reportDate || '';
+      const tsB =
+        typeof b.updatedAt === 'string'
+          ? b.updatedAt
+          : typeof b.createdAt === 'string'
+            ? b.createdAt
+            : b.reportDate || '';
+      return tsB.localeCompare(tsA);
     });
   }, [smartAlertEvaluation?.alerts, businessNotifications, persistedById, localClosedIds, localReadIds]);
 
-  const activeCountsBySeverity = useMemo(() => {
-    const counts: Record<BusinessNotificationSeverity, number> = {
-      critical: 0,
-      warning: 0,
-      upcoming: 0,
-      info: 0,
+  const activeCountsByGroup = useMemo(() => {
+    const counts: Record<SimpleAlertCategory, number> = {
+      attention: 0,
+      reminder: 0,
+      update: 0,
       success: 0,
     };
     for (const item of activeAlerts) {
-      counts[item.severity] = (counts[item.severity] || 0) + 1;
+      const grp = classifySimpleAlertGroup(item);
+      counts[grp] = (counts[grp] || 0) + 1;
     }
     return counts;
   }, [activeAlerts]);
 
+  const activeUnreadCount = useMemo(
+    () => activeAlerts.filter((a) => !a.isRead).length,
+    [activeAlerts],
+  );
+
+  const displayAlertsSource = useMemo(() => {
+    if (readFilter !== 'read') return activeAlerts;
+    const seen = new Set(activeAlerts.map((a) => a.id));
+    const readActive = activeAlerts.filter((a) => a.isRead);
+    const readStored = businessNotifications.filter(
+      (n) => !seen.has(n.id) && n.status !== 'dismissed' && (n.isRead || localReadIds[n.id]),
+    );
+    return [...readActive, ...readStored];
+  }, [activeAlerts, businessNotifications, localReadIds, readFilter]);
+
   const filteredActiveAlerts = useMemo(() => {
     const q = alertSearch.trim().toLowerCase();
-    return activeAlerts.filter((item) => {
-      if (severityFilter !== 'all' && item.severity !== severityFilter) return false;
+    return displayAlertsSource.filter((item) => {
+      if (readFilter === 'unread' && item.isRead) return false;
+      if (readFilter === 'read' && !item.isRead && !localReadIds[item.id]) return false;
+      if (groupFilter !== 'all' && classifySimpleAlertGroup(item) !== groupFilter) return false;
       if (
         alertCategoryFilter !== 'all' &&
         normalizeSmartAlertCategory(item.category) !== alertCategoryFilter
@@ -431,7 +469,14 @@ export function DailyNotificationsPage() {
       }
       return true;
     });
-  }, [activeAlerts, severityFilter, alertCategoryFilter, alertSearch]);
+  }, [
+    displayAlertsSource,
+    readFilter,
+    localReadIds,
+    groupFilter,
+    alertCategoryFilter,
+    alertSearch,
+  ]);
 
   const activeReport = useMemo(() => {
     if (dailyReports.length === 0) return null;
@@ -763,9 +808,9 @@ export function DailyNotificationsPage() {
         title={t('smartAlerts.headerTitle')}
         subtitle={t('smartAlerts.headerSubtitle')}
         badge={
-          activeCountsBySeverity.critical > 0 ? (
+          activeCountsByGroup.attention > 0 ? (
             <StatusBadge tone="danger">
-              {activeCountsBySeverity.critical} {t('smartAlerts.severities.critical')}
+              {activeCountsByGroup.attention} {t('smartAlerts.simpleGroups.attention')}
             </StatusBadge>
           ) : unreadBusinessNotifCount > 0 ? (
             <StatusBadge tone="indigo">
@@ -886,60 +931,161 @@ export function DailyNotificationsPage() {
       {/* TAB 1: SMART BUSINESS ALERT CENTER */}
       {activeTab === 'alerts' && (
         <div className="space-y-6">
-          {/* 5 Color-Coded Semantic Severity Cards (Icon + Label + Count) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-            {SEVERITIES_ORDER.map((sev) => {
-              const vis = getSeverityVisual(sev);
-              const Icon = vis.icon;
-              const isSelected = severityFilter === sev;
-              return (
-                <button
-                  key={sev}
-                  type="button"
-                  onClick={() => setSeverityFilter(isSelected ? 'all' : sev)}
-                  className={`text-start rounded-xl border p-3.5 transition-all nx-card-hover ${vis.cardBg} ${
-                    isSelected ? vis.activeRing : ''
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${vis.iconBox}`}
-                    >
-                      <Icon className="w-4 h-4" />
-                    </span>
-                    <span className={`text-xl font-display font-bold font-mono-tabular ${vis.countText}`}>
-                      {fmtNum(activeCountsBySeverity[sev])}
-                    </span>
-                  </div>
-                  <div className="mt-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 leading-snug">
-                    {t(`smartAlerts.severities.${sev}`)}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Search & 9-Category Filter Bar */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-3.5 flex flex-col md:flex-row md:items-center gap-3">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={alertSearch}
-                onChange={(e) => setAlertSearch(e.target.value)}
-                placeholder={t('smartAlerts.searchPlaceholder')}
-                className="w-full ps-9 pe-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30 focus:border-[#4F46E5]"
-              />
+          {/* 3 Main Alert Categories */}
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {SIMPLE_MAIN_GROUPS.map((grp) => {
+                const vis = getSimpleGroupVisual(grp);
+                const Icon = vis.icon;
+                const isSelected = groupFilter === grp;
+                return (
+                  <button
+                    key={grp}
+                    type="button"
+                    onClick={() => setGroupFilter(isSelected ? 'all' : grp)}
+                    className={`text-start rounded-xl border p-4 transition-all nx-card-hover ${vis.cardBg} ${
+                      isSelected ? vis.activeRing : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${vis.iconBox}`}
+                      >
+                        <Icon className="w-4 h-4" />
+                      </span>
+                      <span className={`text-2xl font-display font-bold font-mono-tabular ${vis.countText}`}>
+                        {fmtNum(activeCountsByGroup[grp])}
+                      </span>
+                    </div>
+                    <div className="mt-2.5 text-sm font-display font-bold text-slate-900 dark:text-slate-100">
+                      {t(`smartAlerts.simpleGroups.${grp}`)}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                      {t(`smartAlerts.simpleGroups.${grp}Hint`)}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Separate Positive Milestones Card (Green — never classified as a warning) */}
+            {(activeCountsByGroup.success > 0 || groupFilter === 'success') && (
+              <button
+                type="button"
+                onClick={() => setGroupFilter(groupFilter === 'success' ? 'all' : 'success')}
+                className={`w-full text-start rounded-xl border p-3.5 transition-all flex items-center justify-between gap-3 ${
+                  getSimpleGroupVisual('success').cardBg
+                } ${groupFilter === 'success' ? getSimpleGroupVisual('success').activeRing : ''}`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
+                      getSimpleGroupVisual('success').iconBox
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-sm font-display font-bold text-emerald-900 dark:text-emerald-100">
+                      {t('smartAlerts.simpleGroups.success')}
+                    </div>
+                    <div className="text-[11px] text-emerald-700 dark:text-emerald-300 truncate">
+                      {t('smartAlerts.simpleGroups.successHint')}
+                    </div>
+                  </div>
+                </div>
+                <span className="text-xl font-display font-bold font-mono-tabular text-emerald-700 dark:text-emerald-300 shrink-0">
+                  {fmtNum(activeCountsByGroup.success)}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {/* Read Filter Tabs (All / Unread / Read) + Search + Category Filter + Mark All Read */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+                {(
+                  [
+                    { id: 'all', label: t('smartAlerts.readFilters.all') },
+                    { id: 'unread', label: t('smartAlerts.readFilters.unread') },
+                    { id: 'read', label: t('smartAlerts.readFilters.read') },
+                  ] as const
+                ).map((rf) => (
+                  <button
+                    key={rf.id}
+                    type="button"
+                    onClick={() => setReadFilter(rf.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                      readFilter === rf.id
+                        ? 'bg-white dark:bg-slate-900 text-[#101B35] dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {rf.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {activeUnreadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextMap: Record<string, boolean> = { ...localReadIds };
+                      for (const al of activeAlerts) {
+                        nextMap[al.id] = true;
+                      }
+                      setLocalReadIds(nextMap);
+                      void markAllBusinessNotificationsRead();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    <CheckCheck className="w-3.5 h-3.5" />
+                    <span>{t('notificationCenter.markAllRead')}</span>
+                  </button>
+                )}
+
+                {(groupFilter !== 'all' ||
+                  readFilter !== 'all' ||
+                  alertCategoryFilter !== 'all' ||
+                  alertSearch.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGroupFilter('all');
+                      setReadFilter('all');
+                      setAlertCategoryFilter('all');
+                      setAlertSearch('');
+                    }}
+                    className="inline-flex items-center gap-1 px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>{t('smartAlerts.simpleGroups.all')}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col md:flex-row md:items-center gap-2.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={alertSearch}
+                  onChange={(e) => setAlertSearch(e.target.value)}
+                  placeholder={t('smartAlerts.searchPlaceholder')}
+                  className="w-full ps-9 pe-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-[#079B87]/30 focus:border-[#079B87]"
+                />
+              </div>
+
               <select
                 value={alertCategoryFilter}
                 onChange={(e) =>
                   setAlertCategoryFilter(e.target.value as 'all' | SmartAlertCategory)
                 }
                 aria-label={t('smartAlerts.categories.all')}
-                className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/30"
+                className="px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#079B87]/30 shrink-0"
               >
                 <option value="all">{t('smartAlerts.categories.all')}</option>
                 {SMART_ALERT_CATEGORIES.map((cat) => (
@@ -948,21 +1094,6 @@ export function DailyNotificationsPage() {
                   </option>
                 ))}
               </select>
-
-              {(severityFilter !== 'all' || alertCategoryFilter !== 'all' || alertSearch.trim()) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSeverityFilter('all');
-                    setAlertCategoryFilter('all');
-                    setAlertSearch('');
-                  }}
-                  className="inline-flex items-center gap-1 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  <X className="w-3.5 h-3.5" />
-                  <span>{t('smartAlerts.severities.all')}</span>
-                </button>
-              )}
             </div>
           </div>
 
@@ -1068,13 +1199,14 @@ export function DailyNotificationsPage() {
           ) : (
             <div className="space-y-3">
               {filteredActiveAlerts.map((alert) => {
-                const vis = getSeverityVisual(alert.severity);
-                const SevIcon = vis.icon;
-                const normCat = normalizeSmartAlertCategory(alert.category);
+                const simpleGroup = classifySimpleAlertGroup(alert);
+                const vis = getSimpleGroupVisual(simpleGroup);
+                const GroupIcon = vis.icon;
                 const formattedMetric = formatAlertMetric(alert);
                 const singleAdvice = aiAdviceByAlertId[alert.id];
                 const isExplaining = aiAlertBusyId === alert.id;
                 const isBusy = alertBusyId === alert.id;
+                const timestamp = alert.updatedAt || alert.createdAt || alert.reportDate;
 
                 return (
                   <div
@@ -1086,26 +1218,23 @@ export function DailyNotificationsPage() {
                         <div
                           className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 ${vis.iconBox}`}
                         >
-                          <SevIcon className="w-5 h-5" />
+                          <GroupIcon className="w-5 h-5" />
                         </div>
                         <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${vis.badge}`}
                             >
-                              <SevIcon className="w-3 h-3" />
-                              <span>{t(`smartAlerts.severities.${alert.severity}`)}</span>
+                              <GroupIcon className="w-3 h-3" />
+                              <span>{t(`smartAlerts.simpleGroups.${simpleGroup}`)}</span>
                             </span>
-                            <span className="font-semibold text-slate-700 dark:text-slate-200">
-                              {t(`smartAlerts.categories.${normCat}`)}
-                            </span>
-                            {alert.dueDate && (
+                            {timestamp && (
                               <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
-                                · {fmtDate(alert.dueDate)}
+                                {fmtDateTime(timestamp)}
                               </span>
                             )}
                             {!alert.isRead && (
-                              <span className="text-[11px] font-semibold text-[#4F46E5] dark:text-indigo-400">
+                              <span className="text-[11px] font-semibold text-[#079B87] dark:text-teal-400">
                                 · {t('notificationCenter.unreadLabel')}
                               </span>
                             )}
@@ -1191,7 +1320,7 @@ export function DailyNotificationsPage() {
                             void handleMarkAlertRead(alert);
                             navigate(alert.route);
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#101B35] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+                          className="inline-flex items-center gap-1.5 px-3.5 min-h-[36px] rounded-lg bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-teal-700 text-white text-xs font-semibold"
                         >
                           <span>{t('smartAlerts.actions.openModule')}</span>
                           <ExternalLink className="w-3.5 h-3.5" />
@@ -1404,29 +1533,32 @@ export function DailyNotificationsPage() {
 
                       <div className="grid grid-cols-3 gap-2 text-xs">
                         <div className="p-2.5 rounded-lg bg-red-50/80 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60">
-                          <div className="text-[11px] text-red-700 dark:text-red-400 font-medium">
-                            {t('smartAlerts.severities.critical')}
+                          <div className="text-[11px] text-red-700 dark:text-red-400 font-medium truncate">
+                            {t('smartAlerts.simpleGroups.attention')}
                           </div>
                           <div className="text-base font-display font-bold font-mono-tabular text-red-700 dark:text-red-300 mt-0.5">
-                            {fmtNum(ev.countsBySeverity.critical)}
+                            {fmtNum(ev.countsBySimpleGroup?.attention ?? ev.countsBySeverity.critical)}
                           </div>
                         </div>
 
                         <div className="p-2.5 rounded-lg bg-orange-50/80 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-900/60">
-                          <div className="text-[11px] text-orange-700 dark:text-orange-400 font-medium">
-                            {t('smartAlerts.severities.warning')}
+                          <div className="text-[11px] text-orange-700 dark:text-orange-400 font-medium truncate">
+                            {t('smartAlerts.simpleGroups.reminder')}
                           </div>
                           <div className="text-base font-display font-bold font-mono-tabular text-orange-700 dark:text-orange-300 mt-0.5">
-                            {fmtNum(ev.countsBySeverity.warning)}
+                            {fmtNum(
+                              ev.countsBySimpleGroup?.reminder ??
+                                ev.countsBySeverity.warning + ev.countsBySeverity.upcoming,
+                            )}
                           </div>
                         </div>
 
-                        <div className="p-2.5 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60">
-                          <div className="text-[11px] text-amber-800 dark:text-amber-400 font-medium">
-                            {t('smartAlerts.severities.upcoming')}
+                        <div className="p-2.5 rounded-lg bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900/60">
+                          <div className="text-[11px] text-sky-700 dark:text-sky-400 font-medium truncate">
+                            {t('smartAlerts.simpleGroups.update')}
                           </div>
-                          <div className="text-base font-display font-bold font-mono-tabular text-amber-800 dark:text-amber-300 mt-0.5">
-                            {fmtNum(ev.countsBySeverity.upcoming)}
+                          <div className="text-base font-display font-bold font-mono-tabular text-sky-700 dark:text-sky-300 mt-0.5">
+                            {fmtNum(ev.countsBySimpleGroup?.update ?? ev.countsBySeverity.info)}
                           </div>
                         </div>
                       </div>
@@ -2743,15 +2875,9 @@ export function DailyNotificationsPage() {
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
               {filteredNotifications.map((notif) => {
-                const priority: BusinessAlertPriority =
-                  notif.priority ??
-                  (notif.severity === 'critical'
-                    ? 'high'
-                    : notif.severity === 'warning' || notif.severity === 'upcoming'
-                      ? 'medium'
-                      : 'low');
-                const vis = getSeverityVisual(notif.severity);
-                const SevIcon = vis.icon;
+                const simpleGroup = classifySimpleAlertGroup(notif);
+                const vis = getSimpleGroupVisual(simpleGroup);
+                const GroupIcon = vis.icon;
                 const normCat = normalizeSmartAlertCategory(notif.category);
                 const catLabel = t(`dailyNotifications.categoryLabels.${notif.category}`, {
                   defaultValue: t(`smartAlerts.categories.${normCat}`),
@@ -2786,14 +2912,14 @@ export function DailyNotificationsPage() {
                       <div
                         className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${vis.iconBox}`}
                       >
-                        <SevIcon className="w-4 h-4" />
+                        <GroupIcon className="w-4 h-4" />
                       </div>
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2 text-xs">
                           <span
-                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase tracking-wide ${vis.badge}`}
+                            className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${vis.badge}`}
                           >
-                            {t(`dailyNotifications.priorityLabels.${priority}`)}
+                            {t(`smartAlerts.simpleGroups.${simpleGroup}`)}
                           </span>
                           <span className="font-semibold text-[#101B35] dark:text-slate-100 text-sm">
                             {notif.title}
@@ -2806,7 +2932,7 @@ export function DailyNotificationsPage() {
                             </StatusBadge>
                           )}
                           {!notif.isRead && (
-                            <span className="text-[11px] font-semibold text-[#4F46E5] dark:text-indigo-400">
+                            <span className="text-[11px] font-semibold text-[#079B87] dark:text-teal-400">
                               · {t('notificationCenter.unreadLabel')}
                             </span>
                           )}

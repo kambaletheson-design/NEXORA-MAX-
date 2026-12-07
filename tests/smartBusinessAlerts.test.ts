@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   aggregateMultiBusinessAlerts,
+  classifySimpleAlertGroup,
   computeCustomerDebtPortfolio,
   evaluateSmartBusinessAlerts,
   normalizeSmartAlertCategory,
@@ -16,6 +17,7 @@ import type {
   Sale,
   Shipment,
   SmartAlertCategory,
+  WeeklyBusinessReport,
 } from '../src/types/domain.js';
 
 function makeBusiness(overrides: Partial<Business> = {}): Business {
@@ -405,7 +407,28 @@ async function runSmartAlertsTests() {
 
     // No monthly budget -> triggers spike alert when today >= 1.5x of >=3-day baseline
     const noBudgetBiz = makeBusiness({ monthlyExpenseBudget: 0 });
-    const spikeEv = evaluateSmartBusinessAlerts({
+    const moderateSpikeEv = evaluateSmartBusinessAlerts({
+      business: noBudgetBiz,
+      ownerId: 'uid_owner',
+      products: [],
+      sales: [],
+      purchases: [],
+      expenses: [
+        makeExpense({ id: 'e1', amount: 20_000, expenseDate: '2026-11-10' }),
+        makeExpense({ id: 'e2', amount: 20_000, expenseDate: '2026-11-12' }),
+        makeExpense({ id: 'e3', amount: 20_000, expenseDate: '2026-11-14' }),
+        makeExpense({ id: 'e_today_mod', amount: 40_000, expenseDate: '2026-11-30' }),
+      ],
+      now: refNow,
+    });
+    assert.equal(moderateSpikeEv.budgetStatus.baselineDailyAvg, 20_000);
+    assert.equal(
+      moderateSpikeEv.alerts.find((a) => a.id === 'smart_biz_tzs_expense_budget_spike')?.severity,
+      'warning',
+    );
+
+    // Extreme unusual spike >= 2.5x baseline escalates to critical (attention)
+    const extremeSpikeEv = evaluateSmartBusinessAlerts({
       business: noBudgetBiz,
       ownerId: 'uid_owner',
       products: [],
@@ -419,10 +442,9 @@ async function runSmartAlertsTests() {
       ],
       now: refNow,
     });
-    assert.equal(spikeEv.budgetStatus.baselineDailyAvg, 20_000);
     assert.equal(
-      spikeEv.alerts.find((a) => a.id === 'smart_biz_tzs_expense_budget_spike')?.severity,
-      'warning',
+      extremeSpikeEv.alerts.find((a) => a.id === 'smart_biz_tzs_expense_budget_spike')?.severity,
+      'critical',
     );
   });
 
@@ -534,6 +556,163 @@ async function runSmartAlertsTests() {
     assert.equal(tzsGroup.totalCustomerDebts, 1_000_000);
     assert.equal(usdGroup.totalCustomerDebts, 500);
     assert.equal(portfolio.businessesWithCriticalAlerts, 2);
+  });
+
+  await test('7. Simplified categories (attention/reminder/update + separate green success), weekly report updates, and trilingual support', () => {
+    const weeklyReport: WeeklyBusinessReport = {
+      id: 'weekly_biz_tzs_2026-11-23',
+      ownerId: 'uid_owner',
+      businessId: 'biz_tzs',
+      businessName: 'Duka TZS',
+      currency: 'TZS',
+      timezone: 'Africa/Dar_es_Salaam',
+      weekStartDate: '2026-11-23',
+      weekEndDate: '2026-11-29',
+      weekStartIso: '2026-11-22T21:00:00.000Z',
+      weekEndIso: '2026-11-29T20:59:59.999Z',
+      status: 'closed',
+      generationSource: 'scheduled_cloud_function',
+      totalSales: 950_000,
+      salesCount: 18,
+      otherIncome: 0,
+      cogs: 520_000,
+      totalExpenses: 210_000,
+      expensesCount: 4,
+      expenseByCategory: { rent: 210_000 },
+      grossProfit: 430_000,
+      netProfit: 220_000,
+      profitMarginPct: 23.16,
+      productsSold: [],
+      outstandingCustomerDebts: 0,
+      unpaidCustomerDebtsCount: 0,
+      supplierDebts: 0,
+      unpaidSupplierDebtsCount: 0,
+      paymentsReceived: 420_000,
+      paymentsReceivedCount: 6,
+      supplierPaymentsMade: 0,
+      inventoryMovements: {
+        unitsSoldInWeek: 34,
+        unitsPurchasedInWeek: 0,
+        stockAdjustmentsAdded: 0,
+        stockAdjustmentsRemoved: 0,
+        movementsCount: 18,
+        closingStockUnits: 120,
+        stockCostValue: 600_000,
+        stockRetailValue: 900_000,
+        lowStockCount: 1,
+        outOfStockCount: 1,
+      },
+      businessStats: {
+        averageOrderValue: 52_777,
+        collectionRatePct: 100,
+        topSellingProduct: 'Mafuta 1L',
+        topSellingUnits: 12,
+        bestDayDate: '2026-11-28',
+        bestDaySales: 310_000,
+        activeSaleDays: 6,
+      },
+      txFingerprint: 'fp_test_weekly',
+      syncRevision: 1,
+      closedAtIso: '2026-11-30T00:05:00.000Z',
+    };
+
+    const swEv = evaluateSmartBusinessAlerts({
+      business: makeBusiness(),
+      ownerId: 'uid_owner',
+      products: [makeProduct({ id: 'p_out', name: 'Mafuta 1L', quantity: 0, minStockLevel: 5 })],
+      sales: [
+        makeSale({
+          id: 's_today',
+          totalAmount: 180_000,
+          amountPaid: 180_000,
+          balanceDue: 0,
+          paymentStatus: 'paid',
+          saleDate: '2026-11-30',
+        }),
+      ],
+      purchases: [],
+      expenses: [],
+      shipments: [
+        {
+          id: 'shp_ok',
+          ownerId: 'uid_owner',
+          businessId: 'biz_tzs',
+          createdBy: 'uid_owner',
+          trackingCode: 'TRK-100',
+          origin: 'Dar',
+          destination: 'Mwanza',
+          driverName: 'Dereva',
+          cargoDescription: 'Bidhaa',
+          weightKg: 100,
+          deliveryFee: 25_000,
+          status: 'delivered',
+          scheduledDate: '2026-11-30',
+          createdAt: '2026-11-29T10:00:00.000Z',
+          updatedAt: '2026-11-30T10:00:00.000Z',
+        },
+      ],
+      latestWeeklyReport: weeklyReport,
+      language: 'sw',
+      now: refNow,
+    });
+
+    assert.ok(swEv.countsBySimpleGroup);
+    assert.ok(swEv.countsBySimpleGroup!.attention >= 1);
+    assert.ok(swEv.countsBySimpleGroup!.update >= 2);
+    assert.ok(swEv.countsBySimpleGroup!.success >= 1);
+
+    const weeklyAlert = swEv.alerts.find((a) => a.id.includes('weekly_report'));
+    assert.ok(weeklyAlert);
+    assert.equal(classifySimpleAlertGroup(weeklyAlert!), 'update');
+    assert.equal(weeklyAlert!.title, 'Ripoti ya wiki imekamilika (2026-11-23 – 2026-11-29)');
+
+    const salesAlert = swEv.alerts.find((a) => a.id.includes('sales_recorded'));
+    assert.ok(salesAlert);
+    assert.equal(classifySimpleAlertGroup(salesAlert!), 'update');
+    assert.ok(salesAlert!.title.startsWith('Mauzo yamerekodiwa leo'));
+
+    const deliveredAlert = swEv.alerts.find((a) => a.severity === 'success');
+    assert.ok(deliveredAlert);
+    assert.equal(classifySimpleAlertGroup(deliveredAlert!), 'success');
+    // Success notifications must NEVER be classified as attention or reminder warnings
+    assert.notEqual(classifySimpleAlertGroup(deliveredAlert!), 'attention');
+    assert.notEqual(classifySimpleAlertGroup(deliveredAlert!), 'reminder');
+
+    // Every alert has a populated timestamp string
+    assert.ok(swEv.alerts.every((a) => typeof a.createdAt === 'string' && a.createdAt.length > 0));
+
+    // Verify EN & FR translations
+    const enEv = evaluateSmartBusinessAlerts({
+      business: makeBusiness(),
+      ownerId: 'uid_owner',
+      products: [makeProduct({ id: 'p_out', name: 'Cooking Oil', quantity: 0, minStockLevel: 5 })],
+      sales: [],
+      purchases: [],
+      expenses: [],
+      latestWeeklyReport: weeklyReport,
+      language: 'en',
+      now: refNow,
+    });
+    assert.equal(
+      enEv.alerts.find((a) => a.id.includes('weekly_report'))?.title,
+      'Weekly report completed (2026-11-23 – 2026-11-29)',
+    );
+
+    const frEv = evaluateSmartBusinessAlerts({
+      business: makeBusiness(),
+      ownerId: 'uid_owner',
+      products: [makeProduct({ id: 'p_out', name: 'Huile', quantity: 0, minStockLevel: 5 })],
+      sales: [],
+      purchases: [],
+      expenses: [],
+      latestWeeklyReport: weeklyReport,
+      language: 'fr',
+      now: refNow,
+    });
+    assert.equal(
+      frEv.alerts.find((a) => a.id.includes('weekly_report'))?.title,
+      'Rapport hebdomadaire terminé (2026-11-23 – 2026-11-29)',
+    );
   });
 
   console.log(`\nALL SMART BUSINESS ALERTS TESTS PASSED (${passed}/${passed})`);

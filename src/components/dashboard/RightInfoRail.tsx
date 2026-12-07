@@ -16,6 +16,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { requestNexoraAiChat } from '../../lib/aiClient';
 import { buildBusinessAiSnapshot, type BusinessAnalytics } from '../../lib/analytics';
 import { getLocalizedStatusLabel, getStatusMeta, isTerminalShipmentStatus } from '../../../shared/nexoraTrackEngine';
+import { classifySimpleAlertGroup } from '../../../shared/smartAlertsEngine';
 import type { GroundedInsightCard } from '../../../shared/dashboardFeed';
 import type { Product, Sale, Shipment } from '../../types/domain';
 
@@ -48,6 +49,7 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
     fmtMoney,
     fmtNum,
     fmtDate,
+    fmtDateTime,
     language,
   } = useAuth();
 
@@ -347,10 +349,10 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
           </div>
           <button
             type="button"
-            onClick={() => navigate('/notifications')}
+            onClick={() => navigate('/alerts')}
             className="text-xs font-semibold text-indigo-700 dark:text-indigo-400 hover:underline whitespace-nowrap shrink-0"
           >
-            {t('common.viewAll')}
+            {t('smartAlerts.dashboardViewAll')}
           </button>
         </div>
 
@@ -360,21 +362,41 @@ export function RightInfoRail({ analytics, growthInsights }: RightInfoRailProps)
           </div>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {recentNotifications.map((n) => (
-              <button
-                key={n.id}
-                type="button"
-                onClick={() => navigate(n.route || '/notifications')}
-                className="w-full px-4 py-2.5 text-start hover:bg-indigo-50/30 dark:hover:bg-slate-800/50 transition-colors"
-              >
-                <div className="text-xs font-medium text-[#101B35] dark:text-slate-100 truncate">
-                  {n.title}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
-                  {n.message}
-                </div>
-              </button>
-            ))}
+            {recentNotifications.map((n) => {
+              const grp = classifySimpleAlertGroup(n);
+              const dotCls =
+                grp === 'attention'
+                  ? 'bg-red-500'
+                  : grp === 'reminder'
+                    ? 'bg-orange-500'
+                    : grp === 'success'
+                      ? 'bg-emerald-500'
+                      : 'bg-sky-500';
+              const timestamp = n.updatedAt || n.createdAt || n.reportDate;
+              return (
+                <button
+                  key={n.id}
+                  type="button"
+                  onClick={() => navigate(n.route || '/alerts')}
+                  className="w-full px-4 py-2.5 text-start hover:bg-indigo-50/30 dark:hover:bg-slate-800/50 transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#101B35] dark:text-slate-100 truncate">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
+                      <span className="truncate">{n.title}</span>
+                    </span>
+                    {timestamp && (
+                      <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
+                        {fmtDateTime(timestamp)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5 ps-3.5">
+                    {n.message}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         )}
       </section>

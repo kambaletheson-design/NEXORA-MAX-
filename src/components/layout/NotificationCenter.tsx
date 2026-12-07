@@ -3,93 +3,56 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
-  AlertTriangle,
-  BarChart3,
+  ArrowRight,
   Bell,
-  CalendarClock,
   Check,
   CheckCheck,
   CheckCircle2,
   Clock,
   Info,
-  Package,
   Settings,
-  Sparkles,
-  TrendingDown,
-  Users,
-  Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { normalizeSmartAlertCategory } from '../../../shared/smartAlertsEngine';
+import { classifySimpleAlertGroup } from '../../../shared/smartAlertsEngine';
 import type {
   BusinessNotification,
-  BusinessNotificationSeverity,
-  SmartAlertCategory,
+  SimpleAlertCategory,
 } from '../../types/domain';
 
-type AlertFilterTab = 'all' | 'critical' | 'debts' | 'stock' | 'finance';
+type AlertFilterTab = 'all' | SimpleAlertCategory;
 
-function severityConfig(severity: BusinessNotificationSeverity) {
-  switch (severity) {
-    case 'critical':
+function simpleGroupConfig(group: SimpleAlertCategory) {
+  switch (group) {
+    case 'attention':
       return {
         icon: AlertCircle,
         surface: 'bg-red-50/75 dark:bg-red-950/35 border-red-200/90 dark:border-red-900/70',
         iconBox: 'bg-red-100 dark:bg-red-950/80 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800',
         labelText: 'text-red-700 dark:text-red-300',
       };
-    case 'warning':
+    case 'reminder':
       return {
-        icon: AlertTriangle,
+        icon: Clock,
         surface: 'bg-orange-50/75 dark:bg-orange-950/30 border-orange-200/90 dark:border-orange-900/70',
         iconBox: 'bg-orange-100 dark:bg-orange-950/80 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-800',
         labelText: 'text-orange-700 dark:text-orange-300',
       };
-    case 'upcoming':
-      return {
-        icon: Clock,
-        surface: 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200/90 dark:border-amber-900/60',
-        iconBox: 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
-        labelText: 'text-amber-800 dark:text-amber-300',
-      };
     case 'success':
       return {
         icon: CheckCircle2,
-        surface: 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200/90 dark:border-emerald-900/60',
+        surface: 'bg-emerald-50/75 dark:bg-emerald-950/25 border-emerald-200/90 dark:border-emerald-900/60',
         iconBox: 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
         labelText: 'text-emerald-700 dark:text-emerald-300',
       };
-    case 'info':
+    case 'update':
     default:
       return {
         icon: Info,
-        surface: 'bg-sky-50/70 dark:bg-sky-950/25 border-sky-200/90 dark:border-sky-900/60',
+        surface: 'bg-sky-50/75 dark:bg-sky-950/25 border-sky-200/90 dark:border-sky-900/60',
         iconBox: 'bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800',
         labelText: 'text-sky-700 dark:text-sky-300',
       };
-  }
-}
-
-function categoryIcon(category: SmartAlertCategory) {
-  switch (category) {
-    case 'customer_debt':
-      return Users;
-    case 'payable_debt':
-    case 'upcoming_payment':
-      return CalendarClock;
-    case 'low_stock':
-    case 'expiring_stock':
-      return Package;
-    case 'sales_performance':
-      return TrendingDown;
-    case 'expense_budget':
-      return Wallet;
-    case 'business_report':
-      return BarChart3;
-    case 'key_activity':
-    default:
-      return Sparkles;
   }
 }
 
@@ -100,7 +63,7 @@ export function NotificationCenter() {
     user,
     activeBusiness,
     fmtNum,
-    fmtDate,
+    fmtDateTime,
     businessNotifications,
     smartAlertEvaluation,
     markBusinessNotificationRead,
@@ -212,33 +175,15 @@ export function NotificationCenter() {
 
   const filteredAlerts = useMemo(() => {
     if (filterTab === 'all') return mergedAlerts;
-    if (filterTab === 'critical') {
-      return mergedAlerts.filter((a) => a.severity === 'critical' || a.severity === 'warning');
-    }
-    if (filterTab === 'debts') {
-      return mergedAlerts.filter((a) => {
-        const cat = normalizeSmartAlertCategory(a.category);
-        return cat === 'customer_debt' || cat === 'payable_debt' || cat === 'upcoming_payment';
-      });
-    }
-    if (filterTab === 'stock') {
-      return mergedAlerts.filter((a) => {
-        const cat = normalizeSmartAlertCategory(a.category);
-        return cat === 'low_stock' || cat === 'expiring_stock';
-      });
-    }
-    return mergedAlerts.filter((a) => {
-      const cat = normalizeSmartAlertCategory(a.category);
-      return cat === 'sales_performance' || cat === 'expense_budget' || cat === 'business_report';
-    });
+    return mergedAlerts.filter((a) => classifySimpleAlertGroup(a) === filterTab);
   }, [mergedAlerts, filterTab]);
 
   const unreadCount = useMemo(
     () => mergedAlerts.filter((a) => !a.isRead).length,
     [mergedAlerts],
   );
-  const criticalCount = useMemo(
-    () => mergedAlerts.filter((a) => a.severity === 'critical').length,
+  const unreadAttentionCount = useMemo(
+    () => mergedAlerts.filter((a) => !a.isRead && classifySimpleAlertGroup(a) === 'attention').length,
     [mergedAlerts],
   );
 
@@ -296,7 +241,7 @@ export function NotificationCenter() {
           <span
             aria-label={`${unreadCount} ${t('notificationCenter.unreadLabel')}`}
             className={`absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-mono-tabular font-semibold leading-[18px] text-center ring-2 ring-white dark:ring-slate-900 ${
-              criticalCount > 0 ? 'bg-red-600' : 'bg-orange-500'
+              unreadAttentionCount > 0 ? 'bg-red-600' : 'bg-orange-500'
             }`}
           >
             {unreadCount > 99 ? '99+' : unreadCount}
@@ -308,13 +253,13 @@ export function NotificationCenter() {
         <div
           role="dialog"
           aria-label={t('smartAlerts.headerTitle')}
-          className="fixed inset-x-3 top-[60px] sm:absolute sm:inset-auto sm:end-0 sm:top-full sm:mt-2 sm:w-[420px] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl overflow-hidden"
+          className="fixed inset-x-3 top-[60px] sm:absolute sm:inset-auto sm:end-0 sm:top-full sm:mt-2 sm:w-[430px] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl overflow-hidden"
         >
           {/* Header */}
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-[#101B35] text-white">
             <div className="min-w-0">
               <h2 className="text-xs font-display font-bold tracking-wide truncate">
-                {t('smartAlerts.navTitle')}
+                {t('smartAlerts.headerTitle')}
               </h2>
               <div className="mt-0.5 text-[11px] text-slate-300 font-mono-tabular">
                 {fmtNum(unreadCount)} {t('notificationCenter.unreadLabel')} ·{' '}
@@ -348,25 +293,25 @@ export function NotificationCenter() {
             </div>
           </div>
 
-          {/* Filter Tabs */}
+          {/* Simplified Filter Tabs */}
           <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
             <div className="flex items-center gap-1 overflow-x-auto p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg">
               {(
                 [
-                  { id: 'all', label: t('smartAlerts.categories.all') },
-                  { id: 'critical', label: t('smartAlerts.severities.critical').split(' ')[0] },
-                  { id: 'debts', label: t('smartAlerts.categories.customer_debt').split(' ')[0] },
-                  { id: 'stock', label: t('smartAlerts.categories.low_stock') },
-                  { id: 'finance', label: t('smartAlerts.categories.expense_budget').split(' ')[0] },
+                  { id: 'all', label: t('smartAlerts.readFilters.all'), activeCls: 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs' },
+                  { id: 'attention', label: t('smartAlerts.simpleGroups.attentionShort'), activeCls: 'bg-white dark:bg-slate-900 text-red-700 dark:text-red-300 shadow-xs' },
+                  { id: 'reminder', label: t('smartAlerts.simpleGroups.reminderShort'), activeCls: 'bg-white dark:bg-slate-900 text-orange-700 dark:text-orange-300 shadow-xs' },
+                  { id: 'update', label: t('smartAlerts.simpleGroups.updateShort'), activeCls: 'bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 shadow-xs' },
+                  { id: 'success', label: t('smartAlerts.simpleGroups.successShort'), activeCls: 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-xs' },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setFilterTab(tab.id)}
-                  className={`flex-1 min-w-fit px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  className={`flex-1 min-w-fit px-2 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     filterTab === tab.id
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      ? tab.activeCls
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
@@ -392,16 +337,16 @@ export function NotificationCenter() {
           ) : (
             <div className="max-h-[360px] overflow-y-auto p-2.5 space-y-2">
               {filteredAlerts.slice(0, 15).map((alert) => {
-                const normCat = normalizeSmartAlertCategory(alert.category);
-                const sevCfg = severityConfig(alert.severity);
-                const SevIcon = sevCfg.icon;
-                const CatIcon = categoryIcon(normCat);
+                const group = classifySimpleAlertGroup(alert);
+                const grpCfg = simpleGroupConfig(group);
+                const GrpIcon = grpCfg.icon;
+                const timestamp = alert.updatedAt || alert.createdAt || alert.reportDate;
 
                 return (
                   <div
                     key={alert.id}
-                    className={`rounded-xl border p-3 transition-colors ${sevCfg.surface} ${
-                      alert.isRead ? 'opacity-70' : ''
+                    className={`rounded-xl border p-3 transition-colors ${grpCfg.surface} ${
+                      alert.isRead ? 'opacity-75' : ''
                     }`}
                   >
                     <div className="flex items-start gap-2.5">
@@ -415,25 +360,20 @@ export function NotificationCenter() {
                         className="flex-1 flex items-start gap-2.5 text-start min-w-0"
                       >
                         <div
-                          className={`mt-0.5 w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${sevCfg.iconBox}`}
+                          className={`mt-0.5 w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${grpCfg.iconBox}`}
                         >
-                          <CatIcon className="w-3.5 h-3.5" />
+                          <GrpIcon className="w-4 h-4" />
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                            <span className={`inline-flex items-center gap-1 font-semibold ${sevCfg.labelText}`}>
-                              <SevIcon className="w-3 h-3 shrink-0" />
-                              <span>{t(`smartAlerts.severities.${alert.severity}`)}</span>
+                            <span className={`font-semibold ${grpCfg.labelText}`}>
+                              {t(`smartAlerts.simpleGroups.${group}`)}
                             </span>
-                            <span aria-hidden="true" className="text-slate-400">·</span>
-                            <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
-                              {t(`smartAlerts.categories.${normCat}`)}
-                            </span>
-                            {alert.dueDate && (
+                            {timestamp && (
                               <>
                                 <span aria-hidden="true" className="text-slate-400">·</span>
                                 <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
-                                  {fmtDate(alert.dueDate)}
+                                  {fmtDateTime(timestamp)}
                                 </span>
                               </>
                             )}
@@ -443,6 +383,10 @@ export function NotificationCenter() {
                           </div>
                           <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">
                             {alert.message}
+                          </div>
+                          <div className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-[#079B87] dark:text-teal-400">
+                            <span>{t('smartAlerts.actions.openModule')}</span>
+                            <ArrowRight className="w-3 h-3 rtl:rotate-180" />
                           </div>
                         </div>
                       </button>
@@ -503,3 +447,4 @@ export function NotificationCenter() {
     </div>
   );
 }
+

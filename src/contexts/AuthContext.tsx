@@ -1754,6 +1754,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const smartAlertEvaluation = useMemo<BusinessSmartAlertEvaluation | null>(() => {
     if (!activeBusiness) return null;
     const latestReport = dailyReports[0] || null;
+    const latestClosedWeeklyReport =
+      weeklyReports
+        .filter((r) => r.businessId === activeBusiness.id && r.status === 'closed')
+        .sort((a, b) => (b.weekStartDate || '').localeCompare(a.weekStartDate || ''))[0] || null;
     return evaluateSmartBusinessAlerts({
       business: activeBusiness,
       ownerId: activeBusiness.ownerId,
@@ -1767,12 +1771,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       shipments: verifiedWorkspace.shipments,
       customers: verifiedWorkspace.customers,
       latestReport,
+      latestWeeklyReport: latestClosedWeeklyReport,
       preferences: notificationPreferences,
       language,
     });
   }, [
     activeBusiness,
     dailyReports,
+    weeklyReports,
     verifiedWorkspace.products,
     verifiedWorkspace.sales,
     verifiedWorkspace.debts,

@@ -35,6 +35,7 @@ import type {
   Sale,
   Shipment,
   SupportedLanguage,
+  WeeklyBusinessReport,
 } from '../types/domain';
 
 function clampStr(val: string | undefined | null, maxLen: number): string {
@@ -406,6 +407,7 @@ export async function fetchAllBusinessesSmartAlertsPortfolio(params: {
         shpSnap,
         custSnap,
         repSnap,
+        weeklyRepSnap,
         prefSnap,
         debtSnap,
         debtPaySnap,
@@ -438,6 +440,9 @@ export async function fetchAllBusinessesSmartAlertsPortfolio(params: {
           ? getDocs(query(collection(db, 'daily_business_reports'), where('businessId', '==', biz.id), limit(5))).catch(() => null)
           : Promise.resolve(null),
         canReports
+          ? getDocs(query(collection(db, 'weekly_business_reports'), where('businessId', '==', biz.id), limit(6))).catch(() => null)
+          : Promise.resolve(null),
+        canReports
           ? getDocs(query(collection(db, 'notification_preferences'), where('businessId', '==', biz.id), limit(1))).catch(() => null)
           : Promise.resolve(null),
         canDebts
@@ -464,6 +469,12 @@ export async function fetchAllBusinessesSmartAlertsPortfolio(params: {
             .map((d) => d.data() as DailyBusinessReport)
             .sort((a, b) => (b.reportDate || '').localeCompare(a.reportDate || ''))
         : [];
+      const latestClosedWeeklyReport = weeklyRepSnap
+        ? weeklyRepSnap.docs
+            .map((d) => d.data() as WeeklyBusinessReport)
+            .filter((r) => r.status === 'closed')
+            .sort((a, b) => (b.weekStartDate || '').localeCompare(a.weekStartDate || ''))[0] || null
+        : null;
       const prefs = prefSnap && prefSnap.docs[0]
         ? (prefSnap.docs[0].data() as NotificationPreferences)
         : null;
@@ -482,6 +493,7 @@ export async function fetchAllBusinessesSmartAlertsPortfolio(params: {
           shipments,
           customers,
           latestReport: reports[0] || null,
+          latestWeeklyReport: latestClosedWeeklyReport,
           preferences: prefs,
           language: params.language,
         }),

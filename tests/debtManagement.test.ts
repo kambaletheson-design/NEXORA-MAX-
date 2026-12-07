@@ -175,10 +175,13 @@ async function runDebtManagementTests() {
         ['d_7d', 'due_7_days'],
       ],
     );
-    assert.ok(reminders[0].message.includes('DENI LIMECHELEWA'));
-    assert.ok(reminders[1].message.includes('LEO NI SIKU YA MALIPO'));
-    assert.ok(reminders[2].message.includes('Tahadhari'));
-    assert.ok(reminders[3].message.includes('Ukumbusho'));
+    assert.ok(reminders[0].title.includes('limechelewa'));
+    assert.ok(reminders[0].message.includes('yamechelewa'));
+    assert.ok(reminders[1].title.includes('linadaiwa leo'));
+    assert.ok(reminders[1].message.includes('kulipwa leo'));
+    assert.ok(reminders[2].message.includes('yanakaribia'));
+    assert.ok(reminders[3].message.includes('ndani ya siku'));
+    assert.ok(reminders.every((r) => typeof r.pushBody === 'string' && r.pushBody.length > 0));
     assert.equal(reminders.some((r) => r.debtId === 'd_paid' || r.debtId === 'd_far'), false);
   });
 
