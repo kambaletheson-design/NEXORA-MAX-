@@ -74,6 +74,8 @@ export function AiAssistantPage() {
     shipments,
     marketplaceOrders,
     debts,
+    verifiedWorkspace,
+    weeklyReports,
     todayBizDate,
     aiReports,
     smartAlertEvaluation,
@@ -170,7 +172,7 @@ export function AiAssistantPage() {
     [products, sales, expenses, range, incomes, purchases, activeBusiness?.timezone],
   );
 
-  const lookbackDays = range === '7d' ? 7 : range === '90d' ? 90 : 30;
+  const lookbackDays = range === 'week' || range === '7d' ? 7 : range === '90d' ? 90 : 30;
   const intelligence = useMemo(
     () =>
       computeBusinessIntelligence({
@@ -216,6 +218,9 @@ export function AiAssistantPage() {
       incomes,
       purchases,
       debts,
+      debtPayments: verifiedWorkspace.debtPayments,
+      stockMovements,
+      weeklyReports,
       smartAlertEvaluation,
       todayDate: todayBizDate,
     });
@@ -387,7 +392,7 @@ export function AiAssistantPage() {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg">
-              {(['7d', '30d', '90d', 'all'] as DateRangePreset[]).map((preset) => (
+              {(['week', '7d', '30d', '90d', 'all'] as DateRangePreset[]).map((preset) => (
                 <button
                   key={preset}
                   type="button"

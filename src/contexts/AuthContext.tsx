@@ -56,7 +56,7 @@ import {
 import {
   computeWeeklyBusinessReport,
   getWeeklyCycleBounds,
-  WEEKLY_CYCLE_TIMEZONE,
+  resolveWeeklyCycleTimezone,
 } from '../../shared/weeklyCycleEngine';
 import {
   requestWeeklyAiAnalysis,
@@ -963,9 +963,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [regionalFormat],
   );
 
+  const [liveDateTick, setLiveDateTick] = useState<string>(() =>
+    todayIsoDate(resolveWeeklyCycleTimezone(activeBusiness?.timezone)),
+  );
+
+  useEffect(() => {
+    const tz = resolveWeeklyCycleTimezone(activeBusiness?.timezone);
+    const checkDateRollover = () => {
+      const next = todayIsoDate(tz);
+      setLiveDateTick((prev) => (prev === next ? prev : next));
+    };
+    checkDateRollover();
+    const timer = window.setInterval(checkDateRollover, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        checkDateRollover();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', checkDateRollover);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', checkDateRollover);
+    };
+  }, [activeBusiness?.timezone]);
+
   const todayBizDate = useMemo(
-    () => todayIsoDate(activeBusiness?.timezone || DEFAULT_TIMEZONE),
-    [activeBusiness?.timezone],
+    () => liveDateTick || todayIsoDate(resolveWeeklyCycleTimezone(activeBusiness?.timezone)),
+    [liveDateTick, activeBusiness?.timezone],
   );
 
   const marketplaceListings = useMemo(() => {
@@ -1612,11 +1638,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const currentWeekPreview = useMemo<WeeklyBusinessReport | null>(() => {
     if (!activeBusiness) return null;
-    const tz =
-      activeBusiness.timezone && activeBusiness.timezone.trim().length >= 2
-        ? activeBusiness.timezone.trim()
-        : WEEKLY_CYCLE_TIMEZONE;
-    const bounds = getWeeklyCycleBounds(new Date(), tz);
+    const tz = resolveWeeklyCycleTimezone(activeBusiness.timezone);
+    const bounds = getWeeklyCycleBounds(todayBizDate, tz);
     const prevClosed =
       weeklyReports.find(
         (r) =>
@@ -2173,19 +2196,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     ) {
       return;
     }
-    const tz =
-      activeBusiness.timezone && activeBusiness.timezone.trim().length >= 2
-        ? activeBusiness.timezone.trim()
-        : WEEKLY_CYCLE_TIMEZONE;
-    const bounds = getWeeklyCycleBounds(new Date(), tz);
+    const tz = resolveWeeklyCycleTimezone(activeBusiness.timezone);
+    const bounds = getWeeklyCycleBounds(todayBizDate, tz);
+    const salesTotalCents = Math.round(
+      verifiedWorkspace.sales.reduce((acc, s) => acc + Number(s.totalAmount || 0) + Number(s.amountPaid || 0), 0) * 100,
+    );
+    const expensesTotalCents = Math.round(
+      verifiedWorkspace.expenses.reduce((acc, e) => acc + Number(e.amount || 0), 0) * 100,
+    );
+    const paymentsTotalCents = Math.round(
+      verifiedWorkspace.debtPayments.reduce((acc, dp) => acc + Number(dp.amountPaid || 0), 0) * 100,
+    );
     const sig = [
       activeBusiness.id,
       bounds.weekStartDate,
       verifiedWorkspace.sales.length,
+      salesTotalCents,
       verifiedWorkspace.expenses.length,
+      expensesTotalCents,
       verifiedWorkspace.incomes.length,
       verifiedWorkspace.purchases.length,
       verifiedWorkspace.debtPayments.length,
+      paymentsTotalCents,
+      stockMovements.length,
       weeklyReports.length,
     ].join('|');
 
@@ -2206,14 +2239,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isOnline,
     profile?.accountStatus,
     canAccessModule,
-    verifiedWorkspace.sales.length,
-    verifiedWorkspace.expenses.length,
+    todayBizDate,
+    verifiedWorkspace.sales,
+    verifiedWorkspace.expenses,
     verifiedWorkspace.incomes.length,
     verifiedWorkspace.purchases.length,
-    verifiedWorkspace.debtPayments.length,
+    verifiedWorkspace.debtPayments,
+    stockMovements.length,
     weeklyReports.length,
     refreshWeeklyCycleNow,
   ]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let reconcileTimer: number | undefined;
+    const onOfflineSyncCompleted = () => {
+      if (!authReady || !user || !emailVerified || !activeBusiness || !isOnline || !canAccessModule('reports')) {
+        return;
+      }
+      if (reconcileTimer) window.clearTimeout(reconcileTimer);
+      reconcileTimer = window.setTimeout(() => {
+        void refreshWeeklyCycleNow('offline_reconcile');
+      }, 1200);
+    };
+    window.addEventListener('nexora:offline-sync-completed', onOfflineSyncCompleted);
+    return () => {
+      if (reconcileTimer) window.clearTimeout(reconcileTimer);
+      window.removeEventListener('nexora:offline-sync-completed', onOfflineSyncCompleted);
+    };
+  }, [authReady, user, emailVerified, activeBusiness, isOnline, canAccessModule, refreshWeeklyCycleNow]);
 
   // Debounced verified-change BI alert refresh: refreshes today's daily business alerts
   // strictly when server-confirmed business records change (ignores unconfirmed offline queue items).

@@ -37,8 +37,18 @@ import {
   isNotificationCategoryEnabled,
   normalizePushLanguage,
 } from '../shared/pushNotificationEngine.js';
-import { mergeSalesRecords } from '../shared/salesAggregation.js';
+import { mergeSalesRecords, resolveSaleDateKey } from '../shared/salesAggregation.js';
 import { buildMessagingFcmNotification } from '../shared/messagingEngine.js';
+import {
+  addDaysToIsoDate,
+  buildFallbackWeeklyAiAnalysis,
+  buildWeeklyReportDocId,
+  computeWeeklyBusinessReport,
+  findWeeksNeedingClosureOrSync,
+  getWeeklyCycleBounds,
+  resolveWeeklyCycleTimezone,
+  WEEKLY_CYCLE_TIMEZONE,
+} from '../shared/weeklyCycleEngine.js';
 import type {
   Business,
   BusinessNotification,
@@ -53,8 +63,11 @@ import type {
   Purchase,
   Sale,
   Shipment,
+  StockMovementRecord,
   SupportedCurrency,
   SupportedLanguage,
+  WeeklyAiInsights,
+  WeeklyBusinessReport,
 } from '../src/types/domain';
 import {
   adminUserStatusSchema,
@@ -75,6 +88,7 @@ import {
   smartAlertAdviseSchema,
   timingSafeSecretEqual,
   trackingCodeIssueRequestSchema,
+  weeklyReportAnalyzeSchema,
 } from './_securityMiddleware.js';
 
 interface FirebaseConfigFile {
@@ -326,12 +340,24 @@ interface ParsedGeminiErrorPayload {
 
 function parseGeminiUpstreamError(error: unknown, fallbackMessage: string): ParsedGeminiErrorDetails {
   const errObj = error as {
+    name?: string;
     status?: number;
+    statusCode?: number;
     code?: number | string;
     message?: string;
+    cause?: { code?: string; message?: string };
     errorDetails?: Array<Record<string, unknown>>;
   };
-  const rawMessage = typeof errObj?.message === 'string' ? errObj.message : fallbackMessage;
+  const errName = typeof errObj?.name === 'string' ? errObj.name : '';
+  const causeMsg = typeof errObj?.cause?.message === 'string' ? errObj.cause.message : '';
+  const causeCode = typeof errObj?.cause?.code === 'string' ? errObj.cause.code : '';
+  const rawMessage = [
+    typeof errObj?.message === 'string' ? errObj.message : fallbackMessage,
+    causeMsg,
+    causeCode,
+  ]
+    .filter(Boolean)
+    .join(' ');
   let parsedBody: ParsedGeminiErrorPayload | null = null;
 
   const jsonStart = rawMessage.indexOf('{');
@@ -359,7 +385,9 @@ function parseGeminiUpstreamError(error: unknown, fallbackMessage: string): Pars
       ? inner.code
       : typeof errObj?.status === 'number'
         ? errObj.status
-        : null;
+        : typeof errObj?.statusCode === 'number'
+          ? errObj.statusCode
+          : null;
   const errorStatus = typeof inner?.status === 'string' ? inner.status : '';
   const reason = typeof errorInfo?.reason === 'string' ? errorInfo.reason : '';
   const service =
@@ -373,9 +401,11 @@ function parseGeminiUpstreamError(error: unknown, fallbackMessage: string): Pars
   let httpStatus =
     typeof errObj?.status === 'number' && errObj.status >= 400 && errObj.status < 600
       ? errObj.status
-      : typeof errorCode === 'number' && errorCode >= 400 && errorCode < 600
-        ? errorCode
-        : 500;
+      : typeof errObj?.statusCode === 'number' && errObj.statusCode >= 400 && errObj.statusCode < 600
+        ? errObj.statusCode
+        : typeof errorCode === 'number' && errorCode >= 400 && errorCode < 600
+          ? errorCode
+          : 500;
 
   if (httpStatus === 500) {
     if (errorStatus === 'UNAUTHENTICATED' || reason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED') {
@@ -385,9 +415,16 @@ function parseGeminiUpstreamError(error: unknown, fallbackMessage: string): Pars
     } else if (errorStatus === 'RESOURCE_EXHAUSTED' || rawMessage.includes('RESOURCE_EXHAUSTED')) {
       httpStatus = 429;
     } else if (
+      errName === 'AbortError' ||
+      /timeout|timed out|abort|deadline|und_err_connect_timeout|etimedout/i.test(rawMessage)
+    ) {
+      httpStatus = 504;
+    } else if (
       errorStatus === 'UNAVAILABLE' ||
       rawMessage.includes('UNAVAILABLE') ||
-      /high demand|service unavailable|overloaded/i.test(rawMessage)
+      /high demand|service unavailable|overloaded|fetch failed|econnreset|econnrefused|enotfound|socket hang up|other side closed|empty response/i.test(
+        rawMessage,
+      )
     ) {
       httpStatus = 503;
     } else if (errorStatus === 'NOT_FOUND' || rawMessage.includes('NOT_FOUND')) {
@@ -398,8 +435,6 @@ function parseGeminiUpstreamError(error: unknown, fallbackMessage: string): Pars
       rawMessage.includes('API_KEY_INVALID')
     ) {
       httpStatus = 400;
-    } else if (/timeout|timed out|abort|deadline/i.test(rawMessage)) {
-      httpStatus = 504;
     }
   }
 
@@ -423,10 +458,29 @@ function isRetryableGeminiError(parsed: ParsedGeminiErrorDetails): boolean {
     parsed.httpStatus === 429 ||
     parsed.errorStatus === 'UNAVAILABLE' ||
     parsed.errorStatus === 'RESOURCE_EXHAUSTED' ||
-    /high demand|temporarily|try again|econnreset|socket hang up|etimedout|fetch failed|timeout|timed out|aborted/i.test(
+    /high demand|temporarily|try again|econnreset|socket hang up|etimedout|fetch failed|timeout|timed out|aborted|empty response/i.test(
       parsed.cleanMessage,
     )
   );
+}
+
+function extractGeminiResponseText(response: {
+  text?: string;
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{ text?: string; thought?: boolean }>;
+    };
+  }>;
+}): string {
+  const direct = (response.text || '').trim();
+  if (direct) return direct;
+  const parts = response.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .filter((p) => p && !p.thought && typeof p.text === 'string')
+    .map((p) => p.text as string)
+    .join('')
+    .trim();
 }
 
 async function generateWithTimeout(
@@ -467,9 +521,9 @@ async function runGeminiGenerateContent(
     throw new Error('No Gemini API key configured.');
   }
 
-  const perAttemptTimeoutMs = Math.max(5_000, opts?.timeoutMs ?? 11_500);
-  const totalBudgetMs = Math.max(perAttemptTimeoutMs, opts?.totalBudgetMs ?? 25_000);
-  const maxAttempts = Math.max(1, Math.min(3, opts?.maxAttempts ?? 3));
+  const perAttemptTimeoutMs = Math.max(5_000, opts?.timeoutMs ?? 18_500);
+  const totalBudgetMs = Math.max(perAttemptTimeoutMs, opts?.totalBudgetMs ?? 27_500);
+  const maxAttempts = Math.max(1, Math.min(3, opts?.maxAttempts ?? 2));
   const startedAt = Date.now();
   const vertexOverride = resolveVertexOverrideFlag();
   // Always prefer Gemini Developer API (generativelanguage.googleapis.com) for both AIza* and AQ.*
@@ -489,10 +543,16 @@ async function runGeminiGenerateContent(
 
       try {
         const response = await generateWithTimeout(primaryClient, params, attemptTimeout);
-        if ((response.text || '').trim()) {
-          return response;
+        const extracted = extractGeminiResponseText(response as Parameters<typeof extractGeminiResponseText>[0]);
+        if (extracted) {
+          return { ...(response as object), text: extracted } as typeof response;
         }
         lastError = new Error('Gemini returned an empty response.');
+        const remainingAfterEmpty = totalBudgetMs - (Date.now() - startedAt);
+        if (attempt < maxAttempts && remainingAfterEmpty >= 4_500) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          continue;
+        }
       } catch (err: unknown) {
         lastError = err;
         const parsed = parseGeminiUpstreamError(err, 'Gemini generation failed');
@@ -508,8 +568,11 @@ async function runGeminiGenerateContent(
           try {
             const alternateClient = buildGeminiClientForKey(apiKey, fallbackMode);
             const altResponse = await generateWithTimeout(alternateClient, params, attemptTimeout);
-            if ((altResponse.text || '').trim()) {
-              return altResponse;
+            const altExtracted = extractGeminiResponseText(
+              altResponse as Parameters<typeof extractGeminiResponseText>[0],
+            );
+            if (altExtracted) {
+              return { ...(altResponse as object), text: altExtracted } as typeof altResponse;
             }
           } catch (altErr: unknown) {
             const altParsed = parseGeminiUpstreamError(altErr, '');
@@ -521,12 +584,73 @@ async function runGeminiGenerateContent(
         }
 
         const remainingAfterErr = totalBudgetMs - (Date.now() - startedAt);
-        if (attempt < maxAttempts && remainingAfterErr >= 4_500 && isRetryableGeminiError(parsed)) {
-          const baseDelay = parsed.httpStatus === 504 || parsed.httpStatus === 408 ? 250 : 600;
+        if (
+          params.model === 'gemini-4-hydrogen' &&
+          remainingAfterErr >= 4_500 &&
+          (parsed.httpStatus === 503 || parsed.errorStatus === 'UNAVAILABLE')
+        ) {
+          try {
+            const fallbackConfig = params.config ? { ...params.config } : undefined;
+            if (fallbackConfig && 'thinkingConfig' in fallbackConfig) {
+              delete (fallbackConfig as Record<string, unknown>).thinkingConfig;
+            }
+            const fbResponse = await generateWithTimeout(
+              primaryClient,
+              {
+                ...params,
+                model: 'gemini-3.1-flash-lite',
+                ...(fallbackConfig ? { config: fallbackConfig } : {}),
+              },
+              Math.min(perAttemptTimeoutMs, remainingAfterErr),
+            );
+            const fbExtracted = extractGeminiResponseText(
+              fbResponse as Parameters<typeof extractGeminiResponseText>[0],
+            );
+            if (fbExtracted) {
+              return { ...(fbResponse as object), text: fbExtracted } as typeof fbResponse;
+            }
+          } catch (fbErr: unknown) {
+            lastError = fbErr;
+          }
+        }
+
+        const remainingAfterFallback = totalBudgetMs - (Date.now() - startedAt);
+        if (attempt < maxAttempts && remainingAfterFallback >= 4_500 && isRetryableGeminiError(parsed)) {
+          const baseDelay = parsed.httpStatus === 504 || parsed.httpStatus === 408 ? 250 : 500;
           const delayMs = baseDelay * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200);
-          if (remainingAfterErr - delayMs >= 4_000) {
+          if (remainingAfterFallback - delayMs >= 4_000) {
             await new Promise((resolve) => setTimeout(resolve, delayMs));
             continue;
+          }
+        }
+
+        if (
+          params.model === 'gemini-4-hydrogen' &&
+          remainingAfterFallback >= 4_500 &&
+          isRetryableGeminiError(parsed)
+        ) {
+          try {
+            const fallbackConfig = params.config ? { ...params.config } : undefined;
+            if (fallbackConfig && 'thinkingConfig' in fallbackConfig) {
+              delete (fallbackConfig as Record<string, unknown>).thinkingConfig;
+            }
+            const fbResponse = await generateWithTimeout(
+              primaryClient,
+              {
+                ...params,
+                model: 'gemini-3.1-flash-lite',
+                ...(fallbackConfig ? { config: fallbackConfig } : {}),
+              },
+              Math.min(perAttemptTimeoutMs, remainingAfterFallback),
+            );
+            const fbExtracted = extractGeminiResponseText(
+              fbResponse as Parameters<typeof extractGeminiResponseText>[0],
+            );
+            if (fbExtracted) {
+              return { ...(fbResponse as object), text: fbExtracted } as typeof fbResponse;
+            }
+          } catch (fbErr: unknown) {
+            lastError = fbErr;
           }
         }
 
@@ -787,13 +911,18 @@ async function verifyBusinessMemberPermission(
     return { ok: true, ownerId: uid, isOwner: true };
   }
 
-  const bizRes = await fetchImpl(
-    `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
-    {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
-    },
-  );
+  let bizRes: globalThis.Response;
+  try {
+    bizRes = await fetchImpl(
+      `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    );
+  } catch {
+    return { ok: false, status: 503, error: 'Unable to verify business access right now.' };
+  }
 
   if (bizRes.status === 404) {
     return { ok: false, status: 404, error: 'Business workspace not found.' };
@@ -805,7 +934,7 @@ async function verifyBusinessMemberPermission(
     return { ok: false, status: 503, error: 'Unable to verify business access right now.' };
   }
 
-  const bizDoc = (await bizRes.json()) as {
+  const bizDoc = (await bizRes.json().catch(() => ({}))) as {
     fields?: { ownerId?: { stringValue?: string } };
   };
   const ownerId = bizDoc.fields?.ownerId?.stringValue;
@@ -817,19 +946,24 @@ async function verifyBusinessMemberPermission(
   }
 
   const memberId = `${businessId}_${uid}`;
-  const memberRes = await fetchImpl(
-    `${firestoreBase}/documents/business_members/${encodeURIComponent(memberId)}`,
-    {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
-    },
-  );
+  let memberRes: globalThis.Response;
+  try {
+    memberRes = await fetchImpl(
+      `${firestoreBase}/documents/business_members/${encodeURIComponent(memberId)}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    );
+  } catch {
+    return { ok: false, status: 503, error: 'Unable to verify business membership right now.' };
+  }
 
   if (!memberRes.ok) {
     return { ok: false, status: 403, error: 'Forbidden: Business access denied.' };
   }
 
-  const memberDoc = (await memberRes.json()) as {
+  const memberDoc = (await memberRes.json().catch(() => ({}))) as {
     fields?: {
       businessId?: { stringValue?: string };
       memberUid?: { stringValue?: string };
@@ -896,6 +1030,14 @@ export interface CreateApiAppOptions {
     generateContent?: (
       params: Parameters<GoogleGenAI['models']['generateContent']>[0],
     ) => Promise<{ text?: string }>;
+    fetchBusinessContext?: (params: {
+      firestoreBase: string;
+      token: string;
+      uid: string;
+      ownerId: string;
+      businessId: string;
+      clientContext: Record<string, unknown>;
+    }) => Promise<Record<string, unknown>>;
   };
 }
 
@@ -913,7 +1055,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(securityHeadersMiddleware);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   const generalApiLimiter = new SlidingWindowRateLimiter({
     windowMs: 60_000,
@@ -2139,6 +2281,471 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     return out;
   }
 
+  async function fetchAuthorizedBusinessAiContext(params: {
+    firestoreBase: string;
+    token: string;
+    uid: string;
+    ownerId: string;
+    businessId: string;
+    clientContext: Record<string, unknown>;
+  }): Promise<Record<string, unknown>> {
+    const { firestoreBase, token, ownerId, businessId, clientContext } = params;
+    const round2Local = (n: number) => (Number.isFinite(n) ? Math.round(n * 100) / 100 : 0);
+
+    const timedFetch = async (url: string, init: RequestInit) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4_500);
+      try {
+        return await fetch(url, { ...init, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const queryCollection = async (
+      collectionId: string,
+      whereClause?: Record<string, unknown>,
+      parentSubpath = '',
+      rowLimit = 400,
+    ): Promise<Array<Record<string, unknown>>> => {
+      const cleanParent = parentSubpath ? `/${parentSubpath.replace(/^\/+/, '')}` : '';
+      const url = `${firestoreBase}/documents${cleanParent}:runQuery`;
+      const res = await timedFetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId }],
+            ...(whereClause ? { where: whereClause } : {}),
+            limit: rowLimit,
+          },
+        }),
+      });
+      if (!res.ok) return [];
+      const rows = (await res.json().catch(() => [])) as Array<{
+        document?: { name?: string; fields?: Record<string, Record<string, unknown>> };
+      }>;
+      if (!Array.isArray(rows)) return [];
+      return rows
+        .filter((row) => row.document?.name)
+        .map((row) => {
+          const docId = row.document!.name!.split('/').pop() || '';
+          const decoded = decodeFirestoreFields(row.document!.fields);
+          return { ...decoded, id: String(decoded.id || docId) };
+        });
+    };
+
+    const getBizDoc = async (): Promise<Record<string, unknown> | null> => {
+      const res = await timedFetch(
+        `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!res.ok) return null;
+      const json = (await res.json().catch(() => null)) as {
+        fields?: Record<string, Record<string, unknown>>;
+      } | null;
+      if (!json?.fields) return null;
+      return { ...decodeFirestoreFields(json.fields), id: businessId };
+    };
+
+    const bizOwnerFilter = {
+      compositeFilter: {
+        op: 'AND',
+        filters: [
+          { fieldFilter: { field: { fieldPath: 'ownerId' }, op: 'EQUAL', value: { stringValue: ownerId } } },
+          { fieldFilter: { field: { fieldPath: 'businessId' }, op: 'EQUAL', value: { stringValue: businessId } } },
+        ],
+      },
+    };
+
+    const settled = await Promise.allSettled([
+      getBizDoc(),
+      queryCollection('products', bizOwnerFilter, '', 350),
+      queryCollection('sales', undefined, `businesses/${encodeURIComponent(businessId)}`, 400),
+      queryCollection('sales', bizOwnerFilter, '', 400),
+      queryCollection('expenses', bizOwnerFilter, '', 400),
+      queryCollection('incomes', bizOwnerFilter, '', 300),
+      queryCollection('purchases', bizOwnerFilter, '', 300),
+      queryCollection('debts', bizOwnerFilter, '', 300),
+      queryCollection('debt_payments', bizOwnerFilter, '', 350),
+      queryCollection('weekly_business_reports', bizOwnerFilter, '', 26),
+    ]);
+
+    const readArr = <T,>(idx: number): T[] => {
+      const entry = settled[idx];
+      return entry && entry.status === 'fulfilled' && Array.isArray(entry.value)
+        ? (entry.value as T[])
+        : [];
+    };
+
+    const bizDoc = settled[0]?.status === 'fulfilled' ? (settled[0].value as Record<string, unknown> | null) : null;
+    const products = readArr<Product>(1).filter((p) => p.status !== 'archived');
+    const mergedSales = mergeSalesRecords(readArr<Sale>(2), readArr<Sale>(3)).filter(
+      (s) => !s.businessId || s.businessId === businessId,
+    );
+    const expenses = readArr<Expense>(4);
+    const incomes = readArr<Income>(5);
+    const purchases = readArr<Purchase>(6);
+    const debts = readArr<DebtRecord>(7);
+    const debtPayments = readArr<DebtPaymentRecord>(8);
+    const weeklyReports = readArr<WeeklyBusinessReport>(9).sort((a, b) =>
+      String(b.weekStartDate || '').localeCompare(String(a.weekStartDate || '')),
+    );
+
+    const hasServerData =
+      Boolean(bizDoc) ||
+      products.length > 0 ||
+      mergedSales.length > 0 ||
+      expenses.length > 0 ||
+      debts.length > 0 ||
+      weeklyReports.length > 0;
+
+    if (!hasServerData) {
+      return clientContext;
+    }
+
+    const effectiveTz = resolveWeeklyCycleTimezone(
+      String(bizDoc?.timezone || clientContext.timezone || WEEKLY_CYCLE_TIMEZONE),
+    );
+    const currentBounds = getWeeklyCycleBounds(new Date(), effectiveTz);
+    const todayIso = currentBounds.referenceDateKey;
+    const rolling7dStart = addDaysToIsoDate(todayIso, -6);
+
+    const productById = new Map<string, Product>(products.map((p) => [p.id, p]));
+    const closedWeeklyReports = weeklyReports.filter((w) => w.status === 'closed');
+
+    // Today's exact verified metrics
+    const todaySales = mergedSales.filter((s) => resolveSaleDateKey(s, effectiveTz) === todayIso);
+    const todayExpensesList = expenses.filter(
+      (e) => String(e.expenseDate || e.createdAt || '').slice(0, 10) === todayIso,
+    );
+    const todayIncomesList = incomes.filter(
+      (i) => String(i.incomeDate || i.createdAt || '').slice(0, 10) === todayIso,
+    );
+    const todaySalesRevenue = round2Local(todaySales.reduce((a, s) => a + Number(s.totalAmount || 0), 0));
+    const todayOtherIncome = round2Local(todayIncomesList.reduce((a, i) => a + Number(i.amount || 0), 0));
+    const todayRevenue = round2Local(todaySalesRevenue + todayOtherIncome);
+    const todayCashCollected = round2Local(
+      todaySales.reduce((a, s) => a + Number(s.amountPaid || 0), 0) + todayOtherIncome,
+    );
+    const todayCogs = round2Local(todaySales.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const todayExpenses = round2Local(todayExpensesList.reduce((a, e) => a + Number(e.amount || 0), 0));
+    const todayNetProfit = round2Local(todayRevenue - todayCogs - todayExpenses);
+
+    const todayProdMap = new Map<string, { name: string; unitsSold: number; revenue: number }>();
+    for (const sale of todaySales) {
+      for (const item of sale.items || []) {
+        const key = item.productId || item.productName || 'item';
+        const prev = todayProdMap.get(key);
+        if (prev) {
+          prev.unitsSold = round2Local(prev.unitsSold + Number(item.quantity || 0));
+          prev.revenue = round2Local(prev.revenue + Number(item.lineTotal || 0));
+        } else {
+          todayProdMap.set(key, {
+            name: item.productName || productById.get(key)?.name || 'Item',
+            unitsSold: round2Local(Number(item.quantity || 0)),
+            revenue: round2Local(Number(item.lineTotal || 0)),
+          });
+        }
+      }
+    }
+
+    // Current Monday–Sunday business week in Africa/Dar_es_Salaam (via shared weeklyCycleEngine)
+    const bizCurrency = String(bizDoc?.currency || clientContext.currency || 'TZS') as SupportedCurrency;
+    const bizName = String(bizDoc?.name || clientContext.businessName || 'Business');
+    const currentWeekLive = computeWeeklyBusinessReport({
+      businessId,
+      ownerId,
+      businessName: bizName,
+      currency: bizCurrency,
+      timezone: effectiveTz,
+      weekStartDate: currentBounds.weekStartDate,
+      status: 'open',
+      generationSource: 'manual',
+      sales: mergedSales,
+      expenses,
+      incomes,
+      purchases,
+      products,
+      debts,
+      debtPayments,
+      previousWeekReport: closedWeeklyReports[0] || null,
+    });
+
+    // Rolling 7-day metrics
+    const sales7d = mergedSales.filter((s) => {
+      const d = resolveSaleDateKey(s, effectiveTz);
+      return d >= rolling7dStart && d <= todayIso;
+    });
+    const expenses7d = expenses.filter((e) => {
+      const d = String(e.expenseDate || e.createdAt || '').slice(0, 10);
+      return d >= rolling7dStart && d <= todayIso;
+    });
+    const incomes7d = incomes.filter((i) => {
+      const d = String(i.incomeDate || i.createdAt || '').slice(0, 10);
+      return d >= rolling7dStart && d <= todayIso;
+    });
+    const salesRev7d = round2Local(sales7d.reduce((a, s) => a + Number(s.totalAmount || 0), 0));
+    const otherInc7d = round2Local(incomes7d.reduce((a, i) => a + Number(i.amount || 0), 0));
+    const rev7d = round2Local(salesRev7d + otherInc7d);
+    const cogs7d = round2Local(sales7d.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const exp7d = round2Local(expenses7d.reduce((a, e) => a + Number(e.amount || 0), 0));
+    const gross7d = round2Local(rev7d - cogs7d);
+    const net7d = round2Local(gross7d - exp7d);
+
+    const prod7dMap = new Map<string, { name: string; unitsSold: number; revenue: number; currentStock: number }>();
+    for (const s of sales7d) {
+      for (const item of s.items || []) {
+        const key = item.productId || item.productName || 'item';
+        const prod = productById.get(key);
+        const prev = prod7dMap.get(key);
+        if (prev) {
+          prev.unitsSold = round2Local(prev.unitsSold + Number(item.quantity || 0));
+          prev.revenue = round2Local(prev.revenue + Number(item.lineTotal || 0));
+        } else {
+          prod7dMap.set(key, {
+            name: item.productName || prod?.name || 'Item',
+            unitsSold: round2Local(Number(item.quantity || 0)),
+            revenue: round2Local(Number(item.lineTotal || 0)),
+            currentStock: prod ? Number(prod.quantity || 0) : 0,
+          });
+        }
+      }
+    }
+
+    // All-time top products & totals
+    const allTopMap = new Map<string, { name: string; unitsSold: number; revenue: number; currentStock: number }>();
+    for (const s of mergedSales) {
+      for (const item of s.items || []) {
+        const key = item.productId || item.productName || 'item';
+        const prod = productById.get(key);
+        const prev = allTopMap.get(key);
+        if (prev) {
+          prev.unitsSold = round2Local(prev.unitsSold + Number(item.quantity || 0));
+          prev.revenue = round2Local(prev.revenue + Number(item.lineTotal || 0));
+        } else {
+          allTopMap.set(key, {
+            name: item.productName || prod?.name || 'Item',
+            unitsSold: round2Local(Number(item.quantity || 0)),
+            revenue: round2Local(Number(item.lineTotal || 0)),
+            currentStock: prod ? Number(prod.quantity || 0) : 0,
+          });
+        }
+      }
+    }
+
+    const lowStockProducts = products
+      .filter((p) => Number(p.quantity || 0) <= Number(p.minStockLevel || 0))
+      .sort((a, b) => Number(a.quantity || 0) - Number(b.quantity || 0))
+      .slice(0, 10)
+      .map((p) => ({
+        name: p.name,
+        sku: p.sku,
+        quantity: Number(p.quantity || 0),
+        minStockLevel: Number(p.minStockLevel || 0),
+        unit: p.unit || 'pcs',
+      }));
+
+    // Reconciled Customer Debts (MADENI YA WATEJA) & Supplier Debts (MADENI YA BIASHARA)
+    const openCustomerDebts = debts.filter(
+      (d) => d.debtType === 'customer' && d.status !== 'paid' && Number(d.remainingBalance || 0) > 0,
+    );
+    const openBusinessDebts = debts.filter(
+      (d) => d.debtType === 'business' && d.status !== 'paid' && Number(d.remainingBalance || 0) > 0,
+    );
+    const creditSalesOutstanding = round2Local(
+      mergedSales.reduce((a, s) => a + Math.max(0, Number(s.balanceDue || 0)), 0),
+    );
+
+    const overdueCustomerDebts = openCustomerDebts.filter(
+      (d) => d.status === 'overdue' || (d.dueDate && String(d.dueDate).slice(0, 10) < todayIso),
+    );
+    const overdueBusinessDebts = openBusinessDebts.filter(
+      (d) => d.status === 'overdue' || (d.dueDate && String(d.dueDate).slice(0, 10) < todayIso),
+    );
+
+    const allSalesRev = round2Local(mergedSales.reduce((a, s) => a + Number(s.totalAmount || 0), 0));
+    const allOtherInc = round2Local(incomes.reduce((a, i) => a + Number(i.amount || 0), 0));
+    const allRev = round2Local(allSalesRev + allOtherInc);
+    const allCash = round2Local(
+      mergedSales.reduce((a, s) => a + Number(s.amountPaid || 0), 0) + allOtherInc,
+    );
+    const allCogs = round2Local(mergedSales.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const allExp = round2Local(expenses.reduce((a, e) => a + Number(e.amount || 0), 0));
+    const allPurchases = round2Local(purchases.reduce((a, p) => a + Number(p.totalCost || 0), 0));
+    const allGross = round2Local(allRev - allCogs);
+    const allNet = round2Local(allGross - allExp);
+    const stockCostValue = round2Local(
+      products.reduce((a, p) => a + Math.max(0, Number(p.quantity || 0)) * Math.max(0, Number(p.costPrice || 0)), 0),
+    );
+    const stockRetailValue = round2Local(
+      products.reduce((a, p) => a + Math.max(0, Number(p.quantity || 0)) * Math.max(0, Number(p.sellingPrice || 0)), 0),
+    );
+
+    const allExpenseCats = new Map<string, number>();
+    for (const e of expenses) {
+      const cat = String(e.category || 'other');
+      allExpenseCats.set(cat, round2Local((allExpenseCats.get(cat) || 0) + Number(e.amount || 0)));
+    }
+
+    const clientTotals = (clientContext.totals || {}) as Record<string, unknown>;
+    const verifiedAllTimeTotals = {
+      salesRevenue: allSalesRev,
+      otherIncome: allOtherInc,
+      revenue: allRev,
+      cashCollected: allCash,
+      cogs: allCogs,
+      grossProfit: allGross,
+      expenses: allExp,
+      purchasesTotal: allPurchases,
+      netProfit: allNet,
+      profitMarginPct: allRev > 0 ? round2Local((allNet / allRev) * 100) : 0,
+      outstandingDebts: creditSalesOutstanding,
+      unpaidInvoicesCount: mergedSales.filter((s) => Number(s.balanceDue || 0) > 0).length,
+      stockCostValue,
+      stockRetailValue,
+      salesCount: mergedSales.length,
+      productCount: products.length,
+      lowStockCount: lowStockProducts.length,
+    };
+
+    return {
+      ...clientContext,
+      businessId,
+      businessName: bizName,
+      industry: String(bizDoc?.industry || clientContext.industry || ''),
+      country: String(bizDoc?.country || clientContext.country || ''),
+      currency: bizCurrency,
+      timezone: effectiveTz,
+      todayDate: todayIso,
+      serverVerifiedSource: 'firestore_live',
+      todayMetrics: {
+        date: todayIso,
+        salesCount: todaySales.length,
+        salesRevenue: todaySalesRevenue,
+        otherIncome: todayOtherIncome,
+        revenue: todayRevenue,
+        cashCollected: todayCashCollected,
+        cogs: todayCogs,
+        expenses: todayExpenses,
+        netProfit: todayNetProfit,
+        topProductsToday: Array.from(todayProdMap.values())
+          .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
+          .slice(0, 5),
+      },
+      weeklyMetrics: {
+        periodLabel: 'Last 7 days',
+        salesCount: sales7d.length,
+        salesRevenue: salesRev7d,
+        otherIncome: otherInc7d,
+        revenue: rev7d,
+        cogs: cogs7d,
+        grossProfit: gross7d,
+        expenses: exp7d,
+        netProfit: net7d,
+        profitMarginPct: rev7d > 0 ? round2Local((net7d / rev7d) * 100) : 0,
+        topProductsByUnits: Array.from(prod7dMap.values())
+          .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
+          .slice(0, 5),
+      },
+      weeklyCycle: {
+        timezone: WEEKLY_CYCLE_TIMEZONE,
+        currentWeek: {
+          weekStartDate: currentWeekLive.weekStartDate,
+          weekEndDate: currentWeekLive.weekEndDate,
+          totalSales: currentWeekLive.totalSales,
+          salesCount: currentWeekLive.salesCount,
+          otherIncome: currentWeekLive.otherIncome,
+          cogs: currentWeekLive.cogs,
+          totalExpenses: currentWeekLive.totalExpenses,
+          grossProfit: currentWeekLive.grossProfit,
+          netProfit: currentWeekLive.netProfit,
+          profitMarginPct: currentWeekLive.profitMarginPct,
+          paymentsReceived: currentWeekLive.paymentsReceived,
+          outstandingCustomerDebts: currentWeekLive.outstandingCustomerDebts,
+          supplierDebts: currentWeekLive.supplierDebts,
+          topProducts: currentWeekLive.productsSold.slice(0, 8),
+          previousWeekComparison: currentWeekLive.previousWeekComparison ?? null,
+        },
+        recentClosedWeeks: closedWeeklyReports.slice(0, 4).map((w) => ({
+          weekStartDate: w.weekStartDate,
+          weekEndDate: w.weekEndDate,
+          totalSales: w.totalSales,
+          salesCount: w.salesCount,
+          totalExpenses: w.totalExpenses,
+          netProfit: w.netProfit,
+          paymentsReceived: w.paymentsReceived,
+          outstandingCustomerDebts: w.outstandingCustomerDebts,
+          supplierDebts: w.supplierDebts,
+          topSellingProduct: w.businessStats?.topSellingProduct || null,
+        })),
+      },
+      totals:
+        Object.keys(clientTotals).length > 0 && Number(clientTotals.salesCount || 0) > 0
+          ? clientTotals
+          : verifiedAllTimeTotals,
+      verifiedAllTimeTotals,
+      debtSummary: {
+        customerDebts: {
+          label: 'MADENI YA WATEJA',
+          totalAmount: currentWeekLive.outstandingCustomerDebts,
+          openCount: currentWeekLive.unpaidCustomerDebtsCount,
+          overdueAmount: round2Local(
+            overdueCustomerDebts.reduce((a, d) => a + Number(d.remainingBalance || 0), 0),
+          ),
+          overdueCount: overdueCustomerDebts.length,
+          topOpenDebts: openCustomerDebts
+            .slice()
+            .sort((a, b) => Number(b.remainingBalance || 0) - Number(a.remainingBalance || 0))
+            .slice(0, 5)
+            .map((d) => ({
+              counterpartyName: d.counterpartyName,
+              remainingBalance: Number(d.remainingBalance || 0),
+              dueDate: d.dueDate,
+              status: d.status,
+            })),
+        },
+        businessDebts: {
+          label: 'MADENI YA BIASHARA',
+          totalAmount: currentWeekLive.supplierDebts,
+          openCount: currentWeekLive.unpaidSupplierDebtsCount,
+          overdueAmount: round2Local(
+            overdueBusinessDebts.reduce((a, d) => a + Number(d.remainingBalance || 0), 0),
+          ),
+          topOpenDebts: openBusinessDebts
+            .slice()
+            .sort((a, b) => Number(b.remainingBalance || 0) - Number(a.remainingBalance || 0))
+            .slice(0, 5)
+            .map((d) => ({
+              counterpartyName: d.counterpartyName,
+              remainingBalance: Number(d.remainingBalance || 0),
+              dueDate: d.dueDate,
+              status: d.status,
+            })),
+        },
+        totalCreditSalesReceivables: creditSalesOutstanding,
+      },
+      topProducts: Array.from(allTopMap.values())
+        .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
+        .slice(0, 8),
+      lowStockProducts,
+      expenseByCategory: Array.from(allExpenseCats.entries())
+        .map(([category, amount]) => ({
+          category,
+          amount,
+          percentage: allExp > 0 ? round2Local((amount / allExp) * 100) : 0,
+        }))
+        .sort((a, b) => b.amount - a.amount)
+        .slice(0, 8),
+    };
+  }
+
   app.post('/api/notifications/generate-daily', async (req: Request, res: Response) => {
     try {
       const authHeader = req.headers.authorization;
@@ -2585,6 +3192,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           debtsDocs,
           debtPaymentsDocs,
           existingNotifDocs,
+          stockMovementDocs,
+          existingWeeklyDocs,
         ] = await Promise.all([
           runStructuredQuery({ from: [{ collectionId: 'products' }], where: ownerFilter }),
           runStructuredQuery(
@@ -2601,11 +3210,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           runStructuredQuery({ from: [{ collectionId: 'debts' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'debt_payments' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'business_notifications' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'stock_movements' }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: 'weekly_business_reports' }], where: ownerFilter }),
         ]);
 
         const mergedSales = mergeSalesRecords(
-          subSalesDocs.map((d) => d.data as unknown as Sale),
-          topSalesDocs.map((d) => d.data as unknown as Sale),
+          subSalesDocs.map((d) => ({ ...(d.data as unknown as Sale), id: String(d.data.id || d.id) })),
+          topSalesDocs.map((d) => ({ ...(d.data as unknown as Sale), id: String(d.data.id || d.id) })),
         );
 
         const metrics = computeDailyBusinessMetrics({
@@ -2881,6 +3492,148 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
             ],
           });
+        }
+
+        // Automatic Weekly Business Cycle Closing (Monday 00:00 – Sunday 23:59 Africa/Dar_es_Salaam)
+        const weeklyTimezone = resolveWeeklyCycleTimezone(effectiveTimezone);
+        const bizProductsList = productsDocs.map((d) => ({
+          ...(d.data as unknown as Product),
+          id: String(d.data.id || d.id),
+        }));
+        const bizExpensesList = expensesDocs.map((d) => ({
+          ...(d.data as unknown as Expense),
+          id: String(d.data.id || d.id),
+        }));
+        const bizIncomesList = incomesDocs.map((d) => ({
+          ...(d.data as unknown as Income),
+          id: String(d.data.id || d.id),
+        }));
+        const bizPurchasesList = purchasesDocs.map((d) => ({
+          ...(d.data as unknown as Purchase),
+          id: String(d.data.id || d.id),
+        }));
+        const bizDebtsList = debtsDocs.map((d) => ({
+          ...(d.data as unknown as DebtRecord),
+          id: String(d.data.id || d.id),
+        }));
+        const bizDebtPaymentsList = debtPaymentsDocs.map((d) => ({
+          ...(d.data as unknown as DebtPaymentRecord),
+          id: String(d.data.id || d.id),
+        }));
+        const bizStockMovementsList = stockMovementDocs.map((d) => ({
+          ...(d.data as unknown as StockMovementRecord),
+          id: String(d.data.id || d.id),
+        }));
+        const existingClosedWeekly = existingWeeklyDocs
+          .map((d) => ({
+            ...(d.data as unknown as WeeklyBusinessReport),
+            id: String(d.data.id || d.id),
+          }))
+          .filter((r) => r.status === 'closed');
+
+        const weeklyDiscovery = findWeeksNeedingClosureOrSync({
+          businessId,
+          businessCreatedAt: bizDoc.createdAt,
+          sales: mergedSales,
+          expenses: bizExpensesList,
+          incomes: bizIncomesList,
+          purchases: bizPurchasesList,
+          debtPayments: bizDebtPaymentsList,
+          stockMovements: bizStockMovementsList,
+          existingClosedReports: existingClosedWeekly,
+          referenceDate: now,
+          timezone: weeklyTimezone,
+          maxCatchupWeeks: 8,
+        });
+
+        const weeklyByStart = new Map(existingClosedWeekly.map((r) => [r.weekStartDate, r]));
+        for (const weekStartDate of [...weeklyDiscovery.missingWeekStarts].sort((a, b) => a.localeCompare(b))) {
+          const prevWeekStart = addDaysToIsoDate(weekStartDate, -7);
+          const prevWeekly = weeklyByStart.get(prevWeekStart) || null;
+          const computedWeekly = computeWeeklyBusinessReport({
+            businessId,
+            ownerId,
+            businessName: effectiveBizName,
+            currency: effectiveCurrency,
+            timezone: weeklyTimezone,
+            weekStartDate,
+            status: 'closed',
+            generationSource: 'scheduled_cron',
+            sales: mergedSales,
+            expenses: bizExpensesList,
+            incomes: bizIncomesList,
+            purchases: bizPurchasesList,
+            products: bizProductsList,
+            debts: bizDebtsList,
+            debtPayments: bizDebtPaymentsList,
+            stockMovements: bizStockMovementsList,
+            previousWeekReport: prevWeekly,
+            closedAtIso: now.toISOString(),
+            syncRevision: 1,
+          });
+          computedWeekly.aiInsights = buildFallbackWeeklyAiAnalysis(
+            computedWeekly,
+            effectiveLang === 'sw' || effectiveLang === 'fr' ? effectiveLang : 'en',
+          );
+          weeklyByStart.set(weekStartDate, computedWeekly);
+          const wDocId = buildWeeklyReportDocId(businessId, weekStartDate);
+          writes.push({
+            update: {
+              name: `${baseDocPath}/weekly_business_reports/${wDocId}`,
+              fields: (toFirestoreValue(computedWeekly).mapValue as { fields: Record<string, unknown> }).fields,
+            },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          });
+
+          const weekNotifId = `notif_${businessId}_weekly_${weekStartDate.replace(/-/g, '')}`;
+          if (!existingNotifMap.has(weekNotifId)) {
+            const wTitle =
+              effectiveLang === 'sw'
+                ? `Ripoti ya Wiki Imefungwa (${computedWeekly.weekStartDate} – ${computedWeekly.weekEndDate})`
+                : effectiveLang === 'fr'
+                  ? `Rapport hebdomadaire clôturé (${computedWeekly.weekStartDate} – ${computedWeekly.weekEndDate})`
+                  : `Weekly Report Closed (${computedWeekly.weekStartDate} – ${computedWeekly.weekEndDate})`;
+            const fmtWeeklyMoney = (amt: number, cur: string) =>
+              `${cur} ${Math.round(Number(amt) || 0).toLocaleString('en-US')}`;
+            const wMsg =
+              effectiveLang === 'sw'
+                ? `${effectiveBizName}: Mauzo ${fmtWeeklyMoney(computedWeekly.totalSales, effectiveCurrency)}, Matumizi ${fmtWeeklyMoney(computedWeekly.totalExpenses, effectiveCurrency)}, Faida ${fmtWeeklyMoney(computedWeekly.netProfit, effectiveCurrency)}.`
+                : effectiveLang === 'fr'
+                  ? `${effectiveBizName} : Ventes ${fmtWeeklyMoney(computedWeekly.totalSales, effectiveCurrency)}, Dépenses ${fmtWeeklyMoney(computedWeekly.totalExpenses, effectiveCurrency)}, Bénéfice net ${fmtWeeklyMoney(computedWeekly.netProfit, effectiveCurrency)}.`
+                  : `${effectiveBizName}: Sales ${fmtWeeklyMoney(computedWeekly.totalSales, effectiveCurrency)}, Expenses ${fmtWeeklyMoney(computedWeekly.totalExpenses, effectiveCurrency)}, Net Profit ${fmtWeeklyMoney(computedWeekly.netProfit, effectiveCurrency)}.`;
+            writes.push({
+              update: {
+                name: `${baseDocPath}/business_notifications/${weekNotifId}`,
+                fields: (
+                  toFirestoreValue({
+                    id: weekNotifId,
+                    ownerId,
+                    businessId,
+                    businessName: effectiveBizName,
+                    reportId: wDocId,
+                    reportDate: metrics.reportDate,
+                    reportPeriod: `${computedWeekly.weekStartDate} – ${computedWeekly.weekEndDate}`,
+                    category: 'business_report',
+                    severity: computedWeekly.netProfit < 0 ? 'warning' : 'info',
+                    priority: computedWeekly.netProfit < 0 ? 'medium' : 'low',
+                    status: 'active',
+                    title: wTitle.slice(0, 180),
+                    message: wMsg.slice(0, 600),
+                    route: '/reports?section=weekly',
+                    isRead: false,
+                    pushDelivered: false,
+                  }).mapValue as { fields: Record<string, unknown> }
+                ).fields,
+              },
+              updateTransforms: [
+                { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+            });
+          }
         }
 
         const commitOk = await commitWritesChunked(writes);
@@ -3445,6 +4198,11 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     }
   });
 
+  const inFlightAiChatRequests = new Map<
+    string,
+    Promise<{ status: number; body: Record<string, unknown> }>
+  >();
+
   // ---------------------------------------------------------------------------
   // NEXORA AI — Interactive Grounded Business Chat Assistant
   // ---------------------------------------------------------------------------
@@ -3453,6 +4211,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
       const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
       const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+      const fetchBizContext = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
 
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -3507,13 +4266,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
       const langCode = body.language === 'sw' ? 'sw' : body.language === 'fr' ? 'fr' : 'en';
       const targetLanguage = LANGUAGE_NAMES[langCode] || 'English';
-      const businessContext = (body.businessContext || {}) as Record<string, unknown>;
-      const nestedBiz = (businessContext.business || {}) as Record<string, unknown>;
+      const clientBusinessContext = (body.businessContext || {}) as Record<string, unknown>;
+      const nestedBiz = (clientBusinessContext.business || {}) as Record<string, unknown>;
       const requestedBusinessId = String(
-        body.businessId || businessContext.businessId || nestedBiz.id || '',
+        body.businessId || clientBusinessContext.businessId || nestedBiz.id || '',
       ).trim();
 
-      if (!requestedBusinessId && Object.keys(businessContext).length > 0) {
+      if (!requestedBusinessId && Object.keys(clientBusinessContext).length > 0) {
         res.status(400).json({
           errorCode: 'AI_INVALID_REQUEST',
           error: 'Missing active business identifier for NEXORA AI query.',
@@ -3521,10 +4280,12 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return;
       }
 
+      let authorizedOwnerId = verified.uid;
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+      const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+
       if (requestedBusinessId) {
-        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
-        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
-        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
         const accessCheck = await verifyAiBusiness(
           firestoreBase,
           token,
@@ -3539,6 +4300,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           });
           return;
         }
+        authorizedOwnerId = accessCheck.ownerId;
       }
 
       if (!options?.aiDeps?.generateContent && getResolvedGeminiApiKeys().length === 0) {
@@ -3550,104 +4312,178 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return;
       }
 
-      const serializedContext = (() => {
-        const raw = JSON.stringify(businessContext);
-        if (raw.length <= 26_000) return raw;
-        const compact: Record<string, unknown> = { ...businessContext };
-        delete compact.recentTrend;
-        const secondPass = JSON.stringify(compact);
-        if (secondPass.length <= 26_000) return secondPass;
-        return JSON.stringify({
-          businessId: businessContext.businessId,
-          businessName: businessContext.businessName,
-          currency: businessContext.currency,
-          dateRangeLabel: businessContext.dateRangeLabel,
-          todayMetrics: businessContext.todayMetrics,
-          weeklyMetrics: businessContext.weeklyMetrics,
-          totals: businessContext.totals,
-          debtSummary: businessContext.debtSummary,
-          topProducts: Array.isArray(businessContext.topProducts) ? businessContext.topProducts.slice(0, 5) : [],
-          lowStockProducts: Array.isArray(businessContext.lowStockProducts)
-            ? businessContext.lowStockProducts.slice(0, 6)
-            : [],
-          expenseByCategory: businessContext.expenseByCategory,
-        });
-      })();
+      const dedupKey = `${verified.uid}:${requestedBusinessId || 'none'}:${langCode}:${crypto
+        .createHash('sha256')
+        .update(`${message}::${JSON.stringify(body.history || []).slice(-600)}`)
+        .digest('hex')
+        .slice(0, 24)}`;
 
-      const systemInstruction = [
-        'You are NEXORA AI, the intelligent multilingual Business Intelligence Advisor inside NEXORA MAX.',
-        `LANGUAGE REQUIREMENT: Respond naturally and thoroughly in ${targetLanguage}. If the user asks in Kiswahili, English, or French, ensure your entire response is clear, helpful, and grammatically natural in ${targetLanguage}.`,
-        'STRICT BUSINESS ISOLATION & DATA GROUNDING RULES:',
-        '1. Use ONLY the verified numbers, dates, product names, customer names, creditor names, and debt balances inside the AUTHORIZED BUSINESS DATA SNAPSHOT below for this single business.',
-        '2. NEVER invent, fabricate, or guess missing revenue, profits, expenses, stock counts, or debts. If a metric is 0 or not yet recorded, state the exact 0 value clearly and explain next practical steps.',
-        '3. Pay careful attention to time windows: use `todayMetrics` for questions about today ("leo"/"today"/"aujourd’hui"), `weeklyMetrics` and `smartAlertsSnapshot.salesComparison` for questions about this week / last 7 days ("wiki hii"/"this week"/"cette semaine"), and `totals` for the selected range.',
-        '4. For debt questions ("madeni"/"debts"/"dettes"), distinguish clearly between customer debts (`MADENI YA WATEJA` — money owed TO the business) and business/supplier debts (`MADENI YA BIASHARA` — money the business owes), citing exact amounts and overdue counts from `debtSummary` / `smartAlertsSnapshot`.',
-        '5. Clearly distinguish ACTUAL recorded Firebase figures from directional AI ESTIMATES or forecasts. Never present forecasts as guaranteed results.',
-        '6. Never accuse any employee of fraud; only highlight objective anomalies for human review.',
-        '7. Remind the user when recommending stock or financial actions that human approval is required before any changes are applied.',
-        '8. For detailed or multi-part questions, provide a well-structured, comprehensive answer with clear headings or bullet points.',
-        '',
-        `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):\n${serializedContext}`,
-      ].join('\n');
-
-      // Build valid alternating user/model multi-turn contents for @google/genai
-      const rawHistory = Array.isArray(body.history) ? body.history.slice(-12) : [];
-      const turns: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
-      for (const item of rawHistory) {
-        const cleanText = String(item.text || '').trim().slice(0, 3500);
-        if (!cleanText) continue;
-        const role: 'user' | 'model' = item.role === 'assistant' ? 'model' : 'user';
-        // Avoid trailing duplicate of current user message if frontend included it in history
-        if (turns.length === 0 && role !== 'user') continue;
-        const prev = turns[turns.length - 1];
-        if (prev && prev.role === role) {
-          prev.parts[0].text = `${prev.parts[0].text}\n\n${cleanText}`;
-        } else {
-          turns.push({ role, parts: [{ text: cleanText }] });
-        }
-      }
-
-      const lastTurn = turns[turns.length - 1];
-      if (!lastTurn || lastTurn.role !== 'user' || lastTurn.parts[0].text !== message) {
-        if (lastTurn && lastTurn.role === 'user') {
-          lastTurn.parts[0].text = message;
-        } else {
-          turns.push({ role: 'user', parts: [{ text: message }] });
-        }
-      }
-
-      const response = await generateAiContent({
-        model: 'gemini-4-hydrogen',
-        contents: turns,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
-
-      const reply = (response.text || '').trim();
-      if (!reply) {
-        res.status(502).json({
-          errorCode: 'AI_UNAVAILABLE',
-          error: 'AI returned an empty response. Please try again.',
-        });
+      const existingInFlight = inFlightAiChatRequests.get(dedupKey);
+      if (existingInFlight) {
+        const outcome = await existingInFlight;
+        res.status(outcome.status).json(outcome.body);
         return;
       }
 
-      const isEstimateNote =
-        langCode === 'sw'
-          ? 'Takwimu halisi zinatoka kwenye rekodi zako za Firebase; mapendekezo ya AI yanahitaji idhini yako.'
-          : langCode === 'fr'
-            ? 'Les chiffres réels proviennent de vos écritures Firebase ; les estimations IA restent indicatives et exigent votre validation.'
-            : 'Actual figures come from your Firebase records; AI estimates are directional and require human approval.';
+      const workPromise = (async (): Promise<{ status: number; body: Record<string, unknown> }> => {
+        try {
+          let businessContext = clientBusinessContext;
+          if (requestedBusinessId) {
+            try {
+              businessContext = await fetchBizContext({
+                firestoreBase,
+                token,
+                uid: verified.uid,
+                ownerId: authorizedOwnerId,
+                businessId: requestedBusinessId,
+                clientContext: clientBusinessContext,
+              });
+            } catch {
+              businessContext = clientBusinessContext;
+            }
+          }
 
-      res.json({
-        reply,
-        model: 'gemini-4-hydrogen',
-        language: langCode,
-        businessId: requestedBusinessId || undefined,
-        isEstimateNote,
-      });
+          const serializedContext = (() => {
+            const raw = JSON.stringify(businessContext);
+            if (raw.length <= 26_000) return raw;
+            const compact: Record<string, unknown> = { ...businessContext };
+            delete compact.recentTrend;
+            const secondPass = JSON.stringify(compact);
+            if (secondPass.length <= 26_000) return secondPass;
+            const smartSnap = businessContext.smartAlertsSnapshot as Record<string, unknown> | undefined;
+            return JSON.stringify({
+              businessId: businessContext.businessId,
+              businessName: businessContext.businessName,
+              currency: businessContext.currency,
+              timezone: businessContext.timezone,
+              todayDate: businessContext.todayDate,
+              dateRangeLabel: businessContext.dateRangeLabel,
+              todayMetrics: businessContext.todayMetrics,
+              weeklyMetrics: businessContext.weeklyMetrics,
+              weeklyCycle: businessContext.weeklyCycle,
+              totals: businessContext.totals,
+              verifiedAllTimeTotals: businessContext.verifiedAllTimeTotals,
+              debtSummary: businessContext.debtSummary,
+              topProducts: Array.isArray(businessContext.topProducts)
+                ? businessContext.topProducts.slice(0, 6)
+                : [],
+              lowStockProducts: Array.isArray(businessContext.lowStockProducts)
+                ? businessContext.lowStockProducts.slice(0, 8)
+                : [],
+              expenseByCategory: Array.isArray(businessContext.expenseByCategory)
+                ? businessContext.expenseByCategory.slice(0, 6)
+                : [],
+              ...(smartSnap
+                ? {
+                    smartAlertsSnapshot: {
+                      countsBySeverity: smartSnap.countsBySeverity,
+                      salesComparison: smartSnap.salesComparison,
+                      unifiedDebtMetrics: smartSnap.unifiedDebtMetrics,
+                    },
+                  }
+                : {}),
+            });
+          })();
+
+          const systemInstruction = [
+            'You are NEXORA AI, the intelligent multilingual Business Intelligence Advisor inside NEXORA MAX.',
+            `LANGUAGE REQUIREMENT: Respond naturally and thoroughly in ${targetLanguage}. If the user asks in Kiswahili, English, or French, ensure your entire response is clear, helpful, and grammatically natural in ${targetLanguage}.`,
+            'STRICT BUSINESS ISOLATION & DATA GROUNDING RULES:',
+            '1. Use ONLY the verified numbers, dates, product names, customer names, creditor names, and debt balances inside the AUTHORIZED BUSINESS DATA SNAPSHOT below for this single business.',
+            '2. NEVER invent, fabricate, or guess missing revenue, profits, expenses, stock counts, or debts. If a metric is 0 or not yet recorded, state the exact 0 value clearly and explain next practical steps.',
+            '3. Pay careful attention to time windows: use `todayMetrics` for questions about today ("leo"/"today"/"aujourd’hui"), `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam), `weeklyCycle.recentClosedWeeks`, `weeklyMetrics`, and `smartAlertsSnapshot.salesComparison` for questions about this week or recent weeks ("wiki hii"/"this week"/"cette semaine"), and `totals` / `verifiedAllTimeTotals` for overall selected-range or cumulative performance.',
+            '4. For debt questions ("madeni"/"debts"/"dettes"), distinguish clearly between customer debts (`MADENI YA WATEJA` — money owed TO the business) and business/supplier debts (`MADENI YA BIASHARA` — money the business owes), citing exact amounts and overdue counts from `debtSummary` / `smartAlertsSnapshot`.',
+            '5. Clearly distinguish ACTUAL recorded Firebase figures from directional AI ESTIMATES or forecasts. Never present forecasts as guaranteed results.',
+            '6. Never accuse any employee of fraud; only highlight objective anomalies for human review.',
+            '7. Remind the user when recommending stock or financial actions that human approval is required before any changes are applied.',
+            '8. For detailed or multi-part questions, provide a well-structured, comprehensive answer with clear headings or bullet points.',
+            '',
+            `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):\n${serializedContext}`,
+          ].join('\n');
+
+          // Build valid alternating user/model multi-turn contents for @google/genai
+          const rawHistory = Array.isArray(body.history) ? body.history.slice(-12) : [];
+          const turns: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+          for (const item of rawHistory) {
+            const cleanText = String(item.text || '').trim().slice(0, 3500);
+            if (!cleanText) continue;
+            const role: 'user' | 'model' = item.role === 'assistant' ? 'model' : 'user';
+            if (turns.length === 0 && role !== 'user') continue;
+            const prev = turns[turns.length - 1];
+            if (prev && prev.role === role) {
+              prev.parts[0].text = `${prev.parts[0].text}\n\n${cleanText}`;
+            } else {
+              turns.push({ role, parts: [{ text: cleanText }] });
+            }
+          }
+
+          const lastTurn = turns[turns.length - 1];
+          if (!lastTurn || lastTurn.role !== 'user' || lastTurn.parts[0].text !== message) {
+            if (lastTurn && lastTurn.role === 'user') {
+              lastTurn.parts[0].text = message;
+            } else {
+              turns.push({ role: 'user', parts: [{ text: message }] });
+            }
+          }
+
+          const response = await generateAiContent({
+            model: 'gemini-4-hydrogen',
+            contents: turns,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+
+          const reply = extractGeminiResponseText(
+            response as Parameters<typeof extractGeminiResponseText>[0],
+          );
+          if (!reply) {
+            return {
+              status: 502,
+              body: {
+                errorCode: 'AI_UNAVAILABLE',
+                error: 'AI returned an empty response. Please try again.',
+              },
+            };
+          }
+
+          const isEstimateNote =
+            langCode === 'sw'
+              ? 'Takwimu halisi zinatoka kwenye rekodi zako za Firebase; mapendekezo ya AI yanahitaji idhini yako.'
+              : langCode === 'fr'
+                ? 'Les chiffres réels proviennent de vos écritures Firebase ; les estimations IA restent indicatives et exigent votre validation.'
+                : 'Actual figures come from your Firebase records; AI estimates are directional and require human approval.';
+
+          return {
+            status: 200,
+            body: {
+              reply,
+              model: 'gemini-4-hydrogen',
+              language: langCode,
+              businessId: requestedBusinessId || undefined,
+              isEstimateNote,
+            },
+          };
+        } catch (err) {
+          const formatted = formatGeminiErrorResponse(err, 'Unable to process AI chat right now.');
+          return {
+            status: formatted.statusCode,
+            body: {
+              errorCode: formatted.errorCode,
+              error: formatted.message,
+              ...(formatted.errorStatus ? { errorStatus: formatted.errorStatus } : {}),
+              ...(formatted.errorReason ? { errorReason: formatted.errorReason } : {}),
+            },
+          };
+        } finally {
+          inFlightAiChatRequests.delete(dedupKey);
+        }
+      })();
+
+      inFlightAiChatRequests.set(dedupKey, workPromise);
+      const outcome = await workPromise;
+      res.status(outcome.status).json(outcome.body);
     } catch (err) {
       const formatted = formatGeminiErrorResponse(err, 'Unable to process AI chat right now.');
       res.status(formatted.statusCode).json({
@@ -3655,6 +4491,222 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         error: formatted.message,
         ...(formatted.errorStatus ? { errorStatus: formatted.errorStatus } : {}),
         ...(formatted.errorReason ? { errorReason: formatted.errorReason } : {}),
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // NEXORA Weekly Business Cycle — Grounded AI Performance Analyzer
+  // ---------------------------------------------------------------------------
+  app.post('/api/weekly-reports/analyze', async (req: Request, res: Response) => {
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({
+          errorCode: 'AUTH_REQUIRED',
+          error: 'Authentication required to analyze weekly business reports.',
+        });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyAiToken(token);
+      if (!verified) {
+        res.status(401).json({
+          errorCode: 'AUTH_INVALID',
+          error: 'Invalid or expired authentication token.',
+        });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({
+          errorCode: 'EMAIL_NOT_VERIFIED',
+          error: 'Verified active account required.',
+        });
+        return;
+      }
+
+      const parsedBody = weeklyReportAnalyzeSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({
+          errorCode: 'AI_INVALID_REQUEST',
+          error: 'Invalid weekly report analysis payload.',
+        });
+        return;
+      }
+
+      const body = parsedBody.data;
+      const langCode: 'en' | 'sw' | 'fr' =
+        body.language === 'sw' ? 'sw' : body.language === 'fr' ? 'fr' : 'en';
+
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+      const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+      const accessCheck = await verifyAiBusiness(
+        firestoreBase,
+        token,
+        verified.uid,
+        body.businessId,
+        'reports',
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({
+          errorCode: 'BUSINESS_ACCESS_DENIED',
+          error: accessCheck.error,
+        });
+        return;
+      }
+
+      const rpt = body.report as unknown as WeeklyBusinessReport;
+      const fullReport: WeeklyBusinessReport = {
+        id: buildWeeklyReportDocId(body.businessId, String(body.report.weekStartDate)),
+        businessId: body.businessId,
+        ownerId: accessCheck.ownerId,
+        businessName: String(body.report.businessName || 'Business'),
+        timezone: WEEKLY_CYCLE_TIMEZONE,
+        currency: (String(body.report.currency || 'TZS') as SupportedCurrency),
+        weekStartDate: String(body.report.weekStartDate),
+        weekEndDate: String(body.report.weekEndDate),
+        weekStartIso: `${String(body.report.weekStartDate)}T00:00:00`,
+        weekEndIso: `${String(body.report.weekEndDate)}T23:59:59`,
+        status: 'closed',
+        generationSource: 'manual',
+        totalSales: Number(body.report.totalSales || 0),
+        salesCount: Number(body.report.salesCount || 0),
+        otherIncome: Number(body.report.otherIncome || 0),
+        cogs: Number(body.report.cogs || 0),
+        totalExpenses: Number(body.report.totalExpenses || 0),
+        expensesCount: Number(body.report.expensesCount || 0),
+        expenseByCategory: (body.report.expenseByCategory || {}) as Record<string, number>,
+        grossProfit: Number(body.report.grossProfit || 0),
+        netProfit: Number(body.report.netProfit || 0),
+        profitMarginPct: Number(body.report.profitMarginPct || 0),
+        productsSold: (Array.isArray(body.report.productsSold)
+          ? body.report.productsSold
+          : []) as WeeklyBusinessReport['productsSold'],
+        outstandingCustomerDebts: Number(body.report.outstandingCustomerDebts || 0),
+        unpaidCustomerDebtsCount: Number(body.report.unpaidCustomerDebtsCount || 0),
+        supplierDebts: Number(body.report.supplierDebts || 0),
+        unpaidSupplierDebtsCount: Number(body.report.unpaidSupplierDebtsCount || 0),
+        paymentsReceived: Number(body.report.paymentsReceived || 0),
+        paymentsReceivedCount: Number(body.report.paymentsReceivedCount || 0),
+        supplierPaymentsMade: Number(body.report.supplierPaymentsMade || 0),
+        inventoryMovements: (rpt.inventoryMovements || {
+          unitsSoldInWeek: 0,
+          unitsPurchasedInWeek: 0,
+          stockAdjustmentsAdded: 0,
+          stockAdjustmentsRemoved: 0,
+          movementsCount: 0,
+          closingStockUnits: 0,
+          stockCostValue: 0,
+          stockRetailValue: 0,
+          lowStockCount: 0,
+          outOfStockCount: 0,
+        }),
+        businessStats: (rpt.businessStats || {
+          averageOrderValue: 0,
+          collectionRatePct: 0,
+          topSellingProduct: null,
+          topSellingUnits: 0,
+          bestDayDate: null,
+          bestDaySales: 0,
+          activeSaleDays: 0,
+        }),
+        previousWeekComparison: rpt.previousWeekComparison ?? undefined,
+        txFingerprint: 'api-analyze',
+        syncRevision: 1,
+      };
+
+      const fallbackInsights = buildFallbackWeeklyAiAnalysis(fullReport, langCode);
+
+      if (!options?.aiDeps?.generateContent && getResolvedGeminiApiKeys().length === 0) {
+        res.json({ insights: fallbackInsights, source: 'deterministic' });
+        return;
+      }
+
+      const targetLangName = LANGUAGE_NAMES[langCode] || 'English';
+      try {
+        const aiRes = await generateAiContent({
+          model: 'gemini-4-hydrogen',
+          contents: `Analyze this verified weekly business performance report JSON (Monday 00:00 – Sunday 23:59 Africa/Dar_es_Salaam) and return grounded executive insights strictly in ${targetLangName}:\n${JSON.stringify(body.report)}`,
+          config: {
+            systemInstruction: [
+              'You are NEXORA AI Weekly Business Analyst.',
+              `Write strictly in natural ${targetLangName}.`,
+              'Cite ONLY exact figures, product names, categories, and dates present in the JSON report.',
+              'NEVER invent or estimate missing financial records.',
+              'Compare with previousWeekComparison when present to determine if sales rose, fell, or remained stable.',
+            ].join(' '),
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                headline: { type: Type.STRING },
+                executiveSummary: { type: Type.STRING },
+                salesTrendDirection: { type: Type.STRING, enum: ['rose', 'fell', 'stable'] },
+                salesComparisonNote: { type: Type.STRING },
+                topProductsSummary: { type: Type.STRING },
+                expenseTrendNote: { type: Type.STRING },
+                debtObservation: { type: Type.STRING },
+                recommendations: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+              },
+              required: [
+                'headline',
+                'executiveSummary',
+                'salesTrendDirection',
+                'salesComparisonNote',
+                'topProductsSummary',
+                'expenseTrendNote',
+                'debtObservation',
+                'recommendations',
+              ],
+            },
+          },
+        });
+
+        const parsedJson = parseGeminiJsonPayload<Partial<WeeklyAiInsights>>(
+          extractGeminiResponseText(aiRes as Parameters<typeof extractGeminiResponseText>[0]),
+        );
+        if (!parsedJson.headline || !parsedJson.executiveSummary || !Array.isArray(parsedJson.recommendations)) {
+          res.json({ insights: fallbackInsights, source: 'deterministic_fallback' });
+          return;
+        }
+        const trendDir: 'rose' | 'fell' | 'stable' =
+          parsedJson.salesTrendDirection === 'rose' || parsedJson.salesTrendDirection === 'fell'
+            ? parsedJson.salesTrendDirection
+            : 'stable';
+        const insights: WeeklyAiInsights = {
+          headline: String(parsedJson.headline).slice(0, 220),
+          executiveSummary: String(parsedJson.executiveSummary).slice(0, 1200),
+          salesTrendDirection: trendDir,
+          salesComparisonNote: String(parsedJson.salesComparisonNote || fallbackInsights.salesComparisonNote).slice(0, 600),
+          topProductsSummary: String(parsedJson.topProductsSummary || fallbackInsights.topProductsSummary).slice(0, 600),
+          expenseTrendNote: String(parsedJson.expenseTrendNote || fallbackInsights.expenseTrendNote).slice(0, 600),
+          debtObservation: String(parsedJson.debtObservation || fallbackInsights.debtObservation).slice(0, 600),
+          recommendations: parsedJson.recommendations
+            .map((r) => String(r).slice(0, 320))
+            .filter(Boolean)
+            .slice(0, 5),
+          model: 'gemini-4-hydrogen',
+          language: langCode,
+          generatedAt: new Date().toISOString(),
+        };
+        res.json({ insights, source: 'ai' });
+      } catch {
+        res.json({ insights: fallbackInsights, source: 'deterministic_fallback' });
+      }
+    } catch (err) {
+      console.error('Weekly Report AI Error:', err);
+      res.status(500).json({
+        errorCode: 'AI_SERVER_ERROR',
+        error: 'Unable to analyze weekly business report right now.',
       });
     }
   });
@@ -3921,12 +4973,26 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
   // Sanitized error handler preventing raw stack trace exposure
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const bodyErr = err as { status?: number; statusCode?: number; type?: string };
+    if (bodyErr?.status === 413 || bodyErr?.statusCode === 413 || bodyErr?.type === 'entity.too.large') {
+      res.status(413).json({
+        errorCode: 'AI_INVALID_REQUEST',
+        error: 'Request payload exceeded the maximum allowed size.',
+      });
+      return;
+    }
     if (err instanceof SyntaxError && 'body' in err) {
-      res.status(400).json({ error: 'Malformed JSON request body.' });
+      res.status(400).json({
+        errorCode: 'AI_INVALID_REQUEST',
+        error: 'Malformed JSON request body.',
+      });
       return;
     }
     console.error('Unhandled API Error:', err);
-    res.status(500).json({ error: 'Unexpected internal server error.' });
+    res.status(500).json({
+      errorCode: 'AI_SERVER_ERROR',
+      error: 'Unexpected internal server error.',
+    });
   });
 
   return app;

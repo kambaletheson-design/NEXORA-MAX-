@@ -26,6 +26,14 @@ import {
 
 export const WEEKLY_CYCLE_TIMEZONE = DEFAULT_SALES_TIMEZONE; // 'Africa/Dar_es_Salaam'
 
+export function resolveWeeklyCycleTimezone(timezone?: string | null): string {
+  const trimmed = typeof timezone === 'string' ? timezone.trim() : '';
+  if (!trimmed || trimmed.length < 2 || trimmed.toUpperCase() === 'UTC') {
+    return WEEKLY_CYCLE_TIMEZONE;
+  }
+  return trimmed;
+}
+
 export interface WeeklyCycleBounds {
   timezone: string;
   referenceDateKey: string;
@@ -59,8 +67,7 @@ export function getWeeklyCycleBounds(
   input: Date | string | number = new Date(),
   timezone: string = WEEKLY_CYCLE_TIMEZONE,
 ): WeeklyCycleBounds {
-  const safeTz =
-    timezone && timezone.trim().length >= 2 ? timezone.trim() : WEEKLY_CYCLE_TIMEZONE;
+  const safeTz = resolveWeeklyCycleTimezone(timezone);
   const referenceDateKey = getTzDateKey(input, safeTz);
   const weekStartDate = getWeekStartDateKey(referenceDateKey);
   const weekEndDate = addDaysToIsoDate(weekStartDate, 6);
@@ -77,12 +84,30 @@ export function getWeeklyCycleBounds(
   };
 }
 
+export function checkWeeklyReportingRollover(
+  storedWeekStart: string | null | undefined,
+  timezone?: string | null,
+  referenceDate: Date = new Date(),
+): {
+  currentWeekStartDate: string;
+  currentWeekEndDate: string;
+  rolledOver: boolean;
+} {
+  const bounds = getWeeklyCycleBounds(referenceDate, resolveWeeklyCycleTimezone(timezone));
+  const normalizedStored = (storedWeekStart || '').trim();
+  const rolledOver = Boolean(normalizedStored && normalizedStored !== bounds.weekStartDate);
+  return {
+    currentWeekStartDate: bounds.weekStartDate,
+    currentWeekEndDate: bounds.weekEndDate,
+    rolledOver,
+  };
+}
+
 export function getTimezoneHourMinute(
   input: Date = new Date(),
   timezone: string = WEEKLY_CYCLE_TIMEZONE,
 ): { hour: number; minute: number; weekdayShort: string } {
-  const safeTz =
-    timezone && timezone.trim().length >= 2 ? timezone.trim() : WEEKLY_CYCLE_TIMEZONE;
+  const safeTz = resolveWeeklyCycleTimezone(timezone);
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
       timeZone: safeTz,
@@ -113,15 +138,16 @@ export function resolveRecordDateKey(
   fallbackTimestamp: unknown,
   timezone: string = WEEKLY_CYCLE_TIMEZONE,
 ): string {
+  const safeTz = resolveWeeklyCycleTimezone(timezone);
   const trimmed = (rawDate || '').trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
     return trimmed;
   }
   if (trimmed) {
-    return getTzDateKey(trimmed, timezone);
+    return getTzDateKey(trimmed, safeTz);
   }
   if (fallbackTimestamp) {
-    return getTzDateKey(fallbackTimestamp, timezone);
+    return getTzDateKey(fallbackTimestamp, safeTz);
   }
   return '';
 }
@@ -183,10 +209,7 @@ export interface ComputeWeeklyReportInput {
 export function computeWeeklyBusinessReport(
   input: ComputeWeeklyReportInput,
 ): WeeklyBusinessReport {
-  const timezone =
-    input.timezone && input.timezone.trim().length >= 2
-      ? input.timezone.trim()
-      : WEEKLY_CYCLE_TIMEZONE;
+  const timezone = resolveWeeklyCycleTimezone(input.timezone);
   const bounds = getWeeklyCycleBounds(input.weekStartDate, timezone);
   const { weekStartDate, weekEndDate } = bounds;
   const status: 'open' | 'closed' = input.status || 'closed';
@@ -387,9 +410,10 @@ export function computeWeeklyBusinessReport(
     fingerprintParts.push(`SP:${dp.id}:${dp.paymentDate || ''}:${Number(dp.amountPaid || 0)}`);
   }
   for (const pur of weekPurchases) {
-    fingerprintParts.push(`PU:${pur.id}:${pur.purchaseDate || ''}:${Number(pur.totalAmount || 0)}:${Number(pur.amountPaid || 0)}`);
+    const purCost = Math.max(0, Number(pur.totalCost) || 0);
+    fingerprintParts.push(`PU:${pur.id}:${pur.purchaseDate || ''}:${purCost}:${pur.paymentStatus || ''}`);
     if (bizInitPurchaseDebtIds.has(pur.id)) continue;
-    const purPaid = Math.max(0, Number(pur.amountPaid) || 0);
+    const purPaid = pur.paymentStatus === 'paid' ? purCost : 0;
     if (purPaid > 0) {
       supplierPaymentsMade = safeRoundCurrency(supplierPaymentsMade + purPaid);
     }
@@ -425,7 +449,8 @@ export function computeWeeklyBusinessReport(
   const unlinkedUnpaidPurchases = input.purchases.filter(
     (p) =>
       p.businessId === input.businessId &&
-      Number(p.balanceDue || 0) > 0 &&
+      p.paymentStatus === 'unpaid' &&
+      Number(p.totalCost || 0) > 0 &&
       !linkedPurchaseIds.has(p.id),
   );
 
@@ -437,7 +462,7 @@ export function computeWeeklyBusinessReport(
 
   const supplierDebts = safeRoundCurrency(
     safeSumMoney(openBusinessDebts, (d) => Math.max(0, Number(d.remainingBalance) || 0)) +
-      safeSumMoney(unlinkedUnpaidPurchases, (p) => Math.max(0, Number(p.balanceDue) || 0)),
+      safeSumMoney(unlinkedUnpaidPurchases, (p) => Math.max(0, Number(p.totalCost) || 0)),
   );
   const unpaidSupplierDebtsCount = openBusinessDebts.length + unlinkedUnpaidPurchases.length;
 
@@ -460,24 +485,24 @@ export function computeWeeklyBusinessReport(
     }, 0);
   }
 
-  let unitsPurchasedInWeek = weekPurchases.reduce((acc, pur) => {
-    const items = Array.isArray(pur.items) ? pur.items : [];
-    return acc + items.reduce((sub, it) => sub + Math.max(0, Number(it.quantity) || 0), 0);
-  }, 0);
+  let unitsPurchasedInWeek = weekPurchases.reduce(
+    (acc, pur) => acc + Math.max(0, Number(pur.quantity) || 0),
+    0,
+  );
 
   let stockAdjustmentsAdded = 0;
   let stockAdjustmentsRemoved = 0;
 
   for (const mv of weekMovements) {
-    const delta = Number(mv.deltaQuantity || 0);
+    const delta = Number(mv.quantityChange || 0);
     fingerprintParts.push(`MV:${mv.id}:${delta}`);
-    if (mv.reason === 'purchase') {
+    if (mv.reason === 'purchase' || mv.movementType === 'purchase') {
       if (unitsPurchasedInWeek === 0 && delta > 0) {
         unitsPurchasedInWeek += delta;
       }
       continue;
     }
-    if (mv.reason === 'sale') {
+    if (mv.reason === 'sale' || mv.movementType === 'sale') {
       continue;
     }
     if (delta > 0) stockAdjustmentsAdded += delta;
@@ -620,10 +645,7 @@ export function findWeeksNeedingClosureOrSync(
   currentWeekBounds: WeeklyCycleBounds;
   earliestActivityDateKey: string | null;
 } {
-  const timezone =
-    input.timezone && input.timezone.trim().length >= 2
-      ? input.timezone.trim()
-      : WEEKLY_CYCLE_TIMEZONE;
+  const timezone = resolveWeeklyCycleTimezone(input.timezone);
   const maxCatchupWeeks = Math.min(52, Math.max(1, input.maxCatchupWeeks ?? 16));
   const currentWeekBounds = getWeeklyCycleBounds(input.referenceDate || new Date(), timezone);
   const closedSet = new Set(input.existingClosedReports.map((r) => r.weekStartDate));

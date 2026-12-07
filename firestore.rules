@@ -1521,7 +1521,7 @@ service cloud.firestore {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'reports') || isAdminCore());
       allow create: if isVerifiedUser()
         && incoming().id == reportId && incoming().id.size() <= 200
-        && incoming().keys().size() <= 38
+        && incoming().keys().size() <= 45
         && incoming().weekStartDate is string && incoming().weekStartDate.size() == 10
         && incoming().weekEndDate is string && incoming().weekEndDate.size() == 10
         && incoming().status in ['open', 'closed']
@@ -1532,7 +1532,7 @@ service cloud.firestore {
         && incoming().id == existing().id && incoming().ownerId == existing().ownerId
         && incoming().businessId == existing().businessId && incoming().weekStartDate == existing().weekStartDate
         && incoming().weekEndDate == existing().weekEndDate && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time && incoming().keys().size() <= 38;
+        && incoming().updatedAt == request.time && incoming().keys().size() <= 45;
       allow delete: if canBizDelete();
     }
 
@@ -1552,6 +1552,14 @@ service cloud.firestore {
         )
       );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
+    }
+
+    function isDriverShipmentNotif(inc) {
+      let s = get(/databases/$(database)/documents/shipments/$(inc.shipmentId)).data;
+      return exists(/databases/$(database)/documents/shipments/$(inc.shipmentId))
+        && matchesDriverIdentity(s)
+        && inc.ownerId == s.ownerId
+        && inc.businessId == s.businessId;
     }
 
     match /business_notifications/{notificationId} {
@@ -1577,10 +1585,7 @@ service cloud.firestore {
             && incoming().category == 'shipment_update'
           ) || (
             incoming().category == 'shipment_update' && ('shipmentId' in incoming())
-            && exists(/databases/$(database)/documents/shipments/$(incoming().shipmentId))
-            && matchesDriverIdentity(get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data)
-            && incoming().ownerId == get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.ownerId
-            && incoming().businessId == get(/databases/$(database)/documents/shipments/$(incoming().shipmentId)).data.businessId
+            && isDriverShipmentNotif(incoming())
           )
         );
       allow update: if isVerifiedUser() && (

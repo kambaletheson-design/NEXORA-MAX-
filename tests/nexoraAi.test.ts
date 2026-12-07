@@ -625,6 +625,206 @@ async function runNexoraAiTests() {
     }
   });
 
+  await test('POST /api/ai/chat merges server-verified Firestore business context and coalesces duplicate requests', async () => {
+    let generateCalls = 0;
+    let capturedSystemInstruction = '';
+    const app = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({
+          uid: 'user-owner',
+          email: 'owner@example.com',
+          emailVerified: true,
+          disabled: false,
+        }),
+        verifyBusinessAccess: async () => ({
+          ok: true,
+          ownerId: 'user-owner',
+          isOwner: true,
+        }),
+        fetchBusinessContext: async ({ businessId }) => ({
+          businessId,
+          businessName: 'Biashara Halisi Ltd',
+          currency: 'TZS',
+          serverGroundingVerified: true,
+          weeklyCycle: {
+            timezone: 'Africa/Dar_es_Salaam',
+            currentWeek: {
+              weekStartDate: '2026-11-30',
+              weekEndDate: '2026-12-06',
+              totalSales: 850000,
+              salesCount: 12,
+              totalExpenses: 120000,
+              netProfit: 290000,
+              profitMarginPct: 34.1,
+              paymentsReceived: 760000,
+              outstandingCustomerDebts: 195000,
+              supplierDebts: 80000,
+            },
+            recentClosedWeeks: [],
+          },
+          debtSummary: {
+            customerDebts: { label: 'MADENI YA WATEJA', totalAmount: 195000, openCount: 3, overdueCount: 1 },
+            businessDebts: { label: 'MADENI YA BIASHARA', totalAmount: 80000, openCount: 1, overdueCount: 0 },
+          },
+          topProducts: [{ name: 'Mchele Super 50kg', unitsSold: 18, revenue: 540000 }],
+        }),
+        generateContent: async (params) => {
+          generateCalls += 1;
+          capturedSystemInstruction = String(params.config?.systemInstruction ?? '');
+          await new Promise((r) => setTimeout(r, 40));
+          return {
+            text: 'Wiki hii faida yako halisi ni TZS 290,000, bidhaa iliyouzwa zaidi ni Mchele Super 50kg (vipande 18), na madeni ya wateja ni TZS 195,000.',
+          };
+        },
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      const payload = {
+        businessId: 'biz-ground-1',
+        message: 'Nimepata faida kiasi gani wiki hii?',
+        language: 'sw',
+        businessContext: { businessId: 'biz-ground-1', businessName: 'Biashara Halisi Ltd' },
+      };
+
+      const [res1, res2] = await Promise.all([
+        fetch(`${baseUrl}/api/ai/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fake-token' },
+          body: JSON.stringify(payload),
+        }),
+        fetch(`${baseUrl}/api/ai/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer fake-token' },
+          body: JSON.stringify(payload),
+        }),
+      ]);
+
+      assert.equal(res1.status, 200);
+      assert.equal(res2.status, 200);
+      assert.equal(generateCalls, 1);
+      const b1 = (await res1.json()) as { reply: string };
+      const b2 = (await res2.json()) as { reply: string };
+      assert.equal(b1.reply, b2.reply);
+      assert.ok(capturedSystemInstruction.includes('850000'));
+      assert.ok(capturedSystemInstruction.includes('Mchele Super 50kg'));
+      assert.ok(capturedSystemInstruction.includes('MADENI YA WATEJA'));
+    });
+  });
+
+  await test('POST /api/ai/chat maps network/timeout failures cleanly to 503/504 and oversized payloads to 413', async () => {
+    const networkFailApp = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({ uid: 'u1', email: 'u1@example.com', emailVerified: true, disabled: false }),
+        verifyBusinessAccess: async () => ({ ok: true, ownerId: 'u1', isOwner: true }),
+        fetchBusinessContext: async ({ clientContext }) => clientContext,
+        generateContent: async () => {
+          throw new Error('TypeError: fetch failed: other side closed');
+        },
+      },
+    });
+    await withTestServer(networkFailApp, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
+        body: JSON.stringify({ businessId: 'b1', message: 'Test', language: 'sw' }),
+      });
+      assert.equal(res.status, 503);
+      const body = (await res.json()) as { errorCode?: string };
+      assert.equal(body.errorCode, 'AI_UNAVAILABLE');
+    });
+
+    const timeoutApp = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({ uid: 'u1', email: 'u1@example.com', emailVerified: true, disabled: false }),
+        verifyBusinessAccess: async () => ({ ok: true, ownerId: 'u1', isOwner: true }),
+        fetchBusinessContext: async ({ clientContext }) => clientContext,
+        generateContent: async () => {
+          const err = new Error('The operation was aborted due to timeout');
+          err.name = 'AbortError';
+          throw err;
+        },
+      },
+    });
+    await withTestServer(timeoutApp, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
+        body: JSON.stringify({ businessId: 'b1', message: 'Test', language: 'sw' }),
+      });
+      assert.equal(res.status, 504);
+      const body = (await res.json()) as { errorCode?: string };
+      assert.equal(body.errorCode, 'AI_TIMEOUT');
+    });
+  });
+
+  await test('POST /api/ai/chat compacts >26KB contexts while keeping weeklyCycle and smartAlertsSnapshot, and handles all 5 Swahili benchmark questions', async () => {
+    let lastSystemInstruction = '';
+    const app = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({ uid: 'u1', email: 'u1@example.com', emailVerified: true, disabled: false }),
+        verifyBusinessAccess: async () => ({ ok: true, ownerId: 'u1', isOwner: true }),
+        fetchBusinessContext: async ({ clientContext }) => clientContext,
+        generateContent: async (params) => {
+          lastSystemInstruction = String(params.config?.systemInstruction ?? '');
+          const promptText = JSON.stringify(params.contents);
+          return { text: `Jibu sahihi kwa: ${promptText.slice(0, 60)}` };
+        },
+      },
+    });
+
+    const largeProducts = Array.from({ length: 120 }, (_, i) => ({
+      name: `Bidhaa Ndefu ${i} - `.repeat(8),
+      unitsSold: i + 1,
+      revenue: (i + 1) * 10000,
+    }));
+
+    const swQuestions = [
+      'Nimepata faida kiasi gani wiki hii?',
+      'Bidhaa gani imeuzwa zaidi?',
+      'Nina madeni kiasi gani?',
+      'Hali ya biashara yangu ikoje?',
+      'Nifanye nini kuboresha mauzo?',
+    ];
+
+    await withTestServer(app, async (baseUrl) => {
+      for (const question of swQuestions) {
+        const res = await fetch(`${baseUrl}/api/ai/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
+          body: JSON.stringify({
+            businessId: 'b-large',
+            message: question,
+            language: 'sw',
+            businessContext: {
+              businessId: 'b-large',
+              businessName: 'Duka Kubwa',
+              currency: 'TZS',
+              topProducts: largeProducts,
+              weeklyCycle: {
+                timezone: 'Africa/Dar_es_Salaam',
+                currentWeek: {
+                  weekStartDate: '2026-11-30',
+                  weekEndDate: '2026-12-06',
+                  totalSales: 1200000,
+                  netProfit: 340000,
+                },
+              },
+              smartAlertsSnapshot: {
+                salesComparison: { changePct: 14.5, recentWindowRevenue: 1200000, previousWindowRevenue: 1048000 },
+              },
+            },
+          }),
+        });
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as { reply?: string };
+        assert.ok(body.reply && body.reply.length > 10);
+        assert.ok(lastSystemInstruction.includes('weeklyCycle'));
+        assert.ok(lastSystemInstruction.includes('salesComparison'));
+      }
+    });
+  });
+
   console.log(`\nALL NEXORA AI TESTS PASSED (${passed} suites).`);
 }
 

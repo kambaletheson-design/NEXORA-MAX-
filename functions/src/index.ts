@@ -111,6 +111,15 @@ function addDaysIso(isoDate: string, deltaDays: number): string {
   return `${y}-${m}-${d}`;
 }
 
+function getMondayWeekStartIso(isoDate: string): string {
+  const dt = new Date(`${isoDate.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return isoDate.slice(0, 10);
+  const dow = dt.getUTCDay(); // 0 = Sun, 1 = Mon ... 6 = Sat
+  const diffToMonday = dow === 0 ? -6 : 1 - dow;
+  dt.setUTCDate(dt.getUTCDate() + diffToMonday);
+  return dt.toISOString().slice(0, 10);
+}
+
 const DEFAULT_DAILY_NOTIFICATION_TIME = '07:00';
 
 function diffDaysIso(earlierIso: string, laterIso: string): number {
@@ -498,7 +507,18 @@ export const scheduledDailyBusinessNotifications = onSchedule(
       }
 
       // Query strictly this owner's & business's real Firestore records (including subcollection sales + debts)
-      const [productsSnap, subSalesSnap, topSalesSnap, expensesSnap, incomesSnap, purchasesSnap, debtsSnap] = await Promise.all([
+      const [
+        productsSnap,
+        subSalesSnap,
+        topSalesSnap,
+        expensesSnap,
+        incomesSnap,
+        purchasesSnap,
+        debtsSnap,
+        debtPaymentsSnap,
+        stockMovementsSnap,
+        weeklyReportsSnap,
+      ] = await Promise.all([
         db.collection('products').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
         db.collection('businesses').doc(pref.businessId).collection('sales').get(),
         db.collection('sales').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
@@ -506,23 +526,35 @@ export const scheduledDailyBusinessNotifications = onSchedule(
         db.collection('incomes').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
         db.collection('purchases').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
         db.collection('debts').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
+        db.collection('debt_payments').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
+        db.collection('stock_movements').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
+        db.collection('weekly_business_reports').where('ownerId', '==', pref.ownerId).where('businessId', '==', pref.businessId).get(),
       ]);
 
-      const products = productsSnap.docs.map((d) => d.data());
+      const products = productsSnap.docs.map((d) => ({ ...d.data(), id: String(d.data().id || d.id) }));
       const salesMap = new Map<string, DocumentData>();
       for (const d of topSalesSnap.docs) {
-        const rec = d.data();
-        salesMap.set(String(rec.id || d.id), rec);
+        const rec = { ...d.data(), id: String(d.data().id || d.id) };
+        salesMap.set(rec.id, rec);
       }
       for (const d of subSalesSnap.docs) {
-        const rec = d.data();
-        salesMap.set(String(rec.id || d.id), rec);
+        const rec = { ...d.data(), id: String(d.data().id || d.id) };
+        salesMap.set(rec.id, rec);
       }
       const sales = Array.from(salesMap.values());
-      const expenses = expensesSnap.docs.map((d) => d.data());
-      const incomes = incomesSnap.docs.map((d) => d.data());
-      const purchases = purchasesSnap.docs.map((d) => d.data());
-      const debts = debtsSnap.docs.map((d) => d.data());
+      const expenses = expensesSnap.docs.map((d) => ({ ...d.data(), id: String(d.data().id || d.id) }));
+      const incomes = incomesSnap.docs.map((d) => ({ ...d.data(), id: String(d.data().id || d.id) }));
+      const purchases = purchasesSnap.docs.map((d) => ({ ...d.data(), id: String(d.data().id || d.id) }));
+      const debts = debtsSnap.docs.map((d) => ({ ...d.data(), id: String(d.data().id || d.id) }));
+      const debtPayments = debtPaymentsSnap.docs.map((d) => ({ ...d.data(), id: String(d.data().id || d.id) }));
+      const stockMovements = stockMovementsSnap.docs.map((d) => ({ ...d.data(), id: String(d.data().id || d.id) }));
+      const existingWeeklyByStart = new Map<string, DocumentData>();
+      for (const d of weeklyReportsSnap.docs) {
+        const wd = d.data();
+        if (wd.status === 'closed' && typeof wd.weekStartDate === 'string') {
+          existingWeeklyByStart.set(wd.weekStartDate, wd);
+        }
+      }
 
       const dailySales = sales.filter((s) => String(s.saleDate || '').slice(0, 10) === reportDate);
       const dailyExpenses = expenses.filter((e) => String(e.expenseDate || '').slice(0, 10) === reportDate);
@@ -1214,6 +1246,297 @@ export const scheduledDailyBusinessNotifications = onSchedule(
           createdAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         });
+      }
+
+      // Automatic Monday–Sunday Weekly Closing (Africa/Dar_es_Salaam, never modifying permanent business records)
+      const weeklyTz = timezone && timezone !== 'UTC' ? timezone : DEFAULT_TIMEZONE;
+      const weeklyTodayKey = getDateAndTimeInTz(weeklyTz, now).isoDate;
+      const currentWeekStart = getMondayWeekStartIso(weeklyTodayKey);
+      const candidateActivityDates: string[] = [];
+      for (const s of sales) {
+        const d = String(s.saleDate || '').slice(0, 10);
+        if (isIsoDateLike(d) && d < currentWeekStart) candidateActivityDates.push(d);
+      }
+      for (const e of expenses) {
+        const d = String(e.expenseDate || '').slice(0, 10);
+        if (isIsoDateLike(d) && d < currentWeekStart) candidateActivityDates.push(d);
+      }
+      for (const inc of incomes) {
+        const d = String(inc.incomeDate || '').slice(0, 10);
+        if (isIsoDateLike(d) && d < currentWeekStart) candidateActivityDates.push(d);
+      }
+      for (const pur of purchases) {
+        const d = String(pur.purchaseDate || '').slice(0, 10);
+        if (isIsoDateLike(d) && d < currentWeekStart) candidateActivityDates.push(d);
+      }
+      for (const dp of debtPayments) {
+        const d = String(dp.paymentDate || '').slice(0, 10);
+        if (isIsoDateLike(d) && d < currentWeekStart) candidateActivityDates.push(d);
+      }
+      if (candidateActivityDates.length > 0) {
+        candidateActivityDates.sort();
+        const prevWeekStart = addDaysIso(currentWeekStart, -7);
+        const earliestStart = getMondayWeekStartIso(candidateActivityDates[0]);
+        const floorStart = addDaysIso(prevWeekStart, -21);
+        let cursorWeek = earliestStart > floorStart ? earliestStart : floorStart;
+
+        const openCustomerDebts = debts.filter(
+          (d) => d.debtType === 'customer' && d.status !== 'paid' && Number(d.remainingBalance || 0) > 0,
+        );
+        const openBusinessDebts = debts.filter(
+          (d) => d.debtType === 'business' && d.status !== 'paid' && Number(d.remainingBalance || 0) > 0,
+        );
+        const linkedSaleDebtIds = new Set(openCustomerDebts.map((d) => String(d.saleId || '')).filter(Boolean));
+        const linkedPurchaseIds = new Set(openBusinessDebts.map((d) => String(d.saleId || '')).filter(Boolean));
+        const unlinkedUnpaidSalesAmt = round2(
+          sales
+            .filter((s) => Number(s.balanceDue || 0) > 0 && !linkedSaleDebtIds.has(String(s.id || '')))
+            .reduce((a, s) => a + Number(s.balanceDue || 0), 0),
+        );
+        const unlinkedUnpaidPurAmt = round2(
+          purchases
+            .filter((p) => p.paymentStatus === 'unpaid' && !linkedPurchaseIds.has(String(p.id || '')))
+            .reduce((a, p) => a + Number(p.totalCost || 0), 0),
+        );
+        const snapshotCustDebts = round2(
+          openCustomerDebts.reduce((a, d) => a + Number(d.remainingBalance || 0), 0) + unlinkedUnpaidSalesAmt,
+        );
+        const snapshotSupDebts = round2(
+          openBusinessDebts.reduce((a, d) => a + Number(d.remainingBalance || 0), 0) + unlinkedUnpaidPurAmt,
+        );
+
+        let guard = 0;
+        while (cursorWeek <= prevWeekStart && guard < 12) {
+          if (!existingWeeklyByStart.has(cursorWeek)) {
+            const wEnd = addDaysIso(cursorWeek, 6);
+            const wSales = sales.filter((s) => {
+              const k = String(s.saleDate || '').slice(0, 10);
+              return k >= cursorWeek && k <= wEnd;
+            });
+            const wExpenses = expenses.filter((e) => {
+              const k = String(e.expenseDate || '').slice(0, 10);
+              return k >= cursorWeek && k <= wEnd;
+            });
+            const wIncomes = incomes.filter((i) => {
+              const k = String(i.incomeDate || '').slice(0, 10);
+              return k >= cursorWeek && k <= wEnd;
+            });
+            const wPurchases = purchases.filter((p) => {
+              const k = String(p.purchaseDate || '').slice(0, 10);
+              return k >= cursorWeek && k <= wEnd;
+            });
+            const wCustPay = debtPayments.filter((dp) => {
+              const k = String(dp.paymentDate || '').slice(0, 10);
+              return dp.debtType === 'customer' && k >= cursorWeek && k <= wEnd;
+            });
+            const wSupPay = debtPayments.filter((dp) => {
+              const k = String(dp.paymentDate || '').slice(0, 10);
+              return dp.debtType === 'business' && k >= cursorWeek && k <= wEnd;
+            });
+
+            const wTotalSales = round2(wSales.reduce((a, s) => a + Number(s.totalAmount || 0), 0));
+            const wOtherIncome = round2(wIncomes.reduce((a, i) => a + Number(i.amount || 0), 0));
+            const wCogs = round2(wSales.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+            const wTotalExpenses = round2(wExpenses.reduce((a, e) => a + Number(e.amount || 0), 0));
+            const wGrossProfit = round2(wTotalSales - wCogs);
+            const wNetProfit = round2(wGrossProfit + wOtherIncome - wTotalExpenses);
+            const wMarginPct = wTotalSales > 0 ? Math.round((wNetProfit / wTotalSales) * 1000) / 10 : 0;
+
+            const wExpenseByCat: Record<string, number> = {};
+            for (const exp of wExpenses) {
+              const c = String(exp.category || 'other');
+              wExpenseByCat[c] = round2((wExpenseByCat[c] || 0) + Number(exp.amount || 0));
+            }
+
+            const wProdMap = new Map<string, { productId: string; productName: string; sku: string; unit: string; unitsSold: number; revenue: number; cogs: number; remainingStock: number }>();
+            const wDailyMap = new Map<string, number>();
+            let wUnitsSold = 0;
+            for (const s of wSales) {
+              const sk = String(s.saleDate || '').slice(0, 10);
+              wDailyMap.set(sk, round2((wDailyMap.get(sk) || 0) + Number(s.totalAmount || 0)));
+              const items = Array.isArray(s.items) ? s.items : [];
+              for (const it of items) {
+                const pid = String(it.productId || it.productName || 'item');
+                const q = Math.max(0, Number(it.quantity || 0));
+                const rev = Math.max(0, Number(it.lineTotal || 0));
+                const prod = productById.get(pid);
+                const uc = Number(it.costPrice || prod?.costPrice || 0);
+                wUnitsSold += q;
+                const ex = wProdMap.get(pid);
+                if (ex) {
+                  ex.unitsSold = round2(ex.unitsSold + q);
+                  ex.revenue = round2(ex.revenue + rev);
+                  ex.cogs = round2(ex.cogs + uc * q);
+                } else {
+                  wProdMap.set(pid, {
+                    productId: pid,
+                    productName: String(it.productName || prod?.name || 'Item'),
+                    sku: String(prod?.sku || it.sku || ''),
+                    unit: String(prod?.unit || 'pcs'),
+                    unitsSold: q,
+                    revenue: round2(rev),
+                    cogs: round2(uc * q),
+                    remainingStock: round2(Number(prod?.quantity || 0)),
+                  });
+                }
+              }
+            }
+            const wProductsSold = Array.from(wProdMap.values())
+              .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
+              .slice(0, 40);
+
+            let bestDayDate: string | null = null;
+            let bestDaySales = 0;
+            for (const [dk, dv] of wDailyMap.entries()) {
+              if (dv > bestDaySales) {
+                bestDaySales = dv;
+                bestDayDate = dk;
+              }
+            }
+
+            const wPaymentsReceived = round2(wCustPay.reduce((a, p) => a + Number(p.amountPaid || 0), 0));
+            const wSupplierPayments = round2(wSupPay.reduce((a, p) => a + Number(p.amountPaid || 0), 0));
+            const wUnitsPurchased = wPurchases.reduce((a, p) => a + Math.max(0, Number(p.quantity || 0)), 0);
+
+            const wDocId = `wrep_${pref.businessId}_${cursorWeek.replace(/-/g, '')}`;
+            const prevDoc = existingWeeklyByStart.get(addDaysIso(cursorWeek, -7));
+            const prevWeekComparison = prevDoc
+              ? {
+                  previousWeekStartDate: String(prevDoc.weekStartDate),
+                  previousWeekEndDate: String(prevDoc.weekEndDate),
+                  salesDelta: round2(wTotalSales - Number(prevDoc.totalSales || 0)),
+                  salesChangePct:
+                    Number(prevDoc.totalSales || 0) > 0
+                      ? Math.round(((wTotalSales - Number(prevDoc.totalSales || 0)) / Number(prevDoc.totalSales || 0)) * 1000) / 10
+                      : wTotalSales > 0
+                        ? 100
+                        : 0,
+                  expensesDelta: round2(wTotalExpenses - Number(prevDoc.totalExpenses || 0)),
+                  expensesChangePct:
+                    Number(prevDoc.totalExpenses || 0) > 0
+                      ? Math.round(((wTotalExpenses - Number(prevDoc.totalExpenses || 0)) / Number(prevDoc.totalExpenses || 0)) * 1000) / 10
+                      : wTotalExpenses > 0
+                        ? 100
+                        : 0,
+                  netProfitDelta: round2(wNetProfit - Number(prevDoc.netProfit || 0)),
+                  netProfitChangePct:
+                    Number(prevDoc.netProfit || 0) !== 0
+                      ? Math.round(((wNetProfit - Number(prevDoc.netProfit || 0)) / Math.abs(Number(prevDoc.netProfit || 0))) * 1000) / 10
+                      : wNetProfit > 0
+                        ? 100
+                        : 0,
+                  salesCountDelta: wSales.length - Number(prevDoc.salesCount || 0),
+                  paymentsReceivedDelta: round2(wPaymentsReceived - Number(prevDoc.paymentsReceived || 0)),
+                }
+              : undefined;
+
+            const weeklyPayload = {
+              id: wDocId,
+              businessId: pref.businessId,
+              ownerId: pref.ownerId,
+              businessName: metricsSummary.businessName,
+              timezone: weeklyTz,
+              currency,
+              weekStartDate: cursorWeek,
+              weekEndDate: wEnd,
+              weekStartIso: `${cursorWeek}T00:00:00`,
+              weekEndIso: `${wEnd}T23:59:59`,
+              status: 'closed',
+              generationSource: 'scheduled_cloud_function',
+              totalSales: wTotalSales,
+              salesCount: wSales.length,
+              otherIncome: wOtherIncome,
+              cogs: wCogs,
+              totalExpenses: wTotalExpenses,
+              expensesCount: wExpenses.length,
+              expenseByCategory: wExpenseByCat,
+              grossProfit: wGrossProfit,
+              netProfit: wNetProfit,
+              profitMarginPct: wMarginPct,
+              productsSold: wProductsSold,
+              outstandingCustomerDebts: snapshotCustDebts,
+              unpaidCustomerDebtsCount: openCustomerDebts.length,
+              supplierDebts: snapshotSupDebts,
+              unpaidSupplierDebtsCount: openBusinessDebts.length,
+              paymentsReceived: wPaymentsReceived,
+              paymentsReceivedCount: wCustPay.length,
+              supplierPaymentsMade: wSupplierPayments,
+              inventoryMovements: {
+                unitsSoldInWeek: wUnitsSold,
+                unitsPurchasedInWeek: wUnitsPurchased,
+                stockAdjustmentsAdded: 0,
+                stockAdjustmentsRemoved: 0,
+                movementsCount: stockMovements.length,
+                closingStockUnits: totalRemainingStockUnits,
+                stockCostValue: availableStockValue ?? 0,
+                stockRetailValue: round2(
+                  activeProducts.reduce(
+                    (a, p) => a + Math.max(0, Number(p.quantity || 0)) * Math.max(0, Number(p.sellingPrice || 0)),
+                    0,
+                  ),
+                ),
+                lowStockCount: lowStockProducts.length,
+                outOfStockCount,
+              },
+              businessStats: {
+                averageOrderValue: wSales.length > 0 ? round2(wTotalSales / wSales.length) : 0,
+                collectionRatePct:
+                  wTotalSales > 0 ? Math.min(100, Math.round((wPaymentsReceived / wTotalSales) * 1000) / 10) : 0,
+                topSellingProduct: wProductsSold[0]?.productName || null,
+                topSellingUnits: wProductsSold[0]?.unitsSold || 0,
+                bestDayDate,
+                bestDaySales: round2(bestDaySales),
+                activeSaleDays: wDailyMap.size,
+              },
+              ...(prevWeekComparison ? { previousWeekComparison: prevWeekComparison } : {}),
+              txFingerprint: `cf_${cursorWeek}_${wTotalSales}_${wSales.length}_${wTotalExpenses}`,
+              syncRevision: 1,
+              closedAtIso: now.toISOString(),
+              createdAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            };
+            await db.collection('weekly_business_reports').doc(wDocId).set(weeklyPayload, { merge: true });
+            existingWeeklyByStart.set(cursorWeek, weeklyPayload);
+
+            const weeklyNotifId = `notif_${pref.businessId}_weekly_${cursorWeek.replace(/-/g, '')}`;
+            const wNotifRef = db.collection('business_notifications').doc(weeklyNotifId);
+            const wNotifSnap = await wNotifRef.get();
+            if (!wNotifSnap.exists) {
+              await wNotifRef.set({
+                id: weeklyNotifId,
+                ownerId: pref.ownerId,
+                businessId: pref.businessId,
+                businessName: metricsSummary.businessName,
+                reportId: wDocId,
+                reportDate,
+                reportPeriod: `${cursorWeek} – ${wEnd}`,
+                category: 'business_report',
+                severity: wNetProfit < 0 ? 'warning' : 'info',
+                priority: wNetProfit < 0 ? 'medium' : 'low',
+                status: 'active',
+                title:
+                  language === 'sw'
+                    ? `Ripoti ya Wiki Imefungwa (${cursorWeek} – ${wEnd})`
+                    : language === 'fr'
+                      ? `Rapport hebdomadaire clôturé (${cursorWeek} – ${wEnd})`
+                      : `Weekly Report Closed (${cursorWeek} – ${wEnd})`,
+                message:
+                  language === 'sw'
+                    ? `${metricsSummary.businessName}: Mauzo ${formatMoneySimple(wTotalSales, currency)}, Matumizi ${formatMoneySimple(wTotalExpenses, currency)}, Faida ${formatMoneySimple(wNetProfit, currency)}.`
+                    : language === 'fr'
+                      ? `${metricsSummary.businessName} : Ventes ${formatMoneySimple(wTotalSales, currency)}, Dépenses ${formatMoneySimple(wTotalExpenses, currency)}, Bénéfice net ${formatMoneySimple(wNetProfit, currency)}.`
+                      : `${metricsSummary.businessName}: Sales ${formatMoneySimple(wTotalSales, currency)}, Expenses ${formatMoneySimple(wTotalExpenses, currency)}, Net Profit ${formatMoneySimple(wNetProfit, currency)}.`,
+                route: appendBusinessContextToRoute('/reports?section=weekly', pref.businessId),
+                isRead: false,
+                pushDelivered: false,
+                createdAt: FieldValue.serverTimestamp(),
+                updatedAt: FieldValue.serverTimestamp(),
+              });
+            }
+          }
+          cursorWeek = addDaysIso(cursorWeek, 7);
+          guard += 1;
+        }
       }
 
       await prefDoc.ref.update({

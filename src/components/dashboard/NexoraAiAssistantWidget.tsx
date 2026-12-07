@@ -42,6 +42,8 @@ export function NexoraAiAssistantWidget() {
     shipments,
     marketplaceOrders,
     debts,
+    verifiedWorkspace,
+    weeklyReports,
     smartAlertEvaluation,
     todayBizDate,
     language,
@@ -190,6 +192,9 @@ export function NexoraAiAssistantWidget() {
         incomes,
         purchases,
         debts,
+        debtPayments: verifiedWorkspace.debtPayments,
+        stockMovements,
+        weeklyReports,
         smartAlertEvaluation,
         todayDate: todayBizDate,
       });

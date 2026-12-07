@@ -136,7 +136,7 @@ export function formatAiErrorForUser(params: {
     return 'The AI provider is temporarily experiencing high demand or is unavailable. Please try again shortly.';
   }
 
-  if (status === 400 || code === 'AI_INVALID_REQUEST') {
+  if (status === 400 || status === 413 || code === 'AI_INVALID_REQUEST') {
     if (lang === 'sw') {
       return 'Swali au ombi halikukubalika. Hakikisha umeandika swali fupi na sahihi kisha ujaribu tena.';
     }
@@ -158,7 +158,7 @@ export function formatAiErrorForUser(params: {
 async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit,
-  timeoutMs = 32_000,
+  timeoutMs = 40_000,
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -168,6 +168,8 @@ async function fetchWithTimeout(
     clearTimeout(timer);
   }
 }
+
+const inFlightChatRequests = new Map<string, Promise<AiChatResponseResult>>();
 
 export async function requestNexoraAiChat(params: {
   user: User;
@@ -197,6 +199,13 @@ export async function requestNexoraAiChat(params: {
     }))
     .filter((m) => m.text.length > 0);
 
+  const trimmedMessage = params.message.trim().slice(0, 1800);
+  const dedupKey = `${params.user.uid}:${params.businessId}:${lang}:${trimmedMessage}:${outboundHistory.length}`;
+  const existingFlight = inFlightChatRequests.get(dedupKey);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
   const sendAttempt = async (forceRefreshToken: boolean) => {
     const idToken = await params.user.getIdToken(forceRefreshToken);
     const res = await fetchWithTimeout(
@@ -209,13 +218,13 @@ export async function requestNexoraAiChat(params: {
         },
         body: JSON.stringify({
           businessId: params.businessId,
-          message: params.message.trim().slice(0, 1800),
+          message: trimmedMessage,
           language: lang,
           history: outboundHistory,
           businessContext: params.businessContext,
         }),
       },
-      32_000,
+      40_000,
     );
     const payload = (await res.json().catch(() => null)) as {
       reply?: string;
@@ -227,67 +236,76 @@ export async function requestNexoraAiChat(params: {
     return { res, payload };
   };
 
-  try {
-    let { res, payload } = await sendAttempt(false);
+  const task = (async (): Promise<AiChatResponseResult> => {
+    try {
+      let { res, payload } = await sendAttempt(false);
 
-    // Automatically refresh Firebase ID token once if rejected with 401
-    if (res.status === 401) {
-      ({ res, payload } = await sendAttempt(true));
-    }
+      // Automatically refresh Firebase ID token once if rejected with 401
+      if (res.status === 401) {
+        ({ res, payload } = await sendAttempt(true));
+      }
 
-    if (!res.ok || !payload?.reply) {
-      const errorCode =
-        payload?.errorCode ||
-        (res.status === 429
-          ? 'AI_RATE_LIMIT'
-          : res.status === 504
-            ? 'AI_TIMEOUT'
-            : res.status === 503 || res.status === 502
-              ? 'AI_UNAVAILABLE'
-              : res.status === 401
-                ? 'AUTH_INVALID'
-                : 'AI_SERVER_ERROR');
+      if (!res.ok || !payload?.reply) {
+        const errorCode =
+          payload?.errorCode ||
+          (res.status === 429
+            ? 'AI_RATE_LIMIT'
+            : res.status === 504 || res.status === 408
+              ? 'AI_TIMEOUT'
+              : res.status === 503 || res.status === 502
+                ? 'AI_UNAVAILABLE'
+                : res.status === 401
+                  ? 'AUTH_INVALID'
+                  : res.status === 413 || res.status === 400
+                    ? 'AI_INVALID_REQUEST'
+                    : 'AI_SERVER_ERROR');
 
-      logDevWarn('NEXORA AI Chat HTTP error', {
-        status: res.status,
-        errorCode,
-        serverError: payload?.error,
-      });
-
-      return {
-        ok: false,
-        status: res.status,
-        errorCode,
-        errorMessage: formatAiErrorForUser({
+        logDevWarn('NEXORA AI Chat HTTP error', {
           status: res.status,
           errorCode,
+          serverError: payload?.error,
+        });
+
+        return {
+          ok: false,
+          status: res.status,
+          errorCode,
+          errorMessage: formatAiErrorForUser({
+            status: res.status,
+            errorCode,
+            language: lang,
+          }),
+          retryable: res.status >= 500 || res.status === 429 || res.status === 408,
+        };
+      }
+
+      return {
+        ok: true,
+        reply: payload.reply,
+        model: payload.model || 'gemini-4-hydrogen',
+        isEstimateNote: payload.isEstimateNote,
+      };
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
+      logDevError('NEXORA AI Chat request exception', err);
+      return {
+        ok: false,
+        status: isTimeout ? 504 : 0,
+        errorCode: isTimeout ? 'AI_TIMEOUT' : 'NETWORK_OFFLINE',
+        errorMessage: formatAiErrorForUser({
+          isTimeout,
+          isNetworkOffline: !isTimeout,
           language: lang,
         }),
-        retryable: res.status >= 500 || res.status === 429 || res.status === 408,
+        retryable: true,
       };
+    } finally {
+      inFlightChatRequests.delete(dedupKey);
     }
+  })();
 
-    return {
-      ok: true,
-      reply: payload.reply,
-      model: payload.model || 'gemini-4-hydrogen',
-      isEstimateNote: payload.isEstimateNote,
-    };
-  } catch (err) {
-    const isTimeout = err instanceof Error && err.name === 'AbortError';
-    logDevError('NEXORA AI Chat request exception', err);
-    return {
-      ok: false,
-      status: isTimeout ? 504 : 0,
-      errorCode: isTimeout ? 'AI_TIMEOUT' : 'NETWORK_OFFLINE',
-      errorMessage: formatAiErrorForUser({
-        isTimeout,
-        isNetworkOffline: !isTimeout,
-        language: lang,
-      }),
-      retryable: true,
-    };
-  }
+  inFlightChatRequests.set(dedupKey, task);
+  return task;
 }
 
 export type AiAnalyzeResponseResult =
@@ -340,7 +358,7 @@ export async function requestNexoraAiAnalyze(params: {
           businessContext: params.businessContext,
         }),
       },
-      32_000,
+      40_000,
     );
     const payload = (await res.json().catch(() => null)) as {
       summary?: string;

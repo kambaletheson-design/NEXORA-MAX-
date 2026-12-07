@@ -40,6 +40,10 @@ import { computeBusinessAnalytics } from '../lib/analytics';
 import { computeOnboardingChecklist } from '../../shared/securityHardening';
 import { computeSalesAggregation } from '../../shared/salesAggregation';
 import {
+  checkWeeklyReportingRollover,
+  resolveWeeklyCycleTimezone,
+} from '../../shared/weeklyCycleEngine';
+import {
   buildGroundedGrowthInsights,
   buildRecentActivityFeed,
   computeTodayPerformance,
@@ -173,10 +177,23 @@ export function DashboardPage() {
           window.localStorage.getItem(`nexora_analytics_explored_${activeBusiness.id}`) === '1',
         );
       }
+
+      const epochKey = `nexora_weekly_filter_epoch_${activeBusiness.id}`;
+      const prevEpoch = window.localStorage.getItem(epochKey);
+      const tz = resolveWeeklyCycleTimezone(activeBusiness.timezone);
+      const rollover = checkWeeklyReportingRollover(prevEpoch, tz);
+      if (!prevEpoch || rollover.rolledOver) {
+        window.localStorage.setItem(epochKey, rollover.currentWeekStartDate);
+      }
+      if (rollover.rolledOver) {
+        setRange('week');
+        setFeedFilter('all');
+        setVisibleCount(PAGE_SIZE);
+      }
     } catch {
       // Ignore storage failures
     }
-  }, [activeBusiness?.id, viewMode]);
+  }, [activeBusiness?.id, activeBusiness?.timezone, todayBizDate, viewMode]);
 
   const checklist = useMemo(
     () =>
@@ -247,9 +264,9 @@ export function DashboardPage() {
     () =>
       computeSalesAggregation(sales, {
         businessId: activeBusiness?.id,
-        timezone: activeBusiness?.timezone,
+        timezone: resolveWeeklyCycleTimezone(activeBusiness?.timezone),
       }),
-    [sales, activeBusiness?.id, activeBusiness?.timezone],
+    [sales, activeBusiness?.id, activeBusiness?.timezone, todayBizDate],
   );
 
   const growthInsights = useMemo(
@@ -684,7 +701,7 @@ export function DashboardPage() {
         </div>
 
         <div className="inline-flex items-center p-1 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(16,27,53,0.04)] max-w-full overflow-x-auto">
-          {(['7d', '30d', '90d', 'all'] as DateRangePreset[]).map((preset) => (
+          {(['week', ...(['7d', '30d', '90d', 'all'] as DateRangePreset[])] as DateRangePreset[]).map((preset) => (
             <button
               key={preset}
               type="button"
@@ -952,13 +969,24 @@ export function DashboardPage() {
                       · {t('salesSummary.recordedFromTransactions')}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => navigate('/sales')}
-                    className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
-                  >
-                    {t('salesSummary.viewSalesHistory')}
-                  </button>
+                  <div className="flex items-center gap-3">
+                    {canAccessModule('reports') && (
+                      <button
+                        type="button"
+                        onClick={() => navigate('/reports?section=weekly')}
+                        className="text-xs font-semibold text-[#4F46E5] dark:text-indigo-400 hover:underline"
+                      >
+                        {t('reports.weekly.archivedHeading')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => navigate('/sales')}
+                      className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                    >
+                      {t('salesSummary.viewSalesHistory')}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">

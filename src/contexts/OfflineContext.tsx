@@ -190,6 +190,13 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
           } else if (totalSynced > 0) {
             setLastSyncMessage(`${totalSynced} offline record(s) synchronized cleanly.`);
           }
+          if (totalSynced > 0 && typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('nexora:offline-sync-completed', {
+                detail: { syncedCount: totalSynced, businessId },
+              }),
+            );
+          }
         }
       } finally {
         syncingRef.current = false;

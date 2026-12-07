@@ -19,7 +19,7 @@ import {
   buildWeeklyReportDocId,
   computeWeeklyBusinessReport,
   findWeeksNeedingClosureOrSync,
-  WEEKLY_CYCLE_TIMEZONE,
+  resolveWeeklyCycleTimezone,
 } from '../../shared/weeklyCycleEngine';
 import type {
   Business,
@@ -179,10 +179,7 @@ export async function syncBusinessWeeklyCycle(
 ): Promise<SyncWeeklyCycleResult> {
   assertVerifiedUser();
   const { business } = params;
-  const timezone =
-    business.timezone && business.timezone.trim().length >= 2
-      ? business.timezone.trim()
-      : WEEKLY_CYCLE_TIMEZONE;
+  const timezone = resolveWeeklyCycleTimezone(business.timezone);
 
   const existingClosed = params.existingReports.filter(
     (r) => r.businessId === business.id && r.status === 'closed',

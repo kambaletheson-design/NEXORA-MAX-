@@ -28,9 +28,9 @@ import {
   todayIsoDate,
 } from './format';
 import {
-  WEEKLY_CYCLE_TIMEZONE,
   computeWeeklyBusinessReport,
   getWeeklyCycleBounds,
+  resolveWeeklyCycleTimezone,
 } from '../../shared/weeklyCycleEngine';
 
 export interface DailyTrendPoint {
@@ -87,7 +87,7 @@ export function getCutoffDate(
 ): string | null {
   if (range === 'all') return null;
   if (range === 'week') {
-    const effectiveTz = timezone === 'UTC' ? WEEKLY_CYCLE_TIMEZONE : timezone;
+    const effectiveTz = resolveWeeklyCycleTimezone(timezone);
     return getWeeklyCycleBounds(referenceDate || new Date(), effectiveTz).weekStartDate;
   }
   const days = range === '7d' ? 7 : range === '30d' ? 30 : 90;
@@ -110,7 +110,7 @@ export function computeBusinessAnalytics(
   timezone = 'UTC',
   referenceDate?: Date,
 ): BusinessAnalytics {
-  const effectiveWeekTz = timezone === 'UTC' ? WEEKLY_CYCLE_TIMEZONE : timezone;
+  const effectiveWeekTz = resolveWeeklyCycleTimezone(timezone);
   const weekBounds =
     range === 'week' ? getWeeklyCycleBounds(referenceDate || new Date(), effectiveWeekTz) : null;
   const cutoff = weekBounds ? weekBounds.weekStartDate : getCutoffDate(range, timezone, referenceDate);
@@ -427,13 +427,14 @@ export function buildBusinessAiSnapshot(
     .filter((w) => w.businessId === business.id && w.status === 'closed')
     .sort((a, b) => b.weekStartDate.localeCompare(a.weekStartDate));
 
-  const currentWeekBounds = getWeeklyCycleBounds(todayIso, WEEKLY_CYCLE_TIMEZONE);
+  const effectiveWeeklyTz = resolveWeeklyCycleTimezone(tz);
+  const currentWeekBounds = getWeeklyCycleBounds(todayIso, effectiveWeeklyTz);
   const currentWeekLive = computeWeeklyBusinessReport({
     businessId: business.id,
     ownerId: business.ownerId,
     businessName: business.name,
     currency: business.currency,
-    timezone: WEEKLY_CYCLE_TIMEZONE,
+    timezone: effectiveWeeklyTz,
     weekStartDate: currentWeekBounds.weekStartDate,
     status: 'open',
     generationSource: 'manual',
@@ -498,7 +499,7 @@ export function buildBusinessAiSnapshot(
         }
       : {}),
     weeklyCycle: {
-      timezone: WEEKLY_CYCLE_TIMEZONE,
+      timezone: effectiveWeeklyTz,
       currentWeek: {
         weekStartDate: currentWeekLive.weekStartDate,
         weekEndDate: currentWeekLive.weekEndDate,

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
+import { WeeklyHistorySection } from '../components/reports/WeeklyHistorySection';
 import { DataFreshnessBar } from '../components/offline/DataFreshnessBar';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import {
@@ -26,6 +27,10 @@ import { computeBusinessAnalytics } from '../lib/analytics';
 import { downloadCsv, generateEntityId } from '../lib/format';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { safeSubtractMoney } from '../../shared/inventoryHelpers';
+import {
+  checkWeeklyReportingRollover,
+  resolveWeeklyCycleTimezone,
+} from '../../shared/weeklyCycleEngine';
 import { CurrencyInput } from '../components/ui/CurrencyInput';
 import { recordDebtPaymentAtomic } from '../services/firestoreService';
 import type { DateRangePreset, PaymentMethod, Sale } from '../types/domain';
@@ -35,6 +40,7 @@ export function ReportsPage() {
   const {
     user,
     activeBusiness,
+    todayBizDate,
     fmtMoney,
     fmtDate,
     verifiedWorkspace,
@@ -58,8 +64,35 @@ export function ReportsPage() {
   }, [urlCustomer]);
 
   useEffect(() => {
+    if (!activeBusiness?.id) return;
+    try {
+      const epochKey = `nexora_weekly_filter_epoch_reports_${activeBusiness.id}`;
+      const prevEpoch = window.localStorage.getItem(epochKey);
+      const rollover = checkWeeklyReportingRollover(
+        prevEpoch,
+        resolveWeeklyCycleTimezone(activeBusiness.timezone),
+      );
+      if (!prevEpoch || rollover.rolledOver) {
+        window.localStorage.setItem(epochKey, rollover.currentWeekStartDate);
+      }
+      if (rollover.rolledOver) {
+        setRange('week');
+      }
+    } catch {
+      // Ignore storage failures
+    }
+  }, [activeBusiness?.id, activeBusiness?.timezone, todayBizDate]);
+
+  useEffect(() => {
     if (!focusSection) return;
-    const id = focusSection === 'debts' ? 'section-debts' : focusSection === 'pnl' ? 'section-pnl' : '';
+    const id =
+      focusSection === 'debts'
+        ? 'section-debts'
+        : focusSection === 'pnl'
+          ? 'section-pnl'
+          : focusSection === 'weekly'
+            ? 'section-weekly'
+            : '';
     if (!id) return;
     const el = document.getElementById(id);
     if (el) {
@@ -191,8 +224,8 @@ export function ReportsPage() {
         }
         actions={
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg">
-              {(['7d', '30d', '90d', 'all'] as DateRangePreset[]).map((preset) => (
+            <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg max-w-full overflow-x-auto">
+              {(['week', '7d', '30d', '90d', 'all'] as DateRangePreset[]).map((preset) => (
                 <button
                   key={preset}
                   type="button"
@@ -377,6 +410,9 @@ export function ReportsPage() {
           />
         </div>
       </div>
+
+      {/* Automatic Monday–Sunday Weekly Business History & AI Analysis */}
+      <WeeklyHistorySection />
 
       {/* Outstanding Customer Debts Ledger */}
       <div

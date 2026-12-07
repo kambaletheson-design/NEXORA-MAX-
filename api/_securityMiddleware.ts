@@ -287,6 +287,23 @@ export const smartAlertAdviseSchema = z.object({
   snapshot: z.record(z.string(), z.unknown()),
 });
 
+export const weeklyReportAnalyzeSchema = z.object({
+  businessId: z.string().trim().min(1).max(128),
+  language: z.string().max(16).optional(),
+  report: z
+    .object({
+      weekStartDate: z.string().trim().min(8).max(20),
+      weekEndDate: z.string().trim().min(8).max(20),
+      businessName: z.string().trim().min(1).max(160),
+      currency: z.string().max(12).optional(),
+      totalSales: z.number().finite(),
+      salesCount: z.number().finite(),
+      totalExpenses: z.number().finite(),
+      netProfit: z.number().finite(),
+    })
+    .passthrough(),
+});
+
 const pushTokenObjectSchema = z.object({
   id: z.string().max(160).optional(),
   token: z.string().trim().min(10).max(512),
