@@ -1,0 +1,466 @@
+/// <reference types="google.maps" />
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  APIProvider,
+  AdvancedMarker,
+  InfoWindow,
+  Map as GoogleMap,
+  Pin,
+  useAdvancedMarkerRef,
+  useMap,
+  useMapsLibrary,
+} from '@vis.gl/react-google-maps';
+import { MapPin, Navigation, Radio, Truck, WifiOff } from 'lucide-react';
+import type { VehicleOperationalStatus } from '../../types/domain';
+
+export interface LiveMapRoutePoint {
+  lat: number;
+  lng: number;
+}
+
+export interface LiveMapItem {
+  id: string;
+  trackingCode: string;
+  statusLabel: string;
+  operationalStatus?: VehicleOperationalStatus;
+  routeLabel: string;
+  subtitle?: string;
+  vehicleReg?: string;
+  speedKmh?: number;
+  lastUpdatedAt?: string;
+  gpsBadgeText?: string;
+  isSelected?: boolean;
+  origin?: LiveMapRoutePoint;
+  destination?: LiveMapRoutePoint;
+  current?: LiveMapRoutePoint;
+}
+
+export interface ComputedGoogleRouteInfo {
+  distanceKm: number;
+  durationMinutes: number;
+}
+
+interface GoogleLiveTrackMapProps {
+  items: LiveMapItem[];
+  selectedId?: string | null;
+  onSelectItem?: (id: string) => void;
+  defaultCenter?: LiveMapRoutePoint;
+  defaultZoom?: number;
+  language?: string;
+  region?: string;
+  publicMode?: boolean;
+  className?: string;
+  onRouteComputed?: (info: ComputedGoogleRouteInfo | null) => void;
+}
+
+type ComputeRoutesPromise = ReturnType<typeof google.maps.routes.Route.computeRoutes>;
+
+function isQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /RESOURCE_EXHAUSTED|OVER_QUERY_LIMIT|429|quota/i.test(msg);
+}
+
+function getOperationalPinColors(status: VehicleOperationalStatus | undefined) {
+  switch (status) {
+    case 'moving':
+      return { background: '#059669', borderColor: '#065f46', glyphColor: '#ffffff' };
+    case 'stopped':
+      return { background: '#d97706', borderColor: '#92400e', glyphColor: '#ffffff' };
+    case 'arrived':
+      return { background: '#079B87', borderColor: '#065f52', glyphColor: '#ffffff' };
+    case 'offline':
+    default:
+      return { background: '#475569', borderColor: '#1e293b', glyphColor: '#ffffff' };
+  }
+}
+
+function GoogleRouteOverlay({
+  origin,
+  destination,
+  onRouteComputed,
+}: {
+  origin?: LiveMapRoutePoint;
+  destination?: LiveMapRoutePoint;
+  onRouteComputed?: (info: ComputedGoogleRouteInfo | null) => void;
+}) {
+  const map = useMap();
+  const routesLib = useMapsLibrary('routes');
+  const polylinesRef = useRef<google.maps.Polyline[]>([]);
+  const lastFetchedKeyRef = useRef<string | null>(null);
+  const inFlightRef = useRef<{ key: string; promise: ComputeRoutesPromise } | null>(null);
+  const callbackRef = useRef(onRouteComputed);
+
+  useEffect(() => {
+    callbackRef.current = onRouteComputed;
+  });
+
+  const originLat = origin?.lat;
+  const originLng = origin?.lng;
+  const destLat = destination?.lat;
+  const destLng = destination?.lng;
+
+  useEffect(() => {
+    const hasCoords =
+      typeof originLat === 'number' &&
+      typeof originLng === 'number' &&
+      typeof destLat === 'number' &&
+      typeof destLng === 'number';
+
+    if (!routesLib || !map || !hasCoords) {
+      polylinesRef.current.forEach((p) => p.setMap(null));
+      polylinesRef.current = [];
+      callbackRef.current?.(null);
+      return;
+    }
+
+    const requestKey = `${originLat.toFixed(5)},${originLng.toFixed(5)}->${destLat.toFixed(5)},${destLng.toFixed(5)}:DRIVING`;
+    if (lastFetchedKeyRef.current === requestKey) {
+      polylinesRef.current.forEach((p) => {
+        if (p.getMap() !== map) p.setMap(map);
+      });
+      return;
+    }
+
+    let cancelled = false;
+    const reusesInFlight = inFlightRef.current?.key === requestKey;
+    let activePromise: ComputeRoutesPromise;
+
+    if (reusesInFlight && inFlightRef.current) {
+      activePromise = inFlightRef.current.promise;
+    } else {
+      polylinesRef.current.forEach((p) => p.setMap(null));
+      polylinesRef.current = [];
+      lastFetchedKeyRef.current = null;
+
+      const request: google.maps.routes.ComputeRoutesRequest = {
+        origin: { lat: originLat, lng: originLng },
+        destination: { lat: destLat, lng: destLng },
+        travelMode: 'DRIVING' as google.maps.TravelMode,
+        fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
+      };
+      activePromise = routesLib.Route.computeRoutes(request);
+      inFlightRef.current = { key: requestKey, promise: activePromise };
+    }
+
+    activePromise
+      .then(({ routes }) => {
+        if (cancelled) return;
+        if (inFlightRef.current?.key === requestKey) {
+          inFlightRef.current = null;
+        }
+        lastFetchedKeyRef.current = requestKey;
+        if (!routes || routes.length === 0) {
+          callbackRef.current?.(null);
+          return;
+        }
+        const route = routes[0];
+        const newPolylines = route.createPolylines();
+        newPolylines.forEach((polyline: google.maps.Polyline) => {
+          polyline.setOptions({
+            strokeColor: '#079B87',
+            strokeOpacity: 0.92,
+            strokeWeight: 5,
+          });
+          polyline.setMap(map);
+        });
+        polylinesRef.current = newPolylines;
+
+        if (route.viewport) {
+          map.fitBounds(route.viewport, 48);
+        }
+
+        const meters = Number(route.distanceMeters || 0);
+        const millis = Number(route.durationMillis || 0);
+        if (meters > 0) {
+          callbackRef.current?.({
+            distanceKm: Math.round((meters / 1000) * 10) / 10,
+            durationMinutes: Math.max(1, Math.round(millis / 60000)),
+          });
+        } else {
+          callbackRef.current?.(null);
+        }
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (inFlightRef.current?.key === requestKey) {
+          inFlightRef.current = null;
+        }
+        lastFetchedKeyRef.current = requestKey;
+        if (isQuotaError(error)) {
+          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        }
+        console.warn('Google Routes calculation unavailable:', error);
+        callbackRef.current?.(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [routesLib, map, originLat, originLng, destLat, destLng]);
+
+  useEffect(() => {
+    return () => {
+      polylinesRef.current.forEach((p) => p.setMap(null));
+      polylinesRef.current = [];
+    };
+  }, []);
+
+  return null;
+}
+
+function MapBoundsFitter({ items }: { items: LiveMapItem[] }) {
+  const map = useMap();
+  const pointsKey = items
+    .map((item) =>
+      [
+        item.origin ? `${item.origin.lat.toFixed(4)},${item.origin.lng.toFixed(4)}` : '',
+        item.current ? `${item.current.lat.toFixed(4)},${item.current.lng.toFixed(4)}` : '',
+        item.destination
+          ? `${item.destination.lat.toFixed(4)},${item.destination.lng.toFixed(4)}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('|'),
+    )
+    .filter(Boolean)
+    .join(';');
+
+  useEffect(() => {
+    if (!map || !pointsKey || typeof google === 'undefined' || !google.maps?.LatLngBounds) {
+      return;
+    }
+    const pts: LiveMapRoutePoint[] = [];
+    for (const item of items) {
+      if (item.origin) pts.push(item.origin);
+      if (item.current) pts.push(item.current);
+      if (item.destination) pts.push(item.destination);
+    }
+    if (pts.length === 0) return;
+    if (pts.length === 1) {
+      map.setCenter(pts[0]);
+      map.setZoom(12);
+      return;
+    }
+    const bounds = new google.maps.LatLngBounds();
+    for (const p of pts) {
+      bounds.extend(p);
+    }
+    map.fitBounds(bounds, 48);
+  }, [map, pointsKey]);
+
+  return null;
+}
+
+function VehicleMarkerWithInfo({
+  item,
+  isSelected,
+  publicMode,
+  onSelect,
+}: {
+  item: LiveMapItem;
+  isSelected: boolean;
+  publicMode?: boolean;
+  onSelect?: () => void;
+}) {
+  const [markerRef, marker] = useAdvancedMarkerRef();
+  const [infoOpen, setInfoOpen] = useState(false);
+
+  if (!item.current) return null;
+  const pinStyle = getOperationalPinColors(item.operationalStatus);
+
+  return (
+    <>
+      <AdvancedMarker
+        ref={markerRef}
+        position={item.current}
+        title={`${item.trackingCode} — ${item.statusLabel}`}
+        onClick={() => {
+          setInfoOpen(true);
+          onSelect?.();
+        }}
+      >
+        <Pin
+          background={pinStyle.background}
+          borderColor={pinStyle.borderColor}
+          glyphColor={pinStyle.glyphColor}
+          scale={isSelected ? 1.25 : 1.05}
+        >
+          <span className="text-[11px] font-bold">🚚</span>
+        </Pin>
+      </AdvancedMarker>
+      {infoOpen && marker && (
+        <InfoWindow
+          anchor={marker}
+          maxWidth={260}
+          onCloseClick={() => setInfoOpen(false)}
+        >
+          <div className="p-1 text-slate-900 space-y-1 text-xs">
+            <div className="font-mono font-bold text-[#101B35]">{item.trackingCode}</div>
+            <div className="font-semibold text-[#079B87]">{item.statusLabel}</div>
+            {item.routeLabel && <div className="text-slate-600">{item.routeLabel}</div>}
+            {!publicMode && item.vehicleReg && (
+              <div className="text-[11px] text-slate-500">Vehicle: {item.vehicleReg}</div>
+            )}
+            {typeof item.speedKmh === 'number' && (
+              <div className="text-[11px] text-slate-500">
+                Speed: {item.speedKmh} km/h
+              </div>
+            )}
+            {item.lastUpdatedAt && (
+              <div className="text-[11px] font-mono text-slate-500">
+                Updated: {item.lastUpdatedAt.slice(0, 16).replace('T', ' ')}
+              </div>
+            )}
+          </div>
+        </InfoWindow>
+      )}
+    </>
+  );
+}
+
+export function GoogleLiveTrackMap({
+  items,
+  selectedId,
+  onSelectItem,
+  defaultCenter = { lat: -6.7924, lng: 39.2083 },
+  defaultZoom = 6,
+  language = 'en',
+  region = 'TZ',
+  publicMode = false,
+  className = 'w-full h-full min-h-[300px]',
+  onRouteComputed,
+}: GoogleLiveTrackMapProps) {
+  const apiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  const selectedItem = useMemo(() => {
+    if (selectedId) {
+      const exact = items.find((i) => i.id === selectedId || i.trackingCode === selectedId);
+      if (exact) return exact;
+    }
+    return items[0] || null;
+  }, [items, selectedId]);
+
+  const initialCenter = useMemo(() => {
+    if (selectedItem?.current) return selectedItem.current;
+    if (selectedItem?.origin) return selectedItem.origin;
+    if (selectedItem?.destination) return selectedItem.destination;
+    return defaultCenter;
+  }, [selectedItem, defaultCenter]);
+
+  const mapLanguage = language === 'sw' ? 'sw' : language === 'fr' ? 'fr' : 'en';
+
+  if (!apiKey || !isOnline) {
+    return (
+      <div
+        className={`${className} rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-5 flex flex-col justify-center items-center text-center gap-3`}
+      >
+        <div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center">
+          {!isOnline ? <WifiOff className="w-5 h-5" /> : <Truck className="w-5 h-5" />}
+        </div>
+        <div className="space-y-1 max-w-md">
+          <p className="text-xs font-bold text-[#101B35] dark:text-slate-100">
+            {!isOnline
+              ? 'Offline Telemetry View (Map tiles pause until internet resumes)'
+              : 'Live GPS Coordinate Telemetry'}
+          </p>
+          {selectedItem ? (
+            <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+              <p className="font-mono font-semibold">{selectedItem.trackingCode}</p>
+              <p>{selectedItem.routeLabel}</p>
+              {selectedItem.current && (
+                <p className="font-mono text-teal-700 dark:text-teal-400 flex items-center justify-center gap-1">
+                  <Radio className="w-3 h-3" />
+                  <span>
+                    GPS: {selectedItem.current.lat.toFixed(5)}, {selectedItem.current.lng.toFixed(5)}
+                  </span>
+                </p>
+              )}
+              {selectedItem.lastUpdatedAt && (
+                <p className="text-slate-500">
+                  Last update: {selectedItem.lastUpdatedAt.slice(0, 19).replace('T', ' ')}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-[11px] text-slate-500">
+              No active shipment coordinates available yet.
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`${className} relative overflow-hidden`}>
+      <APIProvider
+        apiKey={apiKey}
+        libraries={['routes', 'places', 'marker']}
+        language={mapLanguage}
+        region={region}
+      >
+        <GoogleMap
+          mapId="DEMO_MAP_ID"
+          internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+          defaultCenter={initialCenter}
+          defaultZoom={defaultZoom}
+          gestureHandling="greedy"
+          className="w-full h-full min-h-[300px]"
+        >
+          <MapBoundsFitter items={items} />
+          <GoogleRouteOverlay
+            origin={selectedItem?.origin}
+            destination={selectedItem?.destination}
+            onRouteComputed={onRouteComputed}
+          />
+
+          {selectedItem?.origin && (
+            <AdvancedMarker
+              position={selectedItem.origin}
+              title={`Origin: ${selectedItem.trackingCode}`}
+            >
+              <Pin background="#101B35" borderColor="#091124" glyphColor="#ffffff" scale={0.95}>
+                <MapPin className="w-3.5 h-3.5" />
+              </Pin>
+            </AdvancedMarker>
+          )}
+
+          {selectedItem?.destination && (
+            <AdvancedMarker
+              position={selectedItem.destination}
+              title={`Destination: ${selectedItem.trackingCode}`}
+            >
+              <Pin background="#079B87" borderColor="#056c5e" glyphColor="#ffffff" scale={0.95}>
+                <Navigation className="w-3.5 h-3.5" />
+              </Pin>
+            </AdvancedMarker>
+          )}
+
+          {items.map((item) => (
+            <VehicleMarkerWithInfo
+              key={item.id}
+              item={item}
+              isSelected={Boolean(selectedItem && item.id === selectedItem.id)}
+              publicMode={publicMode}
+              onSelect={() => onSelectItem?.(item.id)}
+            />
+          ))}
+        </GoogleMap>
+      </APIProvider>
+    </div>
+  );
+}

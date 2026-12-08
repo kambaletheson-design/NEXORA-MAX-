@@ -2645,12 +2645,17 @@ export async function createVehicle(params: {
   registration: string;
   vehicleType: string;
   capacityKg: number;
+  branchId?: string;
+  branchName?: string;
+  odometerKm?: number;
+  assignedDriverUid?: string;
+  assignedDriverName?: string;
 }): Promise<string> {
   const id = generateEntityId('veh');
   const logId = generateEntityId('log');
   const batch = writeBatch(db);
 
-  batch.set(doc(db, 'vehicles', id), {
+  const vehiclePayload: Record<string, unknown> = {
     id,
     businessId: params.businessId,
     ownerId: params.ownerId,
@@ -2659,9 +2664,28 @@ export async function createVehicle(params: {
     vehicleType: clampStr(params.vehicleType, 60),
     capacityKg: Math.max(1, roundCurrency(params.capacityKg)),
     status: 'available',
+    operationalStatus: 'offline',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+
+  const cleanBranchId = clampStr(params.branchId || '', 128);
+  const cleanBranchName = clampStr(params.branchName || '', 120);
+  const cleanDrvUid = clampStr(params.assignedDriverUid || '', 128);
+  const cleanDrvName = clampStr(params.assignedDriverName || '', 120);
+  if (cleanBranchId) vehiclePayload.branchId = cleanBranchId;
+  if (cleanBranchName) vehiclePayload.branchName = cleanBranchName;
+  if (
+    typeof params.odometerKm === 'number' &&
+    Number.isFinite(params.odometerKm) &&
+    params.odometerKm >= 0
+  ) {
+    vehiclePayload.odometerKm = Math.round(params.odometerKm);
+  }
+  if (cleanDrvUid) vehiclePayload.assignedDriverUid = cleanDrvUid;
+  if (cleanDrvName) vehiclePayload.assignedDriverName = cleanDrvName;
+
+  batch.set(doc(db, 'vehicles', id), vehiclePayload);
 
   batch.set(doc(db, 'audit_logs', logId), {
     id: logId,
@@ -2687,6 +2711,7 @@ export async function updateVehicleStatus(vehicle: Vehicle, status: Vehicle['sta
   try {
     await updateDoc(doc(db, 'vehicles', vehicle.id), {
       status,
+      ...(status === 'maintenance' ? { operationalStatus: 'offline' } : {}),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

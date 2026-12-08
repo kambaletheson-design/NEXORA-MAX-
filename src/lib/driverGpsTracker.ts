@@ -14,7 +14,7 @@ import {
 import { auth } from './firebase';
 import { isDriverAssignedToActiveShipment } from '../services/gpsLogger';
 import { isTerminalShipmentStatus } from '../../shared/nexoraTrackEngine';
-import type { Shipment, ShipmentEvent } from '../types/domain';
+import type { Shipment, ShipmentEvent, VehicleTrip } from '../types/domain';
 
 export { computeDerivedSpeedKmh, shouldDispatchGpsUpdate };
 export type { GpsThrottleDecisionParams };
@@ -62,9 +62,10 @@ export function useDriverLiveGps(params: {
   actorName: string;
   shipments: Shipment[];
   existingEvents: ShipmentEvent[];
+  trips?: VehicleTrip[];
   minIntervalMs?: number;
 }) {
-  const { actorUid, actorName, shipments, existingEvents, minIntervalMs = 30_000 } = params;
+  const { actorUid, actorName, shipments, existingEvents, trips = [], minIntervalMs = 30_000 } = params;
 
   const [state, setState] = useState<DriverGpsState>('idle');
   const [activeShipmentId, setActiveShipmentId] = useState<string | null>(null);
@@ -85,9 +86,11 @@ export function useDriverLiveGps(params: {
   });
   const latestShipmentsRef = useRef<Shipment[]>(shipments);
   const latestEventsRef = useRef<ShipmentEvent[]>(existingEvents);
+  const latestTripsRef = useRef<VehicleTrip[]>(trips);
   const minIntervalMsRef = useRef<number>(minIntervalMs);
   latestShipmentsRef.current = shipments;
   latestEventsRef.current = existingEvents;
+  latestTripsRef.current = trips;
   minIntervalMsRef.current = minIntervalMs;
 
   const clearGpsWatch = useCallback(() => {
@@ -210,6 +213,12 @@ export function useDriverLiveGps(params: {
         return;
       }
 
+      const matchedTrip = latestTripsRef.current.find(
+        (tr) =>
+          tr.status === 'active' &&
+          (tr.id === targetShipment.tripId || tr.shipmentIds.includes(targetShipment.id)),
+      );
+
       try {
         await recordConsentedGpsPingAtomic({
           shipment: targetShipment,
@@ -222,6 +231,8 @@ export function useDriverLiveGps(params: {
           actorUid,
           actorName,
           gpsConsentGranted: true,
+          tripId: matchedTrip?.id || targetShipment.tripId,
+          vehicleId: matchedTrip?.vehicleId,
         });
         setLastSentAtIso(nowIso);
         setState('active');

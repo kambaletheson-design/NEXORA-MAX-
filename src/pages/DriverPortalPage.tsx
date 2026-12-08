@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -42,12 +42,11 @@ import {
   transitionShipmentStatusAtomic,
 } from '../services/nexoraTrackService';
 import { useDriverLiveGps } from '../lib/driverGpsTracker';
-import { useRoadRoute } from '../lib/useRoadRoute';
-import { computeDirectCorridorKm, type LatLngPoint } from '../lib/shipmentGeo';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
   computeReliableEtaEstimate,
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
+  deriveVehicleOperationalStatus,
   evaluateGpsSignal,
   getLocalizedStatusLabel,
   getStatusMeta,
@@ -63,19 +62,23 @@ import { ProofOfDeliveryModal } from '../components/logistics/ProofOfDeliveryMod
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
 import { ModuleHeader, StatusBadge } from '../components/ui/ModuleChrome';
 import { getModuleTheme } from '../lib/moduleTheme';
-import type { CorridorMapRouteItem } from '../components/logistics/LeafletRouteCanvas';
+import {
+  GoogleLiveTrackMap,
+  type ComputedGoogleRouteInfo,
+  type LiveMapItem,
+} from '../components/logistics/GoogleLiveTrackMap';
+import {
+  endVehicleTripAtomic,
+  startVehicleTripAtomic,
+  subscribeDriverTrips,
+} from '../services/fleetManagementService';
 import type {
   DeliveryAssignment,
   NxShipmentStatus,
   Shipment,
   ShipmentEvent,
+  VehicleTrip,
 } from '../types/domain';
-
-const LeafletRouteCanvas = lazy(() =>
-  import('../components/logistics/LeafletRouteCanvas').then((m) => ({
-    default: m.LeafletRouteCanvas,
-  })),
-);
 
 interface DriverPortalPageProps {
   standalone?: boolean;
@@ -100,6 +103,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
 
   const [assignedShipments, setAssignedShipments] = useState<Shipment[]>([]);
   const [assignments, setAssignments] = useState<DeliveryAssignment[]>([]);
+  const [driverTrips, setDriverTrips] = useState<VehicleTrip[]>([]);
   const [events, setEvents] = useState<ShipmentEvent[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -114,6 +118,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [googleRouteInfo, setGoogleRouteInfo] = useState<ComputedGoogleRouteInfo | null>(null);
 
   const [qrScanOpen, setQrScanOpen] = useState(false);
   const [podShipment, setPodShipment] = useState<Shipment | null>(null);
@@ -157,6 +162,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     });
     const u2 = subscribeDriverAssignments(actorUid, actorEmail, setAssignments);
     const u3 = subscribeDriverShipmentEvents(actorUid, actorEmail, setEvents);
+    const u4 = subscribeDriverTrips(actorUid, actorEmail, setDriverTrips);
 
     const timeout = window.setTimeout(() => setLoading(false), 1200);
     return () => {
@@ -164,6 +170,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
       u1();
       u2();
       u3();
+      u4();
     };
   }, [actorUid, actorEmail]);
 
@@ -172,6 +179,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     actorName,
     shipments: assignedShipments,
     existingEvents: events,
+    trips: driverTrips,
     minIntervalMs: gpsIntervalSec * 1000,
   });
 
@@ -271,38 +279,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         (gpsTracker.activeShipmentId === selectedShipment.id && gpsTracker.lastCoords)),
   );
 
-  const selectedWaypoints = useMemo<LatLngPoint[]>(() => {
-    if (!selectedShipment) return [];
-    const pts: LatLngPoint[] = [];
-    if (
-      typeof selectedShipment.originLat === 'number' &&
-      typeof selectedShipment.originLng === 'number'
-    ) {
-      pts.push({ lat: selectedShipment.originLat, lng: selectedShipment.originLng });
-    }
-    const cur =
-      gpsTracker.activeShipmentId === selectedShipment.id && gpsTracker.lastCoords
-        ? gpsTracker.lastCoords
-        : typeof selectedShipment.currentLat === 'number' &&
-            typeof selectedShipment.currentLng === 'number'
-          ? { lat: selectedShipment.currentLat, lng: selectedShipment.currentLng }
-          : null;
-    if (cur) pts.push(cur);
-    if (
-      typeof selectedShipment.destinationLat === 'number' &&
-      typeof selectedShipment.destinationLng === 'number'
-    ) {
-      pts.push({ lat: selectedShipment.destinationLat, lng: selectedShipment.destinationLng });
-    }
-    return pts;
-  }, [selectedShipment, gpsTracker.activeShipmentId, gpsTracker.lastCoords]);
-
-  const { roadResult } = useRoadRoute(
-    selectedWaypoints,
-    Boolean(selectedShipment && hasMapPoints && selectedWaypoints.length >= 2),
-  );
-
-  const mapRoutes = useMemo<CorridorMapRouteItem[]>(() => {
+  const mapItems = useMemo<LiveMapItem[]>(() => {
     if (!selectedShipment || !hasMapPoints) return [];
     const origin =
       typeof selectedShipment.originLat === 'number' &&
@@ -322,11 +299,15 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
           ? { lat: selectedShipment.currentLat, lng: selectedShipment.currentLng }
           : undefined;
     const statusMeta = getStatusMeta(selectedShipment.status);
-    const directKm = computeDirectCorridorKm({
-      origin,
-      destination,
-      current,
-      currentSource: current ? 'shipment' : 'none',
+    const opStatus = deriveVehicleOperationalStatus({
+      shipmentStatus: selectedShipment.status,
+      liveGpsEnabled:
+        selectedShipment.liveGpsEnabled || gpsTracker.activeShipmentId === selectedShipment.id,
+      gpsConsentGranted:
+        selectedShipment.gpsConsentGranted || gpsTracker.activeShipmentId === selectedShipment.id,
+      lastGpsUpdateAt: gpsTracker.lastSentAtIso || selectedShipment.lastGpsUpdateAt,
+      hasCurrentCoords: Boolean(current),
+      speedKmh: gpsTracker.lastSpeedKmh ?? selectedShipment.gpsSpeedKmh,
     });
 
     return [
@@ -334,31 +315,29 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         id: selectedShipment.id,
         trackingCode: selectedShipment.trackingCode,
         statusLabel: getLocalizedStatusLabel(statusMeta, i18n.language),
+        operationalStatus: opStatus,
         routeLabel: `${selectedShipment.origin} → ${selectedShipment.destination}`,
         subtitle: selectedShipment.latestLocation,
-        metaLine: roadResult
-          ? `${roadResult.distanceKm} km (~${roadResult.durationMinutes} min)`
-          : directKm !== null
-            ? `${directKm} km`
-            : undefined,
-        color: '#0f766e',
+        vehicleReg: selectedShipment.vehicleReg,
+        speedKmh: gpsTracker.lastSpeedKmh ?? selectedShipment.gpsSpeedKmh,
+        lastUpdatedAt: gpsTracker.lastSentAtIso || selectedShipment.lastGpsUpdateAt,
+        gpsBadgeText: gpsSignal.isLive
+          ? t('logistics.nx.liveGpsBadge')
+          : t('logistics.checkpointLabel'),
         isSelected: true,
         origin,
         destination,
         current,
-        roadGeometry: roadResult?.coordinates,
-        gpsBadgeText: gpsSignal.isLive
-          ? t('logistics.nx.liveGpsBadge')
-          : t('logistics.checkpointLabel'),
       },
     ];
   }, [
     gpsSignal.isLive,
     gpsTracker.activeShipmentId,
     gpsTracker.lastCoords,
+    gpsTracker.lastSentAtIso,
+    gpsTracker.lastSpeedKmh,
     hasMapPoints,
     i18n.language,
-    roadResult,
     selectedShipment,
     t,
   ]);
@@ -381,6 +360,12 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         return;
       }
 
+      const matchedTrip = driverTrips.find(
+        (tr) =>
+          (tr.status === 'active' || tr.status === 'scheduled') &&
+          (tr.id === selectedShipment.tripId || tr.shipmentIds.includes(selectedShipment.id)),
+      );
+
       await startAssignedDeliveryAtomic({
         shipment: selectedShipment,
         existingEvents: events,
@@ -393,11 +378,96 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         longitude: gpsStart.lng,
         accuracyMeters: gpsStart.accuracyMeters,
         speedKmh: gpsStart.speedKmh,
+        tripId: matchedTrip?.id || selectedShipment.tripId,
+        vehicleId: matchedTrip?.vehicleId,
       });
 
       setActionSuccess(
         `${selectedShipment.trackingCode}: ${t('driverPortal.statusActive')}`,
       );
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartTrip = async (trip: VehicleTrip) => {
+    if (!actorUid) return;
+    setActionError(null);
+    setActionSuccess(null);
+    setBusy(true);
+    try {
+      let lat: number | undefined;
+      let lng: number | undefined;
+      let speedKmh: number | undefined;
+      let accuracyMeters: number | undefined;
+      if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        try {
+          const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+            navigator.geolocation.getCurrentPosition(resolve, reject, {
+              enableHighAccuracy: true,
+              timeout: 8000,
+              maximumAge: 10000,
+            });
+          });
+          lat = Number(pos.coords.latitude.toFixed(6));
+          lng = Number(pos.coords.longitude.toFixed(6));
+          accuracyMeters = Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : undefined;
+          if (typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed) && pos.coords.speed >= 0) {
+            speedKmh = Math.round(pos.coords.speed * 3.6 * 10) / 10;
+          }
+        } catch {
+          // Proceed with consented trip activation if browser GPS takes too long
+        }
+      }
+
+      await startVehicleTripAtomic({
+        trip,
+        actorUid,
+        gpsConsentGranted: true,
+        latitude: lat,
+        longitude: lng,
+        speedKmh,
+        accuracyMeters,
+      });
+
+      const linkedShipment = assignedShipments.find(
+        (s) =>
+          !isTerminalShipmentStatus(s.status) &&
+          (s.tripId === trip.id || trip.shipmentIds.includes(s.id)),
+      );
+      if (linkedShipment) {
+        setGpsConsentChecked(true);
+        setSelectedShipmentId(linkedShipment.id);
+        await gpsTracker.startTracking(linkedShipment, true);
+      }
+
+      setActionSuccess(t('driverPortal.tripStartedToast', { code: trip.tripCode }));
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEndTrip = async (trip: VehicleTrip) => {
+    if (!actorUid) return;
+    setActionError(null);
+    setActionSuccess(null);
+    setBusy(true);
+    try {
+      const linkedShipment = assignedShipments.find(
+        (s) => s.tripId === trip.id || trip.shipmentIds.includes(s.id),
+      );
+      if (linkedShipment && gpsTracker.activeShipmentId === linkedShipment.id) {
+        await gpsTracker.stopTracking({ shipment: linkedShipment, pauseRemote: true });
+      }
+      await endVehicleTripAtomic({
+        trip,
+        actorUid,
+      });
+      setActionSuccess(t('driverPortal.tripEndedToast', { code: trip.tripCode }));
     } catch (err) {
       setActionError(getFriendlyErrorMessage(err));
     } finally {
@@ -764,6 +834,75 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
             >
               {t('offline.viewQueueBtn')}
             </button>
+          </div>
+        )}
+
+        {/* Assigned Vehicle Trips Strip */}
+        {driverTrips.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                <Truck className="w-4 h-4 text-[#079B87]" />
+                <span>{t('driverPortal.assignedTripsTitle')} ({driverTrips.filter((tr) => tr.status !== 'completed' && tr.status !== 'cancelled').length})</span>
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {driverTrips.slice(0, 6).map((trip) => (
+                <div
+                  key={trip.id}
+                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                        {trip.tripCode}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono text-[10px]">
+                        {trip.vehicleReg}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                          trip.status === 'active'
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                            : trip.status === 'completed'
+                              ? 'bg-teal-100 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
+                              : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                        }`}
+                      >
+                        {trip.status}
+                      </span>
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                      {trip.origin} → {trip.destination}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {trip.status === 'scheduled' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleStartTrip(trip)}
+                        className="inline-flex items-center gap-1 px-3 min-h-[38px] rounded-lg bg-[#079B87] hover:opacity-90 text-white font-semibold disabled:opacity-50"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        <span>{t('driverPortal.startTripAction')}</span>
+                      </button>
+                    )}
+                    {trip.status === 'active' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleEndTrip(trip)}
+                        className="inline-flex items-center gap-1 px-3 min-h-[38px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold disabled:opacity-50"
+                      >
+                        <PauseCircle className="w-3.5 h-3.5" />
+                        <span>{t('driverPortal.endTripAction')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -1142,7 +1281,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                   )}
                 </div>
 
-                {/* Live Route Map if coordinates exist */}
+                {/* Live Google Route Map if coordinates exist */}
                 {hasMapPoints && (
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
                     <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
@@ -1150,48 +1289,41 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                         <Navigation className="w-3.5 h-3.5 text-teal-600" />
                         <span>{t('trackPublic.routeMapLabel')}</span>
                       </span>
-                      <span className="font-mono text-[11px] text-slate-500">
-                        © OpenStreetMap contributors
+                      <span className="font-mono text-[11px] uppercase text-slate-500">
+                        {mapItems[0]?.operationalStatus || 'offline'}
                       </span>
                     </div>
-                    <div className="h-[260px] w-full bg-slate-100 dark:bg-slate-950">
-                      <Suspense
-                        fallback={
-                          <div className="w-full h-full flex items-center justify-center text-xs text-slate-500">
-                            {t('common.loading')}
-                          </div>
+                    <div className="h-[280px] w-full bg-slate-100 dark:bg-slate-950">
+                      <GoogleLiveTrackMap
+                        items={mapItems}
+                        selectedId={selectedShipment.id}
+                        defaultCenter={
+                          gpsTracker.lastCoords ||
+                          (typeof selectedShipment.currentLat === 'number' &&
+                          typeof selectedShipment.currentLng === 'number'
+                            ? {
+                                lat: selectedShipment.currentLat,
+                                lng: selectedShipment.currentLng,
+                              }
+                            : { lat: -6.7924, lng: 39.2083 })
                         }
-                      >
-                        <LeafletRouteCanvas
-                          routes={mapRoutes}
-                          defaultCenter={
-                            gpsTracker.lastCoords ||
-                            (typeof selectedShipment.currentLat === 'number' &&
-                            typeof selectedShipment.currentLng === 'number'
-                              ? {
-                                  lat: selectedShipment.currentLat,
-                                  lng: selectedShipment.currentLng,
-                                }
-                              : { lat: -6.7924, lng: 39.2083 })
-                          }
-                          defaultZoom={7}
-                          selectedId={selectedShipment.id}
-                          interactive
-                          className="w-full h-full z-0"
-                        />
-                      </Suspense>
+                        defaultZoom={7}
+                        language={i18n.language}
+                        onRouteComputed={setGoogleRouteInfo}
+                        className="w-full h-full"
+                      />
                     </div>
                     <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
                       <span>
-                        {roadResult
+                        {googleRouteInfo
                           ? t('logistics.nx.roadRouteSummary', {
-                              km: roadResult.distanceKm,
-                              min: roadResult.durationMinutes,
-                              provider: roadResult.providerLabel,
+                              km: googleRouteInfo.distanceKm,
+                              min: googleRouteInfo.durationMinutes,
+                              provider: 'Google Maps',
                             })
                           : t('logistics.nx.markersOnlyNotice')}
                       </span>
-                      <span>© OpenStreetMap contributors</span>
+                      <span>{selectedShipment.origin} → {selectedShipment.destination}</span>
                     </div>
                   </div>
                 )}

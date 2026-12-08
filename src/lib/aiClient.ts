@@ -226,33 +226,61 @@ export async function requestNexoraAiChat(params: {
       },
       40_000,
     );
-    const payload = (await res.json().catch(() => null)) as {
+    const rawText = await res.text().catch(() => '');
+    let payload: {
       reply?: string;
       model?: string;
       isEstimateNote?: string;
       error?: string;
       errorCode?: string;
-    } | null;
-    return { res, payload };
+      stage?: string;
+    } | null = null;
+    if (rawText) {
+      try {
+        payload = JSON.parse(rawText) as {
+          reply?: string;
+          model?: string;
+          isEstimateNote?: string;
+          error?: string;
+          errorCode?: string;
+          stage?: string;
+        };
+      } catch {
+        payload = null;
+      }
+    }
+    return { res, payload, rawText };
   };
 
   const task = (async (): Promise<AiChatResponseResult> => {
     try {
-      let { res, payload } = await sendAttempt(false);
+      let { res, payload, rawText } = await sendAttempt(false);
 
       // Automatically refresh Firebase ID token once if rejected with 401
       if (res.status === 401) {
-        ({ res, payload } = await sendAttempt(true));
+        ({ res, payload, rawText } = await sendAttempt(true));
       }
 
       if (!res.ok || !payload?.reply) {
+        const lowerRaw = rawText.toLowerCase();
+        const isProxyTimeout =
+          res.status === 504 ||
+          res.status === 408 ||
+          (!payload && /function_invocation_timeout|gateway time-?out|timed out/i.test(lowerRaw));
+        const isProxyUnavailable =
+          res.status === 503 ||
+          res.status === 502 ||
+          (!payload &&
+            res.status >= 500 &&
+            (!rawText.trim() || rawText.trim().startsWith('<') || /bad gateway|unavailable/i.test(lowerRaw)));
+
         const errorCode =
           payload?.errorCode ||
           (res.status === 429
             ? 'AI_RATE_LIMIT'
-            : res.status === 504 || res.status === 408
+            : isProxyTimeout
               ? 'AI_TIMEOUT'
-              : res.status === 503 || res.status === 502
+              : isProxyUnavailable
                 ? 'AI_UNAVAILABLE'
                 : res.status === 401
                   ? 'AUTH_INVALID'
@@ -263,7 +291,9 @@ export async function requestNexoraAiChat(params: {
         logDevWarn('NEXORA AI Chat HTTP error', {
           status: res.status,
           errorCode,
-          serverError: payload?.error,
+          stage: payload?.stage,
+          contentType: res.headers.get('content-type') || '',
+          serverError: payload?.error || rawText.slice(0, 140),
         });
 
         return {
@@ -273,6 +303,7 @@ export async function requestNexoraAiChat(params: {
           errorMessage: formatAiErrorForUser({
             status: res.status,
             errorCode,
+            isTimeout: errorCode === 'AI_TIMEOUT',
             language: lang,
           }),
           retryable: res.status >= 500 || res.status === 429 || res.status === 408,

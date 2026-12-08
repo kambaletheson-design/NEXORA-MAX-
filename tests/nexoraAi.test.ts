@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { computeBusinessIntelligence } from '../shared/businessIntelligence.js';
-import { createApiApp } from '../api/_app.js';
+import { createApiApp, runGeminiGenerateContent } from '../api/_app.js';
 import { aiChatRequestSchema } from '../api/_securityMiddleware.js';
 import { buildBusinessAiSnapshot, computeBusinessAnalytics } from '../src/lib/analytics.js';
 import { formatAiErrorForUser, normalizeAiLanguage } from '../src/lib/aiClient.js';
@@ -822,6 +822,123 @@ async function runNexoraAiTests() {
         assert.ok(lastSystemInstruction.includes('weeklyCycle'));
         assert.ok(lastSystemInstruction.includes('salesComparison'));
       }
+    });
+  });
+
+  await test('runGeminiGenerateContent falls back cleanly ONCE to gemini-3.1-flash-lite on 503/500 INTERNAL/empty response and strips thinkingConfig', async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'test-gemini-key-for-unit-fallback';
+    try {
+      const seenModels: Array<{ model: string; hasThinking: boolean }> = [];
+      const mockClient = {
+        models: {
+          generateContent: async (params: { model: string; config?: Record<string, unknown> }) => {
+            seenModels.push({
+              model: params.model,
+              hasThinking: Boolean(params.config && 'thinkingConfig' in params.config),
+            });
+            if (params.model === 'gemini-4-hydrogen') {
+              throw Object.assign(
+                new Error(
+                  JSON.stringify({
+                    error: {
+                      code: 500,
+                      message: 'Internal error encountered.',
+                      status: 'INTERNAL',
+                    },
+                  }),
+                ),
+                { status: 500 },
+              );
+            }
+            return { text: 'Jibu kamili kutoka fallback model.' };
+          },
+        },
+      };
+
+      const res = await runGeminiGenerateContent(
+        {
+          model: 'gemini-4-hydrogen',
+          contents: [{ role: 'user', parts: [{ text: 'Nina madeni kiasi gani?' }] }],
+          config: {
+            systemInstruction: 'Test instruction',
+            // @ts-expect-error testing thinkingConfig stripping
+            thinkingConfig: { thinkingLevel: 'LOW' },
+          },
+        },
+        {
+          maxAttempts: 2,
+          clientFactory: () => mockClient as never,
+        },
+      );
+
+      assert.equal(res.text, 'Jibu kamili kutoka fallback model.');
+      assert.equal((res as { modelVersion?: string }).modelVersion, 'gemini-3.1-flash-lite');
+      assert.deepEqual(seenModels, [
+        { model: 'gemini-4-hydrogen', hasThinking: true },
+        { model: 'gemini-3.1-flash-lite', hasThinking: false },
+      ]);
+
+      // Empty text on primary also triggers single clean fallback without duplicate calls
+      seenModels.length = 0;
+      const emptyPrimaryClient = {
+        models: {
+          generateContent: async (params: { model: string; config?: Record<string, unknown> }) => {
+            seenModels.push({
+              model: params.model,
+              hasThinking: Boolean(params.config && 'thinkingConfig' in params.config),
+            });
+            if (params.model === 'gemini-4-hydrogen') {
+              return { text: '' };
+            }
+            return { text: 'Fallback baada ya jibu tupu.' };
+          },
+        },
+      };
+      const emptyRes = await runGeminiGenerateContent(
+        {
+          model: 'gemini-4-hydrogen',
+          contents: [{ role: 'user', parts: [{ text: 'Nimeuza kiasi gani leo?' }] }],
+        },
+        { maxAttempts: 2, clientFactory: () => emptyPrimaryClient as never },
+      );
+      assert.equal(emptyRes.text, 'Fallback baada ya jibu tupu.');
+      assert.equal(seenModels.length, 2);
+    } finally {
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevKey;
+    }
+  });
+
+  await test('POST /api/ai/chat reclassifies upstream Gemini 500 INTERNAL as 503 AI_UNAVAILABLE with stage info', async () => {
+    const app = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({ uid: 'u1', email: 'u1@example.com', emailVerified: true, disabled: false }),
+        verifyBusinessAccess: async () => ({ ok: true, ownerId: 'u1', isOwner: true }),
+        fetchBusinessContext: async ({ clientContext }) => clientContext,
+        generateContent: async () => {
+          throw Object.assign(
+            new Error(
+              JSON.stringify({
+                error: { code: 500, message: 'Internal error encountered.', status: 'INTERNAL' },
+              }),
+            ),
+            { status: 500 },
+          );
+        },
+      },
+    });
+    await withTestServer(app, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
+        body: JSON.stringify({ businessId: 'b1', message: 'Nina madeni kiasi gani?', language: 'sw' }),
+      });
+      assert.equal(res.status, 503);
+      const body = (await res.json()) as { errorCode?: string; stage?: string; errorStatus?: string };
+      assert.equal(body.errorCode, 'AI_UNAVAILABLE');
+      assert.equal(body.stage, 'gemini_generate');
+      assert.equal(body.errorStatus, 'INTERNAL');
     });
   });
 

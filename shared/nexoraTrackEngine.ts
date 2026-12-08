@@ -1,5 +1,8 @@
 import type {
+  CompanyBranch,
   DeliveryTrackingLog,
+  FleetFuelExpense,
+  MaintenanceReminder,
   NxShipmentStatus,
   PublicShipmentEvent,
   PublicShipmentRecord,
@@ -8,7 +11,10 @@ import type {
   ShipmentStatus,
   TrackingPlanConfig,
   TrackingPlanTier,
+  TrackingSettings,
   Vehicle,
+  VehicleOperationalStatus,
+  VehicleTrip,
 } from '../src/types/domain';
 
 export interface NxStatusMeta {
@@ -61,6 +67,9 @@ export const DEFAULT_TRACKING_PLANS: TrackingPlanConfig[] = [
     tier: 'FREE',
     name: 'Free Track',
     monthlyUsd: 0,
+    perVehicleMonthlyUsd: 0,
+    includedVehicles: 2,
+    maxVehicles: 2,
     maxMonthlyShipments: 50,
     liveGpsAllowed: false,
     carrierIntegrationAllowed: false,
@@ -74,6 +83,9 @@ export const DEFAULT_TRACKING_PLANS: TrackingPlanConfig[] = [
     tier: 'PRO',
     name: 'Pro Track',
     monthlyUsd: 29,
+    perVehicleMonthlyUsd: 8,
+    includedVehicles: 5,
+    maxVehicles: 25,
     maxMonthlyShipments: 500,
     liveGpsAllowed: true,
     carrierIntegrationAllowed: true,
@@ -87,6 +99,9 @@ export const DEFAULT_TRACKING_PLANS: TrackingPlanConfig[] = [
     tier: 'BUSINESS',
     name: 'Business Fleet',
     monthlyUsd: 79,
+    perVehicleMonthlyUsd: 6,
+    includedVehicles: 15,
+    maxVehicles: 150,
     maxMonthlyShipments: 5000,
     liveGpsAllowed: true,
     carrierIntegrationAllowed: true,
@@ -100,6 +115,9 @@ export const DEFAULT_TRACKING_PLANS: TrackingPlanConfig[] = [
     tier: 'ENTERPRISE',
     name: 'Enterprise Global',
     monthlyUsd: 199,
+    perVehicleMonthlyUsd: 4,
+    includedVehicles: 50,
+    maxVehicles: 2000,
     maxMonthlyShipments: 100000,
     liveGpsAllowed: true,
     carrierIntegrationAllowed: true,
@@ -399,6 +417,20 @@ export function sanitizePublicShipmentRecord(params: {
   }
   if (shipment.deliveredAt || shipment.proofOfDelivery?.deliveredAt) {
     record.deliveredAt = (shipment.deliveredAt || shipment.proofOfDelivery?.deliveredAt || '').slice(0, 32);
+  }
+  record.vehicleOperationalStatus = deriveVehicleOperationalStatus({
+    shipmentStatus: normalizedStatus,
+    liveGpsEnabled: shipment.liveGpsEnabled,
+    gpsConsentGranted: shipment.gpsConsentGranted,
+    lastGpsUpdateAt: shipment.lastGpsUpdateAt,
+    hasCurrentCoords: hasCoords,
+    speedKmh: shipment.gpsSpeedKmh,
+    nowMs: params.nowMs,
+    staleThresholdSec: params.staleThresholdSec,
+  });
+  if (shipment.customerConfirmedAt) {
+    record.customerConfirmed = true;
+    record.customerConfirmedAt = shipment.customerConfirmedAt.slice(0, 40);
   }
 
   return record;
@@ -764,4 +796,251 @@ export function getPlanConfigByTier(
 ): TrackingPlanConfig {
   const pool = plans.length > 0 ? plans : DEFAULT_TRACKING_PLANS;
   return pool.find((p) => p.tier === tier) || pool[0];
+}
+
+export function deriveVehicleOperationalStatus(params: {
+  tripStatus?: VehicleTrip['status'];
+  shipmentStatus?: ShipmentStatus | string;
+  liveGpsEnabled?: boolean;
+  gpsConsentGranted?: boolean;
+  lastGpsUpdateAt?: string | null;
+  hasCurrentCoords?: boolean;
+  speedKmh?: number;
+  nowMs?: number;
+  staleThresholdSec?: number;
+}): VehicleOperationalStatus {
+  const normStatus = params.shipmentStatus
+    ? normalizeShipmentStatus(params.shipmentStatus)
+    : undefined;
+  if (
+    params.tripStatus === 'completed' ||
+    normStatus === 'delivered' ||
+    normStatus === 'arrived_at_facility'
+  ) {
+    return 'arrived';
+  }
+  const signal = evaluateGpsSignal({
+    liveGpsEnabled: params.liveGpsEnabled,
+    gpsConsentGranted: params.gpsConsentGranted,
+    lastGpsUpdateAt: params.lastGpsUpdateAt,
+    hasCurrentCoords: Boolean(params.hasCurrentCoords),
+    nowMs: params.nowMs,
+    staleThresholdSec: params.staleThresholdSec,
+  });
+  if (!signal.isLive) {
+    return 'offline';
+  }
+  if (typeof params.speedKmh === 'number' && Number.isFinite(params.speedKmh)) {
+    return params.speedKmh >= 3 ? 'moving' : 'stopped';
+  }
+  return params.tripStatus === 'active' || normStatus === 'in_transit' || normStatus === 'out_for_delivery'
+    ? 'moving'
+    : 'stopped';
+}
+
+export interface PerVehicleBillingSummary {
+  baseMonthlyUsd: number;
+  perVehicleMonthlyUsd: number;
+  includedVehicles: number;
+  maxVehicles: number;
+  activeVehicles: number;
+  billableExtraVehicles: number;
+  extraVehiclesCostUsd: number;
+  totalMonthlyUsd: number;
+}
+
+export function calculatePerVehicleSubscriptionCost(params: {
+  plan: TrackingPlanConfig;
+  activeVehicleCount: number;
+}): PerVehicleBillingSummary {
+  const baseMonthlyUsd = Math.max(0, Number(params.plan.monthlyUsd || 0));
+  const perVehicleMonthlyUsd = Math.max(0, Number(params.plan.perVehicleMonthlyUsd ?? 0));
+  const includedVehicles = Math.max(1, Math.round(params.plan.includedVehicles ?? 2));
+  const maxVehicles = Math.max(includedVehicles, Math.round(params.plan.maxVehicles ?? 50));
+  const activeVehicles = Math.max(0, Math.round(params.activeVehicleCount));
+  const billableExtraVehicles = Math.max(0, activeVehicles - includedVehicles);
+  const extraVehiclesCostUsd = Number((billableExtraVehicles * perVehicleMonthlyUsd).toFixed(2));
+  const totalMonthlyUsd = Number((baseMonthlyUsd + extraVehiclesCostUsd).toFixed(2));
+  return {
+    baseMonthlyUsd,
+    perVehicleMonthlyUsd,
+    includedVehicles,
+    maxVehicles,
+    activeVehicles,
+    billableExtraVehicles,
+    extraVehiclesCostUsd,
+    totalMonthlyUsd,
+  };
+}
+
+export interface VehicleQuotaCheck {
+  allowed: boolean;
+  limit: number;
+  used: number;
+  remaining: number;
+  reason?: string;
+}
+
+export function checkVehicleQuota(params: {
+  plan: TrackingPlanConfig;
+  settings?: TrackingSettings | null;
+  currentVehicleCount: number;
+}): VehicleQuotaCheck {
+  const planMax = Math.max(1, Math.round(params.plan.maxVehicles ?? 5));
+  const extraPaid = Math.max(0, Math.round(params.settings?.additionalVehiclesPaid ?? 0));
+  const limit = planMax + extraPaid;
+  const used = Math.max(0, Math.round(params.currentVehicleCount));
+  const remaining = Math.max(0, limit - used);
+  if (params.settings?.enforceVehicleQuota === false) {
+    return { allowed: true, limit, used, remaining };
+  }
+  if (used >= limit) {
+    return {
+      allowed: false,
+      limit,
+      used,
+      remaining: 0,
+      reason: `Vehicle limit (${used}/${limit}) reached for the ${params.plan.name} plan.`,
+    };
+  }
+  return { allowed: true, limit, used, remaining };
+}
+
+export interface FleetPerformanceReport {
+  totalVehicles: number;
+  movingCount: number;
+  stoppedCount: number;
+  offlineCount: number;
+  arrivedCount: number;
+  totalTrips: number;
+  activeTrips: number;
+  completedTrips: number;
+  totalDistanceKm: number;
+  totalFuelLiters: number;
+  totalFuelCost: number;
+  maintenanceOverdueCount: number;
+  maintenanceDueSoonCount: number;
+  deliverySuccessRatePct: number;
+}
+
+export function computeFleetPerformanceReport(params: {
+  vehicles: Vehicle[];
+  trips: VehicleTrip[];
+  shipments: Shipment[];
+  fuelExpenses: FleetFuelExpense[];
+  maintenanceReminders: MaintenanceReminder[];
+  branches?: CompanyBranch[];
+  branchIdFilter?: string;
+  nowMs?: number;
+}): FleetPerformanceReport {
+  const nowMs = params.nowMs ?? Date.now();
+  const branchFilter = params.branchIdFilter?.trim() || '';
+  const vehicles = branchFilter
+    ? params.vehicles.filter((v) => v.branchId === branchFilter)
+    : params.vehicles;
+  const vehicleIds = new Set(vehicles.map((v) => v.id));
+
+  const trips = branchFilter
+    ? params.trips.filter((t) => t.branchId === branchFilter || vehicleIds.has(t.vehicleId))
+    : params.trips;
+  const shipments = branchFilter
+    ? params.shipments.filter((s) => s.branchId === branchFilter)
+    : params.shipments;
+  const fuelExpenses = branchFilter
+    ? params.fuelExpenses.filter((f) => vehicleIds.has(f.vehicleId))
+    : params.fuelExpenses;
+  const reminders = branchFilter
+    ? params.maintenanceReminders.filter((m) => vehicleIds.has(m.vehicleId))
+    : params.maintenanceReminders;
+
+  let movingCount = 0;
+  let stoppedCount = 0;
+  let offlineCount = 0;
+  let arrivedCount = 0;
+
+  for (const v of vehicles) {
+    const activeTrip = trips.find((t) => t.vehicleId === v.id && t.status === 'active');
+    const derived =
+      v.operationalStatus ||
+      deriveVehicleOperationalStatus({
+        tripStatus: activeTrip?.status,
+        liveGpsEnabled: Boolean(activeTrip?.liveGpsActive || v.lastGpsUpdateAt),
+        gpsConsentGranted: Boolean(activeTrip?.gpsConsentGranted || v.lastGpsUpdateAt),
+        lastGpsUpdateAt: v.lastGpsUpdateAt || activeTrip?.lastGpsUpdateAt,
+        hasCurrentCoords:
+          typeof v.currentLat === 'number' && typeof v.currentLng === 'number',
+        speedKmh: v.lastSpeedKmh ?? activeTrip?.lastSpeedKmh,
+        nowMs,
+      });
+    if (derived === 'moving') movingCount += 1;
+    else if (derived === 'stopped') stoppedCount += 1;
+    else if (derived === 'arrived') arrivedCount += 1;
+    else offlineCount += 1;
+  }
+
+  let totalDistanceKm = 0;
+  let activeTrips = 0;
+  let completedTrips = 0;
+  for (const t of trips) {
+    if (t.status === 'active') activeTrips += 1;
+    else if (t.status === 'completed') completedTrips += 1;
+    if (
+      typeof t.startOdometerKm === 'number' &&
+      typeof t.endOdometerKm === 'number' &&
+      t.endOdometerKm >= t.startOdometerKm
+    ) {
+      totalDistanceKm += t.endOdometerKm - t.startOdometerKm;
+    }
+  }
+
+  let totalFuelLiters = 0;
+  let totalFuelCost = 0;
+  for (const f of fuelExpenses) {
+    totalFuelLiters += Math.max(0, Number(f.liters || 0));
+    totalFuelCost += Math.max(0, Number(f.totalCost || 0));
+  }
+
+  let maintenanceOverdueCount = 0;
+  let maintenanceDueSoonCount = 0;
+  const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+  const soonIso = new Date(nowMs + 7 * 86_400_000).toISOString().slice(0, 10);
+  for (const r of reminders) {
+    if (r.status === 'completed') continue;
+    if (r.status === 'overdue' || r.dueDate < todayIso) maintenanceOverdueCount += 1;
+    else if (r.status === 'due_soon' || r.dueDate <= soonIso) maintenanceDueSoonCount += 1;
+  }
+
+  const finalized = shipments.filter((s) => isTerminalShipmentStatus(s.status));
+  const delivered = finalized.filter((s) => normalizeShipmentStatus(s.status) === 'delivered');
+  const deliverySuccessRatePct =
+    finalized.length > 0 ? Math.round((delivered.length / finalized.length) * 100) : 100;
+
+  return {
+    totalVehicles: vehicles.length,
+    movingCount,
+    stoppedCount,
+    offlineCount,
+    arrivedCount,
+    totalTrips: trips.length,
+    activeTrips,
+    completedTrips,
+    totalDistanceKm: Math.round(totalDistanceKm * 10) / 10,
+    totalFuelLiters: Math.round(totalFuelLiters * 10) / 10,
+    totalFuelCost: Math.round(totalFuelCost * 100) / 100,
+    maintenanceOverdueCount,
+    maintenanceDueSoonCount,
+    deliverySuccessRatePct,
+  };
+}
+
+export async function computeSha256Hex(raw: string): Promise<string> {
+  const normalized = raw.trim();
+  const encoder = new TextEncoder();
+  const data = encoder.encode(normalized);
+  if (globalThis.crypto?.subtle) {
+    const hashBuffer = await globalThis.crypto.subtle.digest('SHA-256', data);
+    const bytes = Array.from(new Uint8Array(hashBuffer));
+    return bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  throw new Error('Web Crypto subtle digest is unavailable.');
 }

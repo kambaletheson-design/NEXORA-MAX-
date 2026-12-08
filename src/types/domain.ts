@@ -761,6 +761,10 @@ export interface Harvest {
   updatedAt?: unknown;
 }
 
+export type VehicleOperationalStatus = 'moving' | 'stopped' | 'offline' | 'arrived';
+
+export type LogisticsRole = 'logistics_admin' | 'dispatcher' | 'driver';
+
 export interface Vehicle {
   id: string;
   businessId: string;
@@ -770,6 +774,18 @@ export interface Vehicle {
   vehicleType: string;
   capacityKg: number;
   status: 'available' | 'in_transit' | 'maintenance';
+  operationalStatus?: VehicleOperationalStatus;
+  branchId?: string;
+  branchName?: string;
+  currentLat?: number;
+  currentLng?: number;
+  lastGpsUpdateAt?: string;
+  lastSpeedKmh?: number;
+  gpsAccuracyMeters?: number;
+  activeTripId?: string;
+  assignedDriverUid?: string;
+  assignedDriverName?: string;
+  odometerKm?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -872,6 +888,11 @@ export interface Shipment {
   gpsSpeedKmh?: number;
   proofOfDelivery?: ShipmentProofOfDelivery;
   deliveredAt?: string;
+  branchId?: string;
+  tripId?: string;
+  recipientConfirmCodeHash?: string;
+  customerConfirmedAt?: string;
+  customerConfirmationNote?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -958,6 +979,10 @@ export interface AuditLog {
     | 'carrier_integration'
     | 'tracking_settings'
     | 'tracking_plan'
+    | 'vehicle_trip'
+    | 'fleet_fuel_expense'
+    | 'maintenance_reminder'
+    | 'company_branch'
     | 'listing'
     | 'order'
     | 'ai_report'
@@ -1964,7 +1989,10 @@ export interface PublicShipmentRecord {
   liveGpsActive?: boolean;
   lastGpsUpdateAt?: string;
   gpsSpeedKmh?: number;
+  vehicleOperationalStatus?: VehicleOperationalStatus;
   deliveredAt?: string;
+  customerConfirmed?: boolean;
+  customerConfirmedAt?: string;
   events: PublicShipmentEvent[];
   updatedAtIso: string;
   updatedAt?: unknown;
@@ -2031,6 +2059,9 @@ export interface TrackingSettings {
   notifyOnMilestones: boolean;
   autoPublishPublicTracking: boolean;
   defaultOriginHub?: string;
+  activeBranchId?: string;
+  additionalVehiclesPaid?: number;
+  enforceVehicleQuota?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -2040,6 +2071,9 @@ export interface TrackingPlanConfig {
   tier: TrackingPlanTier;
   name: string;
   monthlyUsd: number;
+  perVehicleMonthlyUsd?: number;
+  includedVehicles?: number;
+  maxVehicles?: number;
   maxMonthlyShipments: number;
   liveGpsAllowed: boolean;
   carrierIntegrationAllowed: boolean;
@@ -2049,6 +2083,112 @@ export interface TrackingPlanConfig {
   description: string;
   updatedBy?: string;
   updatedAt?: unknown;
+}
+
+export type VehicleTripStatus = 'scheduled' | 'active' | 'completed' | 'cancelled';
+
+export interface VehicleTrip {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  tripCode: string;
+  vehicleId: string;
+  vehicleReg: string;
+  driverId?: string;
+  driverName: string;
+  assignedDriverUid?: string;
+  assignedDriverEmail?: string;
+  branchId?: string;
+  branchName?: string;
+  shipmentIds: string[];
+  origin: string;
+  destination: string;
+  status: VehicleTripStatus;
+  startOdometerKm?: number;
+  endOdometerKm?: number;
+  gpsConsentGranted: boolean;
+  liveGpsActive: boolean;
+  currentLat?: number;
+  currentLng?: number;
+  lastGpsUpdateAt?: string;
+  lastSpeedKmh?: number;
+  startedAtIso?: string;
+  endedAtIso?: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FleetFuelExpense {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  vehicleId: string;
+  vehicleReg: string;
+  tripId?: string;
+  driverName?: string;
+  liters: number;
+  totalCost: number;
+  currency?: SupportedCurrency;
+  odometerKm?: number;
+  stationName?: string;
+  fuelDate: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type MaintenanceReminderStatus = 'scheduled' | 'due_soon' | 'overdue' | 'completed';
+
+export interface MaintenanceReminder {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  vehicleId: string;
+  vehicleReg: string;
+  title: string;
+  maintenanceType: 'service' | 'tires' | 'brakes' | 'oil_change' | 'insurance' | 'inspection' | 'other';
+  dueDate: string;
+  dueOdometerKm?: number;
+  estimatedCost?: number;
+  currency?: SupportedCurrency;
+  status: MaintenanceReminderStatus;
+  completedAtIso?: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CompanyBranch {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  name: string;
+  code: string;
+  city: string;
+  country: string;
+  address?: string;
+  managerName?: string;
+  phone?: string;
+  isPrimary: boolean;
+  status: 'active' | 'inactive';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CustomerDeliveryConfirmation {
+  id: string;
+  trackingCode: string;
+  shipmentId: string;
+  confirmedByUid: string;
+  confirmationNote?: string;
+  confirmPinHash?: string;
+  confirmedAtIso: string;
+  createdAt?: unknown;
 }
 
 export interface LoginActivityRecord {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Building2,
   Check,
   ExternalLink,
   Globe,
@@ -8,22 +9,31 @@ import {
   Settings,
   ShieldCheck,
   Trash2,
+  Truck,
+  Users,
   X,
 } from 'lucide-react';
 import type {
   CarrierIntegration,
   CarrierMode,
+  CompanyBranch,
   TrackingPlanConfig,
   TrackingPlanTier,
   TrackingSettings,
 } from '../../types/domain';
-import { DEFAULT_GPS_STALE_THRESHOLD_SEC } from '../../../shared/nexoraTrackEngine';
+import {
+  calculatePerVehicleSubscriptionCost,
+  checkVehicleQuota,
+  DEFAULT_GPS_STALE_THRESHOLD_SEC,
+} from '../../../shared/nexoraTrackEngine';
 import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 
 interface CarrierAndSettingsPanelProps {
   settings: TrackingSettings | null;
   plans: TrackingPlanConfig[];
   carriers: CarrierIntegration[];
+  branches?: CompanyBranch[];
+  vehiclesCount?: number;
   monthlyShipmentsCount: number;
   busy: boolean;
   onSaveSettings: (payload: {
@@ -33,6 +43,9 @@ interface CarrierAndSettingsPanelProps {
     notifyOnMilestones: boolean;
     autoPublishPublicTracking: boolean;
     defaultOriginHub?: string;
+    activeBranchId?: string;
+    additionalVehiclesPaid?: number;
+    enforceVehicleQuota?: boolean;
   }) => Promise<void>;
   onSaveCarrier: (payload: {
     existing?: CarrierIntegration;
@@ -46,17 +59,32 @@ interface CarrierAndSettingsPanelProps {
     notes?: string;
   }) => Promise<void>;
   onDeleteCarrier: (carrier: CarrierIntegration) => Promise<void>;
+  onCreateBranch?: (payload: {
+    name: string;
+    code: string;
+    city: string;
+    country: string;
+    address?: string;
+    managerName?: string;
+    phone?: string;
+    isPrimary?: boolean;
+  }) => Promise<void>;
+  onDeleteBranch?: (branch: CompanyBranch) => Promise<void>;
 }
 
 export function CarrierAndSettingsPanel({
   settings,
   plans,
   carriers,
+  branches = [],
+  vehiclesCount = 0,
   monthlyShipmentsCount,
   busy,
   onSaveSettings,
   onSaveCarrier,
   onDeleteCarrier,
+  onCreateBranch,
+  onDeleteBranch,
 }: CarrierAndSettingsPanelProps) {
   const { t } = useTranslation();
 
@@ -78,7 +106,25 @@ export function CarrierAndSettingsPanel({
   const [defaultOriginHub, setDefaultOriginHub] = useState<string>(
     settings?.defaultOriginHub || '',
   );
+  const [activeBranchId, setActiveBranchId] = useState<string>(
+    settings?.activeBranchId || '',
+  );
+  const [additionalVehiclesPaid, setAdditionalVehiclesPaid] = useState<number>(
+    settings?.additionalVehiclesPaid ?? 0,
+  );
+  const [enforceVehicleQuota, setEnforceVehicleQuota] = useState<boolean>(
+    settings?.enforceVehicleQuota ?? false,
+  );
   const [settingsSaved, setSettingsSaved] = useState(false);
+
+  const [branchForm, setBranchForm] = useState({
+    name: '',
+    code: '',
+    city: '',
+    country: 'Tanzania',
+    managerName: '',
+    isPrimary: false,
+  });
 
   useEffect(() => {
     if (!settings) return;
@@ -88,6 +134,9 @@ export function CarrierAndSettingsPanel({
     setNotifyOnMilestones(settings.notifyOnMilestones);
     setAutoPublishPublicTracking(settings.autoPublishPublicTracking);
     setDefaultOriginHub(settings.defaultOriginHub || '');
+    setActiveBranchId(settings.activeBranchId || '');
+    setAdditionalVehiclesPaid(settings.additionalVehiclesPaid ?? 0);
+    setEnforceVehicleQuota(settings.enforceVehicleQuota ?? false);
   }, [settings]);
 
   const [carrierModalOpen, setCarrierModalOpen] = useState(false);
@@ -101,6 +150,24 @@ export function CarrierAndSettingsPanel({
   const [carrierStatus, setCarrierStatus] = useState<'active' | 'inactive'>('active');
   const [notes, setNotes] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const activePlanObj =
+    plans.find((p) => p.tier === selectedPlan) || plans[0];
+  const vehicleBillingPreview = activePlanObj
+    ? calculatePerVehicleSubscriptionCost({
+        plan: activePlanObj,
+        activeVehiclesCount: vehiclesCount,
+        additionalVehiclesPaid,
+      })
+    : null;
+  const quotaCheck = activePlanObj
+    ? checkVehicleQuota({
+        plan: activePlanObj,
+        currentVehicleCount: vehiclesCount,
+        additionalVehiclesPaid,
+        enforceQuota: enforceVehicleQuota,
+      })
+    : null;
 
   const openCarrierModal = (existing?: CarrierIntegration) => {
     setErrorMsg(null);
@@ -127,6 +194,9 @@ export function CarrierAndSettingsPanel({
         notifyOnMilestones,
         autoPublishPublicTracking,
         defaultOriginHub: defaultOriginHub.trim() || undefined,
+        activeBranchId: activeBranchId || undefined,
+        additionalVehiclesPaid,
+        enforceVehicleQuota,
       });
       setSettingsSaved(true);
       window.setTimeout(() => setSettingsSaved(false), 2500);
@@ -247,6 +317,37 @@ export function CarrierAndSettingsPanel({
               className="w-full px-3 min-h-[40px] text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
             />
           </div>
+          {branches.length > 0 && (
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                {t('logistics.nx.branchLabel')}
+              </label>
+              <select
+                value={activeBranchId}
+                onChange={(e) => setActiveBranchId(e.target.value)}
+                className="w-full px-3 min-h-[40px] text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="">{t('logistics.nx.allBranches')}</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} [{b.code}]
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium mb-1">Extra Paid Vehicle Slots</label>
+            <input
+              type="number"
+              min={0}
+              max={500}
+              value={additionalVehiclesPaid}
+              onChange={(e) => setAdditionalVehiclesPaid(Math.max(0, Number(e.target.value) || 0))}
+              className="w-full px-3 min-h-[40px] text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-4 pt-1 text-xs">
@@ -268,6 +369,16 @@ export function CarrierAndSettingsPanel({
               className="rounded border-slate-300 text-teal-600"
             />
             <span>{t('logistics.nx.autoPublishPublicLabel')}</span>
+          </label>
+
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={enforceVehicleQuota}
+              onChange={(e) => setEnforceVehicleQuota(e.target.checked)}
+              className="rounded border-slate-300 text-teal-600"
+            />
+            <span>Enforce Vehicle Fleet Quota</span>
           </label>
         </div>
 
@@ -355,6 +466,211 @@ export function CarrierAndSettingsPanel({
               </div>
             );
           })}
+        </div>
+
+        {/* Per-Vehicle Commercial Pricing & Quota Preview */}
+        {vehicleBillingPreview && quotaCheck && (
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="space-y-1">
+              <div className="font-semibold flex items-center gap-1.5 text-slate-900 dark:text-slate-100">
+                <Truck className="w-4 h-4 text-teal-600" />
+                <span>{t('logistics.nx.perVehicleCalcTitle')}</span>
+              </div>
+              <p className="text-slate-500">
+                {t('logistics.nx.perVehicleAddonLabel', {
+                  base: vehicleBillingPreview.baseMonthlyUsd,
+                  included: vehicleBillingPreview.includedVehicles,
+                  extra: vehicleBillingPreview.extraBillableVehicles,
+                  rate: vehicleBillingPreview.perVehicleMonthlyUsd,
+                })}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+              <span className="px-2.5 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                {t('logistics.nx.activeVehiclesQuotaLabel', {
+                  count: vehiclesCount,
+                  max: quotaCheck.effectiveLimit,
+                })}
+              </span>
+              <span className="px-2.5 py-1 rounded bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 font-bold">
+                {t('logistics.nx.estMonthlyVehicleTotal', {
+                  tier: selectedPlan,
+                  total: vehicleBillingPreview.totalMonthlyUsd,
+                })}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Regional Branches & Hubs */}
+      {onCreateBranch && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Building2 className="w-5 h-5 text-teal-600" />
+              <div>
+                <h3 className="text-base font-display font-bold">{t('logistics.nx.branchesTitle')}</h3>
+                <p className="text-xs text-slate-500">{t('logistics.nx.branchesSubtitle')}</p>
+              </div>
+            </div>
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!branchForm.name.trim() || !branchForm.city.trim()) return;
+              setErrorMsg(null);
+              try {
+                await onCreateBranch({
+                  name: branchForm.name.trim(),
+                  code: branchForm.code.trim() || branchForm.city.trim().slice(0, 3).toUpperCase(),
+                  city: branchForm.city.trim(),
+                  country: branchForm.country.trim() || 'Tanzania',
+                  managerName: branchForm.managerName.trim() || undefined,
+                  isPrimary: branchForm.isPrimary,
+                });
+                setBranchForm({
+                  name: '',
+                  code: '',
+                  city: '',
+                  country: 'Tanzania',
+                  managerName: '',
+                  isPrimary: false,
+                });
+              } catch (err) {
+                setErrorMsg(getFriendlyErrorMessage(err));
+              }
+            }}
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end"
+          >
+            <div>
+              <label className="block text-[11px] font-medium mb-1">{t('logistics.nx.branchNameLabel')}</label>
+              <input
+                type="text"
+                required
+                value={branchForm.name}
+                onChange={(e) => setBranchForm({ ...branchForm, name: e.target.value })}
+                placeholder="Arusha North Depot"
+                className="w-full px-3 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium mb-1">{t('logistics.nx.branchCodeLabel')}</label>
+              <input
+                type="text"
+                value={branchForm.code}
+                onChange={(e) => setBranchForm({ ...branchForm, code: e.target.value.toUpperCase() })}
+                placeholder="ARK"
+                className="w-full px-3 min-h-[38px] text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium mb-1">{t('logistics.nx.branchCityLabel')}</label>
+              <input
+                type="text"
+                required
+                value={branchForm.city}
+                onChange={(e) => setBranchForm({ ...branchForm, city: e.target.value })}
+                placeholder="Arusha"
+                className="w-full px-3 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium mb-1">{t('logistics.nx.branchCountryLabel')}</label>
+              <input
+                type="text"
+                value={branchForm.country}
+                onChange={(e) => setBranchForm({ ...branchForm, country: e.target.value })}
+                className="w-full px-3 min-h-[38px] text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <div>
+              <label className="inline-flex items-center gap-1.5 text-xs pb-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={branchForm.isPrimary}
+                  onChange={(e) => setBranchForm({ ...branchForm, isPrimary: e.target.checked })}
+                  className="rounded border-slate-300 text-teal-600"
+                />
+                <span>HQ</span>
+              </label>
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-3.5 min-h-[38px] rounded-lg bg-[#101B35] dark:bg-teal-600 text-white text-xs font-semibold disabled:opacity-50"
+            >
+              + {t('logistics.nx.addBranchBtn')}
+            </button>
+          </form>
+
+          {branches.length === 0 ? (
+            <p className="text-xs text-slate-500">{t('logistics.nx.noBranchesYet')}</p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {branches.map((br) => (
+                <div
+                  key={br.id}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs"
+                >
+                  <span className="font-mono font-bold text-teal-700 dark:text-teal-400">
+                    {br.code}
+                  </span>
+                  <span className="font-medium">{br.name}</span>
+                  <span className="text-slate-400">
+                    · {br.city}, {br.country}
+                  </span>
+                  {br.isPrimary && (
+                    <span className="px-1.5 py-0.5 rounded bg-teal-100 dark:bg-teal-900/50 text-teal-800 dark:text-teal-300 text-[10px] font-bold">
+                      HQ
+                    </span>
+                  )}
+                  {onDeleteBranch && (
+                    <button
+                      type="button"
+                      onClick={() => void onDeleteBranch(br)}
+                      className="text-slate-400 hover:text-rose-600"
+                      title={t('common.delete')}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Logistics Role Access Control Summary */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <Users className="w-5 h-5 text-teal-600" />
+          <div>
+            <h3 className="text-base font-display font-bold">{t('logistics.nx.rbacTitle')}</h3>
+            <p className="text-xs text-slate-500">{t('logistics.nx.rbacSubtitle')}</p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
+            <span className="font-semibold text-slate-900 dark:text-slate-100 block">
+              {t('logistics.nx.roleAdminLabel')}
+            </span>
+            <p className="text-slate-500">{t('logistics.nx.roleAdminDesc')}</p>
+          </div>
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
+            <span className="font-semibold text-slate-900 dark:text-slate-100 block">
+              {t('logistics.nx.roleDispatcherLabel')}
+            </span>
+            <p className="text-slate-500">{t('logistics.nx.roleDispatcherDesc')}</p>
+          </div>
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
+            <span className="font-semibold text-slate-900 dark:text-slate-100 block">
+              {t('logistics.nx.roleDriverLabel')}
+            </span>
+            <p className="text-slate-500">{t('logistics.nx.roleDriverDesc')}</p>
+          </div>
         </div>
       </div>
 

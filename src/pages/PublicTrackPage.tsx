@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -22,9 +22,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { db } from '../lib/firebase';
 import { setAppLanguage } from '../lib/i18n';
 import { getPublicShipmentByTrackingCode } from '../services/nexoraTrackService';
-import { computeDirectCorridorKm, type LatLngPoint } from '../lib/shipmentGeo';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
-import { useRoadRoute } from '../lib/useRoadRoute';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
 import { NexoraConnectButton, NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
 import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
@@ -36,6 +34,7 @@ import {
 import {
   computeRouteEtaCountdown,
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
+  deriveVehicleOperationalStatus,
   evaluateGpsSignal,
   extractTrackingCodeFromInput,
   formatCountdownParts,
@@ -44,14 +43,22 @@ import {
   isTerminalShipmentStatus,
   isValidTrackingCodeFormat,
 } from '../../shared/nexoraTrackEngine';
-import type { CorridorMapRouteItem } from '../components/logistics/LeafletRouteCanvas';
-import type { NxShipmentStatus, PublicShipmentRecord, Shipment, SupportedLanguage } from '../types/domain';
-
-const LeafletRouteCanvas = lazy(() =>
-  import('../components/logistics/LeafletRouteCanvas').then((m) => ({
-    default: m.LeafletRouteCanvas,
-  })),
-);
+import {
+  GoogleLiveTrackMap,
+  type ComputedGoogleRouteInfo,
+  type LiveMapItem,
+} from '../components/logistics/GoogleLiveTrackMap';
+import {
+  confirmCustomerDeliveryAtomic,
+  getCustomerConfirmationByTrackingCode,
+} from '../services/fleetManagementService';
+import type {
+  CustomerDeliveryConfirmation,
+  NxShipmentStatus,
+  PublicShipmentRecord,
+  Shipment,
+  SupportedLanguage,
+} from '../types/domain';
 
 const PUBLIC_TRACK_CACHE_PREFIX = 'nexora_public_track_cache_v1_';
 
@@ -93,6 +100,13 @@ export function PublicTrackPage() {
   const [isCachedOffline, setIsCachedOffline] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [googleRouteInfo, setGoogleRouteInfo] = useState<ComputedGoogleRouteInfo | null>(null);
+  const [customerConfirmation, setCustomerConfirmation] = useState<CustomerDeliveryConfirmation | null>(null);
+  const [confirmPinInput, setConfirmPinInput] = useState('');
+  const [confirmNoteInput, setConfirmNoteInput] = useState('');
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [confirmSuccess, setConfirmSuccess] = useState<string | null>(null);
   const routeAnchorRef = useRef<{ key: string; ms: number } | null>(null);
 
   const runLookup = useCallback(
@@ -130,6 +144,9 @@ export function PublicTrackPage() {
           setLookupError(null);
           setIsCachedOffline(false);
           savePublicSnapshotCache(res);
+          void getCustomerConfirmationByTrackingCode(res.trackingCode)
+            .then((conf) => setCustomerConfirmation(conf))
+            .catch(() => setCustomerConfirmation(null));
         }
       } catch (err) {
         const cached = loadPublicSnapshotCache(cleaned);
@@ -325,27 +342,23 @@ export function PublicTrackPage() {
     return { lat: -6.7924, lng: 39.2083 };
   }, [record]);
 
-  const publicWaypoints = useMemo<LatLngPoint[]>(() => {
-    if (!record) return [];
-    const pts: LatLngPoint[] = [];
-    if (typeof record.originLat === 'number' && typeof record.originLng === 'number') {
-      pts.push({ lat: record.originLat, lng: record.originLng });
-    }
-    if (typeof record.currentLat === 'number' && typeof record.currentLng === 'number') {
-      pts.push({ lat: record.currentLat, lng: record.currentLng });
-    }
-    if (typeof record.destinationLat === 'number' && typeof record.destinationLng === 'number') {
-      pts.push({ lat: record.destinationLat, lng: record.destinationLng });
-    }
-    return pts;
+  const publicOpStatus = useMemo(() => {
+    if (!record) return 'offline' as const;
+    return (
+      record.vehicleOperationalStatus ||
+      deriveVehicleOperationalStatus({
+        shipmentStatus: record.status,
+        liveGpsEnabled: Boolean(record.liveGpsActive),
+        gpsConsentGranted: Boolean(record.liveGpsActive || record.lastGpsUpdateAt),
+        lastGpsUpdateAt: record.lastGpsUpdateAt,
+        hasCurrentCoords:
+          typeof record.currentLat === 'number' && typeof record.currentLng === 'number',
+        speedKmh: record.gpsSpeedKmh,
+      })
+    );
   }, [record]);
 
-  const { roadResult } = useRoadRoute(
-    publicWaypoints,
-    Boolean(record && hasMapPoints && publicWaypoints.length >= 2),
-  );
-
-  const publicMapRoutes = useMemo<CorridorMapRouteItem[]>(() => {
+  const publicMapItems = useMemo<LiveMapItem[]>(() => {
     if (!record || !hasMapPoints) return [];
     const origin =
       typeof record.originLat === 'number' && typeof record.originLng === 'number'
@@ -359,39 +372,29 @@ export function PublicTrackPage() {
       typeof record.currentLat === 'number' && typeof record.currentLng === 'number'
         ? { lat: record.currentLat, lng: record.currentLng }
         : undefined;
-    const directKm = computeDirectCorridorKm({
-      origin,
-      destination,
-      current,
-      currentSource: current ? 'shipment' : 'none',
-    });
 
     return [
       {
         id: record.shipmentId || record.trackingCode,
         trackingCode: record.trackingCode,
         statusLabel,
+        operationalStatus: publicOpStatus,
         routeLabel: `${record.origin} → ${record.destination}`,
         subtitle: record.latestLocation,
-        metaLine: roadResult
-          ? `${roadResult.distanceKm} km (~${roadResult.durationMinutes} min)`
-          : directKm !== null
-            ? `${directKm} km`
-            : record.carrierName,
-        color: '#0f766e',
-        isSelected: true,
-        origin,
-        destination,
-        current,
-        roadGeometry: roadResult?.coordinates,
+        speedKmh: record.gpsSpeedKmh,
+        lastUpdatedAt: record.lastGpsUpdateAt,
         gpsBadgeText: gpsStatus.isLive
           ? t('logistics.nx.liveGpsBadge')
           : gpsStatus.reason === 'stale'
             ? t('logistics.nx.staleGpsBadge')
             : t('logistics.checkpointLabel'),
+        isSelected: true,
+        origin,
+        destination,
+        current,
       },
     ];
-  }, [record, hasMapPoints, statusLabel, roadResult, gpsStatus.isLive, gpsStatus.reason, t]);
+  }, [record, hasMapPoints, statusLabel, publicOpStatus, gpsStatus.isLive, gpsStatus.reason, t]);
 
   const gpsBannerState = useMemo(() => {
     if (!record) return null;
@@ -561,6 +564,25 @@ export function PublicTrackPage() {
                       }`}
                     >
                       · {statusLabel}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
+                        publicOpStatus === 'moving'
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                          : publicOpStatus === 'stopped'
+                            ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                            : publicOpStatus === 'arrived'
+                              ? 'bg-teal-50 dark:bg-teal-950/40 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300'
+                              : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {publicOpStatus === 'moving'
+                        ? t('logistics.nx.opStatusMoving')
+                        : publicOpStatus === 'stopped'
+                          ? t('logistics.nx.opStatusStopped')
+                          : publicOpStatus === 'arrived'
+                            ? t('logistics.nx.opStatusArrived')
+                            : t('logistics.nx.opStatusOffline')}
                     </span>
                   </div>
                 </div>
@@ -891,7 +913,7 @@ export function PublicTrackPage() {
                 )}
               </div>
 
-              {/* Non-PII OpenStreetMap Route Map */}
+              {/* Non-PII Google Live Route Map */}
               {hasMapPoints && (
                 <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col">
                   <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
@@ -916,38 +938,148 @@ export function PublicTrackPage() {
                     </span>
                   </div>
                   <div className="h-[320px] w-full bg-slate-100 dark:bg-slate-950">
-                    <Suspense
-                      fallback={
-                        <div className="w-full h-full flex items-center justify-center text-xs text-slate-500">
-                          {t('common.loading')}
-                        </div>
-                      }
-                    >
-                      <LeafletRouteCanvas
-                        routes={publicMapRoutes}
-                        defaultCenter={mapCenter}
-                        defaultZoom={6}
-                        selectedId={record.shipmentId || record.trackingCode}
-                        interactive
-                        className="w-full h-full z-0"
-                      />
-                    </Suspense>
+                    <GoogleLiveTrackMap
+                      items={publicMapItems}
+                      selectedId={record.shipmentId || record.trackingCode}
+                      defaultCenter={mapCenter}
+                      defaultZoom={6}
+                      language={i18n.language}
+                      publicMode
+                      onRouteComputed={setGoogleRouteInfo}
+                      className="w-full h-full"
+                    />
                   </div>
                   <div className="px-3.5 py-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
                     <span>
-                      {roadResult
+                      {googleRouteInfo
                         ? t('logistics.nx.roadRouteSummary', {
-                            km: roadResult.distanceKm,
-                            min: roadResult.durationMinutes,
-                            provider: roadResult.providerLabel,
+                            km: googleRouteInfo.distanceKm,
+                            min: googleRouteInfo.durationMinutes,
+                            provider: 'Google Maps',
                           })
                         : t('logistics.nx.markersOnlyNotice')}
                     </span>
-                    <span>© OpenStreetMap contributors</span>
+                    <span className="uppercase font-mono text-[10px] text-slate-400">
+                      {publicOpStatus}
+                    </span>
                   </div>
                 </div>
               )}
             </div>
+
+            {/* Recipient Delivery Confirmation (Zero Public PII Exposure) */}
+            {record.status !== 'cancelled' && record.status !== 'returned' && (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-display font-bold flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-[#079B87]" />
+                      <span>{t('trackPublic.confirmSectionTitle')}</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {t('trackPublic.confirmSectionSub')}
+                    </p>
+                  </div>
+                </div>
+
+                {customerConfirmation || record.customerConfirmed ? (
+                  <div className="p-4 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-xs space-y-1">
+                    <div className="flex items-center gap-2 font-semibold text-emerald-800 dark:text-emerald-300">
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{t('trackPublic.confirmVerifiedTitle')}</span>
+                    </div>
+                    <p className="text-emerald-700 dark:text-emerald-400 font-mono text-[11px]">
+                      {(customerConfirmation?.confirmedAtIso || record.customerConfirmedAt || '').slice(0, 19).replace('T', ' ')}
+                    </p>
+                    {customerConfirmation?.confirmationNote && (
+                      <p className="text-slate-700 dark:text-slate-200 pt-1">
+                        {customerConfirmation.confirmationNote}
+                      </p>
+                    )}
+                  </div>
+                ) : user && user.emailVerified ? (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setConfirmError(null);
+                      setConfirmSuccess(null);
+                      setConfirmBusy(true);
+                      try {
+                        const created = await confirmCustomerDeliveryAtomic({
+                          publicRecord: record,
+                          actorUid: user.uid,
+                          pin: confirmPinInput.trim() || undefined,
+                          confirmationNote: confirmNoteInput.trim() || undefined,
+                        });
+                        setCustomerConfirmation(created);
+                        setConfirmPinInput('');
+                        setConfirmNoteInput('');
+                        setConfirmSuccess(t('trackPublic.confirmSuccessToast'));
+                      } catch (err) {
+                        setConfirmError(getFriendlyErrorMessage(err));
+                      } finally {
+                        setConfirmBusy(false);
+                      }
+                    }}
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"
+                  >
+                    <div>
+                      <label className="block text-xs font-medium mb-1">
+                        {t('trackPublic.confirmPinInputLabel')}
+                      </label>
+                      <input
+                        type="password"
+                        value={confirmPinInput}
+                        onChange={(e) => setConfirmPinInput(e.target.value)}
+                        placeholder="••••"
+                        className="w-full px-3 min-h-[42px] text-sm font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">
+                        {t('trackPublic.confirmNoteInputLabel')}
+                      </label>
+                      <input
+                        type="text"
+                        value={confirmNoteInput}
+                        onChange={(e) => setConfirmNoteInput(e.target.value)}
+                        className="w-full px-3 min-h-[42px] text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <button
+                        type="submit"
+                        disabled={confirmBusy}
+                        className="w-full px-4 min-h-[42px] rounded-lg bg-[#079B87] hover:opacity-90 text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        {confirmBusy ? '...' : t('trackPublic.confirmDeliveryAction')}
+                      </button>
+                    </div>
+                    {confirmError && (
+                      <p className="sm:col-span-3 text-xs text-rose-600">{confirmError}</p>
+                    )}
+                    {confirmSuccess && (
+                      <p className="sm:col-span-3 text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                        {confirmSuccess}
+                      </p>
+                    )}
+                  </form>
+                ) : (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {t('trackPublic.confirmSignInRequired')}
+                    </span>
+                    <Link
+                      to="/auth"
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#101B35] dark:bg-[#079B87] text-white font-semibold shrink-0"
+                    >
+                      <span>{t('auth.signInBtn')}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </Link>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </main>

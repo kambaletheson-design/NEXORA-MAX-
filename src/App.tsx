@@ -1,9 +1,9 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MotionConfig } from 'motion/react';
 import { useTranslation } from 'react-i18next';
-import { Ban, LogOut, Shield } from 'lucide-react';
+import { AlertTriangle, Ban, LogOut, Shield } from 'lucide-react';
 import './lib/i18n';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { OfflineProvider } from './contexts/OfflineContext';
@@ -578,9 +578,45 @@ function AppRoutes() {
 }
 
 export default function App() {
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
+
   return (
     <ErrorBoundary>
       <MotionConfig reducedMotion="user">
+        {gmpQuotaExceeded && (
+          <div
+            role="status"
+            className="sticky top-0 z-50 w-full bg-amber-100 border-b border-amber-300 text-amber-950 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 shadow-sm"
+          >
+            <div className="flex items-center gap-2 font-medium">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                Google Maps demo quota exceeded. To use a production key with higher limits, check the setup guide:
+              </span>
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline font-semibold text-amber-900 hover:text-amber-950"
+              >
+                Quota setup guide
+              </a>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGmpQuotaExceeded(false)}
+              className="px-2.5 py-1 rounded-md border border-amber-400/70 bg-amber-50 hover:bg-amber-200 text-[11px] font-semibold"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         <QueryClientProvider client={queryClient}>
           <BrowserRouter>
             <AuthProvider>

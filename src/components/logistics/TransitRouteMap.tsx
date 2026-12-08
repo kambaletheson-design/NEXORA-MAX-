@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Compass, Info, MapPin, Navigation, Route as RouteIcon } from 'lucide-react';
+import { Compass, Info, MapPin, Navigation, Radio, Route as RouteIcon, Truck } from 'lucide-react';
 import {
   computeDirectCorridorKm,
   formatCoordPair,
@@ -9,62 +9,90 @@ import {
   type LatLngPoint,
   type ResolvedShipmentCoordinates,
 } from '../../lib/shipmentGeo';
-import { useRoadRoute } from '../../lib/useRoadRoute';
 import {
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
+  deriveVehicleOperationalStatus,
   evaluateGpsSignal,
   getLocalizedStatusLabel,
   getStatusMeta,
   normalizeShipmentStatus,
 } from '../../../shared/nexoraTrackEngine';
-import { LeafletRouteCanvas, type CorridorMapRouteItem } from './LeafletRouteCanvas';
-import type { DeliveryTrackingLog, Shipment } from '../../types/domain';
+import {
+  GoogleLiveTrackMap,
+  type ComputedGoogleRouteInfo,
+  type LiveMapItem,
+} from './GoogleLiveTrackMap';
+import type {
+  DeliveryTrackingLog,
+  Shipment,
+  Vehicle,
+  VehicleOperationalStatus,
+  VehicleTrip,
+} from '../../types/domain';
 
 interface MappedShipmentEntry {
   shipment: Shipment;
   coords: ResolvedShipmentCoordinates;
-  color: string;
+  operationalStatus: VehicleOperationalStatus;
   directKm: number | null;
 }
 
 interface TransitRouteMapProps {
   shipments: Shipment[];
   trackingLogs: DeliveryTrackingLog[];
+  vehicles?: Vehicle[];
+  trips?: VehicleTrip[];
   selectedShipmentId: string | null;
   onSelectShipment: (shipmentId: string | null) => void;
   onEditCoordinates: (shipment: Shipment) => void;
 }
 
-const ROUTE_COLORS = [
-  '#0f766e', // teal-700
-  '#0369a1', // sky-700
-  '#b45309', // amber-700
-  '#4338ca', // indigo-700
-  '#047857', // emerald-700
-  '#be123c', // rose-700
-];
+function opStatusBadgeClass(status: VehicleOperationalStatus): string {
+  switch (status) {
+    case 'moving':
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800';
+    case 'stopped':
+      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800';
+    case 'arrived':
+      return 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800';
+    case 'offline':
+    default:
+      return 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+  }
+}
 
 export function TransitRouteMap({
   shipments,
   trackingLogs,
+  vehicles = [],
+  trips = [],
   selectedShipmentId,
   onSelectShipment,
   onEditCoordinates,
 }: TransitRouteMapProps) {
   const { t, i18n } = useTranslation();
   const [filterMode, setFilterMode] = useState<'active' | 'all'>('active');
+  const [googleRouteInfo, setGoogleRouteInfo] = useState<ComputedGoogleRouteInfo | null>(null);
 
   const analyzed = useMemo(() => {
     const withCoords: MappedShipmentEntry[] = [];
     const withoutCoords: Shipment[] = [];
 
-    shipments.forEach((shipment, idx) => {
+    shipments.forEach((shipment) => {
       const coords = resolveShipmentCoordinates(shipment, trackingLogs);
       if (hasAnyCoordinate(coords)) {
+        const opStatus = deriveVehicleOperationalStatus({
+          shipmentStatus: shipment.status,
+          liveGpsEnabled: shipment.liveGpsEnabled,
+          gpsConsentGranted: shipment.gpsConsentGranted,
+          lastGpsUpdateAt: shipment.lastGpsUpdateAt,
+          hasCurrentCoords: Boolean(coords.current),
+          speedKmh: shipment.gpsSpeedKmh,
+        });
         withCoords.push({
           shipment,
           coords,
-          color: ROUTE_COLORS[idx % ROUTE_COLORS.length],
+          operationalStatus: opStatus,
           directKm: computeDirectCorridorKm(coords),
         });
       } else if (shipment.status !== 'cancelled' && shipment.status !== 'returned') {
@@ -86,8 +114,17 @@ export function TransitRouteMap({
 
   const defaultCenter = useMemo<LatLngPoint>(() => {
     const first = displayedEntries[0]?.coords;
-    return first?.current || first?.origin || first?.destination || { lat: -6.7924, lng: 39.2083 };
-  }, [displayedEntries]);
+    if (first?.current) return first.current;
+    if (first?.origin) return first.origin;
+    if (first?.destination) return first.destination;
+    const gpsVehicle = vehicles.find(
+      (v) => typeof v.currentLat === 'number' && typeof v.currentLng === 'number',
+    );
+    if (gpsVehicle && typeof gpsVehicle.currentLat === 'number' && typeof gpsVehicle.currentLng === 'number') {
+      return { lat: gpsVehicle.currentLat, lng: gpsVehicle.currentLng };
+    }
+    return { lat: -6.7924, lng: 39.2083 };
+  }, [displayedEntries, vehicles]);
 
   const focusedEntry = useMemo(() => {
     if (selectedShipmentId) {
@@ -96,23 +133,9 @@ export function TransitRouteMap({
     return displayedEntries.length === 1 ? displayedEntries[0] : null;
   }, [displayedEntries, selectedShipmentId]);
 
-  const focusedWaypoints = useMemo<LatLngPoint[]>(() => {
-    if (!focusedEntry) return [];
-    const pts: LatLngPoint[] = [];
-    if (focusedEntry.coords.origin) pts.push(focusedEntry.coords.origin);
-    if (focusedEntry.coords.current) pts.push(focusedEntry.coords.current);
-    if (focusedEntry.coords.destination) pts.push(focusedEntry.coords.destination);
-    return pts;
-  }, [focusedEntry]);
-
-  const { roadResult } = useRoadRoute(
-    focusedWaypoints,
-    Boolean(focusedEntry && focusedWaypoints.length >= 2),
-  );
-
-  const mapRoutes = useMemo<CorridorMapRouteItem[]>(() => {
-    return displayedEntries.map((entry) => {
-      const { shipment, coords, directKm } = entry;
+  const mapItems = useMemo<LiveMapItem[]>(() => {
+    const items: LiveMapItem[] = displayedEntries.map((entry) => {
+      const { shipment, coords, operationalStatus } = entry;
       const isFocused = focusedEntry?.shipment.id === shipment.id;
       const statusMeta = getStatusMeta(shipment.status);
       const statusLabel = getLocalizedStatusLabel(statusMeta, i18n.language);
@@ -120,256 +143,297 @@ export function TransitRouteMap({
         liveGpsEnabled: shipment.liveGpsEnabled,
         gpsConsentGranted: shipment.gpsConsentGranted,
         lastGpsUpdateAt: shipment.lastGpsUpdateAt,
-        hasCurrentCoords: Boolean(coords.current),
+        hasCurrentCoords: coords.currentSource === 'shipment',
         staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
       });
-
-      const metaParts: string[] = [];
-      if (directKm !== null) metaParts.push(`${directKm} km`);
-      if (shipment.carrierName || shipment.vehicleReg || shipment.driverName) {
-        metaParts.push(
-          [shipment.carrierName, shipment.vehicleReg, shipment.driverName]
-            .filter(Boolean)
-            .join(' · '),
-        );
-      }
 
       return {
         id: shipment.id,
         trackingCode: shipment.trackingCode,
         statusLabel,
+        operationalStatus,
         routeLabel: `${shipment.origin} → ${shipment.destination}`,
-        subtitle: shipment.cargoDescription,
-        metaLine: metaParts.join(' · ') || undefined,
-        color: entry.color,
-        isSelected: selectedShipmentId === shipment.id,
+        subtitle: shipment.latestLocation || shipment.origin,
+        vehicleReg: shipment.vehicleReg,
+        speedKmh: shipment.gpsSpeedKmh,
+        lastUpdatedAt: shipment.lastGpsUpdateAt,
+        gpsBadgeText: gpsEval.isLive
+          ? t('logistics.nx.liveGpsBadge')
+          : t('logistics.checkpointLabel'),
+        isSelected: isFocused,
         origin: coords.origin,
         destination: coords.destination,
         current: coords.current,
-        roadGeometry: isFocused && roadResult ? roadResult.coordinates : undefined,
-        gpsBadgeText: gpsEval.isLive
-          ? t('logistics.nx.liveGpsBadge')
-          : gpsEval.reason === 'stale'
-            ? t('logistics.nx.staleGpsBadge')
-            : t('logistics.checkpointLabel'),
       };
     });
-  }, [displayedEntries, focusedEntry, roadResult, selectedShipmentId, i18n.language, t]);
+
+    // Include live vehicles that have genuine GPS coords not already represented by a shipment marker
+    const representedVehicles = new Set(
+      displayedEntries.map((e) => (e.shipment.vehicleReg || '').toUpperCase()).filter(Boolean),
+    );
+    for (const v of vehicles) {
+      if (
+        typeof v.currentLat === 'number' &&
+        typeof v.currentLng === 'number' &&
+        !representedVehicles.has(v.registration.toUpperCase())
+      ) {
+        const activeTrip = trips.find((tr) => tr.vehicleId === v.id && tr.status === 'active');
+        const op =
+          v.operationalStatus ||
+          deriveVehicleOperationalStatus({
+            tripStatus: activeTrip?.status,
+            liveGpsEnabled: Boolean(activeTrip?.liveGpsActive || v.lastGpsUpdateAt),
+            gpsConsentGranted: Boolean(activeTrip?.gpsConsentGranted || v.lastGpsUpdateAt),
+            lastGpsUpdateAt: v.lastGpsUpdateAt || activeTrip?.lastGpsUpdateAt,
+            hasCurrentCoords: true,
+            speedKmh: v.lastSpeedKmh ?? activeTrip?.lastSpeedKmh,
+          });
+        items.push({
+          id: `veh_${v.id}`,
+          trackingCode: v.registration,
+          statusLabel: op.toUpperCase(),
+          operationalStatus: op,
+          routeLabel: activeTrip
+            ? `${activeTrip.origin} → ${activeTrip.destination}`
+            : v.vehicleType,
+          vehicleReg: v.registration,
+          speedKmh: v.lastSpeedKmh ?? activeTrip?.lastSpeedKmh,
+          lastUpdatedAt: v.lastGpsUpdateAt || activeTrip?.lastGpsUpdateAt,
+          current: { lat: v.currentLat, lng: v.currentLng },
+        });
+      }
+    }
+
+    return items;
+  }, [displayedEntries, focusedEntry, i18n.language, t, trips, vehicles]);
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-      {/* Header Controls */}
-      <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-start gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0 mt-0.5">
-            <RouteIcon className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
-                {t('logistics.mapTitle')}
-              </h2>
-              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                · {displayedEntries.length} {t('logistics.mappedRoutesCount')}
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {t('logistics.mapSubtitle')}
-            </p>
-          </div>
+    <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+      <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="font-display font-bold text-base flex items-center gap-2">
+            <Compass className="w-4 h-4 text-teal-600" />
+            <span>{t('logistics.nx.liveMapTitle')}</span>
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {t('logistics.nx.liveMapSubtitle')}
+          </p>
         </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-0.5">
+        <div className="flex items-center gap-2 text-xs">
+          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950">
             <button
               type="button"
               onClick={() => setFilterMode('active')}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1 rounded-md font-medium ${
                 filterMode === 'active'
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  ? 'bg-[#101B35] text-white dark:bg-teal-600'
+                  : 'text-slate-600 dark:text-slate-300'
               }`}
             >
-              {t('logistics.activeFilter')}
+              {t('logistics.nx.activeFilter')}
             </button>
             <button
               type="button"
               onClick={() => setFilterMode('all')}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1 rounded-md font-medium ${
                 filterMode === 'all'
-                  ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  ? 'bg-[#101B35] text-white dark:bg-teal-600'
+                  : 'text-slate-600 dark:text-slate-300'
               }`}
             >
-              {t('logistics.allFilter')}
+              {t('logistics.nx.allFilter')}
             </button>
           </div>
-
           {selectedShipmentId && (
             <button
               type="button"
               onClick={() => onSelectShipment(null)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
-              <Compass className="w-3.5 h-3.5" />
-              {t('logistics.allFilter')}
+              {t('logistics.nx.showAllRoutes')}
             </button>
           )}
         </div>
       </div>
 
-      {/* Main Split: Leaflet OpenStreetMap Canvas + Route Directory Sidebar */}
-      <div className="grid grid-cols-1 lg:grid-cols-12">
-        <div className="lg:col-span-8 relative h-[340px] sm:h-[420px] md:h-[460px] w-full bg-slate-100 dark:bg-slate-950">
-          <LeafletRouteCanvas
-            routes={mapRoutes}
-            defaultCenter={defaultCenter}
-            defaultZoom={displayedEntries.length > 0 ? 6 : 5}
-            selectedId={selectedShipmentId}
-            onSelectRoute={(id) =>
-              onSelectShipment(selectedShipmentId === id ? null : id)
-            }
-            className="w-full h-full z-0"
-          />
-
-          {displayedEntries.length === 0 && (
-            <div className="pointer-events-none absolute inset-x-4 bottom-8 z-[400] bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border border-slate-200 dark:border-slate-700 rounded-lg p-3.5 shadow-sm flex items-start gap-2.5">
-              <MapPin className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
-              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                {t('logistics.noMappedRoutes')}
-              </p>
-            </div>
-          )}
+      {mapItems.length === 0 ? (
+        <div className="p-8 text-center space-y-3">
+          <MapPin className="w-8 h-8 text-slate-400 mx-auto" />
+          <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+            {t('logistics.nx.noCoordsMapTitle')}
+          </p>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            {t('logistics.nx.noCoordsMapBody')}
+          </p>
         </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12">
+          <div className="lg:col-span-8 h-[340px] sm:h-[420px] relative border-b lg:border-b-0 lg:border-e border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950">
+            <GoogleLiveTrackMap
+              items={mapItems}
+              selectedId={selectedShipmentId || displayedEntries[0]?.shipment.id}
+              onSelectItem={(id) => {
+                if (!id.startsWith('veh_')) onSelectShipment(id);
+              }}
+              defaultCenter={defaultCenter}
+              defaultZoom={6}
+              language={i18n.language}
+              onRouteComputed={setGoogleRouteInfo}
+              className="w-full h-full"
+            />
+          </div>
 
-        {/* Route List & Unmapped Shipments Panel */}
-        <div className="lg:col-span-4 border-t lg:border-t-0 lg:border-s border-slate-200 dark:border-slate-800 max-h-[460px] overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
-          {displayedEntries.map((entry) => {
-            const { shipment, coords, directKm } = entry;
-            const isSelected = selectedShipmentId === shipment.id;
-            const statusMeta = getStatusMeta(shipment.status);
-            const statusLabel = getLocalizedStatusLabel(statusMeta, i18n.language);
-            const gpsEval = evaluateGpsSignal({
-              liveGpsEnabled: shipment.liveGpsEnabled,
-              gpsConsentGranted: shipment.gpsConsentGranted,
-              lastGpsUpdateAt: shipment.lastGpsUpdateAt,
-              hasCurrentCoords: Boolean(coords.current),
-              staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
-            });
-            return (
-              <div
-                key={shipment.id}
-                onClick={() => onSelectShipment(isSelected ? null : shipment.id)}
-                className={`p-3.5 cursor-pointer transition-colors ${
-                  isSelected
-                    ? 'bg-indigo-50/70 dark:bg-indigo-950/30'
-                    : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: isSelected ? '#4338ca' : entry.color }}
-                    />
-                    <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+          <div className="lg:col-span-4 p-4 space-y-3 max-h-[420px] overflow-y-auto bg-slate-50/50 dark:bg-slate-950/30">
+            <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              <span>{t('logistics.nx.corridorsCount', { count: displayedEntries.length })}</span>
+              {googleRouteInfo && focusedEntry && (
+                <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-mono">
+                  <RouteIcon className="w-3 h-3" />
+                  {googleRouteInfo.distanceKm} km · ~{googleRouteInfo.durationMinutes}m
+                </span>
+              )}
+            </div>
+
+            {displayedEntries.map((entry) => {
+              const { shipment, coords, directKm, operationalStatus } = entry;
+              const isSelected = selectedShipmentId === shipment.id;
+              const statusMeta = getStatusMeta(shipment.status);
+              const statusLabel = getLocalizedStatusLabel(statusMeta, i18n.language);
+              const gpsEval = evaluateGpsSignal({
+                liveGpsEnabled: shipment.liveGpsEnabled,
+                gpsConsentGranted: shipment.gpsConsentGranted,
+                lastGpsUpdateAt: shipment.lastGpsUpdateAt,
+                hasCurrentCoords: coords.currentSource === 'shipment',
+                staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
+              });
+
+              return (
+                <div
+                  key={shipment.id}
+                  onClick={() => onSelectShipment(shipment.id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectShipment(shipment.id);
+                    }
+                  }}
+                  className={`p-3 rounded-lg border transition-colors cursor-pointer space-y-1.5 ${
+                    isSelected
+                      ? 'bg-teal-50/70 dark:bg-teal-950/30 border-teal-500 dark:border-teal-600'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-bold text-[#101B35] dark:text-teal-300">
                       {shipment.trackingCode}
                     </span>
-                  </div>
-                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 text-end">
-                    {statusLabel}
-                  </span>
-                </div>
-
-                <p className="text-xs font-medium text-slate-800 dark:text-slate-200 mt-1 truncate">
-                  {shipment.origin} → {shipment.destination}
-                </p>
-
-                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                  <span className="truncate">{shipment.cargoDescription}</span>
-                  {directKm !== null && (
-                    <span className="font-mono-tabular shrink-0 text-teal-700 dark:text-teal-400">
-                      {directKm} km
-                    </span>
-                  )}
-                </div>
-
-                {coords.current && (
-                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] font-mono">
-                    <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
-                      <Navigation className="w-3 h-3" />
-                      <span>
-                        {gpsEval.isLive
-                          ? t('logistics.nx.liveGpsBadge')
-                          : gpsEval.reason === 'stale'
-                            ? t('logistics.nx.staleGpsBadge')
-                            : t('logistics.checkpointLabel')}
-                        : {formatCoordPair(coords.current)}
-                      </span>
-                    </span>
-                    {shipment.estimatedDeliveryDate && (
-                      <span className="text-slate-400">ETA {shipment.estimatedDeliveryDate}</span>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-
-          {analyzed.withoutCoords.length > 0 && (
-            <div className="p-3.5 bg-slate-50/70 dark:bg-slate-950/60 space-y-2">
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                {t('logistics.unmappedNotice')} ({analyzed.withoutCoords.length})
-              </p>
-              <div className="space-y-1.5">
-                {analyzed.withoutCoords.slice(0, 5).map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between gap-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 py-2"
-                  >
-                    <div className="min-w-0">
-                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                        {s.trackingCode}
-                      </span>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {s.origin} → {s.destination}
-                      </p>
-                    </div>
-                    {s.status !== 'delivered' && (
-                      <button
-                        type="button"
-                        onClick={() => onEditCoordinates(s)}
-                        className="shrink-0 px-2.5 py-1 rounded-md bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold"
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold uppercase ${opStatusBadgeClass(
+                          operationalStatus,
+                        )}`}
                       >
-                        {t('logistics.setCoordinates')}
-                      </button>
+                        {operationalStatus}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                        {statusLabel}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
+                    {shipment.origin} → {shipment.destination}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span className="flex items-center gap-1">
+                      <Navigation className="w-3 h-3 text-teal-600" />
+                      {coords.current ? formatCoordPair(coords.current) : t('logistics.nx.endpointsOnly')}
+                    </span>
+                    {directKm !== null && (
+                      <span className="font-mono-tabular font-semibold text-slate-700 dark:text-slate-300">
+                        {directKm} km
+                      </span>
                     )}
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
+                  <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px]">
+                    <span
+                      className={`inline-flex items-center gap-1 font-medium ${
+                        gpsEval.isLive ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'
+                      }`}
+                    >
+                      <Radio className="w-3 h-3" />
+                      {gpsEval.isLive ? t('logistics.nx.liveGpsActive') : t('logistics.nx.gpsCheckpointMode')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEditCoordinates(shipment);
+                      }}
+                      className="text-teal-700 dark:text-teal-400 hover:underline font-medium"
+                    >
+                      {t('logistics.nx.editCoordsBtn')}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
 
-      {/* Attribution & Tracking Summary Bar */}
-      <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-        <span className="inline-flex items-center gap-1.5">
-          <Info className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-          <span>
-            {roadResult
-              ? t('logistics.nx.roadRouteSummary', {
-                  km: roadResult.distanceKm,
-                  min: roadResult.durationMinutes,
-                  provider: roadResult.providerLabel,
-                })
-              : focusedEntry
-                ? `${focusedEntry.shipment.trackingCode} · ${t('logistics.nx.markersOnlyNotice')}`
-                : t('logistics.nx.markersOnlyNotice')}
+            {vehicles.filter((v) => typeof v.currentLat === 'number' && typeof v.currentLng === 'number').length > 0 && (
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+                  <Truck className="w-3 h-3" />
+                  <span>{t('logistics.nx.liveFleetVehiclesLabel', { defaultValue: 'Live Fleet Telemetry' })}</span>
+                </p>
+                {vehicles
+                  .filter((v) => typeof v.currentLat === 'number' && typeof v.currentLng === 'number')
+                  .map((v) => {
+                    const op = v.operationalStatus || 'offline';
+                    return (
+                      <div
+                        key={v.id}
+                        className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between text-xs"
+                      >
+                        <div>
+                          <span className="font-mono font-bold text-[#101B35] dark:text-slate-100">
+                            {v.registration}
+                          </span>
+                          <span className="text-[11px] text-slate-500 ms-2">{v.vehicleType}</span>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[10px] font-semibold uppercase ${opStatusBadgeClass(
+                            op,
+                          )}`}
+                        >
+                          {op}
+                        </span>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {analyzed.withoutCoords.length > 0 && (
+        <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-amber-50/60 dark:bg-amber-950/20 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-300">
+          <span className="flex items-center gap-1.5">
+            <Info className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {t('logistics.nx.missingCoordsSummary', { count: analyzed.withoutCoords.length })}
+            </span>
           </span>
-        </span>
-        <span>© OpenStreetMap contributors</span>
-      </div>
+          <button
+            type="button"
+            onClick={() => onEditCoordinates(analyzed.withoutCoords[0])}
+            className="font-semibold underline hover:no-underline"
+          >
+            {t('logistics.nx.addCoordsNowBtn')} ({analyzed.withoutCoords[0].trackingCode})
+          </button>
+        </div>
+      )}
     </div>
   );
 }

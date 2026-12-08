@@ -17,7 +17,9 @@ import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { generateEntityId, roundCurrency } from '../lib/format';
 import {
   canTransitionShipmentStatus,
+  computeSha256Hex,
   DEFAULT_TRACKING_PLANS,
+  deriveVehicleOperationalStatus,
   extractTrackingCodeFromInput,
   getStatusMeta,
   isTerminalShipmentStatus,
@@ -147,6 +149,15 @@ function buildPublicBatchPayload(sanitized: PublicShipmentRecord): Record<string
   }
   if (sanitized.deliveredAt) {
     payload.deliveredAt = sanitized.deliveredAt;
+  }
+  if (sanitized.vehicleOperationalStatus) {
+    payload.vehicleOperationalStatus = sanitized.vehicleOperationalStatus;
+  }
+  if (typeof sanitized.customerConfirmed === 'boolean') {
+    payload.customerConfirmed = sanitized.customerConfirmed;
+  }
+  if (sanitized.customerConfirmedAt) {
+    payload.customerConfirmedAt = sanitized.customerConfirmedAt;
   }
   return payload;
 }
@@ -457,6 +468,9 @@ export interface CreateTrackedShipmentParams {
   currency?: SupportedCurrency;
   scheduledDate: string;
   estimatedDeliveryDate?: string;
+  branchId?: string;
+  tripId?: string;
+  recipientConfirmPin?: string;
   gpsConsentGranted?: boolean;
   liveGpsEnabled?: boolean;
   publishPublicTracking?: boolean;
@@ -518,6 +532,10 @@ export async function createTrackedShipmentAtomic(
         const eventId = generateEntityId('ev');
         const logId = generateEntityId('log');
         const nowIso = new Date().toISOString();
+        const cleanPin = clampStr(params.recipientConfirmPin, 32);
+        const recipientConfirmCodeHash = cleanPin
+          ? await computeSha256Hex(`${trackingCode}:${cleanPin}`)
+          : '';
         const batch = writeBatch(db);
 
         const gpsConsentGranted = Boolean(params.gpsConsentGranted);
@@ -552,6 +570,11 @@ export async function createTrackedShipmentAtomic(
 
         if (clampStr(params.shipmentName, 120)) {
           payload.shipmentName = clampStr(params.shipmentName, 120);
+        }
+        if (clampStr(params.branchId, 128)) payload.branchId = clampStr(params.branchId, 128);
+        if (clampStr(params.tripId, 128)) payload.tripId = clampStr(params.tripId, 128);
+        if (recipientConfirmCodeHash) {
+          payload.recipientConfirmCodeHash = recipientConfirmCodeHash;
         }
 
         if (
@@ -857,6 +880,8 @@ export async function recordConsentedGpsPingAtomic(params: {
   actorName: string;
   gpsConsentGranted: boolean;
   publishPublicTracking?: boolean;
+  vehicleId?: string;
+  tripId?: string;
 }): Promise<void> {
   if (!params.gpsConsentGranted) {
     throw new Error('Explicit driver/operator GPS location consent is required before recording live coordinates.');
@@ -889,6 +914,13 @@ export async function recordConsentedGpsPingAtomic(params: {
     typeof params.speedKmh === 'number' && Number.isFinite(params.speedKmh)
       ? Math.max(0, Math.min(250, Math.round(params.speedKmh * 10) / 10))
       : undefined;
+  const opStatus = deriveVehicleOperationalStatus({
+    shipmentStatus: params.shipment.status,
+    liveGpsEnabled: true,
+    gpsConsentGranted: true,
+    lastGpsUpdateAt: pingIso,
+    speedKmh: safeSpeed,
+  });
   const batch = writeBatch(db);
 
   const shipmentUpdate: Record<string, unknown> = {
@@ -948,13 +980,50 @@ export async function recordConsentedGpsPingAtomic(params: {
       shipment: merged,
       events: shipmentEvents,
     });
-    batch.set(doc(db, 'public_shipments', trackingCodeUpper), buildPublicBatchPayload(publicRec));
+    batch.set(doc(db, 'public_shipments', trackingCodeUpper), buildPublicBatchPayload({
+      ...publicRec,
+      vehicleOperationalStatus: opStatus,
+    }));
   }
 
   try {
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `shipments/${params.shipment.id}`);
+  }
+
+  // Best-effort sync to linked vehicle & active trip telemetry when present
+  const resolvedTripId = clampStr(params.tripId || params.shipment.tripId, 128);
+  const resolvedVehicleId = clampStr(params.vehicleId, 128);
+  if (resolvedVehicleId || resolvedTripId) {
+    try {
+      const auxBatch = writeBatch(db);
+      if (resolvedVehicleId) {
+        auxBatch.update(doc(db, 'vehicles', resolvedVehicleId), {
+          operationalStatus: opStatus,
+          currentLat: lat,
+          currentLng: lng,
+          lastGpsUpdateAt: pingIso,
+          ...(safeSpeed !== undefined ? { lastSpeedKmh: safeSpeed } : {}),
+          ...(safeAccuracy !== undefined ? { gpsAccuracyMeters: safeAccuracy } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (resolvedTripId) {
+        auxBatch.update(doc(db, 'vehicle_trips', resolvedTripId), {
+          currentLat: lat,
+          currentLng: lng,
+          lastGpsUpdateAt: pingIso,
+          liveGpsActive: true,
+          gpsConsentGranted: true,
+          ...(safeSpeed !== undefined ? { lastSpeedKmh: safeSpeed } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await auxBatch.commit();
+    } catch {
+      // Non-fatal if linked vehicle or trip is absent or inaccessible
+    }
   }
 }
 
@@ -1444,6 +1513,9 @@ export async function saveTrackingSettings(params: {
   notifyOnMilestones: boolean;
   autoPublishPublicTracking: boolean;
   defaultOriginHub?: string;
+  activeBranchId?: string;
+  additionalVehiclesPaid?: number;
+  enforceVehicleQuota?: boolean;
 }): Promise<void> {
   const ref = doc(db, 'tracking_settings', params.businessId);
   const logId = generateEntityId('log');
@@ -1462,6 +1534,15 @@ export async function saveTrackingSettings(params: {
     if (clampStr(params.defaultOriginHub, 120)) {
       updatePayload.defaultOriginHub = clampStr(params.defaultOriginHub, 120);
     }
+    if (clampStr(params.activeBranchId, 128)) {
+      updatePayload.activeBranchId = clampStr(params.activeBranchId, 128);
+    }
+    if (typeof params.additionalVehiclesPaid === 'number' && Number.isFinite(params.additionalVehiclesPaid)) {
+      updatePayload.additionalVehiclesPaid = Math.max(0, Math.min(5000, Math.round(params.additionalVehiclesPaid)));
+    }
+    if (typeof params.enforceVehicleQuota === 'boolean') {
+      updatePayload.enforceVehicleQuota = params.enforceVehicleQuota;
+    }
     batch.update(ref, updatePayload);
   } else {
     const createPayload: Record<string, unknown> = {
@@ -1478,6 +1559,15 @@ export async function saveTrackingSettings(params: {
     };
     if (clampStr(params.defaultOriginHub, 120)) {
       createPayload.defaultOriginHub = clampStr(params.defaultOriginHub, 120);
+    }
+    if (clampStr(params.activeBranchId, 128)) {
+      createPayload.activeBranchId = clampStr(params.activeBranchId, 128);
+    }
+    if (typeof params.additionalVehiclesPaid === 'number' && Number.isFinite(params.additionalVehiclesPaid)) {
+      createPayload.additionalVehiclesPaid = Math.max(0, Math.min(5000, Math.round(params.additionalVehiclesPaid)));
+    }
+    if (typeof params.enforceVehicleQuota === 'boolean') {
+      createPayload.enforceVehicleQuota = params.enforceVehicleQuota;
     }
     batch.set(ref, createPayload);
   }
@@ -1523,6 +1613,15 @@ export async function saveTrackingPlanConfigAdmin(
     updatedBy: adminUid,
     updatedAt: serverTimestamp(),
   };
+  if (typeof plan.perVehicleMonthlyUsd === 'number' && Number.isFinite(plan.perVehicleMonthlyUsd)) {
+    payload.perVehicleMonthlyUsd = Math.max(0, Math.min(10000, roundCurrency(plan.perVehicleMonthlyUsd)));
+  }
+  if (typeof plan.includedVehicles === 'number' && Number.isFinite(plan.includedVehicles)) {
+    payload.includedVehicles = Math.max(0, Math.min(10000, Math.round(plan.includedVehicles)));
+  }
+  if (typeof plan.maxVehicles === 'number' && Number.isFinite(plan.maxVehicles)) {
+    payload.maxVehicles = Math.max(1, Math.min(100000, Math.round(plan.maxVehicles)));
+  }
 
   try {
     await setDoc(doc(db, 'tracking_plan_configs', plan.tier), payload, { merge: true });
@@ -1736,6 +1835,49 @@ export async function acceptAssignedShipmentAtomic(params: {
     handleFirestoreError(error, OperationType.UPDATE, `shipments/${shipment.id}`);
   }
 
+  const resolvedTripId = clampStr(params.tripId || shipment.tripId, 128);
+  const resolvedVehicleId = clampStr(params.vehicleId, 128);
+  if (hasGps && (resolvedVehicleId || resolvedTripId)) {
+    const opStatus = deriveVehicleOperationalStatus({
+      shipmentStatus: nextStatus,
+      liveGpsEnabled: true,
+      gpsConsentGranted: true,
+      lastGpsUpdateAt: nowIso,
+      speedKmh: safeSpeed,
+    });
+    try {
+      const auxBatch = writeBatch(db);
+      if (resolvedVehicleId) {
+        auxBatch.update(doc(db, 'vehicles', resolvedVehicleId), {
+          status: 'in_transit',
+          operationalStatus: opStatus,
+          currentLat: Number((params.latitude as number).toFixed(6)),
+          currentLng: Number((params.longitude as number).toFixed(6)),
+          lastGpsUpdateAt: nowIso,
+          ...(safeSpeed !== undefined ? { lastSpeedKmh: safeSpeed } : {}),
+          ...(safeAccuracy !== undefined ? { gpsAccuracyMeters: safeAccuracy } : {}),
+          ...(resolvedTripId ? { activeTripId: resolvedTripId } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (resolvedTripId) {
+        auxBatch.update(doc(db, 'vehicle_trips', resolvedTripId), {
+          status: 'active',
+          gpsConsentGranted: true,
+          liveGpsActive: true,
+          currentLat: Number((params.latitude as number).toFixed(6)),
+          currentLng: Number((params.longitude as number).toFixed(6)),
+          lastGpsUpdateAt: nowIso,
+          ...(safeSpeed !== undefined ? { lastSpeedKmh: safeSpeed } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await auxBatch.commit();
+    } catch {
+      // Non-fatal
+    }
+  }
+
   void emitShipmentMilestoneNotification({
     ownerId: shipment.ownerId,
     businessId: shipment.businessId,
@@ -1808,6 +1950,8 @@ export async function startAssignedDeliveryAtomic(params: {
   locationNote?: string;
   publishPublicTracking?: boolean;
   notifyCtx?: ShipmentNotifyContext;
+  vehicleId?: string;
+  tripId?: string;
 }): Promise<void> {
   const { shipment } = params;
   if (!isActorAssignedDriver(shipment, params.actorUid, params.actorEmail)) {

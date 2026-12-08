@@ -407,6 +407,12 @@ function parseGeminiUpstreamError(error: unknown, fallbackMessage: string): Pars
           ? errorCode
           : 500;
 
+  const isUpstreamInternal =
+    errorStatus === 'INTERNAL' ||
+    errorStatus === 'UNKNOWN' ||
+    inner?.code === 500 ||
+    /internal error encountered|bad gateway/i.test(rawMessage);
+
   if (httpStatus === 500) {
     if (errorStatus === 'UNAUTHENTICATED' || reason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED') {
       httpStatus = 401;
@@ -416,11 +422,13 @@ function parseGeminiUpstreamError(error: unknown, fallbackMessage: string): Pars
       httpStatus = 429;
     } else if (
       errName === 'AbortError' ||
+      errorStatus === 'DEADLINE_EXCEEDED' ||
       /timeout|timed out|abort|deadline|und_err_connect_timeout|etimedout/i.test(rawMessage)
     ) {
       httpStatus = 504;
     } else if (
       errorStatus === 'UNAVAILABLE' ||
+      isUpstreamInternal ||
       rawMessage.includes('UNAVAILABLE') ||
       /high demand|service unavailable|overloaded|fetch failed|econnreset|econnrefused|enotfound|socket hang up|other side closed|empty response/i.test(
         rawMessage,
@@ -457,8 +465,10 @@ function isRetryableGeminiError(parsed: ParsedGeminiErrorDetails): boolean {
     parsed.httpStatus === 408 ||
     parsed.httpStatus === 429 ||
     parsed.errorStatus === 'UNAVAILABLE' ||
+    parsed.errorStatus === 'INTERNAL' ||
+    parsed.errorStatus === 'DEADLINE_EXCEEDED' ||
     parsed.errorStatus === 'RESOURCE_EXHAUSTED' ||
-    /high demand|temporarily|try again|econnreset|socket hang up|etimedout|fetch failed|timeout|timed out|aborted|empty response/i.test(
+    /high demand|internal error|temporarily|try again|econnreset|socket hang up|etimedout|fetch failed|timeout|timed out|aborted|empty response/i.test(
       parsed.cleanMessage,
     )
   );
@@ -512,18 +522,27 @@ async function generateWithTimeout(
   }
 }
 
-async function runGeminiGenerateContent(
+export async function runGeminiGenerateContent(
   params: Parameters<GoogleGenAI['models']['generateContent']>[0],
-  opts?: { timeoutMs?: number; maxAttempts?: number; totalBudgetMs?: number },
+  opts?: {
+    timeoutMs?: number;
+    maxAttempts?: number;
+    totalBudgetMs?: number;
+    clientFactory?: (apiKey: string, mode: 'developer' | 'vertex') => GoogleGenAI;
+  },
 ) {
   const keys = getResolvedGeminiApiKeys();
   if (keys.length === 0) {
     throw new Error('No Gemini API key configured.');
   }
 
-  const perAttemptTimeoutMs = Math.max(5_000, opts?.timeoutMs ?? 18_500);
-  const totalBudgetMs = Math.max(perAttemptTimeoutMs, opts?.totalBudgetMs ?? 27_500);
+  // Keep total generation budget comfortably below Vercel's 30s function cap (~23s max)
+  // while leaving at least 11.5s for the fast fallback model if the primary model stalls or returns 503.
+  const defaultAttemptTimeout = params.model === 'gemini-4-hydrogen' ? 10_500 : 12_500;
+  const perAttemptTimeoutMs = Math.max(3_500, opts?.timeoutMs ?? defaultAttemptTimeout);
+  const totalBudgetMs = Math.max(perAttemptTimeoutMs, opts?.totalBudgetMs ?? 23_000);
   const maxAttempts = Math.max(1, Math.min(3, opts?.maxAttempts ?? 2));
+  const clientFactory = opts?.clientFactory ?? buildGeminiClientForKey;
   const startedAt = Date.now();
   const vertexOverride = resolveVertexOverrideFlag();
   // Always prefer Gemini Developer API (generativelanguage.googleapis.com) for both AIza* and AQ.*
@@ -534,25 +553,79 @@ async function runGeminiGenerateContent(
   let firstAuthOrConfigError: unknown = null;
   let lastError: unknown = null;
 
+  const tryFastLiteFallback = async (
+    client: GoogleGenAI,
+    remainingMs: number,
+  ): Promise<(Awaited<ReturnType<typeof generateWithTimeout>> & { modelVersion?: string }) | null> => {
+    if (params.model !== 'gemini-4-hydrogen' || remainingMs < 3_500) {
+      return null;
+    }
+    const fallbackConfig = params.config ? { ...params.config } : undefined;
+    if (fallbackConfig && 'thinkingConfig' in fallbackConfig) {
+      delete (fallbackConfig as Record<string, unknown>).thinkingConfig;
+    }
+    try {
+      const fbResponse = await generateWithTimeout(
+        client,
+        {
+          ...params,
+          model: 'gemini-3.1-flash-lite',
+          ...(fallbackConfig ? { config: fallbackConfig } : {}),
+        },
+        Math.min(11_500, remainingMs),
+      );
+      const fbExtracted = extractGeminiResponseText(
+        fbResponse as Parameters<typeof extractGeminiResponseText>[0],
+      );
+      if (fbExtracted) {
+        return {
+          ...(fbResponse as object),
+          text: fbExtracted,
+          modelVersion: 'gemini-3.1-flash-lite',
+        } as Awaited<ReturnType<typeof generateWithTimeout>> & { modelVersion?: string };
+      }
+      lastError = new Error('Gemini fallback model returned an empty response.');
+    } catch (fbErr: unknown) {
+      lastError = fbErr;
+    }
+    return null;
+  };
+
   for (const apiKey of keys) {
-    const primaryClient = buildGeminiClientForKey(apiKey, primaryMode);
+    const primaryClient = clientFactory(apiKey, primaryMode);
+    let triedFastModelFallback = false;
+
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const remainingMs = totalBudgetMs - (Date.now() - startedAt);
-      if (remainingMs < 3_500) break;
+      if (remainingMs < 3_000) break;
       const attemptTimeout = Math.min(perAttemptTimeoutMs, remainingMs);
 
       try {
         const response = await generateWithTimeout(primaryClient, params, attemptTimeout);
-        const extracted = extractGeminiResponseText(response as Parameters<typeof extractGeminiResponseText>[0]);
+        const extracted = extractGeminiResponseText(
+          response as Parameters<typeof extractGeminiResponseText>[0],
+        );
         if (extracted) {
-          return { ...(response as object), text: extracted } as typeof response;
+          return {
+            ...(response as object),
+            text: extracted,
+            modelVersion: params.model,
+          } as typeof response & { modelVersion?: string };
         }
+
         lastError = new Error('Gemini returned an empty response.');
         const remainingAfterEmpty = totalBudgetMs - (Date.now() - startedAt);
-        if (attempt < maxAttempts && remainingAfterEmpty >= 4_500) {
-          await new Promise((resolve) => setTimeout(resolve, 350));
+        if (!triedFastModelFallback) {
+          triedFastModelFallback = true;
+          const fb = await tryFastLiteFallback(primaryClient, remainingAfterEmpty);
+          if (fb) return fb as typeof response & { modelVersion?: string };
+        }
+        const remainingAfterFb = totalBudgetMs - (Date.now() - startedAt);
+        if (attempt < maxAttempts && remainingAfterFb >= 4_000) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
           continue;
         }
+        break;
       } catch (err: unknown) {
         lastError = err;
         const parsed = parseGeminiUpstreamError(err, 'Gemini generation failed');
@@ -566,13 +639,17 @@ async function runGeminiGenerateContent(
 
         if (shouldTryFallbackEndpoint) {
           try {
-            const alternateClient = buildGeminiClientForKey(apiKey, fallbackMode);
+            const alternateClient = clientFactory(apiKey, fallbackMode);
             const altResponse = await generateWithTimeout(alternateClient, params, attemptTimeout);
             const altExtracted = extractGeminiResponseText(
               altResponse as Parameters<typeof extractGeminiResponseText>[0],
             );
             if (altExtracted) {
-              return { ...(altResponse as object), text: altExtracted } as typeof altResponse;
+              return {
+                ...(altResponse as object),
+                text: altExtracted,
+                modelVersion: params.model,
+              } as typeof altResponse & { modelVersion?: string };
             }
           } catch (altErr: unknown) {
             const altParsed = parseGeminiUpstreamError(altErr, '');
@@ -583,74 +660,27 @@ async function runGeminiGenerateContent(
           break;
         }
 
-        const remainingAfterErr = totalBudgetMs - (Date.now() - startedAt);
-        if (
+        const shouldTriggerFastFallback =
           params.model === 'gemini-4-hydrogen' &&
-          remainingAfterErr >= 4_500 &&
-          (parsed.httpStatus === 503 || parsed.errorStatus === 'UNAVAILABLE')
-        ) {
-          try {
-            const fallbackConfig = params.config ? { ...params.config } : undefined;
-            if (fallbackConfig && 'thinkingConfig' in fallbackConfig) {
-              delete (fallbackConfig as Record<string, unknown>).thinkingConfig;
-            }
-            const fbResponse = await generateWithTimeout(
-              primaryClient,
-              {
-                ...params,
-                model: 'gemini-3.1-flash-lite',
-                ...(fallbackConfig ? { config: fallbackConfig } : {}),
-              },
-              Math.min(perAttemptTimeoutMs, remainingAfterErr),
-            );
-            const fbExtracted = extractGeminiResponseText(
-              fbResponse as Parameters<typeof extractGeminiResponseText>[0],
-            );
-            if (fbExtracted) {
-              return { ...(fbResponse as object), text: fbExtracted } as typeof fbResponse;
-            }
-          } catch (fbErr: unknown) {
-            lastError = fbErr;
+          !triedFastModelFallback &&
+          (isRetryableGeminiError(parsed) || parsed.httpStatus === 404);
+
+        if (shouldTriggerFastFallback) {
+          triedFastModelFallback = true;
+          const remainingAfterErr = totalBudgetMs - (Date.now() - startedAt);
+          const fb = await tryFastLiteFallback(primaryClient, remainingAfterErr);
+          if (fb) {
+            return fb as Awaited<ReturnType<typeof generateWithTimeout>> & { modelVersion?: string };
           }
         }
 
         const remainingAfterFallback = totalBudgetMs - (Date.now() - startedAt);
-        if (attempt < maxAttempts && remainingAfterFallback >= 4_500 && isRetryableGeminiError(parsed)) {
-          const baseDelay = parsed.httpStatus === 504 || parsed.httpStatus === 408 ? 250 : 500;
-          const delayMs = baseDelay * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 200);
-          if (remainingAfterFallback - delayMs >= 4_000) {
+        if (attempt < maxAttempts && remainingAfterFallback >= 4_000 && isRetryableGeminiError(parsed)) {
+          const baseDelay = parsed.httpStatus === 504 || parsed.httpStatus === 408 ? 200 : 400;
+          const delayMs = baseDelay * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 150);
+          if (remainingAfterFallback - delayMs >= 3_500) {
             await new Promise((resolve) => setTimeout(resolve, delayMs));
             continue;
-          }
-        }
-
-        if (
-          params.model === 'gemini-4-hydrogen' &&
-          remainingAfterFallback >= 4_500 &&
-          isRetryableGeminiError(parsed)
-        ) {
-          try {
-            const fallbackConfig = params.config ? { ...params.config } : undefined;
-            if (fallbackConfig && 'thinkingConfig' in fallbackConfig) {
-              delete (fallbackConfig as Record<string, unknown>).thinkingConfig;
-            }
-            const fbResponse = await generateWithTimeout(
-              primaryClient,
-              {
-                ...params,
-                model: 'gemini-3.1-flash-lite',
-                ...(fallbackConfig ? { config: fallbackConfig } : {}),
-              },
-              Math.min(perAttemptTimeoutMs, remainingAfterFallback),
-            );
-            const fbExtracted = extractGeminiResponseText(
-              fbResponse as Parameters<typeof extractGeminiResponseText>[0],
-            );
-            if (fbExtracted) {
-              return { ...(fbResponse as object), text: fbExtracted } as typeof fbResponse;
-            }
-          } catch (fbErr: unknown) {
-            lastError = fbErr;
           }
         }
 
@@ -798,6 +828,8 @@ async function verifyFirebaseIdToken(token: string): Promise<{
   if (!claims?.sub || claims.aud !== firebaseConfig.projectId) {
     return null;
   }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4_500);
   try {
     const res = await fetch(
       `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
@@ -805,9 +837,13 @@ async function verifyFirebaseIdToken(token: string): Promise<{
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken: token }),
+        signal: controller.signal,
       },
     );
-    if (!res.ok) return null;
+    if (!res.ok) {
+      console.warn(`[NEXORA Auth] Identity lookup returned HTTP ${res.status}`);
+      return null;
+    }
     const data = (await res.json()) as {
       users?: Array<{
         localId?: string;
@@ -828,8 +864,11 @@ async function verifyFirebaseIdToken(token: string): Promise<{
       lastLoginAt: account.lastLoginAt,
       createdAt: account.createdAt,
     };
-  } catch {
+  } catch (err) {
+    console.warn('[NEXORA Auth] Identity lookup failed:', err instanceof Error ? err.message : 'unknown error');
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -911,16 +950,30 @@ async function verifyBusinessMemberPermission(
     return { ok: true, ownerId: uid, isOwner: true };
   }
 
+  const fetchWithAuthTimeout = async (url: string, init: RequestInit) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4_500);
+    try {
+      return await fetchImpl(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   let bizRes: globalThis.Response;
   try {
-    bizRes = await fetchImpl(
+    bizRes = await fetchWithAuthTimeout(
       `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
       {
         method: 'GET',
         headers: { Authorization: `Bearer ${token}` },
       },
     );
-  } catch {
+  } catch (err) {
+    console.warn(
+      `[NEXORA Access] Business doc check failed for ${businessId}:`,
+      err instanceof Error ? err.message : 'network error',
+    );
     return { ok: false, status: 503, error: 'Unable to verify business access right now.' };
   }
 
@@ -948,14 +1001,18 @@ async function verifyBusinessMemberPermission(
   const memberId = `${businessId}_${uid}`;
   let memberRes: globalThis.Response;
   try {
-    memberRes = await fetchImpl(
+    memberRes = await fetchWithAuthTimeout(
       `${firestoreBase}/documents/business_members/${encodeURIComponent(memberId)}`,
       {
         method: 'GET',
         headers: { Authorization: `Bearer ${token}` },
       },
     );
-  } catch {
+  } catch (err) {
+    console.warn(
+      `[NEXORA Access] Member doc check failed for ${memberId}:`,
+      err instanceof Error ? err.message : 'network error',
+    );
     return { ok: false, status: 503, error: 'Unable to verify business membership right now.' };
   }
 
@@ -1579,9 +1636,10 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return;
       }
 
+      const resolvedModel = (response as { modelVersion?: string }).modelVersion || 'gemini-4-hydrogen';
       res.json({
         summary: summaryText,
-        model: 'gemini-4-hydrogen',
+        model: resolvedModel,
         language: langCode,
         generatedAt: new Date().toISOString(),
       });
@@ -2235,6 +2293,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     if ('doubleValue' in val) return Number(val.doubleValue);
     if ('booleanValue' in val) return val.booleanValue;
     if ('nullValue' in val) return null;
+    if ('timestampValue' in val) return val.timestampValue;
+    if ('geoPointValue' in val) return val.geoPointValue;
     if ('mapValue' in val) {
       const fields = ((val.mapValue as { fields?: Record<string, Record<string, unknown>> })?.fields) || {};
       const out: Record<string, unknown> = {};
@@ -2294,7 +2354,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
     const timedFetch = async (url: string, init: RequestInit) => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4_500);
+      const timer = setTimeout(() => controller.abort(), 3_000);
       try {
         return await fetch(url, { ...init, signal: controller.signal });
       } finally {
@@ -2440,7 +2500,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
     const todayProdMap = new Map<string, { name: string; unitsSold: number; revenue: number }>();
     for (const sale of todaySales) {
-      for (const item of sale.items || []) {
+      const items = Array.isArray(sale.items) ? sale.items : [];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
         const key = item.productId || item.productName || 'item';
         const prev = todayProdMap.get(key);
         if (prev) {
@@ -2501,7 +2563,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
     const prod7dMap = new Map<string, { name: string; unitsSold: number; revenue: number; currentStock: number }>();
     for (const s of sales7d) {
-      for (const item of s.items || []) {
+      const items = Array.isArray(s.items) ? s.items : [];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
         const key = item.productId || item.productName || 'item';
         const prod = productById.get(key);
         const prev = prod7dMap.get(key);
@@ -2522,7 +2586,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     // All-time top products & totals
     const allTopMap = new Map<string, { name: string; unitsSold: number; revenue: number; currentStock: number }>();
     for (const s of mergedSales) {
-      for (const item of s.items || []) {
+      const items = Array.isArray(s.items) ? s.items : [];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
         const key = item.productId || item.productName || 'item';
         const prod = productById.get(key);
         const prev = allTopMap.get(key);
@@ -2730,6 +2796,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             })),
         },
         totalCreditSalesReceivables: creditSalesOutstanding,
+        combinedDebtsTotal: round2Local(
+          currentWeekLive.outstandingCustomerDebts + currentWeekLive.supplierDebts,
+        ),
       },
       topProducts: Array.from(allTopMap.values())
         .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
@@ -4207,26 +4276,33 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   // NEXORA AI — Interactive Grounded Business Chat Assistant
   // ---------------------------------------------------------------------------
   app.post('/api/ai/chat', async (req: Request, res: Response) => {
+    const reqStart = Date.now();
+    let stage = 'init';
+    let traceBusinessId = '';
     try {
       const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
       const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
       const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
       const fetchBizContext = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
 
+      stage = 'auth_header';
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
         res.status(401).json({
           errorCode: 'AUTH_REQUIRED',
           error: 'Authentication required to access NEXORA AI Chat.',
+          stage,
         });
         return;
       }
+      stage = 'auth_token';
       const token = authHeader.slice(7).trim();
       const verified = await verifyAiToken(token);
       if (!verified) {
         res.status(401).json({
           errorCode: 'AUTH_INVALID',
           error: 'Invalid or expired authentication token.',
+          stage,
         });
         return;
       }
@@ -4234,6 +4310,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         res.status(403).json({
           errorCode: 'ACCOUNT_DISABLED',
           error: 'Account has been disabled.',
+          stage,
         });
         return;
       }
@@ -4241,15 +4318,18 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         res.status(403).json({
           errorCode: 'EMAIL_NOT_VERIFIED',
           error: 'Verified email address required to use NEXORA AI.',
+          stage,
         });
         return;
       }
 
+      stage = 'request_validation';
       const parsedBody = aiChatRequestSchema.safeParse(req.body);
       if (!parsedBody.success) {
         res.status(400).json({
           errorCode: 'AI_INVALID_REQUEST',
           error: 'Message is required and must be valid.',
+          stage,
         });
         return;
       }
@@ -4260,6 +4340,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         res.status(400).json({
           errorCode: 'AI_INVALID_REQUEST',
           error: 'Message is required.',
+          stage,
         });
         return;
       }
@@ -4271,11 +4352,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       const requestedBusinessId = String(
         body.businessId || clientBusinessContext.businessId || nestedBiz.id || '',
       ).trim();
+      traceBusinessId = requestedBusinessId;
 
       if (!requestedBusinessId && Object.keys(clientBusinessContext).length > 0) {
         res.status(400).json({
           errorCode: 'AI_INVALID_REQUEST',
           error: 'Missing active business identifier for NEXORA AI query.',
+          stage,
         });
         return;
       }
@@ -4286,6 +4369,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
 
       if (requestedBusinessId) {
+        stage = 'business_access';
         const accessCheck = await verifyAiBusiness(
           firestoreBase,
           token,
@@ -4294,9 +4378,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           'ai',
         );
         if (accessCheck.ok === false) {
+          console.warn(
+            `[NEXORA AI Chat] stage=${stage} business=${requestedBusinessId} status=${accessCheck.status}: ${accessCheck.error}`,
+          );
           res.status(accessCheck.status).json({
-            errorCode: 'BUSINESS_ACCESS_DENIED',
+            errorCode: accessCheck.status === 503 ? 'AI_UNAVAILABLE' : 'BUSINESS_ACCESS_DENIED',
             error: accessCheck.error,
+            stage,
           });
           return;
         }
@@ -4308,6 +4396,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           aiConfigured: false,
           errorCode: 'AI_NOT_CONFIGURED',
           error: 'NEXORA AI is not configured on the server right now.',
+          stage: 'ai_config',
         });
         return;
       }
@@ -4326,9 +4415,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       }
 
       const workPromise = (async (): Promise<{ status: number; body: Record<string, unknown> }> => {
+        let innerStage = 'firestore_context';
+        let contextMs = 0;
+        let aiMs = 0;
         try {
           let businessContext = clientBusinessContext;
           if (requestedBusinessId) {
+            const ctxStart = Date.now();
             try {
               businessContext = await fetchBizContext({
                 firestoreBase,
@@ -4338,11 +4431,17 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                 businessId: requestedBusinessId,
                 clientContext: clientBusinessContext,
               });
-            } catch {
+            } catch (ctxErr) {
+              console.warn(
+                `[NEXORA AI Chat] firestore_context fallback to client snapshot for business=${requestedBusinessId}:`,
+                ctxErr instanceof Error ? ctxErr.message : 'context error',
+              );
               businessContext = clientBusinessContext;
             }
+            contextMs = Date.now() - ctxStart;
           }
 
+          innerStage = 'context_serialize';
           const serializedContext = (() => {
             const raw = JSON.stringify(businessContext);
             if (raw.length <= 26_000) return raw;
@@ -4391,8 +4490,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             'STRICT BUSINESS ISOLATION & DATA GROUNDING RULES:',
             '1. Use ONLY the verified numbers, dates, product names, customer names, creditor names, and debt balances inside the AUTHORIZED BUSINESS DATA SNAPSHOT below for this single business.',
             '2. NEVER invent, fabricate, or guess missing revenue, profits, expenses, stock counts, or debts. If a metric is 0 or not yet recorded, state the exact 0 value clearly and explain next practical steps.',
-            '3. Pay careful attention to time windows: use `todayMetrics` for questions about today ("leo"/"today"/"aujourd’hui"), `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam), `weeklyCycle.recentClosedWeeks`, `weeklyMetrics`, and `smartAlertsSnapshot.salesComparison` for questions about this week or recent weeks ("wiki hii"/"this week"/"cette semaine"), and `totals` / `verifiedAllTimeTotals` for overall selected-range or cumulative performance.',
-            '4. For debt questions ("madeni"/"debts"/"dettes"), distinguish clearly between customer debts (`MADENI YA WATEJA` — money owed TO the business) and business/supplier debts (`MADENI YA BIASHARA` — money the business owes), citing exact amounts and overdue counts from `debtSummary` / `smartAlertsSnapshot`.',
+            '3. Pay careful attention to time windows: use `todayMetrics` for questions about today ("leo"/"today"/"aujourd’hui"), `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam: `totalSales`, `totalExpenses`, `netProfit`, `topProducts`) and `weeklyCycle.recentClosedWeeks` for questions about this week or recent weeks ("wiki hii"/"this week"/"cette semaine"), `weeklyMetrics` for rolling 7-day metrics, and `totals` / `verifiedAllTimeTotals` for overall selected-range or cumulative performance.',
+            '4. For debt questions ("madeni"/"debts"/"dettes"), distinguish clearly between customer debts (`MADENI YA WATEJA` in `debtSummary.customerDebts` — money owed TO the business) and business/supplier debts (`MADENI YA BIASHARA` in `debtSummary.businessDebts` — money the business owes), citing exact amounts, overdue counts, and `debtSummary.totalCreditSalesReceivables` / `debtSummary.combinedDebtsTotal`.',
             '5. Clearly distinguish ACTUAL recorded Firebase figures from directional AI ESTIMATES or forecasts. Never present forecasts as guaranteed results.',
             '6. Never accuse any employee of fraud; only highlight objective anomalies for human review.',
             '7. Remind the user when recommending stock or financial actions that human approval is required before any changes are applied.',
@@ -4426,6 +4525,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             }
           }
 
+          innerStage = 'gemini_generate';
+          const aiStart = Date.now();
           const response = await generateAiContent({
             model: 'gemini-4-hydrogen',
             contents: turns,
@@ -4434,16 +4535,23 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             },
           });
+          aiMs = Date.now() - aiStart;
+          const usedModel = (response as { modelVersion?: string }).modelVersion || 'gemini-4-hydrogen';
 
+          innerStage = 'response_format';
           const reply = extractGeminiResponseText(
             response as Parameters<typeof extractGeminiResponseText>[0],
           );
           if (!reply) {
+            console.warn(
+              `[NEXORA AI Chat] empty_reply stage=${innerStage} business=${requestedBusinessId || 'none'} model=${usedModel} totalMs=${Date.now() - reqStart}`,
+            );
             return {
               status: 502,
               body: {
                 errorCode: 'AI_UNAVAILABLE',
                 error: 'AI returned an empty response. Please try again.',
+                stage: innerStage,
               },
             };
           }
@@ -4455,11 +4563,15 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                 ? 'Les chiffres réels proviennent de vos écritures Firebase ; les estimations IA restent indicatives et exigent votre validation.'
                 : 'Actual figures come from your Firebase records; AI estimates are directional and require human approval.';
 
+          console.info(
+            `[NEXORA AI Chat] ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
+          );
+
           return {
             status: 200,
             body: {
               reply,
-              model: 'gemini-4-hydrogen',
+              model: usedModel,
               language: langCode,
               businessId: requestedBusinessId || undefined,
               isEstimateNote,
@@ -4467,11 +4579,15 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           };
         } catch (err) {
           const formatted = formatGeminiErrorResponse(err, 'Unable to process AI chat right now.');
+          console.error(
+            `[NEXORA AI Chat] failed stage=${innerStage} business=${requestedBusinessId || 'none'} status=${formatted.statusCode} code=${formatted.errorCode} errorStatus=${formatted.errorStatus || 'none'} totalMs=${Date.now() - reqStart}: ${formatted.message}`,
+          );
           return {
             status: formatted.statusCode,
             body: {
               errorCode: formatted.errorCode,
               error: formatted.message,
+              stage: innerStage,
               ...(formatted.errorStatus ? { errorStatus: formatted.errorStatus } : {}),
               ...(formatted.errorReason ? { errorReason: formatted.errorReason } : {}),
             },
@@ -4486,9 +4602,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       res.status(outcome.status).json(outcome.body);
     } catch (err) {
       const formatted = formatGeminiErrorResponse(err, 'Unable to process AI chat right now.');
+      console.error(
+        `[NEXORA AI Chat] outer_failed stage=${stage} business=${traceBusinessId || 'none'} status=${formatted.statusCode} code=${formatted.errorCode} totalMs=${Date.now() - reqStart}: ${formatted.message}`,
+      );
       res.status(formatted.statusCode).json({
         errorCode: formatted.errorCode,
         error: formatted.message,
+        stage,
         ...(formatted.errorStatus ? { errorStatus: formatted.errorStatus } : {}),
         ...(formatted.errorReason ? { errorReason: formatted.errorReason } : {}),
       });
