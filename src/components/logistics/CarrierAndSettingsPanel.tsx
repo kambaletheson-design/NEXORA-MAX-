@@ -156,16 +156,31 @@ export function CarrierAndSettingsPanel({
   const vehicleBillingPreview = activePlanObj
     ? calculatePerVehicleSubscriptionCost({
         plan: activePlanObj,
-        activeVehiclesCount: vehiclesCount,
-        additionalVehiclesPaid,
+        activeVehicleCount: vehiclesCount,
       })
     : null;
   const quotaCheck = activePlanObj
     ? checkVehicleQuota({
         plan: activePlanObj,
+        settings: settings
+          ? {
+              ...settings,
+              additionalVehiclesPaid,
+              enforceVehicleQuota,
+            }
+          : ({
+              id: 'preview',
+              businessId: '',
+              ownerId: '',
+              selectedPlan,
+              defaultGpsIntervalSec,
+              gpsStaleThresholdSec,
+              notifyOnMilestones,
+              autoPublishPublicTracking,
+              additionalVehiclesPaid,
+              enforceVehicleQuota,
+            } satisfies TrackingSettings),
         currentVehicleCount: vehiclesCount,
-        additionalVehiclesPaid,
-        enforceQuota: enforceVehicleQuota,
       })
     : null;
 
@@ -480,7 +495,7 @@ export function CarrierAndSettingsPanel({
                 {t('logistics.nx.perVehicleAddonLabel', {
                   base: vehicleBillingPreview.baseMonthlyUsd,
                   included: vehicleBillingPreview.includedVehicles,
-                  extra: vehicleBillingPreview.extraBillableVehicles,
+                  extra: vehicleBillingPreview.billableExtraVehicles,
                   rate: vehicleBillingPreview.perVehicleMonthlyUsd,
                 })}
               </p>
@@ -489,7 +504,7 @@ export function CarrierAndSettingsPanel({
               <span className="px-2.5 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
                 {t('logistics.nx.activeVehiclesQuotaLabel', {
                   count: vehiclesCount,
-                  max: quotaCheck.effectiveLimit,
+                  max: quotaCheck.limit,
                 })}
               </span>
               <span className="px-2.5 py-1 rounded bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 font-bold">

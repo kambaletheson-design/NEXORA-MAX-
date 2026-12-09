@@ -403,6 +403,13 @@ async function runNexoraTrackE2E() {
     assert.ok(rules.includes("['delivered', 'cancelled', 'returned']"));
     // GPS coordinates strictly require explicit consent
     assert.ok(rules.includes("affectedKeys().hasAny(['currentLat', 'currentLng', 'lastGpsUpdateAt']) || incoming().gpsConsentGranted == true"));
+    // Fleet collections exist and enforce strict owner/driver isolation
+    assert.ok(rules.includes('match /vehicles/{vehicleId}'));
+    assert.ok(rules.includes('match /vehicle_trips/{tripId}'));
+    assert.ok(rules.includes('match /fleet_fuel_expenses/{expenseId}'));
+    assert.ok(rules.includes('match /maintenance_reminders/{reminderId}'));
+    assert.ok(rules.includes('match /company_branches/{branchId}'));
+    assert.ok(rules.includes('match /shipment_events/{eventId}'));
   });
 
   console.log(`\nALL ${passed} NEXORA TRACK E2E TESTS PASSED.`);

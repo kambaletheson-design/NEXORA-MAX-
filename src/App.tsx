@@ -294,6 +294,8 @@ function AppRoutes() {
       <Suspense fallback={<LoadingScreen />}>
         <Routes>
           <Route path="/hub" element={<ServiceHubPage />} />
+          <Route path="/ai" element={<AiAssistantPage />} />
+          <Route path="/marketplace" element={<MarketplacePage standalone />} />
           <Route path="/messages" element={<MessagesPage standalone />} />
           <Route path="/track" element={<PublicTrackPage />} />
           <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
@@ -571,7 +573,7 @@ function AppRoutes() {
           </AppShell>
         }
       />
-      <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      <Route path="*" element={<Navigate to="/hub" replace />} />
       </Routes>
     </Suspense>
   );

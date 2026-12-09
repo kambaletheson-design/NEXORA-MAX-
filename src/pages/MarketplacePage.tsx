@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Globe, Plus, Search, ShoppingBag, Store, Trash2, Users, X } from 'lucide-react';
+import { ArrowLeft, Globe, Plus, Search, ShoppingBag, Store, Trash2, Users, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createMarketplaceListing,
@@ -49,8 +49,9 @@ const orderSchema = z.object({
   orderDate: z.string().min(8).max(32),
 });
 
-export function MarketplacePage() {
+export function MarketplacePage({ standalone = false }: { standalone?: boolean }) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const {
     user,
     activeBusiness,
@@ -216,6 +217,10 @@ export function MarketplacePage() {
   }, [buyersDirectory, safeBuyersPage]);
 
   const openNewListing = () => {
+    if (!activeBusiness) {
+      navigate('/onboarding');
+      return;
+    }
     setListingError(null);
     listingForm.reset({
       title: '',
@@ -232,6 +237,10 @@ export function MarketplacePage() {
   };
 
   const openOrderForListing = (listing?: MarketplaceListing) => {
+    if (!activeBusiness) {
+      navigate('/onboarding');
+      return;
+    }
     const target = listing || activeListings[0];
     if (!target || target.status !== 'active') return;
     setOrderError(null);
@@ -422,7 +431,28 @@ export function MarketplacePage() {
   const selectedOrderQty = orderForm.watch('quantity') || 0;
 
   return (
-    <div className="space-y-6">
+    <div className={standalone ? 'max-w-6xl mx-auto px-4 py-6 sm:py-8 space-y-6' : 'space-y-6'}>
+      {standalone && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+          <Link
+            to="/hub"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#101B35] dark:text-white hover:text-[#079B87]"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
+            <span>{t('serviceHub.backToHubBtn')}</span>
+          </Link>
+          {!activeBusiness && (
+            <button
+              type="button"
+              onClick={() => navigate('/onboarding')}
+              className="text-xs font-semibold text-[#079B87] hover:underline"
+            >
+              {t('serviceHub.setupBiasharaBtn')}
+            </button>
+          )}
+        </div>
+      )}
+
       <ModuleHeader
         module="marketplace"
         icon={Store}
@@ -450,6 +480,19 @@ export function MarketplacePage() {
           </>
         }
       />
+
+      {!activeBusiness && (
+        <div className="px-4 py-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+          <span>{t('serviceHub.marketplaceBrowseNote')}</span>
+          <button
+            type="button"
+            onClick={() => navigate('/onboarding')}
+            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shrink-0"
+          >
+            {t('serviceHub.setupBiasharaBtn')}
+          </button>
+        </div>
+      )}
 
       {/* Marketplace Summary KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">

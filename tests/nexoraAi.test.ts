@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { computeBusinessIntelligence } from '../shared/businessIntelligence.js';
-import { createApiApp, runGeminiGenerateContent } from '../api/_app.js';
+import { createApiApp, runGeminiGenerateContent, stripMarkdownForChat } from '../api/_app.js';
 import { aiChatRequestSchema } from '../api/_securityMiddleware.js';
 import { buildBusinessAiSnapshot, computeBusinessAnalytics } from '../src/lib/analytics.js';
 import { formatAiErrorForUser, normalizeAiLanguage } from '../src/lib/aiClient.js';
@@ -904,6 +904,40 @@ async function runNexoraAiTests() {
       );
       assert.equal(emptyRes.text, 'Fallback baada ya jibu tupu.');
       assert.equal(seenModels.length, 2);
+
+      // DOMException AbortError (e.g. fetch timeout abort) triggers clean fallback without leaking raw DOMException
+      seenModels.length = 0;
+      const abortPrimaryClient = {
+        models: {
+          generateContent: async (params: { model: string; config?: Record<string, unknown> }) => {
+            seenModels.push({
+              model: params.model,
+              hasThinking: Boolean(params.config && 'thinkingConfig' in params.config),
+            });
+            if (params.model === 'gemini-4-hydrogen') {
+              throw new DOMException('This operation was aborted', 'AbortError');
+            }
+            return { text: 'Daily insights via flash-lite fallback.' };
+          },
+        },
+      };
+      const abortRes = await runGeminiGenerateContent(
+        {
+          model: 'gemini-4-hydrogen',
+          contents: [{ role: 'user', parts: [{ text: 'Daily insights JSON' }] }],
+          config: {
+            // @ts-expect-error testing thinkingConfig stripping
+            thinkingConfig: { thinkingLevel: 'LOW' },
+          },
+        },
+        { maxAttempts: 2, clientFactory: () => abortPrimaryClient as never },
+      );
+      assert.equal(abortRes.text, 'Daily insights via flash-lite fallback.');
+      assert.equal((abortRes as { modelVersion?: string }).modelVersion, 'gemini-3.1-flash-lite');
+      assert.deepEqual(seenModels, [
+        { model: 'gemini-4-hydrogen', hasThinking: true },
+        { model: 'gemini-3.1-flash-lite', hasThinking: false },
+      ]);
     } finally {
       if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
       else process.env.GEMINI_API_KEY = prevKey;
@@ -939,6 +973,68 @@ async function runNexoraAiTests() {
       assert.equal(body.errorCode, 'AI_UNAVAILABLE');
       assert.equal(body.stage, 'gemini_generate');
       assert.equal(body.errorStatus, 'INTERNAL');
+    });
+  });
+
+  await test('stripMarkdownForChat removes Markdown headings, bold/italic, tables, and bullets while preserving numbers and IDs', () => {
+    const raw = `## Muhtasari wa Mauzo 🚀
+
+**Faida Halisi:** TZS 120,000
+
+- Mzigo: \`NXR-2026-K9M4P7Q2X8\`
+- Bidhaa: *maize_flour_25kg*
+
+| Kipengele | Thamani |
+| --- | --- |
+| Mauzo | TZS 500,000 |`;
+
+    const cleaned = stripMarkdownForChat(raw);
+    assert.equal(cleaned.includes('##'), false);
+    assert.equal(cleaned.includes('**'), false);
+    assert.equal(cleaned.includes('|'), false);
+    assert.equal(cleaned.includes('`'), false);
+    assert.equal(cleaned.includes('🚀'), false);
+    assert.ok(cleaned.includes('NXR-2026-K9M4P7Q2X8'));
+    assert.ok(cleaned.includes('maize_flour_25kg'));
+    assert.ok(cleaned.includes('TZS 120,000'));
+  });
+
+  await test('POST /api/ai/chat supports standalone Global AI conversations without businessId and returns plain conversational text', async () => {
+    let seenSystemInstruction = '';
+    const app = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({ uid: 'u-global', email: 'global@example.com', emailVerified: true, disabled: false }),
+        verifyBusinessAccess: async () => {
+          throw new Error('Should not verify business access when businessId is omitted');
+        },
+        fetchBusinessContext: async () => {
+          throw new Error('Should not fetch business context when businessId is omitted');
+        },
+        generateContent: async (params) => {
+          seenSystemInstruction = String(params.config?.systemInstruction ?? '');
+          return {
+            text: '**Nitrogen fixation** helps legumes *thrive* without heavy fertilizer.',
+            modelVersion: 'gemini-2.5-flash',
+          };
+        },
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
+        body: JSON.stringify({
+          message: 'Explain crop rotation briefly',
+          language: 'en',
+        }),
+      });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { reply?: string; isEstimateNote?: unknown };
+      assert.equal(body.reply, 'Nitrogen fixation helps legumes thrive without heavy fertilizer.');
+      assert.equal(body.isEstimateNote, undefined);
+      assert.ok(seenSystemInstruction.includes('Never use Markdown formatting'));
+      assert.ok(seenSystemInstruction.includes('global AI assistant inside NEXORA MAX'));
     });
   });
 

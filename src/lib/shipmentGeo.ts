@@ -5,6 +5,27 @@ export interface LatLngPoint {
   lng: number;
 }
 
+export interface HubCoordPreset {
+  label: string;
+  lat: number;
+  lng: number;
+}
+
+export const COMMON_HUB_COORDS: HubCoordPreset[] = [
+  { label: 'Dar es Salaam (Port / Kariakoo)', lat: -6.8161, lng: 39.2804 },
+  { label: 'Arusha Central Hub', lat: -3.3869, lng: 36.6830 },
+  { label: 'Mwanza Lake Zone Hub', lat: -2.5164, lng: 32.9175 },
+  { label: 'Dodoma Capital Hub', lat: -6.1630, lng: 35.7516 },
+  { label: 'Mbeya Southern Highlands', lat: -8.9094, lng: 33.4608 },
+  { label: 'Tanga Port Hub', lat: -5.0689, lng: 39.0988 },
+  { label: 'Morogoro Transit Junction', lat: -6.8278, lng: 37.6591 },
+  { label: 'Nairobi Industrial Area', lat: -1.3032, lng: 36.8548 },
+  { label: 'Mombasa Port', lat: -4.0435, lng: 39.6682 },
+  { label: 'Kampala Freight Depot', lat: 0.3476, lng: 32.5825 },
+  { label: 'Kigali Logistics Hub', lat: -1.9441, lng: 30.0619 },
+  { label: 'Lusaka Corridor Depot', lat: -15.3875, lng: 28.3228 },
+];
+
 export interface ResolvedShipmentCoordinates {
   origin?: LatLngPoint;
   destination?: LatLngPoint;

@@ -557,6 +557,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Navigation Links */}
       <nav aria-label="Main Navigation" className="flex-1 overflow-y-auto p-2.5 space-y-1">
+        <button
+          type="button"
+          onClick={() => navigate('/hub')}
+          title={compact ? t('serviceHub.menuLink') : undefined}
+          className={`w-full flex items-center ${
+            compact ? 'justify-center px-2' : 'gap-3 px-3'
+          } min-h-[40px] rounded-xl text-xs font-semibold bg-slate-100/90 dark:bg-slate-800/80 text-[#101B35] dark:text-slate-100 hover:bg-teal-50 dark:hover:bg-teal-950/40 hover:text-[#079B87] dark:hover:text-teal-300 border border-slate-200/80 dark:border-slate-700/80 mb-2 transition-colors whitespace-nowrap`}
+        >
+          <LayoutGrid className="w-4 h-4 text-[#079B87] shrink-0" />
+          {!compact && <span className="truncate flex-1 text-start">{t('serviceHub.menuLink')}</span>}
+        </button>
+
         {visiblePrimarySidebarItems.map((item) => {
           const Icon = item.icon;
           const themeCfg = getModuleTheme(item.module);

@@ -61,22 +61,30 @@ async function runCostEfficiencyAndMapsTests() {
     assert.equal(localHttp.urlTemplate, 'http://127.0.0.1:8080/tiles/{z}/{x}/{y}.png');
   });
 
-  await test('package.json and tsconfig.json have zero Google Maps packages or type dependencies', () => {
+  await test('package.json and Google Maps components configure @vis.gl/react-google-maps cleanly without hardcoded keys', () => {
     const root = process.cwd();
     const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>;
       devDependencies?: Record<string, string>;
     };
-    const tsconfig = JSON.parse(readFileSync(path.join(root, 'tsconfig.json'), 'utf8')) as {
-      compilerOptions?: { types?: string[] };
-    };
 
-    assert.equal(pkg.dependencies?.['@vis.gl/react-google-maps'], undefined);
-    assert.equal(pkg.dependencies?.['@types/google.maps'], undefined);
-    assert.equal(pkg.devDependencies?.['@types/google.maps'], undefined);
-    assert.ok(pkg.dependencies?.leaflet, 'Expected leaflet dependency');
-    assert.ok(pkg.dependencies?.['@types/leaflet'] || pkg.devDependencies?.['@types/leaflet'], 'Expected @types/leaflet');
-    assert.equal(tsconfig.compilerOptions?.types?.includes('google.maps') ?? false, false);
+    assert.ok(pkg.dependencies?.['@vis.gl/react-google-maps'], 'Expected @vis.gl/react-google-maps dependency');
+    assert.ok(
+      pkg.dependencies?.['@types/google.maps'] || pkg.devDependencies?.['@types/google.maps'],
+      'Expected @types/google.maps type definitions',
+    );
+
+    const googleMapSrc = readFileSync(path.join(root, 'src/components/logistics/GoogleLiveTrackMap.tsx'), 'utf8');
+    const pickerSrc = readFileSync(path.join(root, 'src/components/logistics/PlaceCoordPicker.tsx'), 'utf8');
+    assert.ok(googleMapSrc.includes('mapId="DEMO_MAP_ID"'), 'Expected DEMO_MAP_ID for AdvancedMarker support');
+    assert.ok(
+      googleMapSrc.includes("internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}"),
+      'Expected required attribution ID on GoogleMap',
+    );
+    assert.ok(googleMapSrc.includes('import.meta.env.VITE_GOOGLE_MAPS_API_KEY'));
+    assert.ok(pickerSrc.includes('import.meta.env.VITE_GOOGLE_MAPS_API_KEY'));
+    assert.equal(/AIza[A-Za-z0-9_-]{10,}/.test(googleMapSrc), false);
+    assert.equal(/AIza[A-Za-z0-9_-]{10,}/.test(pickerSrc), false);
   });
 
   await test('API server no longer exposes /api/maps/config (returns 404)', async () => {

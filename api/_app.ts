@@ -493,6 +493,79 @@ function extractGeminiResponseText(response: {
     .trim();
 }
 
+/**
+ * Normalizes AI chat replies into crisp, natural plain conversational prose
+ * without Markdown syntax, tables, headings, bullet clutter, or decorative emojis.
+ */
+export function stripMarkdownForChat(raw: string): string {
+  if (!raw) return '';
+  let text = String(raw).replace(/\r\n/g, '\n');
+
+  // Unwrap fenced code blocks while keeping inner content readable
+  text = text.replace(/```[a-zA-Z0-9_-]*\n([\s\S]*?)```/g, (_m, inner: string) =>
+    inner.trim(),
+  );
+  text = text.replace(/```/g, '');
+
+  // Unwrap inline code spans
+  text = text.replace(/`([^`\n]+)`/g, '$1');
+
+  // Convert Markdown links [label](url) cleanly
+  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) =>
+    label.includes(url) ? label : `${label} (${url})`,
+  );
+
+  // Strip bold, italic, and strikethrough wrappers without corrupting snake_case or math
+  text = text.replace(/\*\*([^*\n]+?)\*\*/g, '$1');
+  text = text.replace(/__([^_\n]+?)__/g, '$1');
+  text = text.replace(/~~([^~\n]+?)~~/g, '$1');
+  text = text.replace(/(^|[\s(>])\*([^*\n]+?)\*(?=[\s.,!?;:)<]|$)/gm, '$1$2');
+  text = text.replace(/(^|[\s(>])_([^_\n]+?)_(?=[\s.,!?;:)<]|$)/gm, '$1$2');
+
+  // Clean decorative symbols/emojis commonly inserted as visual flourishes
+  text = text.replace(
+    /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu,
+    '',
+  );
+
+  const cleanedLines: string[] = [];
+  for (const rawLine of text.split('\n')) {
+    let line = rawLine;
+
+    // Drop horizontal rules & Markdown table alignment rows
+    if (/^\s*([-*_]\s*){3,}$/.test(line)) continue;
+    if (/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line)) continue;
+
+    // Strip ATX headings (#, ##, ###...)
+    line = line.replace(/^\s{0,3}#{1,6}\s+/, '');
+    // Strip blockquote prefixes
+    line = line.replace(/^\s*>\s?/, '');
+    // Strip unordered list bullets (-, *, •, ▪, ▸, ►, ●)
+    line = line.replace(/^\s*(?:[-*•●▪▸►]|\u2022)\s+/, '');
+
+    // Convert pipe-delimited Markdown table rows into readable comma-separated text
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      const cells = line
+        .split('|')
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0);
+      if (cells.length === 0) continue;
+      line = cells.join(': ').replace(/: ([^:]+): /g, ', $1: ');
+      if (cells.length > 2) {
+        line = cells.join(' — ');
+      }
+    }
+
+    line = line.replace(/[ \t]{2,}/g, ' ').trimEnd();
+    cleanedLines.push(line);
+  }
+
+  return cleanedLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 async function generateWithTimeout(
   client: GoogleGenAI,
   params: Parameters<GoogleGenAI['models']['generateContent']>[0],
@@ -505,7 +578,11 @@ async function generateWithTimeout(
     if (existingSignal.aborted) controller.abort();
     else existingSignal.addEventListener('abort', onParentAbort, { once: true });
   }
-  const timer = setTimeout(() => controller.abort(new Error('Gemini request timed out')), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`Gemini request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
   try {
     return await client.models.generateContent({
       ...params,
@@ -514,6 +591,13 @@ async function generateWithTimeout(
         abortSignal: controller.signal,
       },
     });
+  } catch (err: unknown) {
+    if (timedOut) {
+      const timeoutErr = new Error(`Gemini request timed out after ${timeoutMs}ms`);
+      timeoutErr.name = 'AbortError';
+      throw timeoutErr;
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
     if (existingSignal) {
@@ -536,11 +620,11 @@ export async function runGeminiGenerateContent(
     throw new Error('No Gemini API key configured.');
   }
 
-  // Keep total generation budget comfortably below Vercel's 30s function cap (~23s max)
-  // while leaving at least 11.5s for the fast fallback model if the primary model stalls or returns 503.
-  const defaultAttemptTimeout = params.model === 'gemini-4-hydrogen' ? 10_500 : 12_500;
+  // Keep total generation budget comfortably below Vercel/Cloud Run's 30s function cap (~25.5s max)
+  // while leaving sufficient time for the fast fallback model if the primary model stalls or returns 503.
+  const defaultAttemptTimeout = params.model === 'gemini-4-hydrogen' ? 13_500 : 12_500;
   const perAttemptTimeoutMs = Math.max(3_500, opts?.timeoutMs ?? defaultAttemptTimeout);
-  const totalBudgetMs = Math.max(perAttemptTimeoutMs, opts?.totalBudgetMs ?? 23_000);
+  const totalBudgetMs = Math.max(perAttemptTimeoutMs, opts?.totalBudgetMs ?? 25_500);
   const maxAttempts = Math.max(1, Math.min(3, opts?.maxAttempts ?? 2));
   const clientFactory = opts?.clientFactory ?? buildGeminiClientForKey;
   const startedAt = Date.now();
@@ -2178,34 +2262,49 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         'Keep every recommendation practical, specific to the recorded data, and easy to act on today.',
       ].join(' ');
 
-      const response = await runGeminiGenerateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Daily business metrics JSON for ${metrics.businessName} on ${metrics.reportDate}:\n${JSON.stringify(metrics)}\nRespond in ${targetLanguage}.`,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              headline: { type: Type.STRING },
-              dailyInsight: { type: Type.STRING },
-              salesAnalysis: { type: Type.STRING },
-              expenseAnalysis: { type: Type.STRING },
-              stockRecommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
-              suggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
+      const compactMetrics = {
+        ...metrics,
+        productsSold: Array.isArray(metrics.productsSold) ? metrics.productsSold.slice(0, 10) : [],
+        lowStockProducts: Array.isArray(metrics.lowStockProducts) ? metrics.lowStockProducts.slice(0, 10) : [],
+        stockForecasts: Array.isArray(metrics.stockForecasts) ? metrics.stockForecasts.slice(0, 10) : [],
+        slowMovingProducts: Array.isArray(metrics.slowMovingProducts) ? metrics.slowMovingProducts.slice(0, 8) : [],
+        importantChanges: Array.isArray(metrics.importantChanges) ? metrics.importantChanges.slice(0, 6) : [],
+        expenseCategoriesToday: Array.isArray(metrics.expenseCategoriesToday)
+          ? metrics.expenseCategoriesToday.slice(0, 8)
+          : [],
+      };
+
+      const response = await runGeminiGenerateContent(
+        {
+          model: 'gemini-4-hydrogen',
+          contents: `Daily business metrics JSON for ${metrics.businessName} on ${metrics.reportDate}:\n${JSON.stringify(compactMetrics)}\nRespond in ${targetLanguage}.`,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                headline: { type: Type.STRING },
+                dailyInsight: { type: Type.STRING },
+                salesAnalysis: { type: Type.STRING },
+                expenseAnalysis: { type: Type.STRING },
+                stockRecommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
+                suggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: [
+                'headline',
+                'dailyInsight',
+                'salesAnalysis',
+                'expenseAnalysis',
+                'stockRecommendations',
+                'suggestions',
+              ],
             },
-            required: [
-              'headline',
-              'dailyInsight',
-              'salesAnalysis',
-              'expenseAnalysis',
-              'stockRecommendations',
-              'suggestions',
-            ],
           },
         },
-      });
+        { timeoutMs: 14_000, totalBudgetMs: 25_500 },
+      );
 
       const rawText = (response.text || '').trim();
       const parsed = JSON.parse(rawText) as {
@@ -2218,6 +2317,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       };
 
       const fallback = buildFallbackDailyAiInsights(metrics, langCode);
+      const usedModel = (response as { modelVersion?: string }).modelVersion || 'gemini-4-hydrogen';
       return {
         aiInsights: {
           headline: String(parsed.headline || fallback.headline).slice(0, 200),
@@ -2231,10 +2331,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             ? parsed.suggestions.slice(0, 10).map((s) => String(s).slice(0, 300))
             : fallback.suggestions,
         },
-        model: 'gemini-4-hydrogen',
+        model: usedModel,
       };
     } catch (err) {
-      console.warn('Gemini daily insights fallback activated:', err);
+      const formatted = formatGeminiErrorResponse(err, 'Fallback activated');
+      console.info(
+        `[NEXORA Daily Insights] Using deterministic ledger engine (${formatted.statusCode}/${formatted.errorCode}): ${formatted.message}`,
+      );
       return {
         aiInsights: buildFallbackDailyAiInsights(metrics, langCode),
         model: 'deterministic-ledger-engine',
@@ -4484,21 +4587,39 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             });
           })();
 
-          const systemInstruction = [
-            'You are NEXORA AI, the intelligent multilingual Business Intelligence Advisor inside NEXORA MAX.',
-            `LANGUAGE REQUIREMENT: Respond naturally and thoroughly in ${targetLanguage}. If the user asks in Kiswahili, English, or French, ensure your entire response is clear, helpful, and grammatically natural in ${targetLanguage}.`,
-            'STRICT BUSINESS ISOLATION & DATA GROUNDING RULES:',
-            '1. Use ONLY the verified numbers, dates, product names, customer names, creditor names, and debt balances inside the AUTHORIZED BUSINESS DATA SNAPSHOT below for this single business.',
-            '2. NEVER invent, fabricate, or guess missing revenue, profits, expenses, stock counts, or debts. If a metric is 0 or not yet recorded, state the exact 0 value clearly and explain next practical steps.',
-            '3. Pay careful attention to time windows: use `todayMetrics` for questions about today ("leo"/"today"/"aujourd’hui"), `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam: `totalSales`, `totalExpenses`, `netProfit`, `topProducts`) and `weeklyCycle.recentClosedWeeks` for questions about this week or recent weeks ("wiki hii"/"this week"/"cette semaine"), `weeklyMetrics` for rolling 7-day metrics, and `totals` / `verifiedAllTimeTotals` for overall selected-range or cumulative performance.',
-            '4. For debt questions ("madeni"/"debts"/"dettes"), distinguish clearly between customer debts (`MADENI YA WATEJA` in `debtSummary.customerDebts` — money owed TO the business) and business/supplier debts (`MADENI YA BIASHARA` in `debtSummary.businessDebts` — money the business owes), citing exact amounts, overdue counts, and `debtSummary.totalCreditSalesReceivables` / `debtSummary.combinedDebtsTotal`.',
-            '5. Clearly distinguish ACTUAL recorded Firebase figures from directional AI ESTIMATES or forecasts. Never present forecasts as guaranteed results.',
-            '6. Never accuse any employee of fraud; only highlight objective anomalies for human review.',
-            '7. Remind the user when recommending stock or financial actions that human approval is required before any changes are applied.',
-            '8. For detailed or multi-part questions, provide a well-structured, comprehensive answer with clear headings or bullet points.',
-            '',
-            `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):\n${serializedContext}`,
-          ].join('\n');
+          const conversationalRules = [
+            'RESPONSE STYLE (CRITICAL — FOLLOW EVERY RULE):',
+            `1. LANGUAGE DETECTION: Automatically detect the language the user wrote in (Swahili, English, French, Arabic, Spanish, Chinese, or any global language) and reply naturally in that exact language. If the message is ambiguous or very short, default to ${targetLanguage}.`,
+            '2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.',
+            '3. PLAIN TEXT ONLY — NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.',
+            '4. NO FILLER OR REPETITION: Answer straight away without robotic openers ("Sure!", "Great question!", "As an AI...") and never repeat points already stated.',
+            '5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request is ambiguous instead of guessing.',
+            '6. HONESTY: Never invent facts or pretend to have carried out actions you did not actually execute.',
+          ];
+
+          const systemInstruction = requestedBusinessId
+            ? [
+                'You are NEXORA AI, an intelligent global AI assistant and Business Intelligence advisor inside NEXORA MAX (similar in clarity and natural warmth to ChatGPT).',
+                ...conversationalRules,
+                'GLOBAL & BUSINESS CAPABILITIES:',
+                'You can discuss any topic worldwide — business, technology, education, science, agriculture, finance, logistics — while also analyzing the selected business using strictly verified Firebase records.',
+                'STRICT BUSINESS DATA GROUNDING (WHEN ANSWERING ABOUT THIS BUSINESS):',
+                `Fallback language setting is ${targetLanguage}. Only cite exact numbers, dates, product names, customer names, creditor names, and debt balances from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
+                'Never fabricate missing sales, profits, expenses, stock, or debts. If a metric is 0 or not yet recorded, state 0 plainly and offer a practical next step.',
+                'Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, and `totals` or `verifiedAllTimeTotals` for cumulative results.',
+                'For debt questions, clearly separate customer receivables (`MADENI YA WATEJA` in `debtSummary.customerDebts`) from business/supplier payables (`MADENI YA BIASHARA` in `debtSummary.businessDebts`), citing exact amounts and overdue counts.',
+                'Distinguish actual recorded figures from directional forecasts, never accuse employees of fraud (note objective anomalies neutrally for review), and mention concisely when a financial or stock action requires owner confirmation.',
+                '',
+                `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):\n${serializedContext}`,
+              ].join('\n')
+            : [
+                'You are NEXORA AI, an intelligent global AI assistant inside NEXORA MAX (similar in warmth, speed, and natural clarity to ChatGPT).',
+                ...conversationalRules,
+                'GLOBAL KNOWLEDGE & SCOPE:',
+                `Default language preference is ${targetLanguage} when the user language is unclear.`,
+                'You help global users across business strategy, commerce, technology, education, science, agriculture, personal and corporate finance, logistics, and daily work.',
+                'If a user asks for their personal business sales, profit, stock, or debts when no business workspace is selected yet, explain briefly that no business workspace is linked to this chat yet and offer general guidance or invite them to open or create their business in BIASHARA YANGU.',
+              ].join('\n');
 
           // Build valid alternating user/model multi-turn contents for @google/genai
           const rawHistory = Array.isArray(body.history) ? body.history.slice(-12) : [];
@@ -4539,9 +4660,10 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           const usedModel = (response as { modelVersion?: string }).modelVersion || 'gemini-4-hydrogen';
 
           innerStage = 'response_format';
-          const reply = extractGeminiResponseText(
+          const rawReply = extractGeminiResponseText(
             response as Parameters<typeof extractGeminiResponseText>[0],
           );
+          const reply = stripMarkdownForChat(rawReply) || rawReply;
           if (!reply) {
             console.warn(
               `[NEXORA AI Chat] empty_reply stage=${innerStage} business=${requestedBusinessId || 'none'} model=${usedModel} totalMs=${Date.now() - reqStart}`,
@@ -4556,12 +4678,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             };
           }
 
-          const isEstimateNote =
-            langCode === 'sw'
+          const isEstimateNote = requestedBusinessId
+            ? langCode === 'sw'
               ? 'Takwimu halisi zinatoka kwenye rekodi zako za Firebase; mapendekezo ya AI yanahitaji idhini yako.'
               : langCode === 'fr'
                 ? 'Les chiffres réels proviennent de vos écritures Firebase ; les estimations IA restent indicatives et exigent votre validation.'
-                : 'Actual figures come from your Firebase records; AI estimates are directional and require human approval.';
+                : 'Actual figures come from your Firebase records; AI estimates are directional and require human approval.'
+            : undefined;
 
           console.info(
             `[NEXORA AI Chat] ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
@@ -4574,7 +4697,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               model: usedModel,
               language: langCode,
               businessId: requestedBusinessId || undefined,
-              isEstimateNote,
+              ...(isEstimateNote ? { isEstimateNote } : {}),
             },
           };
         } catch (err) {

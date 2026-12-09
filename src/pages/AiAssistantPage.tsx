@@ -2,10 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  ArrowLeft,
   Bell,
   Bot,
   Boxes,
+  Building2,
   FileBarChart2,
+  Globe2,
   Lightbulb,
   Loader2,
   MessageSquare,
@@ -99,11 +102,15 @@ export function AiAssistantPage() {
   const [securityAlerts, setSecurityAlerts] = useState<SecurityAlertRecord[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovementRecord[]>([]);
 
-  // Interactive AI Chat state (isolated strictly per active business)
+  // Interactive AI Chat state (isolated per business or global user session)
   const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const chatSessionKey = activeBusiness ? `nexora_ai_session_${activeBusiness.id}` : '';
+  const chatSessionKey = activeBusiness
+    ? `nexora_ai_session_${activeBusiness.id}`
+    : user
+      ? `nexora_ai_global_${user.uid}`
+      : '';
 
   useEffect(() => {
     if (!chatSessionKey) {
@@ -186,7 +193,7 @@ export function AiAssistantPage() {
     [products, analytics.filteredSales, analytics.filteredExpenses, stockMovements, securityAlerts, lookbackDays],
   );
 
-  if (!activeBusiness || !user) return null;
+  if (!user) return null;
 
   const aiLang = normalizeAiLanguage(language);
   const isSw = aiLang === 'sw';
@@ -204,8 +211,9 @@ export function AiAssistantPage() {
     }
   };
 
-  const buildGroundedSnapshot = () =>
-    buildBusinessAiSnapshot(activeBusiness, analytics, range, {
+  const buildGroundedSnapshot = () => {
+    if (!activeBusiness) return {};
+    return buildBusinessAiSnapshot(activeBusiness, analytics, range, {
       farms,
       crops,
       harvests,
@@ -224,6 +232,7 @@ export function AiAssistantPage() {
       smartAlertEvaluation,
       todayDate: todayBizDate,
     });
+  };
 
   const handleSendChat = async (promptText?: string, isRetry = false) => {
     const text = (promptText ?? chatInput).trim();
@@ -245,22 +254,28 @@ export function AiAssistantPage() {
     setChatLoading(true);
 
     try {
-      const baseContext = buildGroundedSnapshot();
-      const result = await requestNexoraAiChat({
-        user,
-        businessId: activeBusiness.id,
-        message: text,
-        language: aiLang,
-        history: nextHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
-        businessContext: {
-          ...baseContext,
-          intelligenceSummary: {
-            restockCount: intelligence.inventory.restockQueue.length,
-            forecastMid30d: intelligence.forecast.estimatedNext30DaysMid,
-            openSecurityAlerts: intelligence.fraudSummary.openAlerts,
-          },
-        },
-      });
+      const result = activeBusiness
+        ? await requestNexoraAiChat({
+            user,
+            businessId: activeBusiness.id,
+            message: text,
+            language: aiLang,
+            history: nextHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+            businessContext: {
+              ...buildGroundedSnapshot(),
+              intelligenceSummary: {
+                restockCount: intelligence.inventory.restockQueue.length,
+                forecastMid30d: intelligence.forecast.estimatedNext30DaysMid,
+                openSecurityAlerts: intelligence.fraudSummary.openAlerts,
+              },
+            },
+          })
+        : await requestNexoraAiChat({
+            user,
+            message: text,
+            language: aiLang,
+            history: nextHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+          });
 
       if (result.ok) {
         setChatMessages((prev) => [
@@ -289,8 +304,169 @@ export function AiAssistantPage() {
     }
   };
 
+  const globalStarterQuestions = isSw
+    ? [
+        'Nisaidie kupanga bajeti ya biashara ndogo kwa mwezi.',
+        'Mbinu gani za kilimo cha kisasa huongeza mavuno ya mahindi?',
+        'Eleza kwa ufupi jinsi API zinavyosaidia programu kuwasiliana.',
+        'Ninawezaje kuboresha huduma kwa wateja na kukuza mauzo?',
+      ]
+    : isFr
+      ? [
+          'Comment structurer le budget mensuel d’une petite entreprise ?',
+          'Quelles pratiques agricoles modernes améliorent les rendements ?',
+          'Explique simplement comment les API connectent les logiciels.',
+          'Comment fidéliser les clients et augmenter les ventes ?',
+        ]
+      : [
+          'How should a growing business price products for healthy profit?',
+          'What modern farming practices increase grain yields sustainably?',
+          'Explain simply how cloud APIs connect mobile apps and databases.',
+          'What are practical ways to manage cash flow and reduce overdue credit?',
+        ];
+
+  if (!activeBusiness) {
+    return (
+      <div className="max-w-4xl mx-auto px-4 py-6 sm:py-8 space-y-5">
+        <div className="bg-[#101B35] text-white rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#079B87] text-white flex items-center justify-center shrink-0">
+              <Globe2 className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h1 className="text-lg sm:text-xl font-display font-bold tracking-tight">
+                {t('nexoraBi.globalTitle')}
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-200 max-w-2xl">
+                {t('nexoraBi.globalSubtitle')}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('/hub')}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{t('nexoraBi.backToHub')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/onboarding')}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold transition-colors"
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              <span>{t('nexoraBi.connectBusinessCta')}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-[#079B87]/15 text-[#079B87] flex items-center justify-center shrink-0">
+                <Bot className="w-4 h-4" />
+              </div>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                {t('nexoraBi.chatWelcome')}
+              </p>
+            </div>
+            {chatMessages.length > 0 && (
+              <button
+                type="button"
+                disabled={chatLoading}
+                onClick={() => setChatMessages([])}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{t('nexoraBi.newChat')}</span>
+              </button>
+            )}
+          </div>
+
+          {chatMessages.length === 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 py-2">
+              {globalStarterQuestions.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => void handleSendChat(q)}
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#079B87] hover:bg-teal-50/40 dark:hover:bg-teal-950/20 text-left transition-colors"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+            {chatMessages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`p-3.5 rounded-xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                  msg.role === 'user'
+                    ? 'bg-[#101B35] text-white ml-8 sm:ml-16 shadow-xs'
+                    : msg.isError
+                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800 text-amber-950 dark:text-amber-100 mr-8 sm:mr-16'
+                      : 'bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-slate-800 dark:text-slate-100 mr-8 sm:mr-16'
+                }`}
+              >
+                <div>{msg.text}</div>
+                {msg.retryPrompt && (
+                  <div className="mt-2.5">
+                    <button
+                      type="button"
+                      disabled={chatLoading}
+                      onClick={() => void handleSendChat(msg.retryPrompt, true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>{t('nexoraBi.retry')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+            {chatLoading && (
+              <div className="flex items-center gap-2 text-xs text-[#079B87] px-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>{t('nexoraBi.chatThinking')}</span>
+              </div>
+            )}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSendChat();
+            }}
+            className="flex flex-col sm:flex-row gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800"
+          >
+            <input
+              type="text"
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              maxLength={1500}
+              placeholder={t('nexoraBi.chatPlaceholder')}
+              className="flex-1 px-4 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#079B87]/30 focus:border-[#079B87]"
+            />
+            <button
+              type="submit"
+              disabled={chatLoading || !chatInput.trim()}
+              className="inline-flex items-center justify-center gap-1.5 px-5 min-h-[44px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-sm font-semibold shadow-xs disabled:opacity-50 whitespace-nowrap"
+            >
+              <Send className="w-4 h-4" />
+              <span>{t('nexoraBi.chatSend')}</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   const runAiAnalysis = async (reportType: AiReportType, promptLabel: string) => {
-    if (aiStatus !== 'available') return;
+    if (aiStatus !== 'available' || !activeBusiness) return;
     setLoading(true);
     setAnalysisError(null);
     try {
@@ -361,20 +537,20 @@ export function AiAssistantPage() {
         'Hali ya biashara yangu ikoje leo?',
         'Bidhaa gani imeuzwa zaidi wiki hii?',
         'Nina madeni kiasi gani?',
-        'Nimepata faida kiasi gani wiki hii?',
+        'Nipe ushauri mfupi wa kuongeza faida ya biashara.',
       ]
     : isFr
       ? [
           'Quel est l’état de mon entreprise aujourd’hui ?',
           'Quel produit s’est le mieux vendu cette semaine ?',
           'Quel est le montant total de mes dettes ?',
-          'Quel bénéfice ai-je réalisé cette semaine ?',
+          'Quels conseils pratiques pour augmenter la rentabilité ?',
         ]
       : [
           'How is my business performing today?',
           'Which product sold the most this week?',
           'How much do customers and suppliers owe or are owed?',
-          'How much profit did I make this week?',
+          'Share brief ideas to improve pricing and cash flow.',
         ];
 
   return (

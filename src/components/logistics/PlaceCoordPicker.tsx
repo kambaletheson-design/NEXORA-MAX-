@@ -11,6 +11,18 @@ interface PlaceCoordPickerProps {
   lngValue: string;
   onChangeCoords: (lat: string, lng: string, placeLabel?: string) => void;
   allowDeviceGps?: boolean;
+  gpsLabel?: string;
+}
+
+export interface CoordinateFieldGroupProps {
+  label: string;
+  latValue: string;
+  lngValue: string;
+  onLatChange: (val: string) => void;
+  onLngChange: (val: string) => void;
+  onPlaceNameSelected?: (name: string) => void;
+  allowGpsCapture?: boolean;
+  gpsLabel?: string;
 }
 
 function useAutocompleteSuggestions(inputString: string) {
@@ -183,6 +195,7 @@ export function PlaceCoordPicker({
   lngValue,
   onChangeCoords,
   allowDeviceGps = false,
+  gpsLabel,
 }: PlaceCoordPickerProps) {
   const { t, i18n } = useTranslation();
   const [gpsError, setGpsError] = useState<string | null>(null);
@@ -249,7 +262,7 @@ export function PlaceCoordPicker({
               className="inline-flex items-center gap-1 px-2 py-1 rounded border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 text-[11px] font-medium hover:bg-teal-100 dark:hover:bg-teal-900/50 disabled:opacity-50"
             >
               <Crosshair className="w-3 h-3" />
-              <span>{capturing ? '...' : t('logistics.useCurrentGpsBtn')}</span>
+              <span>{capturing ? '...' : gpsLabel || t('logistics.useCurrentGpsBtn')}</span>
             </button>
           )}
         </div>
@@ -294,5 +307,33 @@ export function PlaceCoordPicker({
       </div>
       {gpsError && <p className="text-[11px] text-rose-600">{gpsError}</p>}
     </div>
+  );
+}
+
+export function CoordinateFieldGroup({
+  label,
+  latValue,
+  lngValue,
+  onLatChange,
+  onLngChange,
+  onPlaceNameSelected,
+  allowGpsCapture = false,
+  gpsLabel,
+}: CoordinateFieldGroupProps) {
+  return (
+    <PlaceCoordPicker
+      label={label}
+      latValue={latValue}
+      lngValue={lngValue}
+      allowDeviceGps={allowGpsCapture}
+      gpsLabel={gpsLabel}
+      onChangeCoords={(lat, lng, placeLabel) => {
+        onLatChange(lat);
+        onLngChange(lng);
+        if (placeLabel && onPlaceNameSelected) {
+          onPlaceNameSelected(placeLabel);
+        }
+      }}
+    />
   );
 }

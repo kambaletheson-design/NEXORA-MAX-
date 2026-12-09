@@ -173,11 +173,11 @@ const inFlightChatRequests = new Map<string, Promise<AiChatResponseResult>>();
 
 export async function requestNexoraAiChat(params: {
   user: User;
-  businessId: string;
+  businessId?: string;
   message: string;
   language?: string | null;
   history: AiChatHistoryItem[];
-  businessContext: Record<string, unknown>;
+  businessContext?: Record<string, unknown>;
 }): Promise<AiChatResponseResult> {
   const lang = normalizeAiLanguage(params.language);
 
@@ -199,11 +199,24 @@ export async function requestNexoraAiChat(params: {
     }))
     .filter((m) => m.text.length > 0);
 
+  const normalizedBusinessId = (params.businessId || '').trim();
   const trimmedMessage = params.message.trim().slice(0, 1800);
-  const dedupKey = `${params.user.uid}:${params.businessId}:${lang}:${trimmedMessage}:${outboundHistory.length}`;
+  const dedupKey = `${params.user.uid}:${normalizedBusinessId || 'global'}:${lang}:${trimmedMessage}:${outboundHistory.length}`;
   const existingFlight = inFlightChatRequests.get(dedupKey);
   if (existingFlight) {
     return existingFlight;
+  }
+
+  const requestPayload: Record<string, unknown> = {
+    message: trimmedMessage,
+    language: lang,
+    history: outboundHistory,
+  };
+  if (normalizedBusinessId) {
+    requestPayload.businessId = normalizedBusinessId;
+    if (params.businessContext) {
+      requestPayload.businessContext = params.businessContext;
+    }
   }
 
   const sendAttempt = async (forceRefreshToken: boolean) => {
@@ -216,13 +229,7 @@ export async function requestNexoraAiChat(params: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({
-          businessId: params.businessId,
-          message: trimmedMessage,
-          language: lang,
-          history: outboundHistory,
-          businessContext: params.businessContext,
-        }),
+        body: JSON.stringify(requestPayload),
       },
       40_000,
     );

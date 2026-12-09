@@ -1,5 +1,24 @@
 import { extractTrackingCodeFromInput, isValidTrackingCodeFormat } from './nexoraTrackEngine';
 
+export type HubServiceId =
+  | 'biashara'
+  | 'track'
+  | 'logistics'
+  | 'delivery'
+  | 'marketplace'
+  | 'connect'
+  | 'ai';
+
+export const NEXORA_HUB_SERVICE_IDS: readonly HubServiceId[] = [
+  'biashara',
+  'track',
+  'logistics',
+  'delivery',
+  'marketplace',
+  'connect',
+  'ai',
+] as const;
+
 /**
  * Resolves the post-selection destination for "BIASHARA YANGU":
  * - Users with at least one existing/accessible business go directly to `/dashboard`
@@ -7,6 +26,35 @@ import { extractTrackingCodeFromInput, isValidTrackingCodeFormat } from './nexor
  */
 export function resolveBiasharaYanguRoute(businessesCount: number): '/dashboard' | '/onboarding' {
   return businessesCount > 0 ? '/dashboard' : '/onboarding';
+}
+
+/**
+ * Resolves the destination route for each of the 7 main services displayed on `/hub`.
+ */
+export function resolveHubServiceRoute(params: {
+  serviceId: HubServiceId;
+  businessesCount: number;
+  canAccessLogistics?: boolean;
+}): string {
+  const hasBusiness = params.businessesCount > 0;
+  const allowLogistics = params.canAccessLogistics ?? true;
+
+  switch (params.serviceId) {
+    case 'biashara':
+      return resolveBiasharaYanguRoute(params.businessesCount);
+    case 'track':
+      return '/track';
+    case 'logistics':
+      return hasBusiness && allowLogistics ? '/logistics?tab=vehicles' : '/driver';
+    case 'delivery':
+      return hasBusiness && allowLogistics ? '/logistics?tab=deliveries' : '/driver';
+    case 'marketplace':
+      return '/marketplace';
+    case 'connect':
+      return '/messages?from=hub';
+    case 'ai':
+      return '/ai';
+  }
 }
 
 /**

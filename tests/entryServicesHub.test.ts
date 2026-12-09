@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import {
   buildTrackRoute,
   isTransporterWorkspaceId,
+  NEXORA_HUB_SERVICE_IDS,
   resolveBiasharaYanguRoute,
+  resolveHubServiceRoute,
   resolveStandaloneBusinessId,
 } from '../shared/entryHub.js';
 import {
@@ -100,6 +102,70 @@ async function runEntryServicesHubTests() {
       assert.equal(getLocalizedStatusLabel(meta, 'sw'), meta.swLabel);
       assert.equal(getLocalizedStatusLabel(meta, 'fr'), meta.frLabel);
       assert.equal(getLocalizedStatusLabel(meta, 'fr-FR'), meta.frLabel);
+    }
+  });
+
+  await test('6. All 7 main services resolve routes cleanly and provide EN/SW/FR portal headers', () => {
+    assert.deepEqual([...NEXORA_HUB_SERVICE_IDS], [
+      'biashara',
+      'track',
+      'logistics',
+      'delivery',
+      'marketplace',
+      'connect',
+      'ai',
+    ]);
+
+    assert.equal(
+      resolveHubServiceRoute({ serviceId: 'biashara', businessesCount: 0, canAccessLogistics: false }),
+      '/onboarding',
+    );
+    assert.equal(
+      resolveHubServiceRoute({ serviceId: 'biashara', businessesCount: 2, canAccessLogistics: true }),
+      '/dashboard',
+    );
+    assert.equal(
+      resolveHubServiceRoute({ serviceId: 'track', businessesCount: 0, canAccessLogistics: false }),
+      '/track',
+    );
+    assert.equal(
+      resolveHubServiceRoute({ serviceId: 'logistics', businessesCount: 1, canAccessLogistics: true }),
+      '/logistics?tab=vehicles',
+    );
+    assert.equal(
+      resolveHubServiceRoute({ serviceId: 'logistics', businessesCount: 0, canAccessLogistics: false }),
+      '/driver',
+    );
+    assert.equal(
+      resolveHubServiceRoute({ serviceId: 'delivery', businessesCount: 1, canAccessLogistics: true }),
+      '/logistics?tab=deliveries',
+    );
+    assert.equal(
+      resolveHubServiceRoute({ serviceId: 'marketplace', businessesCount: 0, canAccessLogistics: false }),
+      '/marketplace',
+    );
+    assert.equal(
+      resolveHubServiceRoute({ serviceId: 'connect', businessesCount: 0, canAccessLogistics: false }),
+      '/messages?from=hub',
+    );
+    assert.equal(
+      resolveHubServiceRoute({ serviceId: 'ai', businessesCount: 0, canAccessLogistics: false }),
+      '/ai',
+    );
+
+    assert.equal(en.serviceHub.portalTitle, 'WELCOME TO NEXORA MAX');
+    assert.equal(en.serviceHub.portalSubtitle, 'One Platform. Multiple Services. Unlimited Opportunities.');
+    assert.ok(sw.serviceHub.portalTitle.length > 0 && sw.serviceHub.portalSubtitle.length > 0);
+    assert.ok(fr.serviceHub.portalTitle.length > 0 && fr.serviceHub.portalSubtitle.length > 0);
+
+    for (const loc of [en, sw, fr]) {
+      assert.ok(loc.serviceHub.biasharaTitle.trim().length > 0);
+      assert.ok(loc.serviceHub.mzigoTitle.trim().length > 0);
+      assert.ok(loc.serviceHub.logisticsTitle.trim().length > 0);
+      assert.ok(loc.serviceHub.deliveryTitle.trim().length > 0);
+      assert.ok(loc.serviceHub.marketplaceTitle.trim().length > 0);
+      assert.ok(loc.serviceHub.connectTitle.trim().length > 0);
+      assert.ok(loc.serviceHub.aiTitle.trim().length > 0);
     }
   });
 

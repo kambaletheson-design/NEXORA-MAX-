@@ -1745,6 +1745,12 @@ export async function acceptAssignedShipmentAtomic(params: {
   actorEmail?: string | null;
   actorName: string;
   locationNote?: string;
+  tripId?: string;
+  vehicleId?: string;
+  latitude?: number;
+  longitude?: number;
+  speedKmh?: number;
+  accuracyMeters?: number;
   publishPublicTracking?: boolean;
   notifyCtx?: ShipmentNotifyContext;
 }): Promise<void> {
@@ -1834,6 +1840,24 @@ export async function acceptAssignedShipmentAtomic(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `shipments/${shipment.id}`);
   }
+
+  const hasGps =
+    typeof params.latitude === 'number' &&
+    Number.isFinite(params.latitude) &&
+    params.latitude >= -90 &&
+    params.latitude <= 90 &&
+    typeof params.longitude === 'number' &&
+    Number.isFinite(params.longitude) &&
+    params.longitude >= -180 &&
+    params.longitude <= 180;
+  const safeSpeed =
+    typeof params.speedKmh === 'number' && Number.isFinite(params.speedKmh) && params.speedKmh >= 0
+      ? Number(params.speedKmh.toFixed(1))
+      : undefined;
+  const safeAccuracy =
+    typeof params.accuracyMeters === 'number' && Number.isFinite(params.accuracyMeters) && params.accuracyMeters >= 0
+      ? Math.round(params.accuracyMeters)
+      : undefined;
 
   const resolvedTripId = clampStr(params.tripId || shipment.tripId, 128);
   const resolvedVehicleId = clampStr(params.vehicleId, 128);
