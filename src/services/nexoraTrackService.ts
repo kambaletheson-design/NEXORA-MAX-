@@ -44,6 +44,7 @@ import type {
   Shipment,
   ShipmentDimensions,
   ShipmentEvent,
+  ShipmentPrivacyMode,
   ShipmentProofOfDelivery,
   SupportedCurrency,
   SupportedLanguage,
@@ -152,6 +153,12 @@ function buildPublicBatchPayload(sanitized: PublicShipmentRecord): Record<string
   }
   if (sanitized.vehicleOperationalStatus) {
     payload.vehicleOperationalStatus = sanitized.vehicleOperationalStatus;
+  }
+  if (sanitized.gpsSignalHealth) {
+    payload.gpsSignalHealth = sanitized.gpsSignalHealth;
+  }
+  if (typeof sanitized.gpsAccessRequiresAuthorization === 'boolean') {
+    payload.gpsAccessRequiresAuthorization = sanitized.gpsAccessRequiresAuthorization;
   }
   if (typeof sanitized.customerConfirmed === 'boolean') {
     payload.customerConfirmed = sanitized.customerConfirmed;
@@ -474,6 +481,13 @@ export interface CreateTrackedShipmentParams {
   gpsConsentGranted?: boolean;
   liveGpsEnabled?: boolean;
   publishPublicTracking?: boolean;
+  shipmentType?: 'personal' | 'business';
+  gpsPrivacyMode?: ShipmentPrivacyMode;
+  recipientUid?: string;
+  recipientEmail?: string;
+  senderDialCode?: string;
+  recipientDialCode?: string;
+  gpsSourceType?: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
   notifyCtx?: ShipmentNotifyContext;
 }
 
@@ -563,6 +577,8 @@ export async function createTrackedShipmentAtomic(
           createdAtIso: nowIso,
           gpsConsentGranted,
           liveGpsEnabled,
+          shipmentType: params.shipmentType || 'business',
+          gpsPrivacyMode: params.gpsPrivacyMode || 'authorized_only',
           ...driverScope,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -571,6 +587,11 @@ export async function createTrackedShipmentAtomic(
         if (clampStr(params.shipmentName, 120)) {
           payload.shipmentName = clampStr(params.shipmentName, 120);
         }
+        if (clampStr(params.recipientUid, 128)) payload.recipientUid = clampStr(params.recipientUid, 128);
+        if (clampStr(params.recipientEmail, 254)) payload.recipientEmail = clampStr(params.recipientEmail, 254).toLowerCase();
+        if (clampStr(params.senderDialCode, 12)) payload.senderDialCode = clampStr(params.senderDialCode, 12);
+        if (clampStr(params.recipientDialCode, 12)) payload.recipientDialCode = clampStr(params.recipientDialCode, 12);
+        if (params.gpsSourceType) payload.gpsSourceType = params.gpsSourceType;
         if (clampStr(params.branchId, 128)) payload.branchId = clampStr(params.branchId, 128);
         if (clampStr(params.tripId, 128)) payload.tripId = clampStr(params.tripId, 128);
         if (recipientConfirmCodeHash) {

@@ -90,6 +90,10 @@ import {
   trackingCodeIssueRequestSchema,
   weeklyReportAnalyzeSchema,
 } from './_securityMiddleware.js';
+import {
+  registerGlobalTrackingRoutes,
+  type TrackingGatewayDeps,
+} from './_trackingRoutes.js';
 
 interface FirebaseConfigFile {
   projectId: string;
@@ -1180,6 +1184,7 @@ export interface CreateApiAppOptions {
       clientContext: Record<string, unknown>;
     }) => Promise<Record<string, unknown>>;
   };
+  trackingGatewayDeps?: TrackingGatewayDeps;
 }
 
 const SERVER_TRACKING_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -5213,6 +5218,26 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       res.status(500).json({ error: 'Unable to relay messaging notification right now.' });
     }
   });
+
+  {
+    const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+    const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+    const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+    registerGlobalTrackingRoutes(app, {
+      firestoreBase,
+      projectId: firebaseConfig.projectId,
+      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+      verifyFirebaseIdToken,
+      verifyBusinessMemberPermission,
+      decodeFirestoreFields,
+      mintAdminAccessToken: async () => {
+        const rawSa =
+          process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';
+        return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
+      },
+      deps: options?.trackingGatewayDeps,
+    });
+  }
 
   // Sanitized error handler preventing raw stack trace exposure
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {

@@ -228,7 +228,7 @@ service cloud.firestore {
 
     function isValidShipment(data, shipmentId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'cargoDescription', 'weightKg', 'origin', 'destination', 'deliveryFee', 'status', 'scheduledDate', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'shipmentName', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'createdAtIso', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'branchId', 'tripId', 'recipientConfirmCodeHash', 'customerConfirmedAt', 'customerConfirmationNote', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'shipmentName', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'createdAtIso', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'branchId', 'tripId', 'recipientConfirmCodeHash', 'customerConfirmedAt', 'customerConfirmationNote', 'shipmentType', 'gpsPrivacyMode', 'recipientUid', 'recipientEmail', 'senderDialCode', 'recipientDialCode', 'gpsDeviceId', 'gpsSourceType', 'accessTokenExpiresAtIso', 'createdAt', 'updatedAt'])
         && data.id == shipmentId && isValidId(shipmentId)
         && data.trackingCode is string && data.trackingCode.size() >= 2 && data.trackingCode.size() <= 64
         && (data.weightKg is int || data.weightKg is float) && data.weightKg > 0 && data.weightKg <= 10000000
@@ -262,7 +262,7 @@ service cloud.firestore {
 
     function isValidPublicShipment(data, trackingCode) {
       return data.keys().hasAll(['trackingCode', 'shipmentId', 'status', 'origin', 'destination', 'latestLocation', 'events', 'updatedAtIso', 'updatedAt'])
-        && data.keys().hasOnly(['trackingCode', 'shipmentId', 'status', 'origin', 'destination', 'latestLocation', 'estimatedDeliveryDate', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'liveGpsActive', 'lastGpsUpdateAt', 'gpsSpeedKmh', 'vehicleOperationalStatus', 'deliveredAt', 'customerConfirmed', 'customerConfirmedAt', 'events', 'updatedAtIso', 'updatedAt'])
+        && data.keys().hasOnly(['trackingCode', 'shipmentId', 'status', 'origin', 'destination', 'latestLocation', 'estimatedDeliveryDate', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'liveGpsActive', 'lastGpsUpdateAt', 'gpsSpeedKmh', 'vehicleOperationalStatus', 'gpsSignalHealth', 'gpsAccessRequiresAuthorization', 'deliveredAt', 'customerConfirmed', 'customerConfirmedAt', 'events', 'updatedAtIso', 'updatedAt'])
         && data.trackingCode == trackingCode && isValidCompositeId(trackingCode)
         && isValidShipmentStatus(data.status)
         && (!('currentLat' in data) || isLat(data.currentLat))
@@ -665,11 +665,14 @@ service cloud.firestore {
       allow read: if canBizRead('logistics') || (isVerifiedUser() && 'assignedDriverUid' in resource.data && resource.data.assignedDriverUid == request.auth.uid);
       allow create: if isVerifiedUser()
         && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'registration', 'vehicleType', 'capacityKg', 'status', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'registration', 'vehicleType', 'capacityKg', 'status', 'operationalStatus', 'branchId', 'branchName', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'gpsAccuracyMeters', 'activeTripId', 'assignedDriverUid', 'assignedDriverName', 'odometerKm', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'registration', 'vehicleType', 'capacityKg', 'status', 'operationalStatus', 'gpsSignalHealth', 'branchId', 'branchName', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'gpsAccuracyMeters', 'activeTripId', 'assignedDriverUid', 'assignedDriverName', 'gpsDeviceId', 'gpsDeviceName', 'gpsAdapter', 'gpsSourceType', 'lastTelemetryError', 'odometerKm', 'createdAt', 'updatedAt'])
         && incoming().id == vehicleId && isValidId(vehicleId)
         && isNum(incoming().capacityKg) && incoming().capacityKg > 0
         && incoming().status in ['available', 'in_transit', 'maintenance']
-        && canBizCreate('logistics');
+        && (
+          canBizCreate('logistics')
+          || (isOwnTransporterWorkspace(incoming().businessId) && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time)
+        );
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           sameBizCore()
@@ -679,14 +682,14 @@ service cloud.firestore {
           && (
             (
               (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics'))
-              && incoming().diff(existing()).affectedKeys().hasOnly(['registration', 'vehicleType', 'capacityKg', 'status', 'operationalStatus', 'branchId', 'branchName', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'gpsAccuracyMeters', 'activeTripId', 'assignedDriverUid', 'assignedDriverName', 'odometerKm', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['registration', 'vehicleType', 'capacityKg', 'status', 'operationalStatus', 'gpsSignalHealth', 'branchId', 'branchName', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'gpsAccuracyMeters', 'activeTripId', 'assignedDriverUid', 'assignedDriverName', 'gpsDeviceId', 'gpsDeviceName', 'gpsAdapter', 'gpsSourceType', 'lastTelemetryError', 'odometerKm', 'updatedAt'])
             ) || (
               (
                 ('assignedDriverUid' in existing() && existing().assignedDriverUid == request.auth.uid)
                 || ('activeTripId' in incoming() && incoming().activeTripId is string && exists(/databases/$(database)/documents/vehicle_trips/$(incoming().activeTripId)) && matchesDriverIdentity(get(/databases/$(database)/documents/vehicle_trips/$(incoming().activeTripId)).data))
                 || ('activeTripId' in existing() && existing().activeTripId is string && exists(/databases/$(database)/documents/vehicle_trips/$(existing().activeTripId)) && matchesDriverIdentity(get(/databases/$(database)/documents/vehicle_trips/$(existing().activeTripId)).data))
               )
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'operationalStatus', 'activeTripId', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'gpsAccuracyMeters', 'odometerKm', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'operationalStatus', 'gpsSignalHealth', 'activeTripId', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'gpsAccuracyMeters', 'gpsSourceType', 'odometerKm', 'updatedAt'])
             )
           )
         )
@@ -707,7 +710,10 @@ service cloud.firestore {
     }
 
     match /shipments/{shipmentId} {
-      allow read: if canBizRead('logistics') || isAssignedDriverData(resource.data);
+      allow get: if canBizRead('logistics') || isAssignedDriverData(resource.data)
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/shipment_participants/$(shipmentId + '_' + request.auth.uid)) && get(/databases/$(database)/documents/shipment_participants/$(shipmentId + '_' + request.auth.uid)).data.status == 'accepted');
+      allow list: if canBizRead('logistics') || isAssignedDriverData(resource.data)
+        || (isVerifiedUser() && 'recipientUid' in resource.data && resource.data.recipientUid == request.auth.uid);
       allow create: if isVerifiedUser() && isValidShipment(incoming(), shipmentId) && (
         canBizCreate('logistics')
         || (
@@ -726,7 +732,7 @@ service cloud.firestore {
           && (
             (
               (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics'))
-              && incoming().diff(existing()).affectedKeys().hasOnly(['shipmentName', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'branchId', 'tripId', 'customerConfirmedAt', 'customerConfirmationNote', 'status', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['shipmentName', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'branchId', 'tripId', 'customerConfirmedAt', 'customerConfirmationNote', 'recipientUid', 'recipientEmail', 'gpsDeviceId', 'gpsSourceType', 'gpsPrivacyMode', 'accessTokenExpiresAtIso', 'status', 'updatedAt'])
             ) || (
               matchesDriverIdentity(existing())
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestLocation', 'currentLat', 'currentLng', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'tripId', 'updatedAt'])
@@ -1731,6 +1737,192 @@ service cloud.firestore {
         && ((resource.data.inviteeUid == request.auth.uid && resource.data.status == 'pending' && request.resource.data.status in ['accepted', 'declined'] && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']))
           || (isGroupAdmin(resource.data.groupId) && request.resource.data.status in ['pending', 'revoked']));
       allow delete: if isVerifiedUser() && (resource.data.inviteeUid == request.auth.uid || isGroupAdmin(resource.data.groupId));
+    }
+
+    // -------------------------------------------------------------------------
+    // NEXORA MAX GLOBAL TRACKING PLATFORM & GPS HARDWARE GATEWAY COLLECTIONS
+    // -------------------------------------------------------------------------
+    match /shipment_participants/{participantId} {
+      allow get: if isSignedIn() && (resource.data.uid == request.auth.uid || resource.data.ownerId == request.auth.uid || isActiveBusinessMember(resource.data.businessId) || isAdminCore());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || resource.data.ownerId == request.auth.uid || isAdminCore());
+      allow create: if isVerifiedUser()
+        && incoming().id == participantId && participantId == (incoming().shipmentId + '_' + incoming().uid)
+        && isValidCompositeId(participantId)
+        && incoming().keys().hasAll(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'uid', 'displayName', 'role', 'status', 'canViewLiveGps', 'canConfirmDelivery', 'invitedByUid', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'uid', 'email', 'phone', 'displayName', 'role', 'status', 'canViewLiveGps', 'canConfirmDelivery', 'invitedByUid', 'acceptedAtIso', 'revokedAtIso', 'createdAt', 'updatedAt'])
+        && incoming().role in ['sender', 'recipient', 'driver', 'dispatcher']
+        && incoming().status in ['invited', 'accepted', 'declined', 'revoked']
+        && incoming().canViewLiveGps is bool && incoming().canConfirmDelivery is bool
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (
+          incoming().ownerId == request.auth.uid
+          || hasMemberPerm(incoming().businessId, 'logistics')
+          || (incoming().uid == request.auth.uid && incoming().status == 'accepted')
+        );
+      allow update: if isVerifiedUser() && incoming().id == existing().id && incoming().shipmentId == existing().shipmentId && incoming().uid == existing().uid && incoming().updatedAt == request.time
+        && (
+          isAdminCore()
+          || existing().ownerId == request.auth.uid
+          || hasMemberPerm(existing().businessId, 'logistics')
+          || (existing().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedAtIso', 'revokedAtIso', 'canViewLiveGps', 'updatedAt']) && incoming().status in ['accepted', 'declined', 'revoked'])
+        );
+      allow delete: if canBizDelete();
+    }
+
+    match /tracking_invites/{inviteId} {
+      allow get: if isSignedIn() && (
+        resource.data.inviterUid == request.auth.uid
+        || resource.data.ownerId == request.auth.uid
+        || ('recipientUid' in resource.data && resource.data.recipientUid == request.auth.uid)
+        || ('recipientEmail' in resource.data && 'email' in request.auth.token && request.auth.token.email is string && resource.data.recipientEmail == request.auth.token.email.lower())
+        || isAdminCore()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.inviterUid == request.auth.uid
+        || resource.data.ownerId == request.auth.uid
+        || ('recipientUid' in resource.data && resource.data.recipientUid == request.auth.uid)
+        || isAdminCore()
+      );
+      allow create: if isVerifiedUser()
+        && incoming().id == inviteId && isValidCompositeId(inviteId)
+        && incoming().keys().hasAll(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'inviterUid', 'inviterName', 'origin', 'destination', 'recipientName', 'tokenHash', 'expiresAtIso', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'inviterUid', 'inviterName', 'origin', 'destination', 'recipientName', 'recipientEmail', 'recipientPhone', 'recipientUid', 'tokenHash', 'expiresAtIso', 'status', 'respondedAtIso', 'respondedByUid', 'createdAt', 'updatedAt'])
+        && incoming().inviterUid == request.auth.uid && incoming().status == 'pending'
+        && incoming().tokenHash is string && incoming().tokenHash.size() >= 32
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId));
+      allow update: if isVerifiedUser() && incoming().id == existing().id && incoming().shipmentId == existing().shipmentId && incoming().tokenHash == existing().tokenHash && incoming().updatedAt == request.time
+        && (
+          isAdminCore()
+          || (existing().ownerId == request.auth.uid && incoming().status in ['pending', 'revoked', 'expired'])
+          || (
+            existing().status == 'pending'
+            && incoming().status in ['accepted', 'declined']
+            && incoming().respondedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'recipientUid', 'respondedAtIso', 'respondedByUid', 'updatedAt'])
+            && (('recipientUid' in existing() && existing().recipientUid == request.auth.uid) || ('recipientEmail' in existing() && 'email' in request.auth.token && existing().recipientEmail == request.auth.token.email.lower()))
+          )
+        );
+      allow delete: if canBizDelete();
+    }
+
+    match /tracking_permissions/{permId} {
+      allow get: if isSignedIn() && (resource.data.ownerId == request.auth.uid || ('subjectUid' in resource.data && resource.data.subjectUid == request.auth.uid) || hasMemberPerm(resource.data.businessId, 'logistics') || isAdminCore());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || ('subjectUid' in resource.data && resource.data.subjectUid == request.auth.uid) || isAdminCore());
+      allow create: if isVerifiedUser()
+        && incoming().id == permId && isValidCompositeId(permId)
+        && incoming().keys().hasAll(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'subjectType', 'consentGranted', 'active', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'subjectType', 'subjectUid', 'tokenHash', 'consentGranted', 'active', 'expiresAtIso', 'revokedAtIso', 'revokedByUid', 'reason', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && incoming().subjectType in ['driver', 'vehicle', 'recipient', 'share_link']
+        && incoming().consentGranted is bool && incoming().active is bool
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId) || ('subjectUid' in incoming() && incoming().subjectUid == request.auth.uid));
+      allow update: if isVerifiedUser() && incoming().id == existing().id && incoming().shipmentId == existing().shipmentId && incoming().updatedByUid == request.auth.uid && incoming().updatedAt == request.time
+        && (
+          isAdminCore()
+          || existing().ownerId == request.auth.uid
+          || hasMemberPerm(existing().businessId, 'logistics')
+          || ('subjectUid' in existing() && existing().subjectUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['consentGranted', 'active', 'revokedAtIso', 'revokedByUid', 'reason', 'updatedByUid', 'updatedAt']))
+        );
+      allow delete: if canBizDelete();
+    }
+
+    match /gps_providers/{providerId} {
+      allow read: if canBizRead('logistics');
+      allow create: if isVerifiedUser()
+        && incoming().id == providerId && isValidCompositeId(providerId)
+        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'name', 'adapter', 'webhookPath', 'authMode', 'secretHash', 'secretPreview', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'name', 'adapter', 'webhookPath', 'apiEndpoint', 'authMode', 'secretHash', 'secretPreview', 'status', 'lastCommunicationAtIso', 'createdBy', 'createdAt', 'updatedAt'])
+        && incoming().adapter in ['teltonika_json', 'traccar_osmand', 'queclink_json', 'concox_json', 'custom_fleet_webhook']
+        && incoming().authMode in ['bearer_token', 'hmac_sha256']
+        && incoming().status in ['active', 'paused', 'disconnected']
+        && (canBizCreate('logistics') || (isOwnTransporterWorkspace(incoming().businessId) && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time));
+      allow update: if isVerifiedUser() && canBizUpdate('logistics', ['name', 'apiEndpoint', 'status', 'secretHash', 'secretPreview', 'lastCommunicationAtIso', 'updatedAt']) && incoming().status in ['active', 'paused', 'disconnected'];
+      allow delete: if canBizDelete();
+    }
+
+    match /gps_devices/{deviceId} {
+      allow read: if canBizRead('logistics');
+      allow create: if isVerifiedUser()
+        && incoming().id == deviceId && isValidCompositeId(deviceId)
+        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'adapter', 'deviceName', 'hardwareImeiOrSerial', 'ingestTokenHash', 'tokenPreview', 'connectionStatus', 'createdBy', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'providerId', 'adapter', 'deviceName', 'hardwareImeiOrSerial', 'assignedVehicleId', 'assignedVehicleReg', 'ingestTokenHash', 'tokenPreview', 'connectionStatus', 'lastCommunicationAtIso', 'lastValidFixAtIso', 'lastLat', 'lastLng', 'lastSpeedKmh', 'lastHeadingDeg', 'lastAccuracyMeters', 'batteryPct', 'lastAnomalyReason', 'createdBy', 'createdAt', 'updatedAt'])
+        && incoming().adapter in ['teltonika_json', 'traccar_osmand', 'queclink_json', 'concox_json', 'custom_fleet_webhook']
+        && incoming().connectionStatus in ['online', 'gps_signal_lost', 'offline', 'disconnected']
+        && (!('lastLat' in incoming()) || isLat(incoming().lastLat))
+        && (!('lastLng' in incoming()) || isLng(incoming().lastLng))
+        && (canBizCreate('logistics') || (isOwnTransporterWorkspace(incoming().businessId) && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time));
+      allow update: if isVerifiedUser() && canBizUpdate('logistics', ['deviceName', 'providerId', 'assignedVehicleId', 'assignedVehicleReg', 'ingestTokenHash', 'tokenPreview', 'connectionStatus', 'lastCommunicationAtIso', 'lastValidFixAtIso', 'lastLat', 'lastLng', 'lastSpeedKmh', 'lastHeadingDeg', 'lastAccuracyMeters', 'batteryPct', 'lastAnomalyReason', 'updatedAt'])
+        && incoming().connectionStatus in ['online', 'gps_signal_lost', 'offline', 'disconnected']
+        && (!('lastLat' in incoming()) || isLat(incoming().lastLat))
+        && (!('lastLng' in incoming()) || isLng(incoming().lastLng));
+      allow delete: if canBizDelete();
+    }
+
+    match /tracking_sessions/{sessionId} {
+      allow get: if canBizRead('logistics') || (isVerifiedUser() && 'driverUid' in resource.data && resource.data.driverUid == request.auth.uid);
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || ('driverUid' in resource.data && resource.data.driverUid == request.auth.uid) || isAdminCore());
+      allow create: if isVerifiedUser()
+        && incoming().id == sessionId && isValidCompositeId(sessionId)
+        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'sourceType', 'consentGranted', 'status', 'startedAtIso', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'shipmentId', 'trackingCode', 'vehicleId', 'tripId', 'driverUid', 'deviceId', 'sourceType', 'consentGranted', 'status', 'tokenHash', 'expiresAtIso', 'startedAtIso', 'endedAtIso', 'lastHeartbeatAtIso', 'createdAt', 'updatedAt'])
+        && incoming().sourceType in ['smartphone', 'gps_hardware', 'fleet_webhook']
+        && incoming().status in ['active', 'paused', 'ended', 'revoked']
+        && incoming().consentGranted is bool
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId) || ('driverUid' in incoming() && incoming().driverUid == request.auth.uid));
+      allow update: if isVerifiedUser() && incoming().id == existing().id && incoming().businessId == existing().businessId && incoming().updatedAt == request.time
+        && (
+          isAdminCore()
+          || existing().ownerId == request.auth.uid
+          || hasMemberPerm(existing().businessId, 'logistics')
+          || ('driverUid' in existing() && existing().driverUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['consentGranted', 'status', 'endedAtIso', 'lastHeartbeatAtIso', 'updatedAt']))
+        );
+      allow delete: if canBizDelete();
+    }
+
+    match /live_locations/{locationId} {
+      allow get: if canBizRead('logistics') || isAssignedDriverData(resource.data)
+        || (isVerifiedUser() && 'shipmentId' in resource.data && exists(/databases/$(database)/documents/shipment_participants/$(resource.data.shipmentId + '_' + request.auth.uid)) && get(/databases/$(database)/documents/shipment_participants/$(resource.data.shipmentId + '_' + request.auth.uid)).data.status == 'accepted' && get(/databases/$(database)/documents/shipment_participants/$(resource.data.shipmentId + '_' + request.auth.uid)).data.canViewLiveGps == true);
+      allow list: if canBizRead('logistics') || isAssignedDriverData(resource.data);
+      allow create, update: if isVerifiedUser()
+        && incoming().id == locationId && isValidCompositeId(locationId)
+        && incoming().keys().hasAll(['id', 'entityType', 'businessId', 'ownerId', 'lat', 'lng', 'sourceType', 'signalHealth', 'operationalStatus', 'consentGranted', 'timestampUtc', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'entityType', 'shipmentId', 'vehicleId', 'deviceId', 'businessId', 'ownerId', 'assignedDriverUid', 'lat', 'lng', 'speedKmh', 'headingDeg', 'accuracyMeters', 'batteryPct', 'sourceType', 'signalHealth', 'operationalStatus', 'consentGranted', 'timestampUtc', 'updatedAt'])
+        && incoming().entityType in ['shipment', 'vehicle']
+        && incoming().signalHealth in ['live', 'gps_signal_lost', 'offline']
+        && incoming().consentGranted == true
+        && isLat(incoming().lat) && isLng(incoming().lng)
+        && incoming().updatedAt == request.time
+        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId) || ('assignedDriverUid' in incoming() && incoming().assignedDriverUid == request.auth.uid));
+      allow delete: if canBizDelete();
+    }
+
+    match /telemetry_chunks/{chunkId} {
+      allow read: if canBizRead('logistics') || isAssignedDriverData(resource.data);
+      allow create: if isVerifiedUser()
+        && incoming().id == chunkId && isValidCompositeId(chunkId)
+        && incoming().keys().hasAll(['id', 'entityId', 'entityType', 'businessId', 'ownerId', 'lat', 'lng', 'sourceType', 'timestampUtc', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'entityId', 'entityType', 'businessId', 'ownerId', 'lat', 'lng', 'speedKmh', 'headingDeg', 'accuracyMeters', 'batteryPct', 'sourceType', 'timestampUtc', 'createdAt'])
+        && isLat(incoming().lat) && isLng(incoming().lng)
+        && incoming().createdAt == request.time
+        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId));
+      allow update: if false;
+      allow delete: if canBizDelete();
+    }
+
+    match /security_audit_logs/{logId} {
+      allow read: if canBizRead('logistics') || canBizRead2('settings', 'reports');
+      allow create: if isVerifiedUser()
+        && incoming().id == logId && isValidCompositeId(logId)
+        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'eventType', 'severity', 'details', 'timestampUtc', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'actorUid', 'eventType', 'severity', 'targetId', 'details', 'timestampUtc', 'createdAt'])
+        && incoming().eventType in ['invalid_device_auth', 'replay_blocked', 'gps_spoofing_flagged', 'unauthorized_tracking_attempt', 'expired_token_rejected', 'revoked_access_rejected', 'gps_consent_revoked', 'device_registered', 'device_disconnected']
+        && incoming().severity in ['low', 'medium', 'high', 'critical']
+        && incoming().createdAt == request.time
+        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId));
+      allow update, delete: if false;
     }
   }
 }

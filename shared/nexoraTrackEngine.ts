@@ -335,6 +335,7 @@ export function sanitizePublicShipmentRecord(params: {
   trackingLogs?: DeliveryTrackingLog[];
   nowMs?: number;
   staleThresholdSec?: number;
+  allowPublicLiveGps?: boolean;
 }): PublicShipmentRecord {
   const { shipment, events } = params;
   const normalizedStatus = normalizeShipmentStatus(shipment.status);
@@ -360,6 +361,9 @@ export function sanitizePublicShipmentRecord(params: {
   const latestLocation =
     (shipment.latestLocation || latestEv?.location || shipment.origin || '').trim().slice(0, 120);
 
+  const isPrivacyLocked =
+    shipment.gpsPrivacyMode === 'authorized_only' || params.allowPublicLiveGps === false;
+
   const hasCoords = typeof shipment.currentLat === 'number' && typeof shipment.currentLng === 'number';
   const gpsEval = evaluateGpsSignal({
     liveGpsEnabled: shipment.liveGpsEnabled,
@@ -370,6 +374,9 @@ export function sanitizePublicShipmentRecord(params: {
     staleThresholdSec: params.staleThresholdSec,
   });
 
+  const gpsAccuracyLost =
+    typeof shipment.gpsAccuracyMeters === 'number' && shipment.gpsAccuracyMeters > 250;
+
   const record: PublicShipmentRecord = {
     trackingCode: shipment.trackingCode.trim().toUpperCase(),
     shipmentId: shipment.id,
@@ -378,7 +385,9 @@ export function sanitizePublicShipmentRecord(params: {
     destination: shipment.destination.trim().slice(0, 120),
     latestLocation: latestLocation || shipment.origin.trim().slice(0, 120),
     events: publicEvents,
-    liveGpsActive: gpsEval.isLive,
+    liveGpsActive: isPrivacyLocked ? false : gpsEval.isLive && !gpsAccuracyLost,
+    gpsAccessRequiresAuthorization: isPrivacyLocked,
+    gpsSignalHealth: !gpsEval.isLive ? 'offline' : gpsAccuracyLost ? 'gps_signal_lost' : 'live',
     updatedAtIso: new Date(params.nowMs ?? Date.now()).toISOString(),
   };
 
@@ -399,7 +408,7 @@ export function sanitizePublicShipmentRecord(params: {
     record.destinationLat = shipment.destinationLat;
     record.destinationLng = shipment.destinationLng;
   }
-  if (hasCoords && shipment.gpsConsentGranted) {
+  if (!isPrivacyLocked && hasCoords && shipment.gpsConsentGranted) {
     record.currentLat = shipment.currentLat;
     record.currentLng = shipment.currentLng;
     if (shipment.lastGpsUpdateAt) {
@@ -425,6 +434,7 @@ export function sanitizePublicShipmentRecord(params: {
     lastGpsUpdateAt: shipment.lastGpsUpdateAt,
     hasCurrentCoords: hasCoords,
     speedKmh: shipment.gpsSpeedKmh,
+    accuracyMeters: shipment.gpsAccuracyMeters,
     nowMs: params.nowMs,
     staleThresholdSec: params.staleThresholdSec,
   });
@@ -806,6 +816,8 @@ export function deriveVehicleOperationalStatus(params: {
   lastGpsUpdateAt?: string | null;
   hasCurrentCoords?: boolean;
   speedKmh?: number;
+  accuracyMeters?: number;
+  gpsSignalLost?: boolean;
   nowMs?: number;
   staleThresholdSec?: number;
 }): VehicleOperationalStatus {
@@ -818,6 +830,12 @@ export function deriveVehicleOperationalStatus(params: {
     normStatus === 'arrived_at_facility'
   ) {
     return 'arrived';
+  }
+  if (params.gpsSignalLost) {
+    return 'gps_signal_lost';
+  }
+  if (typeof params.accuracyMeters === 'number' && params.accuracyMeters > 250) {
+    return 'gps_signal_lost';
   }
   const signal = evaluateGpsSignal({
     liveGpsEnabled: params.liveGpsEnabled,

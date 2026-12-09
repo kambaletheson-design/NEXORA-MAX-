@@ -1,0 +1,891 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  MapPin,
+  Package,
+  ShieldCheck,
+  ShieldOff,
+  Truck,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
+import { CoordinateFieldGroup } from './PlaceCoordPicker';
+import {
+  COUNTRY_DIAL_CODES,
+  detectDefaultDialCode,
+  formatInternationalPhone,
+} from '../../../shared/personalTrackingEngine';
+import { resolveStandaloneBusinessId } from '../../../shared/entryHub';
+import { todayIsoDate } from '../../lib/format';
+import { parseOptionalCoord } from '../../lib/shipmentGeo';
+import {
+  registerPersonalShipmentWithInvite,
+  revokeTrackingAccessApi,
+} from '../../services/gpsGatewayService';
+import { getFriendlyErrorMessage } from '../../lib/friendlyError';
+
+interface SajiliMzigoWizardProps {
+  open: boolean;
+  onClose: () => void;
+  onCreated?: (result: {
+    shipmentId: string;
+    trackingCode: string;
+    shareUrl?: string;
+  }) => void;
+}
+
+interface WizardDraftState {
+  shipmentName: string;
+  cargoDescription: string;
+  weightKg: string;
+  origin: string;
+  originLat: string;
+  originLng: string;
+  destination: string;
+  destinationLat: string;
+  destinationLng: string;
+  recipientName: string;
+  recipientDialCode: string;
+  recipientPhone: string;
+  recipientEmail: string;
+  recipientConfirmPin: string;
+  sendRecipientInvite: boolean;
+  senderName: string;
+  senderDialCode: string;
+  senderPhone: string;
+  driverName: string;
+  assignedDriverEmail: string;
+  vehicleReg: string;
+  carrierName: string;
+  scheduledDate: string;
+  estimatedDeliveryDate: string;
+  gpsConsentGranted: boolean;
+}
+
+function buildInitialDraft(defaultName: string): WizardDraftState {
+  const dial = detectDefaultDialCode();
+  return {
+    shipmentName: '',
+    cargoDescription: '',
+    weightKg: '5',
+    origin: '',
+    originLat: '',
+    originLng: '',
+    destination: '',
+    destinationLat: '',
+    destinationLng: '',
+    recipientName: '',
+    recipientDialCode: dial,
+    recipientPhone: '',
+    recipientEmail: '',
+    recipientConfirmPin: '',
+    sendRecipientInvite: true,
+    senderName: defaultName,
+    senderDialCode: dial,
+    senderPhone: '',
+    driverName: '',
+    assignedDriverEmail: '',
+    vehicleReg: '',
+    carrierName: '',
+    scheduledDate: todayIsoDate(),
+    estimatedDeliveryDate: '',
+    gpsConsentGranted: true,
+  };
+}
+
+export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizardProps) {
+  const { t } = useTranslation();
+  const { user, profile, activeBusiness, shipments } = useAuth();
+  const actorUid = user?.uid || '';
+  const actorName = profile?.displayName || user?.displayName || user?.email || 'Sender';
+  const draftStorageKey = actorUid ? `nexora_sajili_mzigo_draft_v1_${actorUid}` : '';
+
+  const [step, setStep] = useState<number>(1);
+  const [form, setForm] = useState<WizardDraftState>(() => buildInitialDraft(actorName));
+  const [draftRestored, setDraftRestored] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [createdResult, setCreatedResult] = useState<{
+    shipmentId: string;
+    trackingCode: string;
+    shareToken?: string;
+    shareUrl?: string;
+    businessId: string;
+  } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'code' | 'link' | null>(null);
+  const [revoked, setRevoked] = useState(false);
+
+  // Restore auto-saved draft on open
+  useEffect(() => {
+    if (!open || !draftStorageKey) return;
+    try {
+      const raw = localStorage.getItem(draftStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<WizardDraftState>;
+        if (parsed && typeof parsed === 'object') {
+          setForm((prev) => ({ ...prev, ...parsed, senderName: parsed.senderName || actorName }));
+          setDraftRestored(true);
+          return;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setDraftRestored(false);
+  }, [open, draftStorageKey, actorName]);
+
+  // Auto-save draft changes while typing
+  useEffect(() => {
+    if (!open || !draftStorageKey || createdResult) return;
+    try {
+      localStorage.setItem(draftStorageKey, JSON.stringify(form));
+    } catch {
+      // ignore quota errors
+    }
+  }, [open, draftStorageKey, form, createdResult]);
+
+  const clearSavedDraft = () => {
+    if (draftStorageKey) {
+      try {
+        localStorage.removeItem(draftStorageKey);
+      } catch {
+        // ignore
+      }
+    }
+    setForm(buildInitialDraft(actorName));
+    setDraftRestored(false);
+    setStep(1);
+    setError(null);
+  };
+
+  const dialOptions = useMemo(() => COUNTRY_DIAL_CODES, []);
+
+  if (!open) return null;
+
+  const validateCurrentStep = (): string | null => {
+    if (step === 1) {
+      if (form.cargoDescription.trim().length < 2) {
+        return t('common.required');
+      }
+      const w = Number(form.weightKg);
+      if (!Number.isFinite(w) || w <= 0) {
+        return t('logistics.weightKg');
+      }
+    }
+    if (step === 2 && form.origin.trim().length < 2) {
+      return t('logistics.origin');
+    }
+    if (step === 3 && form.destination.trim().length < 2) {
+      return t('logistics.destination');
+    }
+    if (step === 4 && form.recipientName.trim().length < 2) {
+      return t('logistics.nx.recipientNamePlaceholder');
+    }
+    if (step === 5 && form.senderName.trim().length < 2) {
+      return t('logistics.nx.senderNamePlaceholder');
+    }
+    return null;
+  };
+
+  const handleNext = () => {
+    const err = validateCurrentStep();
+    if (err) {
+      setError(err);
+      return;
+    }
+    setError(null);
+    setStep((s) => Math.min(6, s + 1));
+  };
+
+  const handleSubmit = async () => {
+    if (!user?.uid) {
+      setError(t('trackPublic.confirmSignInRequired'));
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      const businessId = resolveStandaloneBusinessId(activeBusiness?.id, user.uid);
+      const ownerId = activeBusiness?.ownerId || user.uid;
+      const formattedSenderPhone = formatInternationalPhone(form.senderDialCode, form.senderPhone);
+      const formattedRecipientPhone = formatInternationalPhone(
+        form.recipientDialCode,
+        form.recipientPhone,
+      );
+
+      const res = await registerPersonalShipmentWithInvite({
+        businessId,
+        ownerId,
+        actorUid: user.uid,
+        actorName: form.senderName.trim() || actorName,
+        actorEmail: user.email,
+        existingShipments: shipments,
+        shipmentName: form.shipmentName.trim() || undefined,
+        cargoDescription: form.cargoDescription.trim(),
+        weightKg: Math.max(0.1, Number(form.weightKg) || 1),
+        origin: form.origin.trim(),
+        destination: form.destination.trim(),
+        originLat: parseOptionalCoord(form.originLat),
+        originLng: parseOptionalCoord(form.originLng),
+        destinationLat: parseOptionalCoord(form.destinationLat),
+        destinationLng: parseOptionalCoord(form.destinationLng),
+        senderName: form.senderName.trim() || actorName,
+        senderPhone: formattedSenderPhone || undefined,
+        senderDialCode: form.senderDialCode,
+        recipientName: form.recipientName.trim(),
+        recipientPhone: formattedRecipientPhone || undefined,
+        recipientDialCode: form.recipientDialCode,
+        recipientEmail: form.recipientEmail.trim() || undefined,
+        driverName: form.driverName.trim() || undefined,
+        assignedDriverEmail: form.assignedDriverEmail.trim() || undefined,
+        vehicleReg: form.vehicleReg.trim() || undefined,
+        carrierName: form.carrierName.trim() || undefined,
+        deliveryFee: 0,
+        currency: activeBusiness?.currency || 'TZS',
+        scheduledDate: form.scheduledDate || todayIsoDate(),
+        estimatedDeliveryDate: form.estimatedDeliveryDate.trim() || undefined,
+        recipientConfirmPin: form.recipientConfirmPin.trim() || undefined,
+        gpsConsentGranted: form.gpsConsentGranted,
+        sendRecipientInvite: form.sendRecipientInvite,
+      });
+
+      if (draftStorageKey) {
+        try {
+          localStorage.removeItem(draftStorageKey);
+        } catch {
+          // ignore
+        }
+      }
+
+      setCreatedResult({
+        shipmentId: res.shipmentId,
+        trackingCode: res.trackingCode,
+        shareToken: res.shareToken,
+        shareUrl: res.shareUrl,
+        businessId,
+      });
+      setRevoked(false);
+      onCreated?.({
+        shipmentId: res.shipmentId,
+        trackingCode: res.trackingCode,
+        shareUrl: res.shareUrl,
+      });
+    } catch (err) {
+      setError(getFriendlyErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopy = async (text: string, key: 'code' | 'link') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleRevokeShareLink = async () => {
+    if (!createdResult) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await revokeTrackingAccessApi({
+        businessId: createdResult.businessId,
+        shipmentId: createdResult.shipmentId,
+        trackingCode: createdResult.trackingCode,
+        reason: 'Sender revoked private tracking share link from Sajili Mzigo.',
+      });
+      setRevoked(true);
+    } catch (err) {
+      setError(getFriendlyErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stepTitles = [
+    t('trackPublic.stepCargo'),
+    t('trackPublic.stepOrigin'),
+    t('trackPublic.stepDestination'),
+    t('trackPublic.stepRecipient'),
+    t('trackPublic.stepTransporter'),
+    t('trackPublic.stepReview'),
+  ];
+
+  const resolvedShareHref =
+    createdResult && !revoked
+      ? createdResult.shareUrl || `/track/${encodeURIComponent(createdResult.trackingCode)}`
+      : createdResult
+        ? `/track/${encodeURIComponent(createdResult.trackingCode)}`
+        : '/track';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sajili-mzigo-title"
+    >
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col">
+        <div aria-hidden="true" className="h-1.5 w-full bg-gradient-to-r from-[#101B35] via-[#079B87] to-[#F59E0B]" />
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
+          <div>
+            <h2 id="sajili-mzigo-title" className="text-base sm:text-lg font-display font-bold text-[#101B35] dark:text-white flex items-center gap-2">
+              <Package className="w-5 h-5 text-[#F59E0B]" />
+              <span>{t('trackPublic.sajiliWizardTitle')}</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {t('trackPublic.sajiliWizardSubtitle')}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('common.close')}
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 overflow-y-auto space-y-5 text-xs">
+          {!user ? (
+            <div className="p-5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center space-y-3">
+              <ShieldCheck className="w-8 h-8 text-[#079B87] mx-auto" />
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
+                {t('trackPublic.confirmSignInRequired')}
+              </p>
+              <Link
+                to="/auth"
+                className="inline-flex items-center gap-2 px-5 min-h-[42px] rounded-xl bg-[#101B35] dark:bg-[#079B87] text-white font-semibold"
+              >
+                <span>{t('auth.signInBtn')}</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+            </div>
+          ) : createdResult ? (
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800 space-y-2">
+                <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-bold text-sm">
+                  <CheckCircle2 className="w-5 h-5" />
+                  <span>{t('trackPublic.createdSuccessHeadline')}</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="font-mono text-xl font-bold text-[#101B35] dark:text-white select-all">
+                    {createdResult.trackingCode}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(createdResult.trackingCode, 'code')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 font-semibold"
+                  >
+                    {copiedKey === 'code' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedKey === 'code' ? t('logistics.nx.copiedCode') : t('logistics.nx.copyCode')}</span>
+                  </button>
+                </div>
+              </div>
+
+              {createdResult.shareUrl && !revoked && (
+                <div className="p-4 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-teal-900 dark:text-teal-200 flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-[#079B87]" />
+                      <span>{t('trackPublic.privateShareLinkLabel')}</span>
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-teal-200 dark:border-teal-800 font-mono text-[11px] break-all select-all">
+                    {`${window.location.origin}${createdResult.shareUrl}`}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy(`${window.location.origin}${createdResult.shareUrl}`, 'link')
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#079B87] text-white font-semibold"
+                    >
+                      {copiedKey === 'link' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedKey === 'link' ? t('logistics.nx.copiedCode') : t('trackPublic.copyShareLinkBtn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleRevokeShareLink()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50"
+                    >
+                      <ShieldOff className="w-3.5 h-3.5" />
+                      <span>{t('trackPublic.revokeShareLinkBtn')}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {revoked && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 font-medium">
+                  {t('trackPublic.linkRevokedToast')}
+                </div>
+              )}
+
+              {error && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300">
+                  {error}
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatedResult(null);
+                    clearSavedDraft();
+                  }}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
+                >
+                  {t('trackPublic.sajiliMzigoBtn')}
+                </button>
+                <div className="flex items-center gap-2">
+                  <Link
+                    to={resolvedShareHref}
+                    onClick={onClose}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#101B35] text-white font-semibold"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>{t('trackPublic.trackBtn')}</span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
+                  >
+                    {t('common.close')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Step Indicator */}
+              <div className="space-y-2">
+                <div className="grid grid-cols-6 gap-1">
+                  {[1, 2, 3, 4, 5, 6].map((idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        if (idx <= step) setStep(idx);
+                      }}
+                      className={`h-2 rounded-full transition-colors ${
+                        idx < step
+                          ? 'bg-[#079B87]'
+                          : idx === step
+                            ? 'bg-[#F59E0B]'
+                            : 'bg-slate-200 dark:bg-slate-800'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-display font-bold text-sm text-[#101B35] dark:text-white">
+                    {stepTitles[step - 1]}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {draftRestored && (
+                      <span className="text-[11px] text-teal-700 dark:text-teal-400">
+                        {t('trackPublic.draftRestoredHint')}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={clearSavedDraft}
+                      className="text-[11px] text-slate-500 hover:text-rose-600 underline"
+                    >
+                      {t('trackPublic.clearDraftBtn')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {error && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300">
+                  {error}
+                </div>
+              )}
+
+              {/* Step 1: Cargo */}
+              {step === 1 && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-semibold mb-1">{t('logistics.nx.shipmentNameLabel')}</label>
+                    <input
+                      type="text"
+                      value={form.shipmentName}
+                      onChange={(e) => setForm((f) => ({ ...f, shipmentName: e.target.value }))}
+                      placeholder={t('logistics.nx.shipmentNamePlaceholder')}
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold mb-1">{t('logistics.cargo')} *</label>
+                      <input
+                        type="text"
+                        required
+                        value={form.cargoDescription}
+                        onChange={(e) => setForm((f) => ({ ...f, cargoDescription: e.target.value }))}
+                        placeholder={t('driverPortal.cargoDescPlaceholder')}
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">{t('logistics.weightKg')} *</label>
+                      <input
+                        type="number"
+                        min="0.1"
+                        step="0.1"
+                        value={form.weightKg}
+                        onChange={(e) => setForm((f) => ({ ...f, weightKg: e.target.value }))}
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Step 2: Origin */}
+              {step === 2 && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-semibold mb-1">{t('logistics.origin')} *</label>
+                    <input
+                      type="text"
+                      required
+                      value={form.origin}
+                      onChange={(e) => setForm((f) => ({ ...f, origin: e.target.value }))}
+                      placeholder="Dar es Salaam, Tanzania"
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                    />
+                  </div>
+                  <CoordinateFieldGroup
+                    label={t('logistics.originCoords')}
+                    latValue={form.originLat}
+                    lngValue={form.originLng}
+                    onLatChange={(val) => setForm((f) => ({ ...f, originLat: val }))}
+                    onLngChange={(val) => setForm((f) => ({ ...f, originLng: val }))}
+                    onPlaceNameSelected={(name) => {
+                      if (!form.origin.trim()) setForm((f) => ({ ...f, origin: name.slice(0, 120) }));
+                    }}
+                    allowGpsCapture
+                    gpsLabel={t('logistics.useCurrentGps')}
+                  />
+                </div>
+              )}
+
+              {/* Step 3: Destination */}
+              {step === 3 && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-semibold mb-1">{t('logistics.destination')} *</label>
+                    <input
+                      type="text"
+                      required
+                      value={form.destination}
+                      onChange={(e) => setForm((f) => ({ ...f, destination: e.target.value }))}
+                      placeholder="Nairobi, Kenya"
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                    />
+                  </div>
+                  <CoordinateFieldGroup
+                    label={t('logistics.destinationCoords')}
+                    latValue={form.destinationLat}
+                    lngValue={form.destinationLng}
+                    onLatChange={(val) => setForm((f) => ({ ...f, destinationLat: val }))}
+                    onLngChange={(val) => setForm((f) => ({ ...f, destinationLng: val }))}
+                    onPlaceNameSelected={(name) => {
+                      if (!form.destination.trim()) {
+                        setForm((f) => ({ ...f, destination: name.slice(0, 120) }));
+                      }
+                    }}
+                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold mb-1">{t('driverPortal.scheduledDateLabel')}</label>
+                      <input
+                        type="date"
+                        value={form.scheduledDate}
+                        onChange={(e) => setForm((f) => ({ ...f, scheduledDate: e.target.value }))}
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">{t('driverPortal.estimatedDeliveryLabel')}</label>
+                      <input
+                        type="date"
+                        value={form.estimatedDeliveryDate}
+                        onChange={(e) => setForm((f) => ({ ...f, estimatedDeliveryDate: e.target.value }))}
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Step 4: Recipient & Private Invite */}
+              {step === 4 && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block font-semibold mb-1">{t('driverPortal.recipientNameLabel')} *</label>
+                    <input
+                      type="text"
+                      required
+                      value={form.recipientName}
+                      onChange={(e) => setForm((f) => ({ ...f, recipientName: e.target.value }))}
+                      placeholder={t('logistics.nx.recipientNamePlaceholder')}
+                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block font-semibold mb-1">{t('trackPublic.countryDialCodeLabel')}</label>
+                      <select
+                        value={form.recipientDialCode}
+                        onChange={(e) => setForm((f) => ({ ...f, recipientDialCode: e.target.value }))}
+                        className="w-full px-2.5 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      >
+                        {dialOptions.map((d) => (
+                          <option key={d.code} value={d.dialCode}>
+                            {d.code} ({d.dialCode}) {d.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold mb-1">{t('driverPortal.recipientPhoneLabel')}</label>
+                      <input
+                        type="tel"
+                        value={form.recipientPhone}
+                        onChange={(e) => setForm((f) => ({ ...f, recipientPhone: e.target.value }))}
+                        placeholder="712 345 678"
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold mb-1">{t('trackPublic.recipientEmailOptional')}</label>
+                      <input
+                        type="email"
+                        value={form.recipientEmail}
+                        onChange={(e) => setForm((f) => ({ ...f, recipientEmail: e.target.value }))}
+                        placeholder="recipient@example.com"
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">{t('logistics.nx.confirmPinLabel')}</label>
+                      <input
+                        type="text"
+                        maxLength={8}
+                        value={form.recipientConfirmPin}
+                        onChange={(e) => setForm((f) => ({ ...f, recipientConfirmPin: e.target.value }))}
+                        placeholder={t('logistics.nx.confirmPinPlaceholder')}
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono"
+                      />
+                    </div>
+                  </div>
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.sendRecipientInvite}
+                      onChange={(e) => setForm((f) => ({ ...f, sendRecipientInvite: e.target.checked }))}
+                      className="mt-0.5 rounded border-slate-300 text-[#079B87]"
+                    />
+                    <span className="text-slate-700 dark:text-slate-200 leading-snug">
+                      {t('trackPublic.sendInviteToggle')}
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {/* Step 5: Sender / Transporter & Explicit Revocable GPS Consent */}
+              {step === 5 && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block font-semibold mb-1">{t('logistics.nx.senderNamePlaceholder')} *</label>
+                      <input
+                        type="text"
+                        required
+                        value={form.senderName}
+                        onChange={(e) => setForm((f) => ({ ...f, senderName: e.target.value }))}
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">{t('trackPublic.countryDialCodeLabel')}</label>
+                      <select
+                        value={form.senderDialCode}
+                        onChange={(e) => setForm((f) => ({ ...f, senderDialCode: e.target.value }))}
+                        className="w-full px-2.5 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      >
+                        {dialOptions.map((d) => (
+                          <option key={d.code} value={d.dialCode}>
+                            {d.code} ({d.dialCode})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">{t('logistics.nx.senderPhonePlaceholder')}</label>
+                      <input
+                        type="tel"
+                        value={form.senderPhone}
+                        onChange={(e) => setForm((f) => ({ ...f, senderPhone: e.target.value }))}
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold mb-1">{t('logistics.driversTab')}</label>
+                      <input
+                        type="text"
+                        value={form.driverName}
+                        onChange={(e) => setForm((f) => ({ ...f, driverName: e.target.value }))}
+                        placeholder="Driver / Transporter Name"
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">{t('logistics.nx.assignDriverEmail')}</label>
+                      <input
+                        type="email"
+                        value={form.assignedDriverEmail}
+                        onChange={(e) => setForm((f) => ({ ...f, assignedDriverEmail: e.target.value }))}
+                        placeholder="driver@example.com"
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold mb-1">{t('logistics.registration')}</label>
+                      <input
+                        type="text"
+                        value={form.vehicleReg}
+                        onChange={(e) => setForm((f) => ({ ...f, vehicleReg: e.target.value }))}
+                        placeholder="T 123 ABC"
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">{t('logistics.nx.carrierName')}</label>
+                      <input
+                        type="text"
+                        value={form.carrierName}
+                        onChange={(e) => setForm((f) => ({ ...f, carrierName: e.target.value }))}
+                        placeholder="Courier / Bus / Fleet Co."
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.gpsConsentGranted}
+                      onChange={(e) => setForm((f) => ({ ...f, gpsConsentGranted: e.target.checked }))}
+                      className="mt-0.5 rounded border-slate-300 text-[#079B87]"
+                    />
+                    <span className="text-slate-700 dark:text-slate-300 leading-snug">
+                      {t('trackPublic.gpsConsentPrompt')}
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {/* Step 6: Review */}
+              {step === 6 && (
+                <div className="space-y-3">
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                    <div className="flex items-center gap-2 font-bold text-sm text-[#101B35] dark:text-white">
+                      <Truck className="w-4 h-4 text-[#079B87]" />
+                      <span>{form.shipmentName || form.cargoDescription}</span>
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-300">
+                      {form.cargoDescription} · {form.weightKg} kg
+                    </p>
+                    <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium">
+                      <MapPin className="w-3.5 h-3.5 text-[#F59E0B]" />
+                      <span>
+                        {form.origin} → {form.destination}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                      <UserCheck className="w-3.5 h-3.5 text-[#079B87]" />
+                      <span>
+                        {form.recipientName}{' '}
+                        {form.recipientPhone
+                          ? `(${formatInternationalPhone(form.recipientDialCode, form.recipientPhone)})`
+                          : ''}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                    <span>{t('trackPublic.privacyLockedBody')}</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Wizard Footer Actions */}
+              <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => (step > 1 ? setStep((s) => s - 1) : onClose())}
+                  className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>{step > 1 ? t('trackPublic.stepBackBtn') : t('common.cancel')}</span>
+                </button>
+
+                {step < 6 ? (
+                  <button
+                    type="button"
+                    onClick={handleNext}
+                    className="inline-flex items-center gap-1.5 px-5 min-h-[42px] rounded-xl bg-[#101B35] hover:bg-[#19284C] text-white font-semibold"
+                  >
+                    <span>{t('trackPublic.stepNextBtn')}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleSubmit()}
+                    className="inline-flex items-center gap-1.5 px-5 min-h-[42px] rounded-xl bg-[#079B87] hover:bg-[#067F6F] text-white font-semibold disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{busy ? '...' : t('trackPublic.stepFinishBtn')}</span>
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

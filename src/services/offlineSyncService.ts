@@ -112,6 +112,15 @@ function buildPublicBatchPayload(
   if (sanitized.deliveredAt) {
     payload.deliveredAt = sanitized.deliveredAt;
   }
+  if (sanitized.vehicleOperationalStatus) {
+    payload.vehicleOperationalStatus = sanitized.vehicleOperationalStatus;
+  }
+  if (sanitized.gpsSignalHealth) {
+    payload.gpsSignalHealth = sanitized.gpsSignalHealth;
+  }
+  if (typeof sanitized.gpsAccessRequiresAuthorization === 'boolean') {
+    payload.gpsAccessRequiresAuthorization = sanitized.gpsAccessRequiresAuthorization;
+  }
   return payload;
 }
 import {
@@ -171,6 +180,7 @@ import type {
   SaleLineItem,
   Shipment,
   ShipmentEvent,
+  ShipmentPrivacyMode,
   SocialBusinessProfile,
   SocialPost,
   SocialPostType,
@@ -179,6 +189,7 @@ import type {
   SocialStatusType,
   SocialVisibility,
   SupportedCurrency,
+  Vehicle,
 } from '../types/domain';
 
 function clampStr(val: string | undefined, max: number): string {
@@ -1751,6 +1762,13 @@ export async function createShipmentOfflineFirst(params: {
   gpsConsentGranted?: boolean;
   liveGpsEnabled?: boolean;
   publishPublicTracking?: boolean;
+  shipmentType?: 'personal' | 'business';
+  gpsPrivacyMode?: ShipmentPrivacyMode;
+  recipientUid?: string;
+  recipientEmail?: string;
+  senderDialCode?: string;
+  recipientDialCode?: string;
+  gpsSourceType?: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
   resolveTrackingCodeFn?: () => Promise<string>;
   liveCommitFn: (preset: { shipmentId: string; trackingCode: string }) => Promise<void>;
 }): Promise<{ shipmentId: string; trackingCode: string; mode: 'synced' | 'queued_offline' }> {
@@ -1849,6 +1867,13 @@ export async function createShipmentOfflineFirst(params: {
     createdAtIso: nowIso,
     gpsConsentGranted: Boolean(params.gpsConsentGranted),
     liveGpsEnabled: false,
+    shipmentType: params.shipmentType || 'business',
+    gpsPrivacyMode: params.gpsPrivacyMode || 'authorized_only',
+    ...(params.recipientUid ? { recipientUid: clampStr(params.recipientUid, 128) } : {}),
+    ...(params.recipientEmail ? { recipientEmail: clampStr(params.recipientEmail, 254).toLowerCase() } : {}),
+    ...(params.senderDialCode ? { senderDialCode: clampStr(params.senderDialCode, 12) } : {}),
+    ...(params.recipientDialCode ? { recipientDialCode: clampStr(params.recipientDialCode, 12) } : {}),
+    ...(params.gpsSourceType ? { gpsSourceType: params.gpsSourceType } : {}),
     createdAt: nowIso,
     updatedAt: nowIso,
   });
@@ -1947,6 +1972,92 @@ export async function transitionShipmentStatusOfflineFirst(params: {
     recordedOfflineAtIso: new Date(nowMs).toISOString(),
     nextRetryAtMs: nowMs,
   });
+}
+
+export async function createVehicleOfflineFirst(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  registration: string;
+  vehicleType: string;
+  capacityKg: number;
+  branchId?: string;
+  branchName?: string;
+  odometerKm?: number;
+  assignedDriverUid?: string;
+  assignedDriverName?: string;
+  liveCommitFn: (vehicleId: string) => Promise<void>;
+}): Promise<{ vehicleId: string; mode: 'synced' | 'queued_offline' }> {
+  const vehicleId = generateEntityId('veh');
+  const clientTxId = `tx_${vehicleId}`;
+  const scopeActorUid = params.actorUid || params.ownerId;
+
+  if (!isNavigatorOffline()) {
+    try {
+      await withNetworkTimeout(params.liveCommitFn(vehicleId));
+      await markTxApplied({
+        clientTxId,
+        uid: scopeActorUid,
+        businessId: params.businessId,
+        opType: 'vehicle_create',
+        entityId: vehicleId,
+        appliedAtMs: Date.now(),
+      });
+      return { vehicleId, mode: 'synced' };
+    } catch (err) {
+      if (!isLikelyNetworkFailure(err)) throw err;
+    }
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const vehicleDoc: Vehicle = cleanObj({
+    id: vehicleId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: scopeActorUid,
+    registration: clampStr(params.registration, 40),
+    vehicleType: clampStr(params.vehicleType, 60),
+    capacityKg: Math.max(1, roundCurrency(params.capacityKg)),
+    status: 'available',
+    operationalStatus: 'offline',
+    ...(params.branchId ? { branchId: clampStr(params.branchId, 128) } : {}),
+    ...(params.branchName ? { branchName: clampStr(params.branchName, 120) } : {}),
+    ...(typeof params.odometerKm === 'number' && Number.isFinite(params.odometerKm) && params.odometerKm >= 0
+      ? { odometerKm: Math.round(params.odometerKm) }
+      : {}),
+    ...(params.assignedDriverUid ? { assignedDriverUid: clampStr(params.assignedDriverUid, 128) } : {}),
+    ...(params.assignedDriverName ? { assignedDriverName: clampStr(params.assignedDriverName, 120) } : {}),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
+
+  await queueAndNotify({
+    id: `op_${clientTxId}`,
+    clientTxId,
+    scopeKey: buildUserBusinessScope(scopeActorUid, params.businessId),
+    uid: scopeActorUid,
+    businessId: params.businessId,
+    module: 'logistics',
+    opType: 'vehicle_create',
+    entityId: vehicleId,
+    summary: `Vehicle ${vehicleDoc.registration} (${vehicleDoc.vehicleType})`,
+    payload: {
+      vehicleId,
+      ownerId: params.ownerId,
+      registration: vehicleDoc.registration,
+      vehicleType: vehicleDoc.vehicleType,
+      capacityKg: vehicleDoc.capacityKg,
+      vehicleDoc,
+    },
+    status: 'pending',
+    attemptCount: 0,
+    createdAtMs: nowMs,
+    recordedOfflineAtIso: nowIso,
+    nextRetryAtMs: nowMs,
+  });
+
+  return { vehicleId, mode: 'queued_offline' };
 }
 
 // ---------------------------------------------------------------------------
@@ -2579,6 +2690,35 @@ async function replaySingleOperationToFirestore(
         entityType: 'product',
         entityId: op.entityId,
         details: clampStr(`Synced offline stock adjust to ${newQty}. Reason: ${String(p.reason || '')}`, 500),
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return 'synced';
+    }
+
+    case 'vehicle_create': {
+      const existingSnap = await getDocFromServer(doc(db, 'vehicles', op.entityId));
+      if (existingSnap.exists()) return 'synced';
+      const veh = p.vehicleDoc as Vehicle;
+      const vehOwnerId = String(veh.ownerId || resolvedOwnerId);
+      const logId = generateEntityId('log');
+      const batch = writeBatch(db);
+      const payload = cleanObj({
+        ...veh,
+        ownerId: vehOwnerId,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'vehicles', op.entityId), payload);
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: op.businessId,
+        ownerId: vehOwnerId,
+        actorUid: resolvedActorUid,
+        action: 'VEHICLE_REGISTERED',
+        entityType: 'vehicle',
+        entityId: op.entityId,
+        details: clampStr(`Synced offline vehicle ${veh.registration} (${veh.vehicleType})`, 500),
         createdAt: serverTimestamp(),
       });
       await batch.commit();

@@ -58,6 +58,7 @@ export type OfflineOpType =
   | 'shipment_create'
   | 'shipment_status_update'
   | 'shipment_gps_ping'
+  | 'vehicle_create'
   | 'social_post_create'
   | 'social_status_create';
 
@@ -459,6 +460,23 @@ export function validateQueuedOperation(
         lng > 180
       ) {
         return { valid: false, reason: 'Valid coordinates and explicit GPS consent are required.' };
+      }
+      return { valid: true };
+    }
+    case 'vehicle_create': {
+      const cap = Number(p.capacityKg);
+      if (
+        typeof p.registration !== 'string' ||
+        !p.registration.trim() ||
+        typeof p.vehicleType !== 'string' ||
+        !p.vehicleType.trim() ||
+        !Number.isFinite(cap) ||
+        cap <= 0
+      ) {
+        return {
+          valid: false,
+          reason: 'Vehicle registration, type, and positive capacity are required.',
+        };
       }
       return { valid: true };
     }
@@ -1213,6 +1231,10 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
       }
       case 'shipment_gps_ping': {
         summary.pendingGpsCount += 1;
+        break;
+      }
+      case 'vehicle_create': {
+        summary.pendingShipmentsCount += 1;
         break;
       }
       case 'social_post_create':

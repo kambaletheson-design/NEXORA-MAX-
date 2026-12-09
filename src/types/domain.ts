@@ -761,9 +761,30 @@ export interface Harvest {
   updatedAt?: unknown;
 }
 
-export type VehicleOperationalStatus = 'moving' | 'stopped' | 'offline' | 'arrived';
+export type VehicleOperationalStatus = 'moving' | 'stopped' | 'offline' | 'arrived' | 'gps_signal_lost';
+
+export type GpsSignalHealthState = 'live' | 'gps_signal_lost' | 'offline';
 
 export type LogisticsRole = 'logistics_admin' | 'dispatcher' | 'driver';
+
+export type FleetRbacRole =
+  | 'owner'
+  | 'administrator'
+  | 'fleet_manager'
+  | 'dispatcher'
+  | 'driver'
+  | 'read_only';
+
+export type ShipmentPrivacyMode = 'authorized_only' | 'public_with_consent';
+
+export type GpsAdapterKey =
+  | 'teltonika_json'
+  | 'traccar_osmand'
+  | 'queclink_json'
+  | 'concox_json'
+  | 'custom_fleet_webhook';
+
+export type GpsDistanceUnit = 'km' | 'mi';
 
 export interface Vehicle {
   id: string;
@@ -775,6 +796,7 @@ export interface Vehicle {
   capacityKg: number;
   status: 'available' | 'in_transit' | 'maintenance';
   operationalStatus?: VehicleOperationalStatus;
+  gpsSignalHealth?: GpsSignalHealthState;
   branchId?: string;
   branchName?: string;
   currentLat?: number;
@@ -785,6 +807,11 @@ export interface Vehicle {
   activeTripId?: string;
   assignedDriverUid?: string;
   assignedDriverName?: string;
+  gpsDeviceId?: string;
+  gpsDeviceName?: string;
+  gpsAdapter?: GpsAdapterKey;
+  gpsSourceType?: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
+  lastTelemetryError?: string;
   odometerKm?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -893,6 +920,15 @@ export interface Shipment {
   recipientConfirmCodeHash?: string;
   customerConfirmedAt?: string;
   customerConfirmationNote?: string;
+  shipmentType?: 'personal' | 'business';
+  gpsPrivacyMode?: ShipmentPrivacyMode;
+  recipientUid?: string;
+  recipientEmail?: string;
+  senderDialCode?: string;
+  recipientDialCode?: string;
+  gpsDeviceId?: string;
+  gpsSourceType?: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
+  accessTokenExpiresAtIso?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -1224,6 +1260,204 @@ export interface CommunityReport {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+// ---------------------------------------------------------------------------
+// NEXORA MAX GLOBAL TRACKING PLATFORM & GPS HARDWARE GATEWAY
+// ---------------------------------------------------------------------------
+
+export interface ShipmentParticipant {
+  id: string;
+  shipmentId: string;
+  trackingCode: string;
+  businessId: string;
+  ownerId: string;
+  uid: string;
+  email?: string;
+  phone?: string;
+  displayName: string;
+  role: 'sender' | 'recipient' | 'driver' | 'dispatcher';
+  status: 'invited' | 'accepted' | 'declined' | 'revoked';
+  canViewLiveGps: boolean;
+  canConfirmDelivery: boolean;
+  invitedByUid: string;
+  acceptedAtIso?: string;
+  revokedAtIso?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TrackingInvite {
+  id: string;
+  shipmentId: string;
+  trackingCode: string;
+  businessId: string;
+  ownerId: string;
+  inviterUid: string;
+  inviterName: string;
+  origin: string;
+  destination: string;
+  recipientName: string;
+  recipientEmail?: string;
+  recipientPhone?: string;
+  recipientUid?: string;
+  tokenHash: string;
+  expiresAtIso: string;
+  status: 'pending' | 'accepted' | 'declined' | 'revoked' | 'expired';
+  respondedAtIso?: string;
+  respondedByUid?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TrackingPermission {
+  id: string;
+  shipmentId: string;
+  trackingCode: string;
+  businessId: string;
+  ownerId: string;
+  subjectType: 'driver' | 'vehicle' | 'recipient' | 'share_link';
+  subjectUid?: string;
+  tokenHash?: string;
+  consentGranted: boolean;
+  active: boolean;
+  expiresAtIso?: string;
+  revokedAtIso?: string;
+  revokedByUid?: string;
+  reason?: string;
+  updatedByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface GpsProvider {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  name: string;
+  adapter: GpsAdapterKey;
+  webhookPath: string;
+  apiEndpoint?: string;
+  authMode: 'bearer_token' | 'hmac_sha256';
+  secretHash: string;
+  secretPreview: string;
+  status: 'active' | 'paused' | 'disconnected';
+  lastCommunicationAtIso?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface GpsDevice {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  providerId?: string;
+  adapter: GpsAdapterKey;
+  deviceName: string;
+  hardwareImeiOrSerial: string;
+  assignedVehicleId?: string;
+  assignedVehicleReg?: string;
+  ingestTokenHash: string;
+  tokenPreview: string;
+  connectionStatus: 'online' | 'gps_signal_lost' | 'offline' | 'disconnected';
+  lastCommunicationAtIso?: string;
+  lastValidFixAtIso?: string;
+  lastLat?: number;
+  lastLng?: number;
+  lastSpeedKmh?: number;
+  lastHeadingDeg?: number;
+  lastAccuracyMeters?: number;
+  batteryPct?: number;
+  lastAnomalyReason?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TrackingSession {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  shipmentId?: string;
+  trackingCode?: string;
+  vehicleId?: string;
+  tripId?: string;
+  driverUid?: string;
+  deviceId?: string;
+  sourceType: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
+  consentGranted: boolean;
+  status: 'active' | 'paused' | 'ended' | 'revoked';
+  tokenHash?: string;
+  expiresAtIso?: string;
+  startedAtIso: string;
+  endedAtIso?: string;
+  lastHeartbeatAtIso?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface LiveLocationRecord {
+  id: string;
+  entityType: 'shipment' | 'vehicle';
+  shipmentId?: string;
+  vehicleId?: string;
+  deviceId?: string;
+  businessId: string;
+  ownerId: string;
+  assignedDriverUid?: string;
+  lat: number;
+  lng: number;
+  speedKmh?: number;
+  headingDeg?: number;
+  accuracyMeters?: number;
+  batteryPct?: number;
+  sourceType: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
+  signalHealth: GpsSignalHealthState;
+  operationalStatus: VehicleOperationalStatus;
+  consentGranted: boolean;
+  timestampUtc: string;
+  updatedAt?: unknown;
+}
+
+export interface GpsTelemetryPoint {
+  id: string;
+  entityId: string;
+  entityType: 'shipment' | 'vehicle';
+  businessId: string;
+  ownerId: string;
+  lat: number;
+  lng: number;
+  speedKmh?: number;
+  headingDeg?: number;
+  accuracyMeters?: number;
+  batteryPct?: number;
+  sourceType: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
+  timestampUtc: string;
+  createdAt?: unknown;
+}
+
+export interface SecurityAuditLogRecord {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  actorUid?: string;
+  eventType:
+    | 'invalid_device_auth'
+    | 'replay_blocked'
+    | 'gps_spoofing_flagged'
+    | 'unauthorized_tracking_attempt'
+    | 'expired_token_rejected'
+    | 'revoked_access_rejected'
+    | 'gps_consent_revoked'
+    | 'device_registered'
+    | 'device_disconnected';
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  targetId?: string;
+  details: string;
+  timestampUtc: string;
+  createdAt?: unknown;
+}
+
 
 export interface AdminUserRecord {
   uid: string;
@@ -1990,6 +2224,8 @@ export interface PublicShipmentRecord {
   lastGpsUpdateAt?: string;
   gpsSpeedKmh?: number;
   vehicleOperationalStatus?: VehicleOperationalStatus;
+  gpsSignalHealth?: GpsSignalHealthState;
+  gpsAccessRequiresAuthorization?: boolean;
   deliveredAt?: string;
   customerConfirmed?: boolean;
   customerConfirmedAt?: string;

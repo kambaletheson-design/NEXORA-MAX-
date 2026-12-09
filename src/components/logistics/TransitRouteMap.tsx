@@ -22,8 +22,13 @@ import {
   type ComputedGoogleRouteInfo,
   type LiveMapItem,
 } from './GoogleLiveTrackMap';
+import {
+  formatDistanceWithUnit,
+  formatUtcToLocalTimestamp,
+} from '../../../shared/personalTrackingEngine';
 import type {
   DeliveryTrackingLog,
+  GpsDistanceUnit,
   Shipment,
   Vehicle,
   VehicleOperationalStatus,
@@ -51,6 +56,8 @@ function opStatusBadgeClass(status: VehicleOperationalStatus): string {
   switch (status) {
     case 'moving':
       return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800';
+    case 'gps_signal_lost':
+      return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800';
     case 'stopped':
       return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800';
     case 'arrived':
@@ -72,6 +79,7 @@ export function TransitRouteMap({
 }: TransitRouteMapProps) {
   const { t, i18n } = useTranslation();
   const [filterMode, setFilterMode] = useState<'active' | 'all'>('active');
+  const [distanceUnit, setDistanceUnit] = useState<GpsDistanceUnit>('km');
   const [googleRouteInfo, setGoogleRouteInfo] = useState<ComputedGoogleRouteInfo | null>(null);
 
   const analyzed = useMemo(() => {
@@ -219,7 +227,31 @@ export function TransitRouteMap({
             {t('logistics.nx.liveMapSubtitle')}
           </p>
         </div>
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950" aria-label={t('logistics.nx.unitToggleLabel')}>
+            <button
+              type="button"
+              onClick={() => setDistanceUnit('km')}
+              className={`px-2 py-1 rounded-md font-semibold ${
+                distanceUnit === 'km'
+                  ? 'bg-[#079B87] text-white'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {t('logistics.nx.kmUnit')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDistanceUnit('mi')}
+              className={`px-2 py-1 rounded-md font-semibold ${
+                distanceUnit === 'mi'
+                  ? 'bg-[#079B87] text-white'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {t('logistics.nx.miUnit')}
+            </button>
+          </div>
           <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950">
             <button
               type="button"
@@ -278,6 +310,7 @@ export function TransitRouteMap({
               defaultCenter={defaultCenter}
               defaultZoom={6}
               language={i18n.language}
+              distanceUnit={distanceUnit}
               onRouteComputed={setGoogleRouteInfo}
               className="w-full h-full"
             />
@@ -289,7 +322,7 @@ export function TransitRouteMap({
               {googleRouteInfo && focusedEntry && (
                 <span className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-mono">
                   <RouteIcon className="w-3 h-3" />
-                  {googleRouteInfo.distanceKm} km · ~{googleRouteInfo.durationMinutes}m
+                  {formatDistanceWithUnit(googleRouteInfo.distanceKm, distanceUnit)} · ~{googleRouteInfo.durationMinutes}m
                 </span>
               )}
             </div>
@@ -352,18 +385,26 @@ export function TransitRouteMap({
                     </span>
                     {directKm !== null && (
                       <span className="font-mono-tabular font-semibold text-slate-700 dark:text-slate-300">
-                        {directKm} km
+                        {formatDistanceWithUnit(directKm, distanceUnit)}
                       </span>
                     )}
                   </div>
                   <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px]">
                     <span
                       className={`inline-flex items-center gap-1 font-medium ${
-                        gpsEval.isLive ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'
+                        gpsEval.isLive
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : operationalStatus === 'gps_signal_lost'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-slate-500'
                       }`}
                     >
                       <Radio className="w-3 h-3" />
-                      {gpsEval.isLive ? t('logistics.nx.liveGpsActive') : t('logistics.nx.gpsCheckpointMode')}
+                      {gpsEval.isLive
+                        ? t('logistics.nx.liveGpsActive')
+                        : operationalStatus === 'gps_signal_lost'
+                          ? t('logistics.nx.gpsSignalLostBadge')
+                          : t('logistics.nx.gpsCheckpointMode')}
                     </span>
                     <button
                       type="button"
@@ -400,13 +441,18 @@ export function TransitRouteMap({
                             {v.registration}
                           </span>
                           <span className="text-[11px] text-slate-500 ms-2">{v.vehicleType}</span>
+                          {v.lastGpsUpdateAt && (
+                            <div className="text-[10px] font-mono text-slate-400">
+                              {formatUtcToLocalTimestamp(v.lastGpsUpdateAt, i18n.language)}
+                            </div>
+                          )}
                         </div>
                         <span
                           className={`px-2 py-0.5 rounded border text-[10px] font-semibold uppercase ${opStatusBadgeClass(
                             op,
                           )}`}
                         >
-                          {op}
+                          {op === 'gps_signal_lost' ? t('logistics.nx.gpsSignalLostBadge') : op}
                         </span>
                       </div>
                     );

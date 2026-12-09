@@ -11,7 +11,11 @@ import {
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
 import { MapPin, Navigation, Radio, Truck, WifiOff } from 'lucide-react';
-import type { VehicleOperationalStatus } from '../../types/domain';
+import {
+  formatSpeedWithUnit,
+  formatUtcToLocalTimestamp,
+} from '../../../shared/personalTrackingEngine';
+import type { GpsDistanceUnit, VehicleOperationalStatus } from '../../types/domain';
 
 export interface LiveMapRoutePoint {
   lat: number;
@@ -48,6 +52,7 @@ interface GoogleLiveTrackMapProps {
   defaultZoom?: number;
   language?: string;
   region?: string;
+  distanceUnit?: GpsDistanceUnit;
   publicMode?: boolean;
   className?: string;
   onRouteComputed?: (info: ComputedGoogleRouteInfo | null) => void;
@@ -66,6 +71,8 @@ function getOperationalPinColors(status: VehicleOperationalStatus | undefined) {
       return { background: '#059669', borderColor: '#065f46', glyphColor: '#ffffff' };
     case 'stopped':
       return { background: '#d97706', borderColor: '#92400e', glyphColor: '#ffffff' };
+    case 'gps_signal_lost':
+      return { background: '#b45309', borderColor: '#78350f', glyphColor: '#ffffff' };
     case 'arrived':
       return { background: '#079B87', borderColor: '#065f52', glyphColor: '#ffffff' };
     case 'offline':
@@ -254,11 +261,15 @@ function MapBoundsFitter({ items }: { items: LiveMapItem[] }) {
 function VehicleMarkerWithInfo({
   item,
   isSelected,
+  distanceUnit,
+  language,
   publicMode,
   onSelect,
 }: {
   item: LiveMapItem;
   isSelected: boolean;
+  distanceUnit: GpsDistanceUnit;
+  language: string;
   publicMode?: boolean;
   onSelect?: () => void;
 }) {
@@ -291,7 +302,7 @@ function VehicleMarkerWithInfo({
       {infoOpen && marker && (
         <InfoWindow
           anchor={marker}
-          maxWidth={260}
+          maxWidth={270}
           onCloseClick={() => setInfoOpen(false)}
         >
           <div className="p-1 text-slate-900 space-y-1 text-xs">
@@ -303,12 +314,12 @@ function VehicleMarkerWithInfo({
             )}
             {typeof item.speedKmh === 'number' && (
               <div className="text-[11px] text-slate-500">
-                Speed: {item.speedKmh} km/h
+                Speed: {formatSpeedWithUnit(item.speedKmh, distanceUnit)}
               </div>
             )}
             {item.lastUpdatedAt && (
               <div className="text-[11px] font-mono text-slate-500">
-                Updated: {item.lastUpdatedAt.slice(0, 16).replace('T', ' ')}
+                LAST UPDATED: {formatUtcToLocalTimestamp(item.lastUpdatedAt, language)}
               </div>
             )}
           </div>
@@ -326,6 +337,7 @@ export function GoogleLiveTrackMap({
   defaultZoom = 6,
   language = 'en',
   region = 'TZ',
+  distanceUnit = 'km',
   publicMode = false,
   className = 'w-full h-full min-h-[300px]',
   onRouteComputed,
@@ -374,7 +386,7 @@ export function GoogleLiveTrackMap({
         <div className="space-y-1 max-w-md">
           <p className="text-xs font-bold text-[#101B35] dark:text-slate-100">
             {!isOnline
-              ? 'Offline Telemetry View (Map tiles pause until internet resumes)'
+              ? 'OFFLINE — Saved Telemetry Snapshot (Map tiles pause until internet resumes)'
               : 'Live GPS Coordinate Telemetry'}
           </p>
           {selectedItem ? (
@@ -387,11 +399,14 @@ export function GoogleLiveTrackMap({
                   <span>
                     GPS: {selectedItem.current.lat.toFixed(5)}, {selectedItem.current.lng.toFixed(5)}
                   </span>
+                  {typeof selectedItem.speedKmh === 'number' && (
+                    <span>· {formatSpeedWithUnit(selectedItem.speedKmh, distanceUnit)}</span>
+                  )}
                 </p>
               )}
               {selectedItem.lastUpdatedAt && (
                 <p className="text-slate-500">
-                  Last update: {selectedItem.lastUpdatedAt.slice(0, 19).replace('T', ' ')}
+                  LAST UPDATED: {formatUtcToLocalTimestamp(selectedItem.lastUpdatedAt, language)}
                 </p>
               )}
             </div>
@@ -456,6 +471,8 @@ export function GoogleLiveTrackMap({
               item={item}
               isSelected={Boolean(selectedItem && item.id === selectedItem.id)}
               publicMode={publicMode}
+              distanceUnit={distanceUnit}
+              language={language}
               onSelect={() => onSelectItem?.(item.id)}
             />
           ))}

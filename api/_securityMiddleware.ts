@@ -397,6 +397,81 @@ export const trackingCodeIssueRequestSchema = z.object({
     .regex(/^[a-zA-Z0-9_-]{1,128}$/, 'Invalid businessId format'),
 });
 
+export const gpsAdapterEnum = z.enum([
+  'teltonika_json',
+  'traccar_osmand',
+  'queclink_json',
+  'concox_json',
+  'custom_fleet_webhook',
+]);
+
+export const gpsProviderCreateSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  name: z.string().trim().min(2).max(120),
+  adapter: gpsAdapterEnum,
+  authMode: z.enum(['bearer_token', 'hmac_sha256']).default('bearer_token'),
+  apiEndpoint: z.string().trim().max(300).optional(),
+});
+
+export const gpsDeviceRegisterSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  providerId: z.string().trim().max(128).optional(),
+  adapter: gpsAdapterEnum,
+  deviceName: z.string().trim().min(2).max(120),
+  hardwareImeiOrSerial: z.string().trim().min(2).max(80).regex(/^[a-zA-Z0-9_.:-]+$/),
+  assignedVehicleId: z.string().trim().max(128).optional(),
+  assignedVehicleReg: z.string().trim().max(40).optional(),
+});
+
+export const gpsDeviceAssignSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  vehicleId: z.string().trim().min(1).max(128),
+  vehicleReg: z.string().trim().min(1).max(40),
+});
+
+export const gpsDeviceDisconnectSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  reason: z.string().trim().max(240).optional(),
+});
+
+export const trackingShareTokenCreateSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  shipmentId: z.string().trim().min(1).max(128),
+  trackingCode: z.string().trim().min(2).max(64),
+  ttlHours: z.number().finite().min(1).max(720).optional(),
+  subjectType: z.enum(['recipient', 'share_link']).default('share_link'),
+});
+
+export const trackingAccessCheckSchema = z.object({
+  trackingCode: z.string().trim().min(2).max(64),
+  token: z.string().trim().max(256).optional(),
+});
+
+export const trackingRevokeSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  shipmentId: z.string().trim().min(1).max(128),
+  trackingCode: z.string().trim().min(2).max(64),
+  permissionId: z.string().trim().max(260).optional(),
+  inviteId: z.string().trim().max(260).optional(),
+  revokeDriverConsent: z.boolean().optional(),
+  reason: z.string().trim().max(240).optional(),
+});
+
+export const driverHeartbeatSchema = z.object({
+  businessId: z.string().trim().min(1).max(128),
+  shipmentId: z.string().trim().max(128).optional(),
+  vehicleId: z.string().trim().max(128).optional(),
+  tripId: z.string().trim().max(128).optional(),
+  lat: z.number().finite().min(-90).max(90),
+  lng: z.number().finite().min(-180).max(180),
+  speedKmh: z.number().finite().min(0).max(400).optional(),
+  headingDeg: z.number().finite().min(0).max(360).optional(),
+  accuracyMeters: z.number().finite().min(0).max(50000).optional(),
+  batteryPct: z.number().finite().min(0).max(100).optional(),
+  gpsConsentGranted: z.boolean(),
+  timestampUtc: z.string().trim().max(40).optional(),
+});
+
 function isPrivateOrBlockedHost(hostname: string): boolean {
   const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return true;

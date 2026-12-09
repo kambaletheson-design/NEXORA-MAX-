@@ -43,6 +43,7 @@ import {
   createExpenseOfflineFirst,
   createMarketplaceOrderOfflineFirst,
   createProductOfflineFirst,
+  createVehicleOfflineFirst,
   recordDebtEntryPaymentOfflineFirst,
   recordDebtPaymentOfflineFirst,
   recordSaleOfflineFirst,
@@ -2651,60 +2652,78 @@ export async function createVehicle(params: {
   assignedDriverUid?: string;
   assignedDriverName?: string;
 }): Promise<string> {
-  const id = generateEntityId('veh');
-  const logId = generateEntityId('log');
-  const batch = writeBatch(db);
-
-  const vehiclePayload: Record<string, unknown> = {
-    id,
-    businessId: params.businessId,
-    ownerId: params.ownerId,
-    createdBy: params.actorUid,
-    registration: clampStr(params.registration, 40),
-    vehicleType: clampStr(params.vehicleType, 60),
-    capacityKg: Math.max(1, roundCurrency(params.capacityKg)),
-    status: 'available',
-    operationalStatus: 'offline',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  const cleanBranchId = clampStr(params.branchId || '', 128);
-  const cleanBranchName = clampStr(params.branchName || '', 120);
-  const cleanDrvUid = clampStr(params.assignedDriverUid || '', 128);
-  const cleanDrvName = clampStr(params.assignedDriverName || '', 120);
-  if (cleanBranchId) vehiclePayload.branchId = cleanBranchId;
-  if (cleanBranchName) vehiclePayload.branchName = cleanBranchName;
-  if (
-    typeof params.odometerKm === 'number' &&
-    Number.isFinite(params.odometerKm) &&
-    params.odometerKm >= 0
-  ) {
-    vehiclePayload.odometerKm = Math.round(params.odometerKm);
-  }
-  if (cleanDrvUid) vehiclePayload.assignedDriverUid = cleanDrvUid;
-  if (cleanDrvName) vehiclePayload.assignedDriverName = cleanDrvName;
-
-  batch.set(doc(db, 'vehicles', id), vehiclePayload);
-
-  batch.set(doc(db, 'audit_logs', logId), {
-    id: logId,
+  const res = await createVehicleOfflineFirst({
     businessId: params.businessId,
     ownerId: params.ownerId,
     actorUid: params.actorUid,
-    action: 'VEHICLE_REGISTERED',
-    entityType: 'vehicle',
-    entityId: id,
-    details: clampStr(`Registered vehicle ${params.registration} (${params.vehicleType})`, 500),
-    createdAt: serverTimestamp(),
+    registration: params.registration,
+    vehicleType: params.vehicleType,
+    capacityKg: params.capacityKg,
+    branchId: params.branchId,
+    branchName: params.branchName,
+    odometerKm: params.odometerKm,
+    assignedDriverUid: params.assignedDriverUid,
+    assignedDriverName: params.assignedDriverName,
+    liveCommitFn: async (vehicleId: string) => {
+      const logId = generateEntityId('log');
+      const batch = writeBatch(db);
+
+      const vehiclePayload: Record<string, unknown> = {
+        id: vehicleId,
+        businessId: params.businessId,
+        ownerId: params.ownerId,
+        createdBy: params.actorUid,
+        registration: clampStr(params.registration, 40),
+        vehicleType: clampStr(params.vehicleType, 60),
+        capacityKg: Math.max(1, roundCurrency(params.capacityKg)),
+        status: 'available',
+        operationalStatus: 'offline',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      const cleanBranchId = clampStr(params.branchId || '', 128);
+      const cleanBranchName = clampStr(params.branchName || '', 120);
+      const cleanDrvUid = clampStr(params.assignedDriverUid || '', 128);
+      const cleanDrvName = clampStr(params.assignedDriverName || '', 120);
+      if (cleanBranchId) vehiclePayload.branchId = cleanBranchId;
+      if (cleanBranchName) vehiclePayload.branchName = cleanBranchName;
+      if (
+        typeof params.odometerKm === 'number' &&
+        Number.isFinite(params.odometerKm) &&
+        params.odometerKm >= 0
+      ) {
+        vehiclePayload.odometerKm = Math.round(params.odometerKm);
+      }
+      if (cleanDrvUid) vehiclePayload.assignedDriverUid = cleanDrvUid;
+      if (cleanDrvName) vehiclePayload.assignedDriverName = cleanDrvName;
+
+      batch.set(doc(db, 'vehicles', vehicleId), vehiclePayload);
+
+      batch.set(doc(db, 'audit_logs', logId), {
+        id: logId,
+        businessId: params.businessId,
+        ownerId: params.ownerId,
+        actorUid: params.actorUid,
+        action: 'VEHICLE_REGISTERED',
+        entityType: 'vehicle',
+        entityId: vehicleId,
+        details: clampStr(
+          `Registered vehicle ${params.registration} (${params.vehicleType})`,
+          500,
+        ),
+        createdAt: serverTimestamp(),
+      });
+
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `vehicles/${vehicleId}`);
+      }
+    },
   });
 
-  try {
-    await batch.commit();
-    return id;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `vehicles/${id}`);
-  }
+  return res.vehicleId;
 }
 
 export async function updateVehicleStatus(vehicle: Vehicle, status: Vehicle['status']) {
