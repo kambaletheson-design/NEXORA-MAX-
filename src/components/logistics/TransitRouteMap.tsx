@@ -471,7 +471,13 @@ export function TransitRouteMap({
                           operationalStatus,
                         )}`}
                       >
-                        {operationalStatus}
+                        {t(
+                          `logistics.nx.opStatus${operationalStatus
+                            .split('_')
+                            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                            .join('')}`,
+                          { defaultValue: operationalStatus },
+                        )}
                       </span>
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
                         {statusLabel}
@@ -555,7 +561,15 @@ export function TransitRouteMap({
                             op,
                           )}`}
                         >
-                          {op === 'gps_signal_lost' ? t('logistics.nx.gpsSignalLostBadge') : op}
+                          {op === 'gps_signal_lost'
+                            ? t('logistics.nx.gpsSignalLostBadge')
+                            : t(
+                                `logistics.nx.opStatus${op
+                                  .split('_')
+                                  .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                                  .join('')}`,
+                                { defaultValue: op },
+                              )}
                         </span>
                       </div>
                     );

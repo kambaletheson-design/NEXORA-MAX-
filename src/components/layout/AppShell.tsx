@@ -406,7 +406,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     },
     {
       id: 'track',
-      label: 'Track',
+      label: t('bottomNav.track'),
       to: '/logistics',
       icon: Truck,
       module: 'tracking',
@@ -685,7 +685,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <button
           type="button"
           onClick={toggleDesktopCollapse}
-          aria-label={compact ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-label={compact ? t('common.sidebarExpand') : t('common.sidebarCollapse')}
           className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors ms-auto"
         >
           {compact ? (
@@ -822,7 +822,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
               )}
               <span className="hidden xl:inline text-xs font-semibold text-slate-800 dark:text-slate-100 max-w-[110px] truncate">
-                {profile?.displayName || 'Account'}
+                {profile?.displayName || t('common.account')}
               </span>
               <ChevronDown
                 className={`w-3.5 h-3.5 text-slate-400 hidden md:block shrink-0 transition-transform ${

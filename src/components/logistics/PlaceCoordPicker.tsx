@@ -83,7 +83,7 @@ function useAutocompleteSuggestions(inputString: string) {
           if (/RESOURCE_EXHAUSTED|OVER_QUERY_LIMIT|429|quota/i.test(msg)) {
             window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
           }
-          setError('Unable to fetch place suggestions right now.');
+          setError('logistics.nx.placeSuggestionsError');
         });
     }, 300);
 
@@ -115,6 +115,7 @@ function PlacesSearchInner({
 }: {
   onSelectPlace: (lat: number, lng: number, label: string) => void;
 }) {
+  const { t } = useTranslation();
   const [queryText, setQueryText] = useState('');
   const [selecting, setSelecting] = useState(false);
   const { suggestions, isLoading, error, resetSession } = useAutocompleteSuggestions(queryText);
@@ -158,14 +159,14 @@ function PlacesSearchInner({
           type="text"
           value={queryText}
           onChange={(e) => setQueryText(e.target.value)}
-          placeholder="Search city, depot, port, or address..."
+          placeholder={t('logistics.nx.placeSearchPlaceholder')}
           className="w-full ps-8 pe-8 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
         />
         {(isLoading || selecting) && (
           <Loader2 className="w-3.5 h-3.5 text-teal-600 animate-spin absolute end-2.5 top-1/2 -translate-y-1/2" />
         )}
       </div>
-      {error && <p className="text-[11px] text-amber-600 mt-1">{error}</p>}
+      {error && <p className="text-[11px] text-amber-600 mt-1">{t(error)}</p>}
       {suggestions.length > 0 && (
         <ul className="absolute z-40 mt-1 w-full max-h-44 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg divide-y divide-slate-100 dark:divide-slate-800">
           {suggestions.map((s, idx) => {
@@ -272,7 +273,7 @@ export function PlaceCoordPicker({
         <APIProvider
           apiKey={apiKey}
           libraries={['routes', 'places', 'marker']}
-          language={i18n.language === 'sw' ? 'sw' : i18n.language === 'fr' ? 'fr' : 'en'}
+          language={(i18n.language || 'en').split('-')[0].toLowerCase()}
           region="TZ"
         >
           <PlacesSearchInner

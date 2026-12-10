@@ -50,21 +50,112 @@ export type SupportedLanguage =
   | 'pt'
   | 'de'
   | 'zh'
+  | 'ja'
   | 'hi'
-  | 'it';
+  | 'it'
+  | 'ru'
+  | 'tr'
+  | 'id'
+  | 'ko';
 
 export interface LanguageOption {
   code: SupportedLanguage;
   nativeName: string;
   englishName: string;
   dir: 'ltr' | 'rtl';
+  intlLocale: string;
 }
 
+export const RTL_LANGUAGE_CODES: ReadonlySet<SupportedLanguage> = new Set<SupportedLanguage>(['ar']);
+
 export const LANGUAGE_OPTIONS: LanguageOption[] = [
-  { code: 'sw', nativeName: 'Kiswahili', englishName: 'Swahili', dir: 'ltr' },
-  { code: 'en', nativeName: 'English', englishName: 'English', dir: 'ltr' },
-  { code: 'fr', nativeName: 'Français', englishName: 'French', dir: 'ltr' },
+  { code: 'sw', nativeName: 'Kiswahili', englishName: 'Swahili', dir: 'ltr', intlLocale: 'sw-TZ' },
+  { code: 'en', nativeName: 'English', englishName: 'English', dir: 'ltr', intlLocale: 'en-US' },
+  { code: 'fr', nativeName: 'Français', englishName: 'French', dir: 'ltr', intlLocale: 'fr-FR' },
+  { code: 'ar', nativeName: 'العربية', englishName: 'Arabic', dir: 'rtl', intlLocale: 'ar-SA' },
+  { code: 'es', nativeName: 'Español', englishName: 'Spanish', dir: 'ltr', intlLocale: 'es-ES' },
+  { code: 'pt', nativeName: 'Português', englishName: 'Portuguese', dir: 'ltr', intlLocale: 'pt-BR' },
+  { code: 'de', nativeName: 'Deutsch', englishName: 'German', dir: 'ltr', intlLocale: 'de-DE' },
+  { code: 'zh', nativeName: '中文', englishName: 'Chinese', dir: 'ltr', intlLocale: 'zh-CN' },
+  { code: 'ja', nativeName: '日本語', englishName: 'Japanese', dir: 'ltr', intlLocale: 'ja-JP' },
+  { code: 'hi', nativeName: 'हिन्दी', englishName: 'Hindi', dir: 'ltr', intlLocale: 'hi-IN' },
+  { code: 'it', nativeName: 'Italiano', englishName: 'Italian', dir: 'ltr', intlLocale: 'it-IT' },
+  { code: 'ru', nativeName: 'Русский', englishName: 'Russian', dir: 'ltr', intlLocale: 'ru-RU' },
+  { code: 'tr', nativeName: 'Türkçe', englishName: 'Turkish', dir: 'ltr', intlLocale: 'tr-TR' },
+  { code: 'id', nativeName: 'Bahasa Indonesia', englishName: 'Indonesian', dir: 'ltr', intlLocale: 'id-ID' },
+  { code: 'ko', nativeName: '한국어', englishName: 'Korean', dir: 'ltr', intlLocale: 'ko-KR' },
 ];
+
+export const SUPPORTED_LANGUAGES: readonly SupportedLanguage[] = LANGUAGE_OPTIONS.map((o) => o.code);
+
+const SUPPORTED_LANGUAGE_SET = new Set<string>(SUPPORTED_LANGUAGES);
+
+const LANGUAGE_ALIASES: Record<string, SupportedLanguage> = {
+  in: 'id',
+  ind: 'id',
+  jpn: 'ja',
+  zho: 'zh',
+  chi: 'zh',
+  ara: 'ar',
+  swa: 'sw',
+  eng: 'en',
+  fra: 'fr',
+  fre: 'fr',
+  spa: 'es',
+  por: 'pt',
+  deu: 'de',
+  ger: 'de',
+  hin: 'hi',
+  ita: 'it',
+  rus: 'ru',
+  tur: 'tr',
+  kor: 'ko',
+};
+
+export function tryParseSupportedLanguage(raw: unknown): SupportedLanguage | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  const base = trimmed.split(/[-_]/)[0] || '';
+  if (SUPPORTED_LANGUAGE_SET.has(base)) {
+    return base as SupportedLanguage;
+  }
+  return LANGUAGE_ALIASES[base] ?? null;
+}
+
+export function normalizeSupportedLanguage(
+  raw: unknown,
+  fallback: SupportedLanguage = 'en',
+): SupportedLanguage {
+  return tryParseSupportedLanguage(raw) ?? fallback;
+}
+
+export function getLanguageDirection(lang: unknown): 'ltr' | 'rtl' {
+  const code = tryParseSupportedLanguage(lang);
+  return code && RTL_LANGUAGE_CODES.has(code) ? 'rtl' : 'ltr';
+}
+
+export function getDefaultLocaleForLanguage(lang: unknown): string {
+  const code = tryParseSupportedLanguage(lang);
+  const found = code ? LANGUAGE_OPTIONS.find((o) => o.code === code) : undefined;
+  return found?.intlLocale || 'en-US';
+}
+
+export function detectDeviceLanguage(fallback: SupportedLanguage = 'sw'): SupportedLanguage {
+  if (typeof navigator === 'undefined') return fallback;
+  const candidates: string[] = [];
+  if (Array.isArray(navigator.languages)) {
+    candidates.push(...navigator.languages);
+  }
+  if (navigator.language) {
+    candidates.push(navigator.language);
+  }
+  for (const tag of candidates) {
+    const matched = tryParseSupportedLanguage(tag);
+    if (matched) return matched;
+  }
+  return fallback;
+}
 
 export type SupportedCurrency =
   | 'USD'

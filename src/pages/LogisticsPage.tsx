@@ -1297,6 +1297,7 @@ export function LogisticsPage() {
           const active = tab === item.key;
           return (
               <button
+                key={item.key}
                 type="button"
                 onClick={() => selectTab(item.key)}
                 className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg text-xs font-medium transition-colors ${

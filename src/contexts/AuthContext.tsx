@@ -108,6 +108,8 @@ import {
 import {
   DEFAULT_NOTIFICATION_CATEGORIES,
   USER_ROLES,
+  detectDeviceLanguage,
+  normalizeSupportedLanguage,
   type AiReport,
   AuditLog,
   Business,
@@ -445,7 +447,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   });
 
   const [language, setLanguage] = useState<SupportedLanguage>(() => {
-    return isSupportedLanguage(i18n.language) ? i18n.language : 'sw';
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('nexora_lang');
+      if (saved && isSupportedLanguage(saved)) return saved;
+    }
+    return isSupportedLanguage(i18n.language) ? i18n.language : detectDeviceLanguage('sw');
   });
 
   useEffect(() => {
@@ -938,8 +944,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       numberFormat: activeBusiness?.numberFormat || 'en-US',
       dateFormat: activeBusiness?.dateFormat || 'DD MMM YYYY',
       timezone: activeBusiness?.timezone || DEFAULT_TIMEZONE,
+      language,
     }),
-    [activeBusiness?.numberFormat, activeBusiness?.dateFormat, activeBusiness?.timezone],
+    [activeBusiness?.numberFormat, activeBusiness?.dateFormat, activeBusiness?.timezone, language],
   );
 
   const fmtMoney = useMemo(
@@ -2426,11 +2433,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const changeLanguage = async (lang: SupportedLanguage) => {
-    setLanguage(lang);
-    localStorage.setItem('nexora_lang', lang);
-    await setAppLanguage(lang);
+    const normalized = normalizeSupportedLanguage(lang, 'en');
+    setLanguage(normalized);
+    localStorage.setItem('nexora_lang', normalized);
+    await setAppLanguage(normalized);
     if (user && emailVerified && profile) {
-      await updateUserLanguage(user.uid, lang);
+      await updateUserLanguage(user.uid, normalized);
     }
   };
 

@@ -1,87 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowRight, ChevronLeft, ChevronRight, FastForward, Sparkles } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { NexoraLogoMark } from '../components/layout/NexoraLogo';
-
-interface SlideItem {
-  id: number;
-  titleSw: string;
-  subtitleSw: string;
-  titleEn: string;
-  subtitleEn: string;
-  titleFr: string;
-  subtitleFr: string;
-  badgeSw: string;
-  badgeEn: string;
-  badgeFr: string;
-}
+import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
 
 const SLIDE_INTERVAL_MS = 3000;
 
-const SLIDES: SlideItem[] = [
-  {
-    id: 0,
-    badgeSw: 'JUKWAA LA BIASHARA',
-    badgeEn: 'BUSINESS PLATFORM',
-    badgeFr: 'PLATEFORME D’AFFAIRES',
-    titleSw: 'Karibu NEXORA MAX',
-    subtitleSw: 'Biashara yako. Udhibiti wako. Ukuaji wako.',
-    titleEn: 'Welcome to NEXORA MAX',
-    subtitleEn: 'Your business. Your control. Your growth.',
-    titleFr: 'Bienvenue sur NEXORA MAX',
-    subtitleFr: 'Votre entreprise. Votre contrôle. Votre croissance.',
-  },
-  {
-    id: 1,
-    badgeSw: 'FEDHA NA MAUZO',
-    badgeEn: 'FINANCE & SALES',
-    badgeFr: 'FINANCES ET VENTES',
-    titleSw: 'Simamia Biashara Yako kwa Akili',
-    subtitleSw: 'Dhibiti mauzo, matumizi na faida sehemu moja.',
-    titleEn: 'Manage Your Business Smartly',
-    subtitleEn: 'Control sales, expenses, and profits in one place.',
-    titleFr: 'Gérez Votre Entreprise Intelligemment',
-    subtitleFr: 'Contrôlez ventes, dépenses et bénéfices en un seul endroit.',
-  },
-  {
-    id: 2,
-    badgeSw: 'STOO NA BIDHAA',
-    badgeEn: 'SMART INVENTORY',
-    badgeFr: 'STOCK INTELLIGENT',
-    titleSw: 'Usikose Hata Bidhaa Moja',
-    subtitleSw: 'Fuatilia stock na bidhaa zako kwa urahisi.',
-    titleEn: 'Never Miss a Single Product',
-    subtitleEn: 'Track your stock and inventory effortlessly.',
-    titleFr: 'Ne Manquez Aucun Produit',
-    subtitleFr: 'Suivez votre stock et vos produits sans effort.',
-  },
-  {
-    id: 3,
-    badgeSw: 'NEXORA GUARD',
-    badgeEn: 'NEXORA GUARD',
-    badgeFr: 'NEXORA GUARD',
-    titleSw: 'Usalama wa Biashara Kwanza',
-    subtitleSw: 'NEXORA GUARD hukusaidia kufuatilia shughuli na kutambua viashiria vya hatari.',
-    titleEn: 'Business Security First',
-    subtitleEn: 'NEXORA GUARD helps you monitor activities and detect risk indicators.',
-    titleFr: 'La Sécurité d’Abord',
-    subtitleFr: 'NEXORA GUARD vous aide à surveiller les activités et détecter les risques.',
-  },
-  {
-    id: 4,
-    badgeSw: 'NEXORA AI',
-    badgeEn: 'NEXORA AI',
-    badgeFr: 'NEXORA AI',
-    titleSw: 'Akili Bandia. Maamuzi Bora.',
-    subtitleSw: 'NEXORA AI hukusaidia kuchambua taarifa na kupata mapendekezo ya biashara.',
-    titleEn: 'Artificial Intelligence. Smarter Decisions.',
-    subtitleEn: 'NEXORA AI helps you analyze records and get actionable business recommendations.',
-    titleFr: 'Intelligence Artificielle. Décisions Plus Sûres.',
-    subtitleFr: 'NEXORA AI analyse vos données et propose des recommandations concrètes.',
-  },
-];
+const SLIDE_IDS = [0, 1, 2, 3, 4] as const;
 
 function SlideIllustration({ index, reduced }: { index: number; reduced: boolean }) {
   const floatAnim = reduced ? {} : { y: [0, -8, 0] };
@@ -229,22 +157,20 @@ function SlideIllustration({ index, reduced }: { index: number; reduced: boolean
 }
 
 export function WelcomePage() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const reducedMotion = Boolean(useReducedMotion());
   const { language, changeLanguage } = useAuth();
   const [activeSlide, setActiveSlide] = useState(0);
   const [paused, setPaused] = useState(false);
 
-  const langBase = (language || 'sw').split('-')[0].toLowerCase();
-  const isSw = langBase === 'sw';
-  const isFr = langBase === 'fr';
-  const isFinalSlide = activeSlide === SLIDES.length - 1;
+  const isFinalSlide = activeSlide === SLIDE_IDS.length - 1;
 
   // Automatically transition every EXACTLY 3 seconds
   useEffect(() => {
     if (paused) return;
     const timer = window.setInterval(() => {
-      setActiveSlide((prev) => (prev + 1) % SLIDES.length);
+      setActiveSlide((prev) => (prev + 1) % SLIDE_IDS.length);
     }, SLIDE_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [paused]);
@@ -252,18 +178,18 @@ export function WelcomePage() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'ArrowRight') {
-        setActiveSlide((prev) => (prev + 1) % SLIDES.length);
+        setActiveSlide((prev) => (prev + 1) % SLIDE_IDS.length);
       } else if (e.key === 'ArrowLeft') {
-        setActiveSlide((prev) => (prev - 1 + SLIDES.length) % SLIDES.length);
+        setActiveSlide((prev) => (prev - 1 + SLIDE_IDS.length) % SLIDE_IDS.length);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const current = SLIDES[activeSlide];
-  const handlePrev = () => setActiveSlide((prev) => (prev - 1 + SLIDES.length) % SLIDES.length);
-  const handleNext = () => setActiveSlide((prev) => (prev + 1) % SLIDES.length);
+  const currentId = SLIDE_IDS[activeSlide];
+  const handlePrev = () => setActiveSlide((prev) => (prev - 1 + SLIDE_IDS.length) % SLIDE_IDS.length);
+  const handleNext = () => setActiveSlide((prev) => (prev + 1) % SLIDE_IDS.length);
 
   return (
     <div className="min-h-screen relative overflow-hidden bg-[#0A1226] text-white flex flex-col selection:bg-[#079B87] selection:text-white">
@@ -272,12 +198,12 @@ export function WelcomePage() {
         <motion.div
           animate={reducedMotion ? {} : { x: [0, 36, 0], y: [0, -24, 0], scale: [1, 1.08, 1] }}
           transition={{ duration: 12, repeat: Infinity, ease: 'easeInOut' }}
-          className="absolute -top-32 -left-24 w-[28rem] h-[28rem] rounded-full bg-[#079B87]/20 blur-3xl"
+          className="absolute -top-32 -start-24 w-[28rem] h-[28rem] rounded-full bg-[#079B87]/20 blur-3xl"
         />
         <motion.div
           animate={reducedMotion ? {} : { x: [0, -30, 0], y: [0, 28, 0], scale: [1, 1.1, 1] }}
           transition={{ duration: 14, repeat: Infinity, ease: 'easeInOut' }}
-          className="absolute -bottom-32 -right-24 w-[30rem] h-[30rem] rounded-full bg-blue-600/20 blur-3xl"
+          className="absolute -bottom-32 -end-24 w-[30rem] h-[30rem] rounded-full bg-blue-600/20 blur-3xl"
         />
       </div>
 
@@ -300,24 +226,12 @@ export function WelcomePage() {
         </motion.div>
 
         <div className="flex items-center gap-2">
-          {/* Kiswahili / English / Français Toggle */}
-          <div className="inline-flex items-center p-0.5 rounded-lg border border-white/15 bg-white/5 backdrop-blur-sm">
-            {(['sw', 'en', 'fr'] as const).map((code) => {
-              const active = langBase === code || (code === 'en' && !isSw && !isFr);
-              return (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => void changeLanguage(code)}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-bold transition-colors ${
-                    active ? 'bg-[#079B87] text-white' : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  {code.toUpperCase()}
-                </button>
-              );
-            })}
-          </div>
+          <HeaderLanguageToggle
+            language={language}
+            onSelect={(code) => void changeLanguage(code)}
+            ariaLabel={t('common.language')}
+            darkSurface
+          />
 
           {/* Skip Intro Button */}
           <button
@@ -325,8 +239,8 @@ export function WelcomePage() {
             onClick={() => navigate('/auth?mode=signin')}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-semibold text-white transition-colors whitespace-nowrap"
           >
-            <FastForward className="w-3.5 h-3.5 text-teal-300" />
-            <span>{isSw ? 'Ruka Utangulizi' : isFr ? 'Passer l’intro' : 'Skip Intro'}</span>
+            <FastForward className="w-3.5 h-3.5 text-teal-300 rtl:rotate-180" />
+            <span>{t('welcomeSlides.skipIntro')}</span>
           </button>
         </div>
       </header>
@@ -340,10 +254,10 @@ export function WelcomePage() {
         <div className="relative rounded-3xl border border-white/12 bg-gradient-to-br from-[#0F1F44]/90 to-[#081229]/95 backdrop-blur-md p-6 sm:p-10 shadow-[0_24px_64px_rgba(0,0,0,0.45)]">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 items-center min-h-[320px]">
             {/* Animated Text Column */}
-            <div className="space-y-5 text-center lg:text-left">
+            <div className="space-y-5 text-center lg:text-start">
               <AnimatePresence mode="wait">
                 <motion.div
-                  key={`text-${current.id}-${language}`}
+                  key={`text-${currentId}-${language}`}
                   initial={reducedMotion ? { opacity: 1 } : { opacity: 0, y: 18, scale: 0.98 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -14, scale: 0.98 }}
@@ -352,15 +266,15 @@ export function WelcomePage() {
                 >
                   <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase tracking-[0.18em] text-amber-400">
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>{isSw ? current.badgeSw : isFr ? current.badgeFr : current.badgeEn}</span>
+                    <span>{t(`welcomeSlides.slides.s${currentId}Badge`)}</span>
                   </div>
 
                   <h1 className="text-3xl sm:text-5xl font-display font-extrabold tracking-tight text-white leading-[1.12]">
-                    {isSw ? current.titleSw : isFr ? current.titleFr : current.titleEn}
+                    {t(`welcomeSlides.slides.s${currentId}Title`)}
                   </h1>
 
                   <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl mx-auto lg:mx-0">
-                    {isSw ? current.subtitleSw : isFr ? current.subtitleFr : current.subtitleEn}
+                    {t(`welcomeSlides.slides.s${currentId}Subtitle`)}
                   </p>
                 </motion.div>
               </AnimatePresence>
@@ -378,15 +292,15 @@ export function WelcomePage() {
                     onClick={() => navigate('/auth?mode=signup')}
                     className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 text-sm font-extrabold tracking-wide hover:brightness-105 transition shadow-[0_0_24px_rgba(245,197,66,0.35)]"
                   >
-                    <span>{isSw ? 'JISAJILI SASA' : isFr ? 'S’INSCRIRE' : 'REGISTER NOW'}</span>
-                    <ArrowRight className="w-4 h-4" />
+                    <span>{t('welcomeSlides.registerNow')}</span>
+                    <ArrowRight className="w-4 h-4 rtl:rotate-180" />
                   </button>
                   <button
                     type="button"
                     onClick={() => navigate('/auth?mode=signin')}
                     className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl border border-sky-400/50 bg-blue-600/20 text-white text-sm font-bold tracking-wide hover:bg-blue-600/35 transition"
                   >
-                    <span>{isSw ? 'INGIA' : isFr ? 'CONNEXION' : 'SIGN IN'}</span>
+                    <span>{t('welcomeSlides.signIn')}</span>
                   </button>
                 </motion.div>
               )}
@@ -396,23 +310,23 @@ export function WelcomePage() {
                 <button
                   type="button"
                   onClick={handlePrev}
-                  aria-label={isSw ? 'Slaidi iliyopita' : isFr ? 'Diapositive précédente' : 'Previous slide'}
+                  aria-label={t('welcomeSlides.prevSlide')}
                   className="p-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/15 text-white transition-colors"
                 >
-                  <ChevronLeft className="w-4 h-4" />
+                  <ChevronLeft className="w-4 h-4 rtl:rotate-180" />
                 </button>
 
                 <div className="flex items-center gap-2" role="tablist">
-                  {SLIDES.map((s) => {
-                    const isActive = activeSlide === s.id;
+                  {SLIDE_IDS.map((sId) => {
+                    const isActive = activeSlide === sId;
                     return (
                       <button
-                        key={s.id}
+                        key={sId}
                         type="button"
                         role="tab"
                         aria-selected={isActive}
-                        aria-label={`Slide ${s.id + 1}`}
-                        onClick={() => setActiveSlide(s.id)}
+                        aria-label={`Slide ${sId + 1}`}
+                        onClick={() => setActiveSlide(sId)}
                         className={`relative h-2.5 rounded-full overflow-hidden transition-all ${
                           isActive ? 'w-10 bg-white/20' : 'w-2.5 bg-white/25 hover:bg-white/45'
                         }`}
@@ -426,7 +340,7 @@ export function WelcomePage() {
                               duration: paused || reducedMotion ? 0 : SLIDE_INTERVAL_MS / 1000,
                               ease: 'linear',
                             }}
-                            className="absolute inset-y-0 left-0 bg-gradient-to-r from-[#079B87] to-cyan-400 rounded-full"
+                            className="absolute inset-y-0 start-0 bg-gradient-to-r from-[#079B87] to-cyan-400 rounded-full"
                           />
                         )}
                       </button>
@@ -437,14 +351,14 @@ export function WelcomePage() {
                 <button
                   type="button"
                   onClick={handleNext}
-                  aria-label={isSw ? 'Slaidi inayofuata' : isFr ? 'Diapositive suivante' : 'Next slide'}
+                  aria-label={t('welcomeSlides.nextSlide')}
                   className="p-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/15 text-white transition-colors"
                 >
-                  <ChevronRight className="w-4 h-4" />
+                  <ChevronRight className="w-4 h-4 rtl:rotate-180" />
                 </button>
 
-                <span className="text-xs font-mono text-slate-400 ml-1">
-                  0{activeSlide + 1} / 0{SLIDES.length}
+                <span className="text-xs font-mono text-slate-400 ms-1">
+                  0{activeSlide + 1} / 0{SLIDE_IDS.length}
                 </span>
               </div>
             </div>
@@ -453,14 +367,14 @@ export function WelcomePage() {
             <div className="flex items-center justify-center">
               <AnimatePresence mode="wait">
                 <motion.div
-                  key={`ill-${current.id}`}
+                  key={`ill-${currentId}`}
                   initial={reducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.9, y: 16 }}
                   animate={{ opacity: 1, scale: 1, y: 0 }}
                   exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 1.05, y: -12 }}
                   transition={{ duration: 0.45, ease: 'easeOut' }}
                   className="w-full flex items-center justify-center"
                 >
-                  <SlideIllustration index={current.id} reduced={reducedMotion} />
+                  <SlideIllustration index={currentId} reduced={reducedMotion} />
                 </motion.div>
               </AnimatePresence>
             </div>
@@ -471,14 +385,10 @@ export function WelcomePage() {
         <section className="text-center space-y-5 pb-4">
           <div className="space-y-1.5">
             <h2 className="text-lg sm:text-2xl font-display font-extrabold tracking-tight text-white">
-              {isSw
-                ? 'USIENDESHE BIASHARA KWA KUBAHATISHA. IENDESHE KWA AKILI.'
-                : isFr
-                  ? 'NE GÉREZ PAS AU HASARD. GÉREZ AVEC INTELLIGENCE.'
-                  : "DON'T RUN YOUR BUSINESS BY GUESSWORK. RUN IT WITH INTELLIGENCE."}
+              {t('welcomeSlides.footerHeadline')}
             </h2>
             <p className="text-xs sm:text-sm font-mono uppercase tracking-[0.2em] text-amber-400">
-              NEXORA MAX — Run Smarter. Grow Faster.
+              NEXORA MAX — {t('tagline')}
             </p>
           </div>
 
@@ -488,8 +398,8 @@ export function WelcomePage() {
               onClick={() => navigate('/auth?mode=signup')}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 min-h-[50px] rounded-xl bg-gradient-to-r from-[#079B87] to-teal-500 text-white text-sm font-extrabold tracking-wide hover:brightness-105 transition shadow-[0_0_28px_rgba(7,155,135,0.35)]"
             >
-              <span>{isSw ? 'JISAJILI SASA' : isFr ? 'S’INSCRIRE' : 'REGISTER NOW'}</span>
-              <ArrowRight className="w-4 h-4" />
+              <span>{t('welcomeSlides.registerNow')}</span>
+              <ArrowRight className="w-4 h-4 rtl:rotate-180" />
             </button>
 
             <button
@@ -497,13 +407,7 @@ export function WelcomePage() {
               onClick={() => navigate('/auth?mode=signin')}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 min-h-[50px] rounded-xl border border-teal-400/50 bg-[#101B35]/80 text-white text-sm font-bold tracking-wide hover:bg-[#101B35] transition"
             >
-              <span>
-                {isSw
-                  ? 'INGIA KWENYE AKAUNTI'
-                  : isFr
-                    ? 'SE CONNECTER AU COMPTE'
-                    : 'SIGN IN TO ACCOUNT'}
-              </span>
+              <span>{t('welcomeSlides.signInToAccount')}</span>
             </button>
           </div>
         </section>

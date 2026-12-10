@@ -11,6 +11,7 @@ import {
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
 import { MapPin, Navigation, Radio, Truck, WifiOff } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import {
   formatSpeedWithUnit,
   formatUtcToLocalTimestamp,
@@ -390,27 +391,51 @@ function VehicleMarkerWithInfo({
           maxWidth={270}
           onCloseClick={() => setInfoOpen(false)}
         >
-          <div className="p-1 text-slate-900 space-y-1 text-xs">
-            <div className="font-mono font-bold text-[#101B35]">{item.trackingCode}</div>
-            <div className="font-semibold text-[#079B87]">{item.statusLabel}</div>
-            {item.routeLabel && <div className="text-slate-600">{item.routeLabel}</div>}
-            {!publicMode && item.vehicleReg && (
-              <div className="text-[11px] text-slate-500">Vehicle: {item.vehicleReg}</div>
-            )}
-            {typeof item.speedKmh === 'number' && (
-              <div className="text-[11px] text-slate-500">
-                Speed: {formatSpeedWithUnit(item.speedKmh, distanceUnit)}
-              </div>
-            )}
-            {item.lastUpdatedAt && (
-              <div className="text-[11px] font-mono text-slate-500">
-                LAST UPDATED: {formatUtcToLocalTimestamp(item.lastUpdatedAt, language)}
-              </div>
-            )}
-          </div>
+          <VehicleInfoCard
+            item={item}
+            publicMode={publicMode}
+            distanceUnit={distanceUnit}
+            language={language}
+          />
         </InfoWindow>
       )}
     </>
+  );
+}
+
+function VehicleInfoCard({
+  item,
+  publicMode,
+  distanceUnit,
+  language,
+}: {
+  item: LiveMapItem;
+  publicMode: boolean;
+  distanceUnit: GpsDistanceUnit;
+  language: string;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="p-1 text-slate-900 space-y-1 text-xs">
+      <div className="font-mono font-bold text-[#101B35]">{item.trackingCode}</div>
+      <div className="font-semibold text-[#079B87]">{item.statusLabel}</div>
+      {item.routeLabel && <div className="text-slate-600">{item.routeLabel}</div>}
+      {!publicMode && item.vehicleReg && (
+        <div className="text-[11px] text-slate-500">
+          {t('logistics.nx.vehicleLabel')}: {item.vehicleReg}
+        </div>
+      )}
+      {typeof item.speedKmh === 'number' && (
+        <div className="text-[11px] text-slate-500">
+          {t('logistics.nx.gpsSpeedLabel')}: {formatSpeedWithUnit(item.speedKmh, distanceUnit)}
+        </div>
+      )}
+      {item.lastUpdatedAt && (
+        <div className="text-[11px] font-mono text-slate-500">
+          {t('trackPublic.lastUpdatedLabel')}: {formatUtcToLocalTimestamp(item.lastUpdatedAt, language)}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -430,6 +455,7 @@ export function GoogleLiveTrackMap({
   className = 'w-full h-full min-h-[300px]',
   onRouteComputed,
 }: GoogleLiveTrackMapProps) {
+  const { t } = useTranslation();
   const apiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -461,7 +487,7 @@ export function GoogleLiveTrackMap({
     return defaultCenter;
   }, [selectedItem, defaultCenter]);
 
-  const mapLanguage = language === 'sw' ? 'sw' : language === 'fr' ? 'fr' : 'en';
+  const mapLanguage = (language || 'en').split('-')[0].toLowerCase();
 
   if (!apiKey || !isOnline) {
     return (
@@ -474,8 +500,8 @@ export function GoogleLiveTrackMap({
         <div className="space-y-1 max-w-md">
           <p className="text-xs font-bold text-[#101B35] dark:text-slate-100">
             {!isOnline
-              ? 'OFFLINE — Saved Telemetry Snapshot (Map tiles pause until internet resumes)'
-              : 'Live GPS Coordinate Telemetry'}
+              ? t('logistics.nx.offlineSnapshotTitle')
+              : t('logistics.nx.liveTelemetryTitle')}
           </p>
           {selectedItem ? (
             <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
@@ -494,13 +520,13 @@ export function GoogleLiveTrackMap({
               )}
               {selectedItem.lastUpdatedAt && (
                 <p className="text-slate-500">
-                  LAST UPDATED: {formatUtcToLocalTimestamp(selectedItem.lastUpdatedAt, language)}
+                  {t('trackPublic.lastUpdatedLabel')}: {formatUtcToLocalTimestamp(selectedItem.lastUpdatedAt, language)}
                 </p>
               )}
             </div>
           ) : (
             <p className="text-[11px] text-slate-500">
-              No active shipment coordinates available yet.
+              {t('logistics.nx.noActiveCoords')}
             </p>
           )}
         </div>

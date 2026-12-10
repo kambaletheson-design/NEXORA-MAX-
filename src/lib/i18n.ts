@@ -2,20 +2,15 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { en } from '../locales/en';
 import { sw } from '../locales/sw';
-import type { SupportedLanguage } from '../types/domain';
+import {
+  detectDeviceLanguage,
+  getLanguageDirection,
+  SUPPORTED_LANGUAGES,
+  tryParseSupportedLanguage,
+  type SupportedLanguage,
+} from '../types/domain';
 
-export const SUPPORTED_LANGUAGE_CODES: SupportedLanguage[] = [
-  'en',
-  'sw',
-  'fr',
-  'ar',
-  'es',
-  'pt',
-  'de',
-  'zh',
-  'hi',
-  'it',
-];
+export const SUPPORTED_LANGUAGE_CODES: SupportedLanguage[] = [...SUPPORTED_LANGUAGES];
 
 const LOCALE_LOADERS: Partial<Record<SupportedLanguage, () => Promise<Record<string, unknown>>>> = {
   fr: () => import('../locales/fr').then((m) => m.fr),
@@ -24,8 +19,13 @@ const LOCALE_LOADERS: Partial<Record<SupportedLanguage, () => Promise<Record<str
   pt: () => import('../locales/pt').then((m) => m.pt),
   de: () => import('../locales/de').then((m) => m.de),
   zh: () => import('../locales/zh').then((m) => m.zh),
+  ja: () => import('../locales/ja').then((m) => m.ja),
   hi: () => import('../locales/hi').then((m) => m.hi),
   it: () => import('../locales/it').then((m) => m.it),
+  ru: () => import('../locales/ru').then((m) => m.ru),
+  tr: () => import('../locales/tr').then((m) => m.tr),
+  id: () => import('../locales/id').then((m) => m.id),
+  ko: () => import('../locales/ko').then((m) => m.ko),
 };
 
 export function isSupportedLanguage(lang: unknown): lang is SupportedLanguage {
@@ -34,7 +34,7 @@ export function isSupportedLanguage(lang: unknown): lang is SupportedLanguage {
 
 export function syncDocumentDirection(lang: SupportedLanguage) {
   if (typeof document === 'undefined') return;
-  document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  document.documentElement.dir = getLanguageDirection(lang);
   document.documentElement.lang = lang;
 }
 
@@ -47,13 +47,31 @@ export async function ensureLanguageLoaded(lang: SupportedLanguage): Promise<voi
 }
 
 export async function setAppLanguage(lang: SupportedLanguage): Promise<void> {
-  syncDocumentDirection(lang);
-  await ensureLanguageLoaded(lang);
-  await i18n.changeLanguage(lang);
+  const normalized = tryParseSupportedLanguage(lang) ?? 'en';
+  syncDocumentDirection(normalized);
+  await ensureLanguageLoaded(normalized);
+  await i18n.changeLanguage(normalized);
+}
+
+/**
+ * Prevents raw dotted translation keys (e.g. "logistics.nx.liveMapTitle") from ever displaying in the UI.
+ */
+export function humanizeFallbackKey(key: string, defaultValue?: string): string {
+  if (typeof defaultValue === 'string' && defaultValue.trim()) {
+    return defaultValue;
+  }
+  const leaf = (key || '').split('.').pop() || key;
+  const spaced = leaf
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .trim();
+  if (!spaced) return '';
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
 const rawSavedLang = typeof window !== 'undefined' ? localStorage.getItem('nexora_lang') : null;
-const initialLang: SupportedLanguage = isSupportedLanguage(rawSavedLang) ? rawSavedLang : 'sw';
+const parsedSavedLang = tryParseSupportedLanguage(rawSavedLang);
+const initialLang: SupportedLanguage = parsedSavedLang ?? detectDeviceLanguage('sw');
 const syncInitialLang: SupportedLanguage =
   initialLang === 'en' || initialLang === 'sw' ? initialLang : 'en';
 
@@ -69,6 +87,7 @@ void i18n.use(initReactI18next).init({
   interpolation: {
     escapeValue: false,
   },
+  parseMissingKeyHandler: (key, defaultValue) => humanizeFallbackKey(key, defaultValue),
 });
 
 if (initialLang !== syncInitialLang) {

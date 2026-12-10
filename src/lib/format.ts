@@ -12,10 +12,12 @@ import {
   safeSubtractMoney,
   safeSumMoney,
 } from '../../shared/inventoryHelpers';
-import type {
-  DateFormatOption,
-  NumberFormatLocale,
-  SupportedCurrency,
+import {
+  getDefaultLocaleForLanguage,
+  type DateFormatOption,
+  type NumberFormatLocale,
+  type SupportedCurrency,
+  type SupportedLanguage,
 } from '../types/domain';
 
 export {
@@ -37,6 +39,24 @@ export interface RegionalFormatOptions {
   numberFormat?: NumberFormatLocale;
   dateFormat?: DateFormatOption;
   timezone?: string;
+  language?: SupportedLanguage;
+}
+
+function resolveNumberIntlLocale(options?: RegionalFormatOptions): string {
+  if (options?.numberFormat && options.numberFormat !== 'en-US') {
+    return options.numberFormat;
+  }
+  if (options?.language) {
+    return getDefaultLocaleForLanguage(options.language);
+  }
+  return options?.numberFormat || 'en-US';
+}
+
+function resolveDateIntlLocale(options?: RegionalFormatOptions): string {
+  if (options?.language) {
+    return getDefaultLocaleForLanguage(options.language);
+  }
+  return options?.numberFormat || 'en-US';
 }
 
 const ZERO_DECIMAL_CURRENCIES = new Set<SupportedCurrency>(['KES', 'TZS', 'UGX', 'JPY']);
@@ -51,7 +71,7 @@ export function formatCurrency(
   options?: RegionalFormatOptions,
 ): string {
   const safe = Number.isFinite(amount) ? amount : 0;
-  const locale = options?.numberFormat || 'en-US';
+  const locale = resolveNumberIntlLocale(options);
   try {
     return new Intl.NumberFormat(locale, {
       style: 'currency',
@@ -66,7 +86,7 @@ export function formatCurrency(
 
 export function formatNumber(value: number, options?: RegionalFormatOptions): string {
   const safe = Number.isFinite(value) ? value : 0;
-  const locale = options?.numberFormat || 'en-US';
+  const locale = resolveNumberIntlLocale(options);
   try {
     return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(safe);
   } catch {
@@ -152,7 +172,7 @@ export function formatDateShort(isoDate: string, options?: RegionalFormatOptions
   }
 
   try {
-    return new Intl.DateTimeFormat(options?.numberFormat || 'en-US', {
+    return new Intl.DateTimeFormat(resolveDateIntlLocale(options), {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
@@ -167,7 +187,7 @@ export function formatDateTime(val: unknown, options?: RegionalFormatOptions): s
   const dObj = toJsDate(val);
   if (!dObj) return '-';
   const tz = options?.timezone || 'UTC';
-  const locale = options?.numberFormat || 'en-US';
+  const locale = resolveDateIntlLocale(options);
   const datePart = formatDateShort(dObj.toISOString(), options);
   try {
     const timePart = new Intl.DateTimeFormat(locale, {
@@ -181,7 +201,7 @@ export function formatDateTime(val: unknown, options?: RegionalFormatOptions): s
   }
 }
 
-export function formatLiveTimezoneClock(timezone = 'UTC', locale: NumberFormatLocale = 'en-US'): string {
+export function formatLiveTimezoneClock(timezone = 'UTC', locale: string = 'en-US'): string {
   const now = new Date();
   try {
     return new Intl.DateTimeFormat(locale, {

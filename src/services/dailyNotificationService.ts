@@ -64,11 +64,11 @@ function safeSupportedCurrency(currency: string | undefined | null): string {
 }
 
 const SUPPORTED_LANGUAGES_SET = new Set<SupportedLanguage>([
-  'en', 'sw', 'fr', 'ar', 'es', 'pt', 'de', 'zh', 'hi', 'it',
+  'en', 'sw', 'fr', 'ar', 'es', 'pt', 'de', 'zh', 'ja', 'hi', 'it', 'ru', 'tr', 'id', 'ko',
 ]);
 
 function safeSupportedLanguage(lang: string | undefined | null): SupportedLanguage {
-  const clean = clampStr(lang, 8).toLowerCase() as SupportedLanguage;
+  const clean = clampStr(lang, 8).toLowerCase().split(/[-_]/)[0] as SupportedLanguage;
   return SUPPORTED_LANGUAGES_SET.has(clean) ? clean : 'en';
 }
 
