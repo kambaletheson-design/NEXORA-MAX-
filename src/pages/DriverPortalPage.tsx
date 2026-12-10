@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  ShieldOff,
   Truck,
   WifiOff,
   X,
@@ -72,6 +73,11 @@ import {
   startVehicleTripAtomic,
   subscribeDriverTrips,
 } from '../services/fleetManagementService';
+import {
+  revokeTrackingAccessApi,
+  sendDriverHeartbeatApi,
+} from '../services/gpsGatewayService';
+import { formatUtcToLocalTimestamp } from '../../shared/personalTrackingEngine';
 import type {
   DeliveryAssignment,
   NxShipmentStatus,
@@ -212,6 +218,47 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     setActionError(null);
     setActionSuccess(null);
   }, [selectedShipment?.id]);
+
+  // Forward verified heartbeat ping to backend gateway during active consented driver watch
+  useEffect(() => {
+    if (
+      !selectedShipment ||
+      gpsTracker.activeShipmentId !== selectedShipment.id ||
+      !gpsTracker.lastCoords ||
+      !gpsTracker.lastSentAtIso ||
+      !selectedShipment.gpsConsentGranted ||
+      !isOnline
+    ) {
+      return;
+    }
+    const matchedTrip = driverTrips.find(
+      (tr) =>
+        tr.status === 'active' &&
+        (tr.id === selectedShipment.tripId || tr.shipmentIds.includes(selectedShipment.id)),
+    );
+    void sendDriverHeartbeatApi({
+      businessId: selectedShipment.businessId,
+      shipmentId: selectedShipment.id,
+      vehicleId: matchedTrip?.vehicleId,
+      tripId: matchedTrip?.id || selectedShipment.tripId,
+      lat: gpsTracker.lastCoords.lat,
+      lng: gpsTracker.lastCoords.lng,
+      speedKmh: gpsTracker.lastSpeedKmh ?? undefined,
+      accuracyMeters: gpsTracker.lastAccuracyMeters ?? undefined,
+      gpsConsentGranted: true,
+    }).catch((err) => {
+      console.warn('Driver heartbeat telemetry warning:', err);
+    });
+  }, [
+    selectedShipment,
+    gpsTracker.activeShipmentId,
+    gpsTracker.lastCoords,
+    gpsTracker.lastSentAtIso,
+    gpsTracker.lastSpeedKmh,
+    gpsTracker.lastAccuracyMeters,
+    driverTrips,
+    isOnline,
+  ]);
 
   const selectedEvents = useMemo(() => {
     if (!selectedShipment) return [];
@@ -489,6 +536,29 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     }
   };
 
+  const handleRevokeGpsConsent = async () => {
+    if (!selectedShipment) return;
+    setActionError(null);
+    setActionSuccess(null);
+    setBusy(true);
+    try {
+      await gpsTracker.stopTracking({ shipment: selectedShipment, pauseRemote: true });
+      await revokeTrackingAccessApi({
+        businessId: selectedShipment.businessId,
+        shipmentId: selectedShipment.id,
+        trackingCode: selectedShipment.trackingCode,
+        revokeDriverConsent: true,
+        reason: 'driver_revoked_consent',
+      });
+      setGpsConsentChecked(false);
+      setActionSuccess(t('driverPortal.gpsConsentRevokedToast'));
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleMilestoneTransition = async (nextStatus: NxShipmentStatus) => {
     if (!selectedShipment || !actorUid) return;
     setActionError(null);
@@ -622,6 +692,18 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
       return {
         label: t('driverPortal.statusOffline', { count: gpsTracker.queuedCount }),
         cls: 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+      };
+    }
+    if (
+      Boolean(selectedShipment?.liveGpsEnabled) &&
+      !isTerminalShipmentStatus(selectedShipment?.status || 'pending') &&
+      ((!gpsSignal.isLive && (gpsSignal.reason === 'stale' || gpsSignal.reason === 'missing')) ||
+        (typeof selectedShipment?.gpsAccuracyMeters === 'number' &&
+          selectedShipment.gpsAccuracyMeters > 250))
+    ) {
+      return {
+        label: t('logistics.nx.gpsSignalLostBadge'),
+        cls: 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800',
       };
     }
     if (state === 'active') {
@@ -1092,13 +1174,14 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
                     <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                       <span className="text-[11px] text-slate-500 block">
-                        {t('trackPublic.lastGpsUpdateLabel')}
+                        {t('trackPublic.lastUpdatedLabel')}
                       </span>
                       <span className="font-mono-tabular font-semibold mt-0.5 block">
                         {(gpsTracker.lastSentAtIso || selectedShipment.lastGpsUpdateAt)
-                          ? (gpsTracker.lastSentAtIso || selectedShipment.lastGpsUpdateAt || '')
-                              .slice(0, 19)
-                              .replace('T', ' ')
+                          ? formatUtcToLocalTimestamp(
+                              gpsTracker.lastSentAtIso || selectedShipment.lastGpsUpdateAt,
+                              i18n.language,
+                            )
                           : '—'}
                       </span>
                     </div>
@@ -1230,6 +1313,17 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                           >
                             <PauseCircle className="w-3.5 h-3.5" />
                             <span>{t('driverPortal.pauseRemoteGpsBtn')}</span>
+                          </button>
+                        )}
+                        {selectedShipment.gpsConsentGranted && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleRevokeGpsConsent()}
+                            className="inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-400 text-xs font-medium hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
+                          >
+                            <ShieldOff className="w-3.5 h-3.5" />
+                            <span>{t('driverPortal.revokeGpsConsentBtn')}</span>
                           </button>
                         )}
                       </div>

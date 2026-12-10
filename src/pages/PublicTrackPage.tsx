@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
+  Lock,
+  MailCheck,
   MapPin,
   Navigation,
   Package,
+  Plus,
   QrCode,
   Radio,
   RefreshCw,
@@ -22,8 +25,14 @@ import { useAuth } from '../contexts/AuthContext';
 import { db } from '../lib/firebase';
 import { setAppLanguage } from '../lib/i18n';
 import { getPublicShipmentByTrackingCode } from '../services/nexoraTrackService';
+import {
+  respondToTrackingInvite,
+  subscribeMyTrackingInvites,
+  verifyTrackingAccessApi,
+} from '../services/gpsGatewayService';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
+import { SajiliMzigoWizard } from '../components/logistics/SajiliMzigoWizard';
 import { NexoraConnectButton, NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
 import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
 import { NexoraLogoMark } from '../components/layout/NexoraLogo';
@@ -52,12 +61,21 @@ import {
   confirmCustomerDeliveryAtomic,
   getCustomerConfirmationByTrackingCode,
 } from '../services/fleetManagementService';
+import {
+  canExposeLiveGpsToViewer,
+  formatDistanceWithUnit,
+  formatSpeedWithUnit,
+  formatUtcToLocalTimestamp,
+} from '../../shared/personalTrackingEngine';
 import type {
   CustomerDeliveryConfirmation,
+  GpsDistanceUnit,
+  LiveLocationRecord,
   NxShipmentStatus,
   PublicShipmentRecord,
   Shipment,
   SupportedLanguage,
+  TrackingInvite,
 } from '../types/domain';
 
 const PUBLIC_TRACK_CACHE_PREFIX = 'nexora_public_track_cache_v1_';
@@ -86,8 +104,10 @@ function loadPublicSnapshotCache(code: string): PublicShipmentRecord | null {
 
 export function PublicTrackPage() {
   const { t, i18n } = useTranslation();
-  const { user, messagingUnreadCount, changeLanguage } = useAuth();
+  const { user, profile, messagingUnreadCount, changeLanguage } = useAuth();
   const { trackingNumber } = useParams<{ trackingNumber?: string }>();
+  const [searchParams] = useSearchParams();
+  const urlAccessToken = (searchParams.get('token') || '').trim();
   const navigate = useNavigate();
 
   const [queryInput, setQueryInput] = useState(trackingNumber || '');
@@ -95,6 +115,17 @@ export function PublicTrackPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [record, setRecord] = useState<PublicShipmentRecord | null>(null);
   const [authorizedShipment, setAuthorizedShipment] = useState<Shipment | null>(null);
+  const [accessState, setAccessState] = useState<{
+    checked: boolean;
+    liveGpsAuthorized: boolean;
+    reason: string;
+    liveLocation: LiveLocationRecord | null;
+  }>({ checked: false, liveGpsAuthorized: false, reason: 'unauthorized_bare_code', liveLocation: null });
+  const [distanceUnit, setDistanceUnit] = useState<GpsDistanceUnit>('km');
+  const [sajiliOpen, setSajiliOpen] = useState(false);
+  const [myInvites, setMyInvites] = useState<TrackingInvite[]>([]);
+  const [inviteBusyId, setInviteBusyId] = useState<string | null>(null);
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
   const [notFoundCode, setNotFoundCode] = useState<string | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [isCachedOffline, setIsCachedOffline] = useState(false);
@@ -199,6 +230,85 @@ export function PublicTrackPage() {
     };
   }, [user?.uid, user?.emailVerified, record?.shipmentId]);
 
+  // Verify strict tracking access gate (bare tracking codes never expose live GPS)
+  useEffect(() => {
+    let active = true;
+    if (!record?.trackingCode) {
+      setAccessState({
+        checked: false,
+        liveGpsAuthorized: false,
+        reason: 'unauthorized_bare_code',
+        liveLocation: null,
+      });
+      return;
+    }
+
+    void verifyTrackingAccessApi({
+      trackingCode: record.trackingCode,
+      token: urlAccessToken || undefined,
+    })
+      .then((res) => {
+        if (!active) return;
+        setAccessState({
+          checked: true,
+          liveGpsAuthorized: res.liveGpsAuthorized,
+          reason: res.reason,
+          liveLocation: res.liveLocation ?? null,
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        // Offline / server-unreachable fallback ONLY if viewer already holds direct Firestore authorization
+        if (user?.uid && user.emailVerified && authorizedShipment) {
+          const emailLower = (user.email || '').toLowerCase();
+          const check = canExposeLiveGpsToViewer({
+            shipment: authorizedShipment,
+            isOwner: authorizedShipment.ownerId === user.uid || authorizedShipment.createdBy === user.uid,
+            isAssignedDriver:
+              authorizedShipment.assignedDriverUid === user.uid ||
+              Boolean(
+                emailLower &&
+                  authorizedShipment.assignedDriverEmail?.toLowerCase() === emailLower,
+              ),
+          });
+          setAccessState({
+            checked: true,
+            liveGpsAuthorized: check.allowed,
+            reason: check.reason,
+            liveLocation: null,
+          });
+        } else {
+          setAccessState({
+            checked: true,
+            liveGpsAuthorized: false,
+            reason: 'unauthorized_bare_code',
+            liveLocation: null,
+          });
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [record?.trackingCode, urlAccessToken, user?.uid, user?.emailVerified, user?.email, authorizedShipment]);
+
+  // Subscribe to pending recipient tracking invites when signed in
+  useEffect(() => {
+    if (!user?.uid || !user.emailVerified) {
+      setMyInvites([]);
+      return;
+    }
+    return subscribeMyTrackingInvites(user.uid, setMyInvites);
+  }, [user?.uid, user?.emailVerified]);
+
+  const pendingInvites = useMemo(
+    () =>
+      myInvites.filter(
+        (inv) => inv.status === 'pending' && inv.inviterUid !== user?.uid,
+      ),
+    [myInvites, user?.uid],
+  );
+
   // Smart 30s polling only when tracking an active shipment while online & tab visible
   useEffect(() => {
     if (!record || isTerminalShipmentStatus(record.status)) return;
@@ -263,49 +373,65 @@ export function PublicTrackPage() {
     return [...record.events].sort((a, b) => b.timestampIso.localeCompare(a.timestampIso));
   }, [record]);
 
+  const liveGpsAuthorized = accessState.liveGpsAuthorized;
+  const effectiveLat = liveGpsAuthorized
+    ? (accessState.liveLocation?.lat ?? record?.currentLat)
+    : undefined;
+  const effectiveLng = liveGpsAuthorized
+    ? (accessState.liveLocation?.lng ?? record?.currentLng)
+    : undefined;
+  const effectiveSpeedKmh = liveGpsAuthorized
+    ? (accessState.liveLocation?.speedKmh ?? record?.gpsSpeedKmh)
+    : undefined;
+  const effectiveLastGpsAt = liveGpsAuthorized
+    ? (accessState.liveLocation?.timestampUtc ?? record?.lastGpsUpdateAt)
+    : undefined;
+
   const gpsStatus = useMemo(() => {
-    if (!record) return { isLive: false, reason: 'disabled' as const, ageSeconds: null };
+    if (!record || !liveGpsAuthorized) {
+      return { isLive: false, reason: 'disabled' as const, ageSeconds: null };
+    }
     return evaluateGpsSignal({
       liveGpsEnabled: Boolean(record.liveGpsActive),
-      gpsConsentGranted: Boolean(record.liveGpsActive || record.lastGpsUpdateAt),
-      lastGpsUpdateAt: record.lastGpsUpdateAt,
+      gpsConsentGranted: Boolean(record.liveGpsActive || effectiveLastGpsAt),
+      lastGpsUpdateAt: effectiveLastGpsAt,
       hasCurrentCoords:
-        typeof record.currentLat === 'number' && typeof record.currentLng === 'number',
+        typeof effectiveLat === 'number' && typeof effectiveLng === 'number',
       staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
     });
-  }, [record]);
+  }, [record, liveGpsAuthorized, effectiveLastGpsAt, effectiveLat, effectiveLng]);
 
   const routeEta = useMemo(() => {
     if (!record) return { available: false as const, reason: 'no_routing_data' as const };
     const routeKey = [
       record.trackingCode,
-      record.currentLat ?? '',
-      record.currentLng ?? '',
+      effectiveLat ?? '',
+      effectiveLng ?? '',
       record.originLat ?? '',
       record.originLng ?? '',
       record.destinationLat ?? '',
       record.destinationLng ?? '',
-      record.gpsSpeedKmh ?? '',
+      effectiveSpeedKmh ?? '',
     ].join(':');
     if (!routeAnchorRef.current || routeAnchorRef.current.key !== routeKey) {
       routeAnchorRef.current = { key: routeKey, ms: Date.now() };
     }
     return computeRouteEtaCountdown({
       status: record.status,
-      currentLat: record.currentLat,
-      currentLng: record.currentLng,
+      currentLat: effectiveLat,
+      currentLng: effectiveLng,
       originLat: record.originLat,
       originLng: record.originLng,
       destinationLat: record.destinationLat,
       destinationLng: record.destinationLng,
       liveGpsActive: gpsStatus.isLive,
-      lastGpsUpdateAt: record.lastGpsUpdateAt,
-      observedSpeedKmh: record.gpsSpeedKmh,
+      lastGpsUpdateAt: effectiveLastGpsAt,
+      observedSpeedKmh: effectiveSpeedKmh,
       anchorMs: routeAnchorRef.current.ms,
       nowMs: routeAnchorRef.current.ms,
       staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
     });
-  }, [record, gpsStatus.isLive]);
+  }, [record, effectiveLat, effectiveLng, effectiveSpeedKmh, effectiveLastGpsAt, gpsStatus.isLive]);
 
   useEffect(() => {
     if (!routeEta.available || !routeEta.etaIso) return;
@@ -325,13 +451,13 @@ export function PublicTrackPage() {
     record &&
       ((typeof record.originLat === 'number' && typeof record.originLng === 'number') ||
         (typeof record.destinationLat === 'number' && typeof record.destinationLng === 'number') ||
-        (typeof record.currentLat === 'number' && typeof record.currentLng === 'number')),
+        (liveGpsAuthorized && typeof effectiveLat === 'number' && typeof effectiveLng === 'number')),
   );
 
   const mapCenter = useMemo(() => {
     if (!record) return { lat: -6.7924, lng: 39.2083 };
-    if (typeof record.currentLat === 'number' && typeof record.currentLng === 'number') {
-      return { lat: record.currentLat, lng: record.currentLng };
+    if (liveGpsAuthorized && typeof effectiveLat === 'number' && typeof effectiveLng === 'number') {
+      return { lat: effectiveLat, lng: effectiveLng };
     }
     if (typeof record.originLat === 'number' && typeof record.originLng === 'number') {
       return { lat: record.originLat, lng: record.originLng };
@@ -340,23 +466,26 @@ export function PublicTrackPage() {
       return { lat: record.destinationLat, lng: record.destinationLng };
     }
     return { lat: -6.7924, lng: 39.2083 };
-  }, [record]);
+  }, [record, liveGpsAuthorized, effectiveLat, effectiveLng]);
 
   const publicOpStatus = useMemo(() => {
     if (!record) return 'offline' as const;
+    if (!liveGpsAuthorized) {
+      return record.status === 'delivered' ? ('arrived' as const) : ('offline' as const);
+    }
     return (
       record.vehicleOperationalStatus ||
       deriveVehicleOperationalStatus({
         shipmentStatus: record.status,
         liveGpsEnabled: Boolean(record.liveGpsActive),
-        gpsConsentGranted: Boolean(record.liveGpsActive || record.lastGpsUpdateAt),
-        lastGpsUpdateAt: record.lastGpsUpdateAt,
+        gpsConsentGranted: Boolean(record.liveGpsActive || effectiveLastGpsAt),
+        lastGpsUpdateAt: effectiveLastGpsAt,
         hasCurrentCoords:
-          typeof record.currentLat === 'number' && typeof record.currentLng === 'number',
-        speedKmh: record.gpsSpeedKmh,
+          typeof effectiveLat === 'number' && typeof effectiveLng === 'number',
+        speedKmh: effectiveSpeedKmh,
       })
     );
-  }, [record]);
+  }, [record, liveGpsAuthorized, effectiveLastGpsAt, effectiveLat, effectiveLng, effectiveSpeedKmh]);
 
   const publicMapItems = useMemo<LiveMapItem[]>(() => {
     if (!record || !hasMapPoints) return [];
@@ -369,8 +498,8 @@ export function PublicTrackPage() {
         ? { lat: record.destinationLat, lng: record.destinationLng }
         : undefined;
     const current =
-      typeof record.currentLat === 'number' && typeof record.currentLng === 'number'
-        ? { lat: record.currentLat, lng: record.currentLng }
+      liveGpsAuthorized && typeof effectiveLat === 'number' && typeof effectiveLng === 'number'
+        ? { lat: effectiveLat, lng: effectiveLng }
         : undefined;
 
     return [
@@ -381,23 +510,44 @@ export function PublicTrackPage() {
         operationalStatus: publicOpStatus,
         routeLabel: `${record.origin} → ${record.destination}`,
         subtitle: record.latestLocation,
-        speedKmh: record.gpsSpeedKmh,
-        lastUpdatedAt: record.lastGpsUpdateAt,
-        gpsBadgeText: gpsStatus.isLive
-          ? t('logistics.nx.liveGpsBadge')
-          : gpsStatus.reason === 'stale'
-            ? t('logistics.nx.staleGpsBadge')
-            : t('logistics.checkpointLabel'),
+        speedKmh: liveGpsAuthorized ? effectiveSpeedKmh : undefined,
+        lastUpdatedAt: liveGpsAuthorized ? effectiveLastGpsAt : undefined,
+        gpsBadgeText: !liveGpsAuthorized
+          ? t('trackPublic.privacyLockedTitle')
+          : gpsStatus.isLive
+            ? t('logistics.nx.liveGpsBadge')
+            : gpsStatus.reason === 'stale'
+              ? t('logistics.nx.staleGpsBadge')
+              : t('logistics.checkpointLabel'),
         isSelected: true,
         origin,
         destination,
         current,
       },
     ];
-  }, [record, hasMapPoints, statusLabel, publicOpStatus, gpsStatus.isLive, gpsStatus.reason, t]);
+  }, [
+    record,
+    hasMapPoints,
+    liveGpsAuthorized,
+    effectiveLat,
+    effectiveLng,
+    effectiveSpeedKmh,
+    effectiveLastGpsAt,
+    statusLabel,
+    publicOpStatus,
+    gpsStatus.isLive,
+    gpsStatus.reason,
+    t,
+  ]);
 
   const gpsBannerState = useMemo(() => {
     if (!record) return null;
+    if (accessState.checked && !liveGpsAuthorized) {
+      return {
+        tone: 'amber' as const,
+        title: t('trackPublic.privacyLockedTitle'),
+      };
+    }
     if (gpsStatus.isLive) {
       return {
         tone: 'emerald' as const,
@@ -410,7 +560,7 @@ export function PublicTrackPage() {
         title: t('trackPublic.gpsOutdatedMsg'),
       };
     }
-    if (!record.lastGpsUpdateAt) {
+    if (!effectiveLastGpsAt) {
       return {
         tone: 'slate' as const,
         title: t('trackPublic.gpsNoRecordMsg'),
@@ -420,7 +570,7 @@ export function PublicTrackPage() {
       tone: 'slate' as const,
       title: t('trackPublic.gpsPausedMsg'),
     };
-  }, [record, gpsStatus.isLive, gpsStatus.reason, t]);
+  }, [record, accessState.checked, liveGpsAuthorized, effectiveLastGpsAt, gpsStatus.isLive, gpsStatus.reason, t]);
 
   return (
     <div className="min-h-screen overflow-x-clip bg-[#F1F5F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
@@ -511,12 +661,115 @@ export function PublicTrackPage() {
               </button>
             </form>
 
-            <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-[#079B87] shrink-0" />
-              <span>{t('trackPublic.privacyNotice')}</span>
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#079B87] shrink-0" />
+                <span>{t('trackPublic.privacyNotice')}</span>
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!user || !user.emailVerified) {
+                    navigate('/auth');
+                  } else {
+                    setSajiliOpen(true);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl bg-[#101B35] hover:bg-[#19284D] dark:bg-[#079B87] text-white text-xs font-semibold shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t('trackPublic.sajiliMzigoBtn')}</span>
+              </button>
+            </div>
           </div>
         </div>
+
+        {/* Pending Recipient Tracking Invites Inbox (Authenticated users) */}
+        {user && user.emailVerified && pendingInvites.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 border border-teal-200 dark:border-teal-800 rounded-2xl p-5 space-y-3 shadow-xs">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-display font-bold flex items-center gap-2 text-[#101B35] dark:text-white">
+                  <MailCheck className="w-4 h-4 text-[#079B87]" />
+                  <span>{t('trackPublic.pendingInvitesTitle')}</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">{t('trackPublic.pendingInvitesSubtitle')}</p>
+              </div>
+              {inviteNotice && (
+                <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                  {inviteNotice}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {pendingInvites.map((inv) => (
+                <div
+                  key={inv.id}
+                  className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2.5 text-xs"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-bold text-[#101B35] dark:text-white">
+                        {inv.trackingCode}
+                      </span>
+                      <span className="text-[11px] text-slate-500">{inv.inviterName}</span>
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-300 mt-0.5">
+                      {inv.origin} → {inv.destination}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={inviteBusyId === inv.id}
+                      onClick={async () => {
+                        setInviteBusyId(inv.id);
+                        setInviteNotice(null);
+                        try {
+                          await respondToTrackingInvite({
+                            invite: inv,
+                            decision: 'accepted',
+                            actorUid: user.uid,
+                            actorName: profile?.displayName || user.displayName || user.email || 'Recipient',
+                            actorEmail: user.email,
+                          });
+                          setInviteNotice(inv.trackingCode);
+                          navigate(`/track/${encodeURIComponent(inv.trackingCode)}`);
+                        } finally {
+                          setInviteBusyId(null);
+                        }
+                      }}
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-[#079B87] hover:bg-[#067F6F] text-white font-semibold disabled:opacity-50"
+                    >
+                      {t('trackPublic.inviteAcceptBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={inviteBusyId === inv.id}
+                      onClick={async () => {
+                        setInviteBusyId(inv.id);
+                        try {
+                          await respondToTrackingInvite({
+                            invite: inv,
+                            decision: 'declined',
+                            actorUid: user.uid,
+                            actorName: profile?.displayName || user.displayName || user.email || 'Recipient',
+                            actorEmail: user.email,
+                          });
+                        } finally {
+                          setInviteBusyId(null);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-medium disabled:opacity-50"
+                    >
+                      {t('trackPublic.inviteDeclineBtn')}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {isCachedOffline && (
           <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
@@ -631,7 +884,7 @@ export function PublicTrackPage() {
                 </div>
               </div>
 
-              {/* Explicit Real GPS Signal & Last Update Banner (never simulated) */}
+              {/* Explicit Real GPS Signal & Privacy Gate Banner (never simulated) */}
               {gpsBannerState && (
                 <div
                   className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
@@ -642,27 +895,43 @@ export function PublicTrackPage() {
                         : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
                   }`}
                 >
-                  <div className="flex items-center gap-2">
-                    {gpsBannerState.tone === 'emerald' ? (
-                      <Radio className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <div className="flex items-start gap-2">
+                    {accessState.checked && !liveGpsAuthorized ? (
+                      <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    ) : gpsBannerState.tone === 'emerald' ? (
+                      <Radio className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                     ) : gpsBannerState.tone === 'amber' ? (
-                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                     ) : (
-                      <Radio className="w-4 h-4 text-slate-400 shrink-0" />
+                      <Radio className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
                     )}
-                    <span className="font-semibold">{gpsBannerState.title}</span>
+                    <div className="space-y-0.5">
+                      <span className="font-semibold block">{gpsBannerState.title}</span>
+                      {accessState.checked && !liveGpsAuthorized && (
+                        <p className="text-[11px] opacity-90">{t('trackPublic.privacyLockedBody')}</p>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-[11px] font-mono opacity-90 flex flex-wrap items-center gap-3 tabular-nums">
-                    {record.lastGpsUpdateAt && (
+                  <div className="text-[11px] font-mono opacity-90 flex flex-wrap items-center gap-3 tabular-nums shrink-0">
+                    {accessState.checked && !liveGpsAuthorized && !user && (
+                      <Link
+                        to="/auth"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#101B35] text-white font-sans font-semibold text-[11px]"
+                      >
+                        {t('trackPublic.signInToUnlockBtn')}
+                      </Link>
+                    )}
+                    {liveGpsAuthorized && effectiveLastGpsAt && (
                       <span>
-                        {t('trackPublic.lastGpsUpdateLabel')}:{' '}
-                        {new Date(record.lastGpsUpdateAt).toLocaleString()}
+                        {t('trackPublic.lastUpdatedLabel')}:{' '}
+                        {formatUtcToLocalTimestamp(effectiveLastGpsAt, i18n.language)}
                       </span>
                     )}
-                    {typeof record.currentLat === 'number' &&
-                      typeof record.currentLng === 'number' && (
+                    {liveGpsAuthorized &&
+                      typeof effectiveLat === 'number' &&
+                      typeof effectiveLng === 'number' && (
                         <span>
-                          {record.currentLat.toFixed(4)}, {record.currentLng.toFixed(4)}
+                          {effectiveLat.toFixed(4)}, {effectiveLng.toFixed(4)}
                         </span>
                       )}
                   </div>
@@ -682,14 +951,13 @@ export function PublicTrackPage() {
                 <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                   <span className="text-slate-500 block">{t('trackPublic.latestLocation')}</span>
                   <span className="font-semibold text-sm mt-0.5 block">{record.latestLocation}</span>
-                  {(record.lastGpsUpdateAt || sortedEvents[0]?.timestampIso || record.updatedAtIso) && (
+                  {(effectiveLastGpsAt || sortedEvents[0]?.timestampIso || record.updatedAtIso) && (
                     <span className="text-[11px] font-mono text-slate-500 mt-1 block">
                       {t('trackPublic.lastVerifiedAtLabel')}:{' '}
-                      {new Date(
-                        record.lastGpsUpdateAt ||
-                          sortedEvents[0]?.timestampIso ||
-                          record.updatedAtIso,
-                      ).toLocaleString()}
+                      {formatUtcToLocalTimestamp(
+                        effectiveLastGpsAt || sortedEvents[0]?.timestampIso || record.updatedAtIso,
+                        i18n.language,
+                      )}
                     </span>
                   )}
                 </div>
@@ -703,13 +971,31 @@ export function PublicTrackPage() {
                       <Navigation className="w-4 h-4 text-teal-600 shrink-0" />
                       <span>{t('trackPublic.etaReliableTitle')}</span>
                     </div>
-                    {routeEta.available && (
-                      <span className="text-xs text-slate-500 dark:text-slate-400">
-                        {routeEta.mode === 'live_observed'
-                          ? t('trackPublic.etaModeLive')
-                          : t('trackPublic.etaModeTypical', { speed: routeEta.speedKmh })}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {routeEta.available && (
+                        <span className="text-xs text-slate-500 dark:text-slate-400">
+                          {routeEta.mode === 'live_observed'
+                            ? t('trackPublic.etaModeLive')
+                            : t('trackPublic.etaModeTypical', { speed: routeEta.speedKmh })}
+                        </span>
+                      )}
+                      <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 text-[11px]">
+                        {(['km', 'mi'] as const).map((unit) => (
+                          <button
+                            key={unit}
+                            type="button"
+                            onClick={() => setDistanceUnit(unit)}
+                            className={`px-2 py-0.5 rounded font-semibold uppercase ${
+                              distanceUnit === unit
+                                ? 'bg-[#101B35] text-white dark:bg-[#079B87]'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {unit}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
 
                   {routeEta.available && countdown ? (
@@ -763,7 +1049,7 @@ export function PublicTrackPage() {
                             {t('trackPublic.remainingKmLabel')}
                           </span>
                           <span className="font-bold text-sm mt-0.5 block">
-                            {routeEta.remainingKm} km
+                            {formatDistanceWithUnit(routeEta.remainingKm ?? 0, distanceUnit)}
                           </span>
                         </div>
                         <div>
@@ -771,7 +1057,7 @@ export function PublicTrackPage() {
                             {t('trackPublic.observedSpeedLabel')}
                           </span>
                           <span className="font-bold text-sm mt-0.5 block">
-                            {routeEta.speedKmh} km/h
+                            {formatSpeedWithUnit(routeEta.speedKmh ?? 0, distanceUnit)}
                           </span>
                         </div>
                         <div>
@@ -1091,6 +1377,15 @@ export function PublicTrackPage() {
           setQrModalOpen(false);
           setQueryInput(code);
           navigate(`/track/${encodeURIComponent(code)}`);
+        }}
+      />
+
+      <SajiliMzigoWizard
+        open={sajiliOpen}
+        onClose={() => setSajiliOpen(false)}
+        onCreated={(res) => {
+          setSajiliOpen(false);
+          navigate(`/track/${encodeURIComponent(res.trackingCode)}`);
         }}
       />
     </div>

@@ -1,7 +1,11 @@
 import type {
+  GeofenceAlertEvent,
+  GeofenceZone,
+  GnssConstellation,
   GpsAdapterKey,
   GpsDevice,
   GpsSignalHealthState,
+  SatelliteProviderCategory,
   VehicleOperationalStatus,
 } from '../src/types/domain';
 
@@ -49,6 +53,107 @@ export const SUPPORTED_GPS_ADAPTERS: readonly GpsAdapterDescriptor[] = [
     sampleWebhookPath: '/api/gps/ingest/custom_fleet_webhook',
     sampleFields: 'deviceId, lat, lng, speedKmh, headingDeg, accuracyMeters, batteryPct, timestampUtc, nonce',
   },
+  {
+    key: 'satellite_iot_iridium',
+    label: 'Satellite IoT — Iridium SBD / Certus',
+    protocolNote: 'Off-grid marine, cross-border & remote corridor satellite burst telemetry (IMEI, MOMSN, GNSS fix).',
+    sampleWebhookPath: '/api/gps/ingest/satellite_iot_iridium',
+    sampleFields: 'imei, momsn, lat/iridium_latitude, lng/iridium_longitude, altitude, gnssConstellation, satellites, transmit_time',
+  },
+  {
+    key: 'satellite_iot_orbcomm',
+    label: 'Satellite IoT — Orbcomm OGx / IsatData Pro',
+    protocolNote: 'Orbcomm satellite M2M/trailer container tracking gateway JSON payloads.',
+    sampleWebhookPath: '/api/gps/ingest/satellite_iot_orbcomm',
+    sampleFields: 'mobileId/SIN, lat, lon, speed, heading, alt, gnss, messageUtc',
+  },
+  {
+    key: 'satellite_iot_swarm',
+    label: 'Satellite IoT — Swarm / LEO Low-Power',
+    protocolNote: 'Swarm Space LEO satellite webhook packet for remote cargo & agricultural asset telemetry.',
+    sampleWebhookPath: '/api/gps/ingest/satellite_iot_swarm',
+    sampleFields: 'deviceId, packetId, lat, lng, alt, hdop, satellites, rxTime',
+  },
+];
+
+export interface SatelliteDataProviderSpec {
+  id: string;
+  name: string;
+  category: SatelliteProviderCategory;
+  constellationsOrNetwork: string;
+  status: 'active_builtin' | 'webhook_ready' | 'requires_credentials';
+  summary: string;
+  adapterKey?: GpsAdapterKey;
+  docsNote: string;
+}
+
+export const SATELLITE_DATA_PROVIDERS: readonly SatelliteDataProviderSpec[] = [
+  {
+    id: 'multi_gnss_constellations',
+    name: 'Multi-GNSS Positioning (GPS / Galileo / GLONASS / BeiDou)',
+    category: 'gnss_positioning',
+    constellationsOrNetwork: 'GPS + Galileo + GLONASS + BeiDou',
+    status: 'active_builtin',
+    summary: 'Automatically records receiver constellation, visible satellite count, HDOP dilution & altitude from hardware/driver receivers.',
+    docsNote: 'Included in /api/gps/ingest/* and device registration.',
+  },
+  {
+    id: 'google_maps_satellite_layer',
+    name: 'High-Resolution Satellite & Hybrid Map Layer',
+    category: 'satellite_imagery',
+    constellationsOrNetwork: 'Google Maps Satellite / Hybrid',
+    status: 'active_builtin',
+    summary: 'Interactive Roadmap, Satellite, and Hybrid imagery toggle directly inside the live map viewer.',
+    docsNote: 'Powered by Google Maps JavaScript API when Maps key is configured.',
+  },
+  {
+    id: 'iridium_satellite_iot',
+    name: 'Iridium SBD / Certus Satellite IoT',
+    category: 'satellite_iot',
+    constellationsOrNetwork: 'Iridium LEO Mesh',
+    status: 'webhook_ready',
+    adapterKey: 'satellite_iot_iridium',
+    summary: 'Authenticated REST/HMAC ingest endpoint for remote areas without cellular coverage.',
+    docsNote: 'Configure Iridium CloudConnect / RockBLOCK webhook to /api/gps/ingest/satellite_iot_iridium.',
+  },
+  {
+    id: 'orbcomm_satellite_iot',
+    name: 'Orbcomm Satellite Cold-Chain & Container IoT',
+    category: 'satellite_iot',
+    constellationsOrNetwork: 'Orbcomm OGx / IDP',
+    status: 'webhook_ready',
+    adapterKey: 'satellite_iot_orbcomm',
+    summary: 'Authenticated ingest endpoint for refrigerated containers, rail & cross-border trailers.',
+    docsNote: 'Forward Orbcomm JSON packets to /api/gps/ingest/satellite_iot_orbcomm.',
+  },
+  {
+    id: 'swarm_leo_iot',
+    name: 'Swarm Space LEO Satellite Webhook',
+    category: 'satellite_iot',
+    constellationsOrNetwork: 'Swarm LEO VHF Mesh',
+    status: 'webhook_ready',
+    adapterKey: 'satellite_iot_swarm',
+    summary: 'Ultra-low-power satellite webhook gateway for remote logistics and agri-supply chain routes.',
+    docsNote: 'Point Swarm Hive webhook to /api/gps/ingest/satellite_iot_swarm.',
+  },
+  {
+    id: 'copernicus_sentinel_imagery',
+    name: 'Copernicus Sentinel-2 / Sentinel Hub Earth Observation',
+    category: 'satellite_imagery',
+    constellationsOrNetwork: 'ESA Copernicus WMTS/STAC',
+    status: 'requires_credentials',
+    summary: 'Extensible provider adapter slot for corridor weather, flood & port congestion earth observation tiles.',
+    docsNote: 'Requires operator Sentinel Hub OAuth credentials (not simulated).',
+  },
+  {
+    id: 'planet_geospatial',
+    name: 'Planet Labs / Geospatial Corridor DEM Adapter',
+    category: 'satellite_geospatial',
+    constellationsOrNetwork: 'PlanetScope & Elevation DEM',
+    status: 'requires_credentials',
+    summary: 'Extensible satellite geospatial data connector for high-frequency corridor verification.',
+    docsNote: 'Requires operator API subscription credentials (never fabricated).',
+  },
 ];
 
 export const MAX_PLAUSIBLE_GROUND_SPEED_KMH = 220;
@@ -67,6 +172,10 @@ export interface NormalizedTelemetryPacket {
   headingDeg?: number;
   accuracyMeters?: number;
   batteryPct?: number;
+  gnssConstellation?: GnssConstellation;
+  satellitesCount?: number;
+  hdop?: number;
+  altitudeMeters?: number;
   timestampUtc: string;
   nonce?: string;
   signalHealth: GpsSignalHealthState;
@@ -81,6 +190,18 @@ function readFiniteNum(val: unknown): number | undefined {
     if (Number.isFinite(parsed)) return parsed;
   }
   return undefined;
+}
+
+function normalizeGnssConstellation(raw: unknown): GnssConstellation | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return undefined;
+  if (cleaned.includes('multi') || cleaned.includes('+')) return 'Multi-GNSS';
+  if (cleaned.includes('galileo')) return 'Galileo';
+  if (cleaned.includes('glonass')) return 'GLONASS';
+  if (cleaned.includes('beidou') || cleaned.includes('bds')) return 'BeiDou';
+  if (cleaned.includes('gps') || cleaned.includes('navstar')) return 'GPS';
+  return 'Multi-GNSS';
 }
 
 function parseTelemetryTimestampUtc(raw: unknown, fallbackNowMs: number): {
@@ -134,6 +255,129 @@ export function haversineDistanceKm(
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
   return Math.round(r * c * 1000) / 1000;
+}
+
+/**
+ * Computes minimum perpendicular distance (meters) from a coordinate to a polyline segment
+ * using equirectangular local projection scaled by cos(lat) — accurate to <0.5% for fleet corridors.
+ */
+function pointToSegmentDistanceMeters(
+  pLat: number,
+  pLng: number,
+  aLat: number,
+  aLng: number,
+  bLat: number,
+  bLng: number,
+): number {
+  const meanLatRad = (((aLat + bLat) / 2) * Math.PI) / 180;
+  const metersPerDegLat = 111_320;
+  const metersPerDegLng = 111_320 * Math.max(0.1, Math.cos(meanLatRad));
+
+  const ax = (aLng - pLng) * metersPerDegLng;
+  const ay = (aLat - pLat) * metersPerDegLat;
+  const bx = (bLng - pLng) * metersPerDegLng;
+  const by = (bLat - pLat) * metersPerDegLat;
+
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 0.0001) {
+    return Math.round(Math.hypot(ax, ay));
+  }
+  const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
+  const closestX = ax + t * dx;
+  const closestY = ay + t * dy;
+  return Math.round(Math.hypot(closestX, closestY));
+}
+
+export function evaluateGeofenceAndDeviation(params: {
+  entityId: string;
+  lat: number;
+  lng: number;
+  geofences: GeofenceZone[];
+  previouslyInsideIds?: Set<string>;
+  timestampUtc?: string;
+}): {
+  insideGeofenceIds: string[];
+  alerts: GeofenceAlertEvent[];
+} {
+  if (!isValidGpsCoordinates(params.lat, params.lng)) {
+    return { insideGeofenceIds: [], alerts: [] };
+  }
+
+  const ts = params.timestampUtc || new Date().toISOString();
+  const insideGeofenceIds: string[] = [];
+  const alerts: GeofenceAlertEvent[] = [];
+
+  for (const fence of params.geofences) {
+    if (!fence.active) continue;
+
+    const distMeters = Math.round(
+      haversineDistanceKm(params.lat, params.lng, fence.centerLat, fence.centerLng) * 1000,
+    );
+    const inside = distMeters <= Math.max(25, fence.radiusMeters);
+    const wasInside = params.previouslyInsideIds ? params.previouslyInsideIds.has(fence.id) : false;
+
+    if (inside) {
+      insideGeofenceIds.push(fence.id);
+      if (fence.alertOnEntry && (!params.previouslyInsideIds || !wasInside)) {
+        alerts.push({
+          geofenceId: fence.id,
+          geofenceName: fence.name,
+          entityId: params.entityId,
+          eventType: 'geofence_entry',
+          severity: 'medium',
+          message: `Entered geofence zone "${fence.name}" (${distMeters} m from center).`,
+          distanceMeters: distMeters,
+          timestampUtc: ts,
+        });
+      }
+    } else if (fence.alertOnExit && wasInside) {
+      alerts.push({
+        geofenceId: fence.id,
+        geofenceName: fence.name,
+        entityId: params.entityId,
+        eventType: 'geofence_exit',
+        severity: 'medium',
+        message: `Exited geofence boundary "${fence.name}" (${(distMeters / 1000).toFixed(2)} km from center, limit ${(fence.radiusMeters / 1000).toFixed(2)} km).`,
+        distanceMeters: distMeters,
+        timestampUtc: ts,
+      });
+    }
+
+    if (
+      typeof fence.corridorOriginLat === 'number' &&
+      typeof fence.corridorOriginLng === 'number' &&
+      typeof fence.corridorDestLat === 'number' &&
+      typeof fence.corridorDestLng === 'number' &&
+      isValidGpsCoordinates(fence.corridorOriginLat, fence.corridorOriginLng) &&
+      isValidGpsCoordinates(fence.corridorDestLat, fence.corridorDestLng)
+    ) {
+      const devMeters = pointToSegmentDistanceMeters(
+        params.lat,
+        params.lng,
+        fence.corridorOriginLat,
+        fence.corridorOriginLng,
+        fence.corridorDestLat,
+        fence.corridorDestLng,
+      );
+      const limitMeters = Math.max(100, fence.maxRouteDeviationMeters ?? fence.radiusMeters ?? 5000);
+      if (devMeters > limitMeters) {
+        alerts.push({
+          geofenceId: fence.id,
+          geofenceName: fence.name,
+          entityId: params.entityId,
+          eventType: 'route_deviation',
+          severity: 'high',
+          message: `Off-corridor deviation detected (${(devMeters / 1000).toFixed(2)} km from "${fence.name}", limit ${(limitMeters / 1000).toFixed(2)} km).`,
+          distanceMeters: devMeters,
+          timestampUtc: ts,
+        });
+      }
+    }
+  }
+
+  return { insideGeofenceIds, alerts };
 }
 
 export function validateTelemetryTimestampSkew(params: {
@@ -233,6 +477,16 @@ export function normalizeHardwareTelemetryPayload(
   let headingDeg: number | undefined;
   let accuracyMeters: number | undefined;
   let batteryPct: number | undefined;
+  let gnssConstellation: GnssConstellation | undefined = normalizeGnssConstellation(
+    rawBody.gnssConstellation ?? rawBody.gnss ?? rawBody.constellation,
+  );
+  let satellitesCount: number | undefined = readFiniteNum(
+    rawBody.satellites ?? rawBody.satellitesCount ?? rawBody.sat ?? rawBody.sats,
+  );
+  let hdopNum: number | undefined = readFiniteNum(rawBody.hdop);
+  let altitudeMeters: number | undefined = readFiniteNum(
+    rawBody.altitudeMeters ?? rawBody.altitude ?? rawBody.alt,
+  );
   let rawTs: unknown;
   let explicitInvalidFix = false;
   const nonceRaw =
@@ -240,9 +494,13 @@ export function normalizeHardwareTelemetryPayload(
       ? rawBody.nonce
       : typeof rawBody.msgId === 'string'
         ? rawBody.msgId
-        : typeof rawBody.sequence === 'string' || typeof rawBody.sequence === 'number'
-          ? String(rawBody.sequence)
-          : undefined;
+        : typeof rawBody.momsn === 'string' || typeof rawBody.momsn === 'number'
+          ? String(rawBody.momsn)
+          : typeof rawBody.packetId === 'string' || typeof rawBody.packetId === 'number'
+            ? String(rawBody.packetId)
+            : typeof rawBody.sequence === 'string' || typeof rawBody.sequence === 'number'
+              ? String(rawBody.sequence)
+              : undefined;
 
   switch (adapter) {
     case 'teltonika_json': {
@@ -251,14 +509,13 @@ export function normalizeHardwareTelemetryPayload(
       lngNum = readFiniteNum(rawBody.lng ?? rawBody.lon ?? rawBody.longitude);
       speedKmh = readFiniteNum(rawBody.speed ?? rawBody.spd ?? rawBody.speedKmh);
       headingDeg = readFiniteNum(rawBody.angle ?? rawBody.heading ?? rawBody.headingDeg);
-      const sats = readFiniteNum(rawBody.satellites ?? rawBody.sat);
-      if (typeof sats === 'number' && sats <= 0) explicitInvalidFix = true;
+      if (typeof satellitesCount === 'number' && satellitesCount <= 0) explicitInvalidFix = true;
       accuracyMeters = readFiniteNum(rawBody.accuracy ?? rawBody.accuracyMeters);
-      if (accuracyMeters === undefined) {
-        const hdop = readFiniteNum(rawBody.hdop);
-        if (typeof hdop === 'number') accuracyMeters = Math.round(hdop * 5);
+      if (accuracyMeters === undefined && typeof hdopNum === 'number') {
+        accuracyMeters = Math.round(hdopNum * 5);
       }
       batteryPct = readFiniteNum(rawBody.battery ?? rawBody.batteryPct);
+      gnssConstellation = gnssConstellation || 'Multi-GNSS';
       rawTs = rawBody.timestamp ?? rawBody.timestampUtc ?? rawBody.ts;
       break;
     }
@@ -281,6 +538,7 @@ export function normalizeHardwareTelemetryPayload(
       if (rawBody.valid === false || rawBody.valid === 'false' || rawBody.valid === 0) {
         explicitInvalidFix = true;
       }
+      gnssConstellation = gnssConstellation || 'GPS';
       rawTs = rawBody.fixTime ?? rawBody.timestamp ?? rawBody.deviceTime ?? rawBody.timestampUtc;
       break;
     }
@@ -295,6 +553,7 @@ export function normalizeHardwareTelemetryPayload(
       if (rawBody.gpsValid === false || rawBody.fixStatus === 0) {
         explicitInvalidFix = true;
       }
+      gnssConstellation = gnssConstellation || 'Multi-GNSS';
       rawTs = rawBody.sendTime ?? rawBody.utcTime ?? rawBody.timestamp ?? rawBody.timestampUtc;
       break;
     }
@@ -309,7 +568,55 @@ export function normalizeHardwareTelemetryPayload(
       if (rawBody.gpsFixed === false || rawBody.gpsFixed === 0) {
         explicitInvalidFix = true;
       }
+      gnssConstellation = gnssConstellation || 'BeiDou';
       rawTs = rawBody.timestamp ?? rawBody.gpsTime ?? rawBody.timestampUtc;
+      break;
+    }
+    case 'satellite_iot_iridium': {
+      deviceExternalId = String(rawBody.imei ?? rawBody.deviceId ?? rawBody.serial ?? '').trim();
+      latNum = readFiniteNum(rawBody.lat ?? rawBody.latitude ?? rawBody.iridium_latitude);
+      lngNum = readFiniteNum(rawBody.lng ?? rawBody.lon ?? rawBody.longitude ?? rawBody.iridium_longitude);
+      speedKmh = readFiniteNum(rawBody.speedKmh ?? rawBody.speed);
+      headingDeg = readFiniteNum(rawBody.headingDeg ?? rawBody.heading ?? rawBody.course);
+      const cepKm = readFiniteNum(rawBody.iridium_cep);
+      accuracyMeters =
+        readFiniteNum(rawBody.accuracyMeters ?? rawBody.accuracy) ??
+        (typeof hdopNum === 'number'
+          ? Math.round(hdopNum * 5)
+          : typeof cepKm === 'number'
+            ? Math.round(cepKm * 1000)
+            : undefined);
+      batteryPct = readFiniteNum(rawBody.batteryPct ?? rawBody.battery);
+      gnssConstellation = gnssConstellation || 'Multi-GNSS';
+      rawTs = rawBody.transmit_time ?? rawBody.timestampUtc ?? rawBody.timestamp;
+      break;
+    }
+    case 'satellite_iot_orbcomm': {
+      deviceExternalId = String(
+        rawBody.mobileId ?? rawBody.SIN ?? rawBody.imei ?? rawBody.deviceId ?? '',
+      ).trim();
+      latNum = readFiniteNum(rawBody.lat ?? rawBody.latitude);
+      lngNum = readFiniteNum(rawBody.lon ?? rawBody.lng ?? rawBody.longitude);
+      speedKmh = readFiniteNum(rawBody.speed ?? rawBody.speedKmh);
+      headingDeg = readFiniteNum(rawBody.heading ?? rawBody.headingDeg);
+      accuracyMeters = readFiniteNum(rawBody.accuracyMeters ?? rawBody.accuracy);
+      batteryPct = readFiniteNum(rawBody.batteryPct ?? rawBody.battery);
+      gnssConstellation = gnssConstellation || 'Multi-GNSS';
+      rawTs = rawBody.messageUtc ?? rawBody.timestampUtc ?? rawBody.timestamp;
+      break;
+    }
+    case 'satellite_iot_swarm': {
+      deviceExternalId = String(rawBody.deviceId ?? rawBody.deviceName ?? rawBody.imei ?? '').trim();
+      latNum = readFiniteNum(rawBody.lat ?? rawBody.latitude);
+      lngNum = readFiniteNum(rawBody.lng ?? rawBody.lon ?? rawBody.longitude);
+      speedKmh = readFiniteNum(rawBody.speedKmh ?? rawBody.speed);
+      headingDeg = readFiniteNum(rawBody.headingDeg ?? rawBody.course ?? rawBody.heading);
+      accuracyMeters =
+        readFiniteNum(rawBody.accuracyMeters ?? rawBody.accuracy) ??
+        (typeof hdopNum === 'number' ? Math.round(hdopNum * 5) : undefined);
+      batteryPct = readFiniteNum(rawBody.batteryPct ?? rawBody.vbatPct ?? rawBody.battery);
+      gnssConstellation = gnssConstellation || 'Multi-GNSS';
+      rawTs = rawBody.rxTime ?? rawBody.timestampUtc ?? rawBody.timestamp;
       break;
     }
     case 'custom_fleet_webhook':
@@ -350,6 +657,15 @@ export function normalizeHardwareTelemetryPayload(
     if (speedKmh < 0) speedKmh = 0;
     speedKmh = Math.round(speedKmh * 10) / 10;
   }
+  if (typeof satellitesCount === 'number') {
+    satellitesCount = Math.max(0, Math.min(128, Math.round(satellitesCount)));
+  }
+  if (typeof hdopNum === 'number') {
+    hdopNum = Math.max(0, Math.round(hdopNum * 100) / 100);
+  }
+  if (typeof altitudeMeters === 'number') {
+    altitudeMeters = Math.round(altitudeMeters * 10) / 10;
+  }
 
   const coordsValid = isValidGpsCoordinates(latNum, lngNum);
   const accuracyPoor =
@@ -374,6 +690,10 @@ export function normalizeHardwareTelemetryPayload(
       ...(headingDeg !== undefined ? { headingDeg: Math.round(headingDeg) } : {}),
       ...(accuracyMeters !== undefined ? { accuracyMeters: Math.round(accuracyMeters) } : {}),
       ...(batteryPct !== undefined ? { batteryPct } : {}),
+      ...(gnssConstellation ? { gnssConstellation } : {}),
+      ...(satellitesCount !== undefined ? { satellitesCount } : {}),
+      ...(hdopNum !== undefined ? { hdop: hdopNum } : {}),
+      ...(altitudeMeters !== undefined ? { altitudeMeters } : {}),
       timestampUtc: tsEval.timestampUtc,
       ...(nonceRaw ? { nonce: nonceRaw.slice(0, 120) } : {}),
       signalHealth,

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { MAX_FINANCIAL_AMOUNT } from '../../shared/inventoryHelpers';
 import {
   Activity,
+  Building2,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -21,10 +22,12 @@ import {
   Plus,
   QrCode,
   Radio,
+  Satellite,
   ScanLine,
   Search,
   Settings,
   Share2,
+  ShieldCheck,
   Trash2,
   Truck,
   X,
@@ -66,6 +69,18 @@ import {
   updateShipmentDriverAssignmentAtomic,
 } from '../services/nexoraTrackService';
 import { subscribeDeliveryTrackingLogs } from '../services/securityService';
+import {
+  subscribeGeofences,
+  subscribeGpsDevices,
+  subscribeGpsProviders,
+  subscribeLiveLocations,
+  subscribeSecurityAuditLogs,
+} from '../services/gpsGatewayService';
+import {
+  subscribeCompanyBranches,
+  subscribeVehicleTrips,
+} from '../services/fleetManagementService';
+import { getFleetRoleCapabilities } from '../../shared/personalTrackingEngine';
 import { roundCurrency } from '../lib/format';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
 import {
@@ -103,24 +118,38 @@ import {
 import { getModuleTheme } from '../lib/moduleTheme';
 import type {
   CarrierIntegration,
+  CompanyBranch,
   DeliveryAssignment,
   DeliveryAssignmentStatus,
   DeliveryTrackingLog,
   Driver,
+  FleetRbacRole,
+  GeofenceZone,
+  GpsDevice,
+  GpsProvider,
+  LiveLocationRecord,
   NxShipmentStatus,
+  SecurityAuditLogRecord,
   Shipment,
   ShipmentEvent,
   TrackingPlanConfig,
   TrackingSettings,
   Vehicle,
+  VehicleTrip,
 } from '../types/domain';
 
 type MainTab = 'dashboard' | 'shipments' | 'map' | 'scanner' | 'deliveries' | 'settings';
-type FleetSubTab = 'assignments' | 'vehicles' | 'drivers';
+type FleetSubTab = 'assignments' | 'vehicles' | 'drivers' | 'gps_devices';
 
 const TransitRouteMap = lazy(() =>
   import('../components/logistics/TransitRouteMap').then((m) => ({
     default: m.TransitRouteMap,
+  })),
+);
+
+const GpsDeviceGatewayPanel = lazy(() =>
+  import('../components/logistics/GpsDeviceGatewayPanel').then((m) => ({
+    default: m.GpsDeviceGatewayPanel,
   })),
 );
 
@@ -269,6 +298,7 @@ export function LogisticsPage() {
     }
     if (qp === 'vehicles') return { main: 'deliveries', fleet: 'vehicles' };
     if (qp === 'drivers') return { main: 'deliveries', fleet: 'drivers' };
+    if (qp === 'gps_devices') return { main: 'deliveries', fleet: 'gps_devices' };
     if (qp === 'deliveries') return { main: 'deliveries', fleet: 'assignments' };
     return { main: 'dashboard', fleet: 'assignments' };
   };
@@ -291,13 +321,20 @@ export function LogisticsPage() {
     setSearchParams({ tab: nextFleet && next === 'deliveries' && nextFleet !== 'assignments' ? nextFleet : next }, { replace: true });
   };
 
-  // NEXORA TRACK subscriptions
+  // NEXORA TRACK & Global Gateway subscriptions
   const [trackingLogs, setTrackingLogs] = useState<DeliveryTrackingLog[]>([]);
   const [shipmentEvents, setShipmentEvents] = useState<ShipmentEvent[]>([]);
   const [deliveryAssignments, setDeliveryAssignments] = useState<DeliveryAssignment[]>([]);
   const [carriers, setCarriers] = useState<CarrierIntegration[]>([]);
   const [trackingSettings, setTrackingSettings] = useState<TrackingSettings | null>(null);
   const [trackingPlans, setTrackingPlans] = useState<TrackingPlanConfig[]>(DEFAULT_TRACKING_PLANS);
+  const [gpsProviders, setGpsProviders] = useState<GpsProvider[]>([]);
+  const [gpsDevices, setGpsDevices] = useState<GpsDevice[]>([]);
+  const [liveLocations, setLiveLocations] = useState<LiveLocationRecord[]>([]);
+  const [securityAuditLogs, setSecurityAuditLogs] = useState<SecurityAuditLogRecord[]>([]);
+  const [geofences, setGeofences] = useState<GeofenceZone[]>([]);
+  const [branches, setBranches] = useState<CompanyBranch[]>([]);
+  const [vehicleTrips, setVehicleTrips] = useState<VehicleTrip[]>([]);
 
   useEffect(() => {
     if (!user || !activeBusiness) {
@@ -306,6 +343,13 @@ export function LogisticsPage() {
       setDeliveryAssignments([]);
       setCarriers([]);
       setTrackingSettings(null);
+      setGpsProviders([]);
+      setGpsDevices([]);
+      setLiveLocations([]);
+      setSecurityAuditLogs([]);
+      setGeofences([]);
+      setBranches([]);
+      setVehicleTrips([]);
       return;
     }
     const ownerId = activeBusiness.ownerId || user.uid;
@@ -315,6 +359,13 @@ export function LogisticsPage() {
     const u4 = subscribeCarrierIntegrations(ownerId, activeBusiness.id, setCarriers);
     const u5 = subscribeTrackingSettings(ownerId, activeBusiness.id, setTrackingSettings);
     const u6 = subscribeTrackingPlanConfigs(setTrackingPlans);
+    const u7 = subscribeGpsProviders(activeBusiness.id, setGpsProviders);
+    const u8 = subscribeGpsDevices(activeBusiness.id, setGpsDevices);
+    const u9 = subscribeLiveLocations(activeBusiness.id, setLiveLocations);
+    const u10 = subscribeSecurityAuditLogs(activeBusiness.id, setSecurityAuditLogs);
+    const u11 = subscribeGeofences(activeBusiness.id, setGeofences);
+    const u12 = subscribeCompanyBranches(ownerId, activeBusiness.id, setBranches);
+    const u13 = subscribeVehicleTrips(ownerId, activeBusiness.id, setVehicleTrips);
     return () => {
       u1();
       u2();
@@ -322,10 +373,23 @@ export function LogisticsPage() {
       u4();
       u5();
       u6();
+      u7();
+      u8();
+      u9();
+      u10();
+      u11();
+      u12();
+      u13();
     };
   }, [user, activeBusiness]);
 
-  // Filters & Selections
+  // Role & Branch Context + Filters & Selections
+  const [fleetRbacRole, setFleetRbacRole] = useState<FleetRbacRole>('owner');
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('all');
+  const fleetCapabilities = useMemo(
+    () => getFleetRoleCapabilities(fleetRbacRole),
+    [fleetRbacRole],
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [dateFrom, setDateFrom] = useState('');
@@ -449,9 +513,14 @@ export function LogisticsPage() {
     [shipments],
   );
 
+  const branchScopedShipments = useMemo(() => {
+    if (selectedBranchId === 'all') return shipments;
+    return shipments.filter((s) => s.branchId === selectedBranchId);
+  }, [shipments, selectedBranchId]);
+
   const filteredShipments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return shipments.filter((s) => {
+    return branchScopedShipments.filter((s) => {
       const meta = getStatusMeta(s.status);
       if (statusFilter !== 'all') {
         if (statusFilter === 'group_transit' && meta.group !== 'transit') return false;
@@ -486,7 +555,7 @@ export function LogisticsPage() {
       }
       return true;
     });
-  }, [shipments, searchQuery, statusFilter, dateFrom, dateTo]);
+  }, [branchScopedShipments, searchQuery, statusFilter, dateFrom, dateTo]);
 
   useEffect(() => {
     setShipmentsPage(1);
@@ -1007,17 +1076,76 @@ export function LogisticsPage() {
               <span>{t('logistics.nx.tabScanner')}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => openCreateModal('shipment')}
-              className={`inline-flex items-center gap-2 px-4 min-h-[40px] rounded-lg text-xs transition-colors ${trackingTheme.primaryBtn}`}
-            >
-              <Plus className="w-4 h-4" />
-              <span>{t('logistics.addShipment')}</span>
-            </button>
+            {fleetCapabilities.canDispatch && (
+              <button
+                type="button"
+                onClick={() => openCreateModal('shipment')}
+                className={`inline-flex items-center gap-2 px-4 min-h-[40px] rounded-lg text-xs transition-colors ${trackingTheme.primaryBtn}`}
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t('logistics.addShipment')}</span>
+              </button>
+            )}
           </>
         }
       />
+
+      {/* Fleet RBAC Role & Regional Branch Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-600 dark:text-slate-300">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#079B87]" />
+            <span>{t('logistics.nx.fleetRbacRoleLabel')}:</span>
+          </span>
+          <select
+            value={fleetRbacRole}
+            onChange={(e) => setFleetRbacRole(e.target.value as FleetRbacRole)}
+            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-medium"
+          >
+            <option value="owner">{t('logistics.nx.rbacRoleOwner')}</option>
+            <option value="administrator">{t('logistics.nx.rbacRoleAdmin')}</option>
+            <option value="fleet_manager">{t('logistics.nx.rbacRoleFleetManager')}</option>
+            <option value="dispatcher">{t('logistics.nx.rbacRoleDispatcher')}</option>
+            <option value="driver">{t('logistics.nx.rbacRoleDriver')}</option>
+            <option value="read_only">{t('logistics.nx.rbacRoleReadOnly')}</option>
+          </select>
+
+          {branches.length > 0 && (
+            <div className="inline-flex items-center gap-1.5 ms-1">
+              <Building2 className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={selectedBranchId}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-medium"
+              >
+                <option value="all">{t('logistics.nx.branchFilterAll')}</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-slate-500">
+          <span>
+            {t('logistics.nx.fleetDevicesConnected')}:{' '}
+            <strong className="text-slate-800 dark:text-slate-200">{gpsDevices.length}</strong>
+          </span>
+          <span>
+            {t('logistics.nx.liveFleetVehiclesLabel')}:{' '}
+            <strong className="text-emerald-700 dark:text-emerald-400">{liveLocations.length}</strong>
+          </span>
+          <span>
+            {t('logistics.nx.fleetGpsLostCount')}:{' '}
+            <strong className="text-rose-600 dark:text-rose-400">
+              {vehicles.filter((v) => v.operationalStatus === 'gps_signal_lost').length}
+            </strong>
+          </span>
+        </div>
+      </div>
 
       {pageError && (
         <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
@@ -1570,8 +1698,12 @@ export function LogisticsPage() {
         <div className="space-y-4">
           <Suspense fallback={<TableSkeleton rows={4} />}>
             <TransitRouteMap
-              shipments={shipments}
+              shipments={branchScopedShipments}
               trackingLogs={trackingLogs}
+              vehicles={vehicles}
+              trips={vehicleTrips}
+              geofences={geofences}
+              businessId={activeBusiness?.id}
               selectedShipmentId={selectedShipmentId}
               onSelectShipment={setSelectedShipmentId}
               onEditCoordinates={openEditCoordsModal}
@@ -1608,30 +1740,32 @@ export function LogisticsPage() {
       ) : tab === 'deliveries' ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
+            <div className="inline-flex flex-wrap rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
               {(
                 [
                   { key: 'assignments', label: t('more.items.deliveries') },
                   { key: 'vehicles', label: t('logistics.vehiclesTab') },
                   { key: 'drivers', label: t('logistics.driversTab') },
+                  { key: 'gps_devices', label: t('logistics.nx.subTabGpsDevices') },
                 ] as const
               ).map((sub) => (
                 <button
                   key={sub.key}
                   type="button"
-                  onClick={() => setFleetSubTab(sub.key)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                  onClick={() => selectTab('deliveries', sub.key)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
                     fleetSubTab === sub.key
                       ? trackingTheme.activeTab
                       : 'text-slate-600 dark:text-slate-300 hover:bg-amber-50/70 dark:hover:bg-slate-800'
                   }`}
                 >
-                  {sub.label}
+                  {sub.key === 'gps_devices' && <Satellite className="w-3.5 h-3.5" />}
+                  <span>{sub.label}</span>
                 </button>
               ))}
             </div>
 
-            {fleetSubTab === 'assignments' ? (
+            {fleetSubTab === 'assignments' && fleetCapabilities.canDispatch ? (
               <button
                 type="button"
                 onClick={() => openAssignmentModal()}
@@ -1641,7 +1775,7 @@ export function LogisticsPage() {
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t('logistics.nx.assignDeliveryBtn')}</span>
               </button>
-            ) : fleetSubTab === 'vehicles' ? (
+            ) : fleetSubTab === 'vehicles' && fleetCapabilities.canManageFleet ? (
               <button
                 type="button"
                 onClick={() => openCreateModal('vehicle')}
@@ -1650,7 +1784,7 @@ export function LogisticsPage() {
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t('logistics.addVehicle')}</span>
               </button>
-            ) : (
+            ) : fleetSubTab === 'drivers' && fleetCapabilities.canManageFleet ? (
               <button
                 type="button"
                 onClick={() => openCreateModal('driver')}
@@ -1659,10 +1793,22 @@ export function LogisticsPage() {
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t('logistics.addDriver')}</span>
               </button>
-            )}
+            ) : null}
           </div>
 
-          {fleetSubTab === 'assignments' ? (
+          {fleetSubTab === 'gps_devices' ? (
+            <Suspense fallback={<TableSkeleton rows={4} />}>
+              <GpsDeviceGatewayPanel
+                businessId={activeBusiness?.id || ''}
+                providers={gpsProviders}
+                devices={gpsDevices}
+                vehicles={vehicles}
+                geofences={geofences}
+                securityLogs={securityAuditLogs}
+                canManageDevices={fleetCapabilities.canManageDevices}
+              />
+            </Suspense>
+          ) : fleetSubTab === 'assignments' ? (
             deliveryAssignments.length === 0 ? (
               <LogisticsEmpty text={t('logistics.nx.noAssignmentsYet')} />
             ) : (

@@ -15,7 +15,7 @@ import {
   formatSpeedWithUnit,
   formatUtcToLocalTimestamp,
 } from '../../../shared/personalTrackingEngine';
-import type { GpsDistanceUnit, VehicleOperationalStatus } from '../../types/domain';
+import type { GeofenceZone, GpsDistanceUnit, VehicleOperationalStatus } from '../../types/domain';
 
 export interface LiveMapRoutePoint {
   lat: number;
@@ -53,6 +53,9 @@ interface GoogleLiveTrackMapProps {
   language?: string;
   region?: string;
   distanceUnit?: GpsDistanceUnit;
+  mapTypeId?: 'roadmap' | 'satellite' | 'hybrid';
+  geofences?: GeofenceZone[];
+  routeHistory?: Array<{ lat: number; lng: number; timestampUtc?: string }>;
   publicMode?: boolean;
   className?: string;
   onRouteComputed?: (info: ComputedGoogleRouteInfo | null) => void;
@@ -258,6 +261,88 @@ function MapBoundsFitter({ items }: { items: LiveMapItem[] }) {
   return null;
 }
 
+function GeofenceCircleOverlays({ geofences = [] }: { geofences?: GeofenceZone[] }) {
+  const map = useMap();
+  const circlesRef = useRef<google.maps.Circle[]>([]);
+  const fencesKey = geofences
+    .filter((g) => g.active)
+    .map((g) => `${g.id}:${g.centerLat.toFixed(5)},${g.centerLng.toFixed(5)}:${g.radiusMeters}`)
+    .join('|');
+
+  useEffect(() => {
+    circlesRef.current.forEach((c) => c.setMap(null));
+    circlesRef.current = [];
+    if (!map || typeof google === 'undefined' || !google.maps?.Circle || !fencesKey) {
+      return;
+    }
+
+    const created: google.maps.Circle[] = [];
+    for (const fence of geofences) {
+      if (!fence.active) continue;
+      if (!Number.isFinite(fence.centerLat) || !Number.isFinite(fence.centerLng)) continue;
+      const circle = new google.maps.Circle({
+        map,
+        center: { lat: fence.centerLat, lng: fence.centerLng },
+        radius: Math.max(50, fence.radiusMeters || 500),
+        strokeColor: '#F59E0B',
+        strokeOpacity: 0.85,
+        strokeWeight: 2,
+        fillColor: '#F59E0B',
+        fillOpacity: 0.12,
+      });
+      created.push(circle);
+    }
+    circlesRef.current = created;
+
+    return () => {
+      circlesRef.current.forEach((c) => c.setMap(null));
+      circlesRef.current = [];
+    };
+  }, [map, fencesKey]);
+
+  return null;
+}
+
+function RouteHistoryPolylineOverlay({
+  points = [],
+}: {
+  points?: Array<{ lat: number; lng: number; timestampUtc?: string }>;
+}) {
+  const map = useMap();
+  const polylineRef = useRef<google.maps.Polyline | null>(null);
+  const pathKey = points
+    .map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`)
+    .join(';');
+
+  useEffect(() => {
+    if (polylineRef.current) {
+      polylineRef.current.setMap(null);
+      polylineRef.current = null;
+    }
+    if (!map || points.length < 2 || typeof google === 'undefined' || !google.maps?.Polyline) {
+      return;
+    }
+    const line = new google.maps.Polyline({
+      map,
+      path: points.map((p) => ({ lat: p.lat, lng: p.lng })),
+      strokeColor: '#0EA5E9',
+      strokeOpacity: 0.85,
+      strokeWeight: 3,
+      geodesic: true,
+    });
+    polylineRef.current = line;
+
+    return () => {
+      if (polylineRef.current) {
+        polylineRef.current.setMap(null);
+        polylineRef.current = null;
+      }
+    };
+  }, [map, pathKey]);
+
+  return null;
+}
+
 function VehicleMarkerWithInfo({
   item,
   isSelected,
@@ -338,6 +423,9 @@ export function GoogleLiveTrackMap({
   language = 'en',
   region = 'TZ',
   distanceUnit = 'km',
+  mapTypeId = 'roadmap',
+  geofences = [],
+  routeHistory = [],
   publicMode = false,
   className = 'w-full h-full min-h-[300px]',
   onRouteComputed,
@@ -433,10 +521,13 @@ export function GoogleLiveTrackMap({
           internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
           defaultCenter={initialCenter}
           defaultZoom={defaultZoom}
+          mapTypeId={mapTypeId}
           gestureHandling="greedy"
           className="w-full h-full min-h-[300px]"
         >
           <MapBoundsFitter items={items} />
+          <GeofenceCircleOverlays geofences={geofences} />
+          <RouteHistoryPolylineOverlay points={routeHistory} />
           <GoogleRouteOverlay
             origin={selectedItem?.origin}
             destination={selectedItem?.destination}

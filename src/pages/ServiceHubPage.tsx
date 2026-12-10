@@ -38,6 +38,7 @@ import { BusinessSwitcherModal } from '../components/business/BusinessSwitcherMo
 import { CreateBusinessModal } from '../components/business/CreateBusinessModal';
 import { MultiBusinessOverviewModal } from '../components/business/MultiBusinessOverviewModal';
 import { QrCodeLookupModal } from '../components/logistics/ShipmentQrTools';
+import { SajiliMzigoWizard } from '../components/logistics/SajiliMzigoWizard';
 import { StatusBadge } from '../components/ui/ModuleChrome';
 import {
   buildTrackRoute,
@@ -79,6 +80,7 @@ export function ServiceHubPage() {
   const [trackingInput, setTrackingInput] = useState('');
   const [trackError, setTrackError] = useState<string | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
+  const [sajiliOpen, setSajiliOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [createBizOpen, setCreateBizOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
@@ -671,15 +673,29 @@ export function ServiceHubPage() {
                   </form>
                 </div>
 
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <Link
                     to="/track"
-                    className="flex-1 inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl bg-[#101B35] hover:bg-[#19284D] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-[#101B35] text-sm font-semibold transition-colors"
+                    className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl bg-[#101B35] hover:bg-[#19284D] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-[#101B35] text-sm font-semibold transition-colors"
                   >
                     <Package className="w-4 h-4" />
                     <span>{t('serviceHub.openPublicTrackBtn')}</span>
                     <ArrowRight className="w-4 h-4 rtl:rotate-180" />
                   </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!user || !user.emailVerified) {
+                        navigate('/auth');
+                      } else {
+                        setSajiliOpen(true);
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#101B35] text-xs font-bold shrink-0 transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{t('serviceHub.sajiliQuickBtn')}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => navigate('/driver')}
@@ -857,6 +873,15 @@ export function ServiceHubPage() {
             setTrackingInput(code);
             setTrackError(t('trackPublic.invalidCodeFormat'));
           }
+        }}
+      />
+
+      <SajiliMzigoWizard
+        open={sajiliOpen}
+        onClose={() => setSajiliOpen(false)}
+        onCreated={(res) => {
+          setSajiliOpen(false);
+          navigate(`/track/${encodeURIComponent(res.trackingCode)}`);
         }}
       />
 

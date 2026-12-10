@@ -825,7 +825,7 @@ async function runNexoraAiTests() {
     });
   });
 
-  await test('runGeminiGenerateContent falls back cleanly ONCE to gemini-3.1-flash-lite on 503/500 INTERNAL/empty response and strips thinkingConfig', async () => {
+  await test('runGeminiGenerateContent falls back cleanly ONCE to gemini-3.5-flash-lite on 503/500 INTERNAL/empty response and strips thinkingConfig', async () => {
     const prevKey = process.env.GEMINI_API_KEY;
     process.env.GEMINI_API_KEY = 'test-gemini-key-for-unit-fallback';
     try {
@@ -873,10 +873,10 @@ async function runNexoraAiTests() {
       );
 
       assert.equal(res.text, 'Jibu kamili kutoka fallback model.');
-      assert.equal((res as { modelVersion?: string }).modelVersion, 'gemini-3.1-flash-lite');
+      assert.equal((res as { modelVersion?: string }).modelVersion, 'gemini-3.5-flash-lite');
       assert.deepEqual(seenModels, [
         { model: 'gemini-4-hydrogen', hasThinking: true },
-        { model: 'gemini-3.1-flash-lite', hasThinking: false },
+        { model: 'gemini-3.5-flash-lite', hasThinking: false },
       ]);
 
       // Empty text on primary also triggers single clean fallback without duplicate calls
@@ -933,10 +933,10 @@ async function runNexoraAiTests() {
         { maxAttempts: 2, clientFactory: () => abortPrimaryClient as never },
       );
       assert.equal(abortRes.text, 'Daily insights via flash-lite fallback.');
-      assert.equal((abortRes as { modelVersion?: string }).modelVersion, 'gemini-3.1-flash-lite');
+      assert.equal((abortRes as { modelVersion?: string }).modelVersion, 'gemini-3.5-flash-lite');
       assert.deepEqual(seenModels, [
         { model: 'gemini-4-hydrogen', hasThinking: true },
-        { model: 'gemini-3.1-flash-lite', hasThinking: false },
+        { model: 'gemini-3.5-flash-lite', hasThinking: false },
       ]);
     } finally {
       if (prevKey === undefined) delete process.env.GEMINI_API_KEY;

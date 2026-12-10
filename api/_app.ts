@@ -57,18 +57,29 @@ import type {
   DebtPaymentRecord,
   DebtRecord,
   Expense,
+  GeofenceZone,
+  GpsDevice,
   Income,
+  LiveLocationRecord,
+  LogisticsAiAnalysisResult,
   NotificationPreferences,
   Product,
   Purchase,
   Sale,
+  SecurityAuditLogRecord,
   Shipment,
   StockMovementRecord,
   SupportedCurrency,
   SupportedLanguage,
+  Vehicle,
+  VehicleTrip,
   WeeklyAiInsights,
   WeeklyBusinessReport,
 } from '../src/types/domain';
+import {
+  SATELLITE_DATA_PROVIDERS,
+  SUPPORTED_GPS_ADAPTERS,
+} from '../shared/gpsGatewayEngine.js';
 import {
   adminUserStatusSchema,
   aiChatRequestSchema,
@@ -77,6 +88,7 @@ import {
   dailySummaryRequestSchema,
   generateDailyRequestSchema,
   IdempotencyGuard,
+  logisticsAiIntelligenceSchema,
   logisticsRouteRequestSchema,
   messagingNotifyRequestSchema,
   sanitizeServerRoutingUrl,
@@ -657,7 +669,7 @@ export async function runGeminiGenerateContent(
         client,
         {
           ...params,
-          model: 'gemini-3.1-flash-lite',
+          model: 'gemini-3.5-flash-lite',
           ...(fallbackConfig ? { config: fallbackConfig } : {}),
         },
         Math.min(11_500, remainingMs),
@@ -669,7 +681,7 @@ export async function runGeminiGenerateContent(
         return {
           ...(fbResponse as object),
           text: fbExtracted,
-          modelVersion: 'gemini-3.1-flash-lite',
+          modelVersion: 'gemini-3.5-flash-lite',
         } as Awaited<ReturnType<typeof generateWithTimeout>> & { modelVersion?: string };
       }
       lastError = new Error('Gemini fallback model returned an empty response.');
@@ -1262,11 +1274,45 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     };
   };
 
+  const operationalMetrics = {
+    startedAtIso: new Date().toISOString(),
+    totalRequests: 0,
+    totalErrors: 0,
+    aiRequests: 0,
+    aiErrors: 0,
+    dbQueryFailures: 0,
+    latencySumMs: 0,
+    recentEvents: [] as Array<{ stage: string; status: number; atIso: string }>,
+    record(pathStr: string, status: number, elapsedMs: number) {
+      this.totalRequests += 1;
+      this.latencySumMs += Math.max(0, elapsedMs);
+      const isAi = pathStr.startsWith('/api/ai') || pathStr.startsWith('/api/alerts/advise');
+      if (isAi) this.aiRequests += 1;
+      if (status >= 400) {
+        this.totalErrors += 1;
+        if (isAi) this.aiErrors += 1;
+        this.recentEvents.push({ stage: pathStr.slice(0, 64), status, atIso: new Date().toISOString() });
+        if (this.recentEvents.length > 10) this.recentEvents.shift();
+      }
+    },
+  };
+
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const startMs = Date.now();
+    res.on('finish', () => {
+      operationalMetrics.record(req.originalUrl || req.path, res.statusCode, Date.now() - startMs);
+    });
+    next();
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
     const resolvedKey = getResolvedGeminiApiKey();
     const routingCfg = resolveServerRoutingConfig();
     const hasGeminiKeyEnv = Boolean(process.env.GEMINI_API_KEY?.trim());
     const hasGoogleApiKeyEnv = Boolean(process.env.GOOGLE_API_KEY?.trim());
+    const hasEncryptionKey = Boolean(
+      process.env.NEXORA_DATA_ENCRYPTION_KEY && process.env.NEXORA_DATA_ENCRYPTION_KEY.trim().length >= 16,
+    );
     const hostingEnvironment = process.env.VERCEL_ENV
       ? `vercel-${process.env.VERCEL_ENV}`
       : process.env.CLOUD_RUN_TIMEOUT_SECONDS
@@ -1276,12 +1322,32 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       status: 'ok',
       service: 'nexora-max-api',
       firebaseProjectId: firebaseConfig.projectId,
+      firestoreDatabaseId: firebaseConfig.firestoreDatabaseId || '(default)',
       aiConfigured: Boolean(resolvedKey),
+      aiModels: {
+        primary: 'gemini-4-hydrogen',
+        fallback: 'gemini-3.5-flash-lite',
+      },
       aiPrimaryEnvSet: hasGeminiKeyEnv,
       aiKeyConflict: hasGeminiKeyEnv && hasGoogleApiKeyEnv,
+      encryptionConfigured: hasEncryptionKey,
+      trackingAdaptersCount: SUPPORTED_GPS_ADAPTERS.length,
+      satelliteProvidersCount: SATELLITE_DATA_PROVIDERS.length,
       hostingEnvironment,
       routingConfigured: routingCfg.enabled,
       supportedLanguages: Object.keys(LANGUAGE_NAMES),
+      operationalTelemetry: {
+        startedAtIso: operationalMetrics.startedAtIso,
+        totalRequests: operationalMetrics.totalRequests,
+        totalErrors: operationalMetrics.totalErrors,
+        aiRequests: operationalMetrics.aiRequests,
+        aiErrors: operationalMetrics.aiErrors,
+        dbQueryFailures: operationalMetrics.dbQueryFailures,
+        avgLatencyMs:
+          operationalMetrics.totalRequests > 0
+            ? Math.round(operationalMetrics.latencySumMs / operationalMetrics.totalRequests)
+            : 0,
+      },
       timestamp: new Date().toISOString(),
     });
   });
@@ -2478,48 +2544,70 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     ): Promise<Array<Record<string, unknown>>> => {
       const cleanParent = parentSubpath ? `/${parentSubpath.replace(/^\/+/, '')}` : '';
       const url = `${firestoreBase}/documents${cleanParent}:runQuery`;
-      const res = await timedFetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId }],
-            ...(whereClause ? { where: whereClause } : {}),
-            limit: rowLimit,
+      try {
+        const res = await timedFetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
           },
-        }),
-      });
-      if (!res.ok) return [];
-      const rows = (await res.json().catch(() => [])) as Array<{
-        document?: { name?: string; fields?: Record<string, Record<string, unknown>> };
-      }>;
-      if (!Array.isArray(rows)) return [];
-      return rows
-        .filter((row) => row.document?.name)
-        .map((row) => {
-          const docId = row.document!.name!.split('/').pop() || '';
-          const decoded = decodeFirestoreFields(row.document!.fields);
-          return { ...decoded, id: String(decoded.id || docId) };
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId }],
+              ...(whereClause ? { where: whereClause } : {}),
+              limit: rowLimit,
+            },
+          }),
         });
+        if (!res.ok) {
+          const errSnippet = (await res.text().catch(() => '')).slice(0, 220);
+          console.warn(
+            `[NEXORA AI Context] queryCollection failed collection=${collectionId} business=${businessId} status=${res.status}: ${errSnippet}`,
+          );
+          return [];
+        }
+        const rows = (await res.json().catch(() => [])) as Array<{
+          document?: { name?: string; fields?: Record<string, Record<string, unknown>> };
+        }>;
+        if (!Array.isArray(rows)) return [];
+        return rows
+          .filter((row) => row.document?.name)
+          .map((row) => {
+            const docId = row.document!.name!.split('/').pop() || '';
+            const decoded = decodeFirestoreFields(row.document!.fields);
+            return { ...decoded, id: String(decoded.id || docId) };
+          });
+      } catch (err) {
+        console.warn(
+          `[NEXORA AI Context] queryCollection error collection=${collectionId} business=${businessId}:`,
+          err instanceof Error ? err.message : 'unknown error',
+        );
+        return [];
+      }
     };
 
     const getBizDoc = async (): Promise<Record<string, unknown> | null> => {
-      const res = await timedFetch(
-        `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
-        {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      );
-      if (!res.ok) return null;
-      const json = (await res.json().catch(() => null)) as {
-        fields?: Record<string, Record<string, unknown>>;
-      } | null;
-      if (!json?.fields) return null;
-      return { ...decodeFirestoreFields(json.fields), id: businessId };
+      try {
+        const res = await timedFetch(
+          `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
+          {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        );
+        if (!res.ok) return null;
+        const json = (await res.json().catch(() => null)) as {
+          fields?: Record<string, Record<string, unknown>>;
+        } | null;
+        if (!json?.fields) return null;
+        return { ...decodeFirestoreFields(json.fields), id: businessId };
+      } catch (err) {
+        console.warn(
+          `[NEXORA AI Context] getBizDoc error business=${businessId}:`,
+          err instanceof Error ? err.message : 'unknown error',
+        );
+        return null;
+      }
     };
 
     const bizOwnerFilter = {
@@ -2543,6 +2631,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       queryCollection('debts', bizOwnerFilter, '', 300),
       queryCollection('debt_payments', bizOwnerFilter, '', 350),
       queryCollection('weekly_business_reports', bizOwnerFilter, '', 26),
+      queryCollection('customers', bizOwnerFilter, '', 300),
+      queryCollection('shipments', bizOwnerFilter, '', 200),
+      queryCollection('vehicles', bizOwnerFilter, '', 150),
+      queryCollection('vehicle_trips', bizOwnerFilter, '', 150),
+      queryCollection('gps_devices', bizOwnerFilter, '', 150),
+      queryCollection('live_locations', bizOwnerFilter, '', 150),
+      queryCollection('geofences', bizOwnerFilter, '', 100),
+      queryCollection('security_audit_logs', bizOwnerFilter, '', 80),
     ]);
 
     const readArr = <T,>(idx: number): T[] => {
@@ -2565,6 +2661,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     const weeklyReports = readArr<WeeklyBusinessReport>(9).sort((a, b) =>
       String(b.weekStartDate || '').localeCompare(String(a.weekStartDate || '')),
     );
+    const customers = readArr<Customer>(10);
+    const shipments = readArr<Shipment>(11);
+    const vehicles = readArr<Vehicle>(12);
+    const vehicleTrips = readArr<VehicleTrip>(13);
+    const gpsDevices = readArr<GpsDevice>(14);
+    const liveLocations = readArr<LiveLocationRecord>(15);
+    const geofences = readArr<GeofenceZone>(16);
+    const securityAuditLogs = readArr<SecurityAuditLogRecord>(17);
 
     const hasServerData =
       Boolean(bizDoc) ||
@@ -2572,7 +2676,11 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       mergedSales.length > 0 ||
       expenses.length > 0 ||
       debts.length > 0 ||
-      weeklyReports.length > 0;
+      weeklyReports.length > 0 ||
+      customers.length > 0 ||
+      shipments.length > 0 ||
+      vehicles.length > 0 ||
+      geofences.length > 0;
 
     if (!hasServerData) {
       return clientContext;
@@ -2920,6 +3028,78 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         }))
         .sort((a, b) => b.amount - a.amount)
         .slice(0, 8),
+      customersSummary: (() => {
+        const spentByCustName = new Map<string, number>();
+        for (const s of mergedSales) {
+          const key = (s.customerName || '').trim().toLowerCase();
+          if (key) spentByCustName.set(key, round2Local((spentByCustName.get(key) || 0) + Number(s.totalAmount || 0)));
+        }
+        const debtByCustName = new Map<string, number>();
+        for (const d of openCustomerDebts) {
+          const key = (d.counterpartyName || '').trim().toLowerCase();
+          if (key) debtByCustName.set(key, round2Local((debtByCustName.get(key) || 0) + Number(d.remainingBalance || 0)));
+        }
+        const enriched = customers.map((c) => {
+          const key = c.name.trim().toLowerCase();
+          return {
+            name: c.name,
+            phone: c.phone || '',
+            creditLimit: Number(c.creditLimit || 0),
+            totalSpent: spentByCustName.get(key) || 0,
+            outstandingBalance: debtByCustName.get(key) || 0,
+          };
+        });
+        return {
+          totalCount: customers.length,
+          withOutstandingBalanceCount: enriched.filter((c) => c.outstandingBalance > 0).length,
+          topCustomers: enriched
+            .slice()
+            .sort((a, b) => b.totalSpent - a.totalSpent || b.outstandingBalance - a.outstandingBalance)
+            .slice(0, 8),
+        };
+      })(),
+      logisticsSummary: {
+        shipmentsTotal: shipments.length,
+        shipmentsInTransit: shipments.filter((s) => s.status === 'in_transit' || s.status === 'out_for_delivery').length,
+        shipmentsDelayed: shipments.filter((s) => s.status === 'delayed').length,
+        shipmentsDelivered: shipments.filter((s) => s.status === 'delivered').length,
+        activeShipments: shipments
+          .filter((s) => s.status !== 'delivered' && s.status !== 'cancelled')
+          .slice(0, 8)
+          .map((s) => ({
+            trackingCode: s.trackingCode,
+            status: s.status,
+            origin: s.origin,
+            destination: s.destination,
+            etaDate: s.estimatedDeliveryDate || s.scheduledDate || null,
+            liveGpsEnabled: Boolean(s.liveGpsEnabled),
+            lastGpsUpdateAt: s.lastGpsUpdateAt || null,
+          })),
+        vehiclesTotal: vehicles.length,
+        vehiclesOnlineOrMoving: vehicles.filter(
+          (v) => v.operationalStatus === 'moving' || v.gpsSignalHealth === 'live',
+        ).length,
+        vehiclesSample: vehicles.slice(0, 8).map((v) => ({
+          registrationNumber: v.registration,
+          vehicleType: v.vehicleType,
+          operationalStatus: v.operationalStatus || v.status,
+          gpsSignalHealth: v.gpsSignalHealth || 'offline',
+          lastSpeedKmh: v.lastSpeedKmh ?? null,
+          lastGpsUpdateAt: v.lastGpsUpdateAt || null,
+        })),
+        activeTripsCount: vehicleTrips.filter((t) => t.status === 'active').length,
+        gpsDevicesCount: gpsDevices.length,
+        gpsDevicesOnlineCount: gpsDevices.filter((d) => d.connectionStatus === 'online').length,
+        liveLocationsCount: liveLocations.length,
+        activeGeofencesCount: geofences.filter((g) => g.active !== false).length,
+        geofencesSample: geofences
+          .filter((g) => g.active !== false)
+          .slice(0, 6)
+          .map((g) => ({ name: g.name, radiusMeters: g.radiusMeters })),
+        recentSecurityAlertsCount: securityAuditLogs.filter(
+          (l) => l.severity === 'high' || l.severity === 'critical',
+        ).length,
+      },
     };
   }
 
@@ -4589,6 +4769,12 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                     },
                   }
                 : {}),
+              ...(businessContext.customersSummary
+                ? { customersSummary: businessContext.customersSummary }
+                : {}),
+              ...(businessContext.logisticsSummary
+                ? { logisticsSummary: businessContext.logisticsSummary }
+                : {}),
             });
           })();
 
@@ -4609,9 +4795,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                 'GLOBAL & BUSINESS CAPABILITIES:',
                 'You can discuss any topic worldwide — business, technology, education, science, agriculture, finance, logistics — while also analyzing the selected business using strictly verified Firebase records.',
                 'STRICT BUSINESS DATA GROUNDING (WHEN ANSWERING ABOUT THIS BUSINESS):',
-                `Fallback language setting is ${targetLanguage}. Only cite exact numbers, dates, product names, customer names, creditor names, and debt balances from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
-                'Never fabricate missing sales, profits, expenses, stock, or debts. If a metric is 0 or not yet recorded, state 0 plainly and offer a practical next step.',
-                'Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, and `totals` or `verifiedAllTimeTotals` for cumulative results.',
+                `Fallback language setting is ${targetLanguage}. Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
+                'Never fabricate missing sales, profits, expenses, stock, debts, ETAs, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step.',
+                'Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.',
                 'For debt questions, clearly separate customer receivables (`MADENI YA WATEJA` in `debtSummary.customerDebts`) from business/supplier payables (`MADENI YA BIASHARA` in `debtSummary.businessDebts`), citing exact amounts and overdue counts.',
                 'Distinguish actual recorded figures from directional forecasts, never accuse employees of fraud (note objective anomalies neutrally for review), and mention concisely when a financial or stock action requires owner confirmation.',
                 '',
@@ -5216,6 +5402,173 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     } catch (err) {
       console.error('Messaging Notify Error:', err);
       res.status(500).json({ error: 'Unable to relay messaging notification right now.' });
+    }
+  });
+
+  app.post('/api/ai/logistics-intelligence', async (req: Request, res: Response) => {
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ errorCode: 'AUTH_REQUIRED', error: 'Authentication required.' });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyAiToken(token);
+      if (!verified) {
+        res.status(401).json({ errorCode: 'AUTH_INVALID', error: 'Invalid or expired authentication token.' });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ errorCode: 'AUTH_FORBIDDEN', error: 'Verified active account required.' });
+        return;
+      }
+
+      const parsed = logisticsAiIntelligenceSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ errorCode: 'AI_INVALID_REQUEST', error: 'Valid logistics analysis payload required.' });
+        return;
+      }
+
+      const { businessId, reportType, trackingCode, vehicleId } = parsed.data;
+      const rawLang = (parsed.data.language || '').trim().toLowerCase().slice(0, 2);
+      const langCode = (rawLang === 'sw' || rawLang === 'fr' ? rawLang : 'en') as 'en' | 'sw' | 'fr';
+      const targetLanguage = LANGUAGE_NAMES[langCode] || 'English';
+
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId,
+      )}/databases/${dbId}`;
+
+      const accessCheck = await verifyAiBusiness(firestoreBase, token, verified.uid, businessId, 'logistics');
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ errorCode: 'ACCESS_DENIED', error: accessCheck.error });
+        return;
+      }
+
+      const fetchBizCtx = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
+      const bizCtx = await fetchBizCtx({
+        firestoreBase,
+        token,
+        uid: verified.uid,
+        ownerId: accessCheck.ownerId,
+        businessId,
+        clientContext: { businessId, businessName: 'Logistics Workspace' },
+      });
+
+      const logSummary = (bizCtx.logisticsSummary || {}) as Record<string, unknown>;
+      const groundedMetrics = {
+        shipmentsTotal: Number(logSummary.shipmentsTotal || 0),
+        shipmentsInTransit: Number(logSummary.shipmentsInTransit || 0),
+        shipmentsDelayed: Number(logSummary.shipmentsDelayed || 0),
+        shipmentsDelivered: Number(logSummary.shipmentsDelivered || 0),
+        vehiclesTotal: Number(logSummary.vehiclesTotal || 0),
+        vehiclesOnlineOrMoving: Number(logSummary.vehiclesOnlineOrMoving || 0),
+        activeTripsCount: Number(logSummary.activeTripsCount || 0),
+        gpsDevicesOnlineCount: Number(logSummary.gpsDevicesOnlineCount || 0),
+        activeGeofencesCount: Number(logSummary.activeGeofencesCount || 0),
+        recentSecurityAlertsCount: Number(logSummary.recentSecurityAlertsCount || 0),
+      };
+
+      const buildFallbackLogisticsAnalysis = (): LogisticsAiAnalysisResult => {
+        const delayed = groundedMetrics.shipmentsDelayed;
+        const inTransit = groundedMetrics.shipmentsInTransit;
+        const alerts = groundedMetrics.recentSecurityAlertsCount;
+        const summary =
+          langCode === 'sw'
+            ? `Mizigo ${groundedMetrics.shipmentsTotal} imesajiliwa (${inTransit} iko safarini, ${delayed} imechelewa, ${groundedMetrics.shipmentsDelivered} imewasilishwa). Magari ${groundedMetrics.vehiclesOnlineOrMoving}/${groundedMetrics.vehiclesTotal} yana mawimbi hai na kuna arifa ${alerts} za kiusalama.`
+            : langCode === 'fr'
+              ? `${groundedMetrics.shipmentsTotal} expéditions enregistrées (${inTransit} en transit, ${delayed} retardées, ${groundedMetrics.shipmentsDelivered} livrées). ${groundedMetrics.vehiclesOnlineOrMoving}/${groundedMetrics.vehiclesTotal} véhicules en ligne et ${alerts} alertes de sécurité récentes.`
+              : `${groundedMetrics.shipmentsTotal} shipments recorded (${inTransit} in transit, ${delayed} delayed, ${groundedMetrics.shipmentsDelivered} delivered). ${groundedMetrics.vehiclesOnlineOrMoving}/${groundedMetrics.vehiclesTotal} vehicles active/online with ${alerts} recent security or movement alerts.`;
+        return {
+          reportType,
+          language: langCode,
+          generatedAtIso: new Date().toISOString(),
+          summary,
+          highlights: [
+            `Active trips: ${groundedMetrics.activeTripsCount}`,
+            `Online GPS devices: ${groundedMetrics.gpsDevicesOnlineCount}`,
+            `Active geofences: ${groundedMetrics.activeGeofencesCount}`,
+          ],
+          warnings:
+            delayed > 0 || alerts > 0
+              ? [
+                  ...(delayed > 0 ? [`${delayed} shipment(s) currently marked delayed.`] : []),
+                  ...(alerts > 0 ? [`${alerts} high/critical security or geofence alert(s) logged.`] : []),
+                ]
+              : [],
+          recommendations:
+            groundedMetrics.shipmentsTotal === 0 && groundedMetrics.vehiclesTotal === 0
+              ? ['Register vehicles, GPS units, or shipments first to unlock route and ETA optimization.']
+              : ['Review delayed shipments and verify GPS signal health on active vehicles.'],
+          groundedMetrics,
+          source: 'deterministic_fallback',
+        };
+      };
+
+      try {
+        const aiRes = await generateAiContent({
+          model: 'gemini-4-hydrogen',
+          contents: [
+            `Report Focus: ${reportType}`,
+            ...(trackingCode ? [`Target Tracking Code: ${trackingCode}`] : []),
+            ...(vehicleId ? [`Target Vehicle ID: ${vehicleId}`] : []),
+            `Authorized Logistics Snapshot (JSON): ${JSON.stringify(logSummary)}`,
+          ].join('\n'),
+          config: {
+            systemInstruction: `You are NEXORA AI Logistics Analyst. Write in ${targetLanguage}. Use ONLY verified numbers and identifiers from the JSON snapshot. Never fabricate coordinates, ETAs, or vehicles. Return clean JSON matching schema.`,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                summary: { type: Type.STRING },
+                highlights: { type: Type.ARRAY, items: { type: Type.STRING } },
+                warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
+                recommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['summary', 'highlights', 'warnings', 'recommendations'],
+            },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+
+        const parsedAi = JSON.parse(
+          extractGeminiResponseText(aiRes as Parameters<typeof extractGeminiResponseText>[0]) || '{}',
+        ) as Partial<{
+          summary: string;
+          highlights: string[];
+          warnings: string[];
+          recommendations: string[];
+        }>;
+        if (!parsedAi.summary) {
+          res.json(buildFallbackLogisticsAnalysis());
+          return;
+        }
+        const payload: LogisticsAiAnalysisResult = {
+          reportType,
+          language: langCode,
+          generatedAtIso: new Date().toISOString(),
+          summary: stripMarkdownForChat(parsedAi.summary) || parsedAi.summary,
+          highlights: Array.isArray(parsedAi.highlights) ? parsedAi.highlights.slice(0, 6) : [],
+          warnings: Array.isArray(parsedAi.warnings) ? parsedAi.warnings.slice(0, 6) : [],
+          recommendations: Array.isArray(parsedAi.recommendations) ? parsedAi.recommendations.slice(0, 6) : [],
+          groundedMetrics,
+          source: 'ai',
+        };
+        res.json(payload);
+      } catch (aiErr) {
+        console.warn(
+          '[NEXORA AI Logistics Intelligence] deterministic fallback:',
+          aiErr instanceof Error ? aiErr.message : 'unknown error',
+        );
+        res.json(buildFallbackLogisticsAnalysis());
+      }
+    } catch (err) {
+      console.error('Logistics AI Intelligence Error:', err);
+      res.status(500).json({ errorCode: 'AI_SERVER_ERROR', error: 'Unable to analyze logistics right now.' });
     }
   });
 

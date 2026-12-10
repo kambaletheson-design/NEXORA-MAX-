@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Compass, Info, MapPin, Navigation, Radio, Route as RouteIcon, Truck } from 'lucide-react';
+import { Compass, History, Info, Layers, MapPin, Navigation, Radio, Route as RouteIcon, ShieldCheck, Truck } from 'lucide-react';
 import {
   computeDirectCorridorKm,
   formatCoordPair,
@@ -26,8 +26,13 @@ import {
   formatDistanceWithUnit,
   formatUtcToLocalTimestamp,
 } from '../../../shared/personalTrackingEngine';
+import {
+  fetchRouteHistoryApi,
+  type RouteHistoryPoint,
+} from '../../services/gpsGatewayService';
 import type {
   DeliveryTrackingLog,
+  GeofenceZone,
   GpsDistanceUnit,
   Shipment,
   Vehicle,
@@ -47,6 +52,8 @@ interface TransitRouteMapProps {
   trackingLogs: DeliveryTrackingLog[];
   vehicles?: Vehicle[];
   trips?: VehicleTrip[];
+  geofences?: GeofenceZone[];
+  businessId?: string;
   selectedShipmentId: string | null;
   onSelectShipment: (shipmentId: string | null) => void;
   onEditCoordinates: (shipment: Shipment) => void;
@@ -73,6 +80,8 @@ export function TransitRouteMap({
   trackingLogs,
   vehicles = [],
   trips = [],
+  geofences = [],
+  businessId,
   selectedShipmentId,
   onSelectShipment,
   onEditCoordinates,
@@ -80,6 +89,11 @@ export function TransitRouteMap({
   const { t, i18n } = useTranslation();
   const [filterMode, setFilterMode] = useState<'active' | 'all'>('active');
   const [distanceUnit, setDistanceUnit] = useState<GpsDistanceUnit>('km');
+  const [mapTypeId, setMapTypeId] = useState<'roadmap' | 'satellite' | 'hybrid'>('roadmap');
+  const [showGeofences, setShowGeofences] = useState(true);
+  const [showHistory, setShowHistory] = useState(false);
+  const [routeHistory, setRouteHistory] = useState<RouteHistoryPoint[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [googleRouteInfo, setGoogleRouteInfo] = useState<ComputedGoogleRouteInfo | null>(null);
 
   const analyzed = useMemo(() => {
@@ -140,6 +154,43 @@ export function TransitRouteMap({
     }
     return displayedEntries.length === 1 ? displayedEntries[0] : null;
   }, [displayedEntries, selectedShipmentId]);
+
+  const focusedHistoryEntityId = useMemo(() => {
+    if (focusedEntry?.shipment.id) return focusedEntry.shipment.id;
+    const firstVehWithGps = vehicles.find(
+      (v) => typeof v.currentLat === 'number' && typeof v.currentLng === 'number',
+    );
+    return firstVehWithGps?.id || displayedEntries[0]?.shipment.id || null;
+  }, [displayedEntries, focusedEntry, vehicles]);
+
+  useEffect(() => {
+    if (!showHistory || !businessId || !focusedHistoryEntityId) {
+      setRouteHistory([]);
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return;
+    }
+    let active = true;
+    setHistoryLoading(true);
+    void fetchRouteHistoryApi({
+      entityId: focusedHistoryEntityId,
+      businessId,
+      limit: 150,
+    })
+      .then((pts) => {
+        if (active) setRouteHistory(pts);
+      })
+      .catch(() => {
+        if (active) setRouteHistory([]);
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [showHistory, businessId, focusedHistoryEntityId]);
 
   const mapItems = useMemo<LiveMapItem[]>(() => {
     const items: LiveMapItem[] = displayedEntries.map((entry) => {
@@ -228,6 +279,55 @@ export function TransitRouteMap({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950" aria-label={t('logistics.nx.mapLayerLabel')}>
+            {(['roadmap', 'satellite', 'hybrid'] as const).map((layer) => (
+              <button
+                key={layer}
+                type="button"
+                onClick={() => setMapTypeId(layer)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-semibold capitalize ${
+                  mapTypeId === layer
+                    ? 'bg-[#101B35] text-white dark:bg-teal-600'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {layer === 'satellite' && <Layers className="w-3 h-3" />}
+                <span>{t(`logistics.nx.mapLayer_${layer}`)}</span>
+              </button>
+            ))}
+          </div>
+          {geofences.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowGeofences((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold ${
+                showGeofences
+                  ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{t('logistics.nx.geofencesToggle', { count: geofences.filter((g) => g.active).length })}</span>
+            </button>
+          )}
+          {businessId && focusedHistoryEntityId && (
+            <button
+              type="button"
+              onClick={() => setShowHistory((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold ${
+                showHistory
+                  ? 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-700 dark:bg-sky-950/40 dark:text-sky-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>
+                {historyLoading
+                  ? '...'
+                  : t('logistics.nx.routeHistoryToggle', { count: routeHistory.length })}
+              </span>
+            </button>
+          )}
           <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950" aria-label={t('logistics.nx.unitToggleLabel')}>
             <button
               type="button"
@@ -311,6 +411,9 @@ export function TransitRouteMap({
               defaultZoom={6}
               language={i18n.language}
               distanceUnit={distanceUnit}
+              mapTypeId={mapTypeId}
+              geofences={showGeofences ? geofences : []}
+              routeHistory={showHistory ? routeHistory : []}
               onRouteComputed={setGoogleRouteInfo}
               className="w-full h-full"
             />

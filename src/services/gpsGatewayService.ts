@@ -15,10 +15,13 @@ import { computeSha256Hex } from '../../shared/nexoraTrackEngine';
 import { DEFAULT_ACCESS_TOKEN_TTL_HOURS } from '../../shared/personalTrackingEngine';
 import { createTrackedShipmentAtomic } from './nexoraTrackService';
 import type {
+  GeofenceZone,
   GpsAdapterKey,
   GpsDevice,
   GpsProvider,
   LiveLocationRecord,
+  LogisticsAiAnalysisResult,
+  LogisticsAiReportType,
   SecurityAuditLogRecord,
   ShipmentParticipant,
   SupportedCurrency,
@@ -621,3 +624,132 @@ export async function sendDriverHeartbeatApi(params: {
     operationalStatus: data.operationalStatus || 'moving',
   };
 }
+
+export function subscribeGeofences(
+  businessId: string,
+  onData: (items: GeofenceZone[]) => void,
+): Unsubscribe {
+  const q = query(
+    collection(db, 'geofences'),
+    where('businessId', '==', businessId),
+    limit(60),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as GeofenceZone));
+    },
+    (err) => {
+      console.warn('geofences listener fallback:', err);
+      onData([]);
+    },
+  );
+}
+
+export async function createGeofenceApi(params: {
+  businessId: string;
+  name: string;
+  centerLat: number;
+  centerLng: number;
+  radiusMeters: number;
+  alertOnEntry?: boolean;
+  alertOnExit?: boolean;
+  corridorOriginLat?: number;
+  corridorOriginLng?: number;
+  corridorDestLat?: number;
+  corridorDestLng?: number;
+  maxRouteDeviationMeters?: number;
+}): Promise<GeofenceZone> {
+  const token = await getCallerToken();
+  const res = await fetch('/api/gps/geofences', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    geofence?: GeofenceZone;
+    error?: string;
+  };
+  if (!res.ok || !data.geofence) {
+    throw new Error(data.error || 'Unable to create geofence rule.');
+  }
+  return data.geofence;
+}
+
+export async function deleteGeofenceApi(params: {
+  businessId: string;
+  geofenceId: string;
+}): Promise<void> {
+  const token = await getCallerToken();
+  const res = await fetch(
+    `/api/gps/geofences/${encodeURIComponent(params.geofenceId)}?businessId=${encodeURIComponent(params.businessId)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || 'Unable to delete geofence rule.');
+  }
+}
+
+export interface RouteHistoryPoint {
+  lat: number;
+  lng: number;
+  speedKmh?: number;
+  headingDeg?: number;
+  gnssConstellation?: string;
+  satellitesCount?: number;
+  sourceType?: string;
+  timestampUtc: string;
+}
+
+export async function fetchRouteHistoryApi(params: {
+  entityId: string;
+  businessId: string;
+  limit?: number;
+}): Promise<RouteHistoryPoint[]> {
+  const token = await getCallerToken();
+  const q = new URLSearchParams({
+    businessId: params.businessId,
+    limit: String(params.limit ?? 150),
+  });
+  const res = await fetch(
+    `/api/gps/history/${encodeURIComponent(params.entityId)}?${q.toString()}`,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  const data = (await res.json().catch(() => ({}))) as {
+    points?: RouteHistoryPoint[];
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || 'Unable to fetch route history.');
+  }
+  return Array.isArray(data.points) ? data.points : [];
+}
+
+export async function requestLogisticsAiIntelligenceApi(params: {
+  businessId: string;
+  reportType: LogisticsAiReportType;
+  language?: string;
+  trackingCode?: string;
+  vehicleId?: string;
+}): Promise<LogisticsAiAnalysisResult> {
+  const token = await getCallerToken();
+  const res = await fetch('/api/ai/logistics-intelligence', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<LogisticsAiAnalysisResult> & {
+    error?: string;
+  };
+  if (!res.ok || !data.summary) {
+    throw new Error(data.error || 'Unable to generate logistics intelligence.');
+  }
+  return data as LogisticsAiAnalysisResult;
+}
+

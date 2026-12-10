@@ -3,20 +3,25 @@ import { useTranslation } from 'react-i18next';
 import {
   Activity,
   AlertTriangle,
+  Bot,
   Check,
   Copy,
   Link2,
+  MapPin,
   Plus,
   Radio,
+  Satellite,
   Server,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   Truck,
   Unplug,
   WifiOff,
   X,
 } from 'lucide-react';
 import {
+  SATELLITE_DATA_PROVIDERS,
   SUPPORTED_GPS_ADAPTERS,
   evaluateGpsHealthState,
 } from '../../../shared/gpsGatewayEngine';
@@ -24,14 +29,20 @@ import { formatUtcToLocalTimestamp } from '../../../shared/personalTrackingEngin
 import {
   assignGpsDeviceToVehicleApi,
   connectGpsProviderApi,
+  createGeofenceApi,
+  deleteGeofenceApi,
   disconnectGpsDeviceApi,
   registerGpsDeviceApi,
+  requestLogisticsAiIntelligenceApi,
 } from '../../services/gpsGatewayService';
 import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import type {
+  GeofenceZone,
   GpsAdapterKey,
   GpsDevice,
   GpsProvider,
+  LogisticsAiAnalysisResult,
+  LogisticsAiReportType,
   SecurityAuditLogRecord,
   Vehicle,
 } from '../../types/domain';
@@ -41,6 +52,7 @@ interface GpsDeviceGatewayPanelProps {
   providers: GpsProvider[];
   devices: GpsDevice[];
   vehicles: Vehicle[];
+  geofences?: GeofenceZone[];
   securityLogs: SecurityAuditLogRecord[];
   canManageDevices: boolean;
 }
@@ -50,6 +62,7 @@ export function GpsDeviceGatewayPanel({
   providers,
   devices,
   vehicles,
+  geofences = [],
   securityLogs,
   canManageDevices,
 }: GpsDeviceGatewayPanelProps) {
@@ -57,6 +70,7 @@ export function GpsDeviceGatewayPanel({
 
   const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
+  const [geofenceModalOpen, setGeofenceModalOpen] = useState(false);
 
   const [providerName, setProviderName] = useState('');
   const [providerAdapter, setProviderAdapter] = useState<GpsAdapterKey>('teltonika_json');
@@ -68,6 +82,18 @@ export function GpsDeviceGatewayPanel({
   const [deviceName, setDeviceName] = useState('');
   const [deviceImei, setDeviceImei] = useState('');
   const [deviceVehicleId, setDeviceVehicleId] = useState('');
+
+  const [gfName, setGfName] = useState('');
+  const [gfLat, setGfLat] = useState('-6.7924');
+  const [gfLng, setGfLng] = useState('39.2083');
+  const [gfRadius, setGfRadius] = useState('1000');
+  const [gfAlertEntry, setGfAlertEntry] = useState(true);
+  const [gfAlertExit, setGfAlertExit] = useState(true);
+
+  const [aiReportType, setAiReportType] = useState<LogisticsAiReportType>('route_analysis');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiResult, setAiResult] = useState<LogisticsAiAnalysisResult | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -179,6 +205,71 @@ export function GpsDeviceGatewayPanel({
       window.setTimeout(() => setCopiedSecret(false), 1800);
     } catch {
       // ignore
+    }
+  };
+
+  const handleCreateGeofence = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const centerLat = Number(gfLat);
+    const centerLng = Number(gfLng);
+    const radiusMeters = Number(gfRadius);
+    if (
+      !gfName.trim() ||
+      !Number.isFinite(centerLat) ||
+      !Number.isFinite(centerLng) ||
+      !Number.isFinite(radiusMeters) ||
+      radiusMeters < 50
+    ) {
+      setError('Valid geofence name, coordinates, and radius (>= 50 m) are required.');
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      await createGeofenceApi({
+        businessId,
+        name: gfName.trim(),
+        centerLat,
+        centerLng,
+        radiusMeters,
+        alertOnEntry: gfAlertEntry,
+        alertOnExit: gfAlertExit,
+      });
+      setGeofenceModalOpen(false);
+      setGfName('');
+    } catch (err) {
+      setError(getFriendlyErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteGeofence = async (geofenceId: string) => {
+    setError(null);
+    setBusy(true);
+    try {
+      await deleteGeofenceApi({ businessId, geofenceId });
+    } catch (err) {
+      setError(getFriendlyErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunLogisticsAi = async () => {
+    setAiError(null);
+    setAiLoading(true);
+    try {
+      const res = await requestLogisticsAiIntelligenceApi({
+        businessId,
+        reportType: aiReportType,
+        language: i18n.language,
+      });
+      setAiResult(res);
+    } catch (err) {
+      setAiError(getFriendlyErrorMessage(err));
+    } finally {
+      setAiLoading(false);
     }
   };
 
@@ -390,9 +481,9 @@ export function GpsDeviceGatewayPanel({
                             <BadgeIcon className="w-3 h-3" />
                             <span>{statusBadge.label}</span>
                           </span>
-                          {d.anomalyFlags && d.anomalyFlags.length > 0 && (
+                          {d.lastAnomalyReason && (
                             <div className="text-[10px] font-mono text-rose-600 mt-0.5">
-                              ⚠ {d.anomalyFlags[d.anomalyFlags.length - 1]}
+                              ⚠ {d.lastAnomalyReason}
                             </div>
                           )}
                         </td>
@@ -401,6 +492,17 @@ export function GpsDeviceGatewayPanel({
                           {typeof d.lastLat === 'number' && typeof d.lastLng === 'number' && (
                             <div className="text-[10px] text-slate-400">
                               {d.lastLat.toFixed(4)}, {d.lastLng.toFixed(4)}
+                            </div>
+                          )}
+                          {(d.gnssConstellation || typeof d.satellitesCount === 'number' || typeof d.hdop === 'number') && (
+                            <div className="text-[10px] text-teal-700 dark:text-teal-400">
+                              {[
+                                d.gnssConstellation,
+                                typeof d.satellitesCount === 'number' ? `${d.satellitesCount} sats` : null,
+                                typeof d.hdop === 'number' ? `HDOP ${d.hdop}` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </div>
                           )}
                         </td>
@@ -431,7 +533,7 @@ export function GpsDeviceGatewayPanel({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
         <h4 className="font-display font-bold text-sm flex items-center gap-2 text-[#101B35] dark:text-white">
           <Activity className="w-4 h-4 text-[#079B87]" />
-          <span>Supported GPS Webhook Adapters</span>
+          <span>{t('logistics.nx.supportedAdaptersTitle')}</span>
         </h4>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {SUPPORTED_GPS_ADAPTERS.map((adp) => (
@@ -448,6 +550,185 @@ export function GpsDeviceGatewayPanel({
             </div>
           ))}
         </div>
+      </div>
+
+      {/* Satellite Data & Multi-GNSS Providers */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="font-display font-bold text-sm flex items-center gap-2 text-[#101B35] dark:text-white">
+            <Satellite className="w-4 h-4 text-[#079B87]" />
+            <span>{t('logistics.nx.satelliteProvidersTitle')}</span>
+          </h4>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {SATELLITE_DATA_PROVIDERS.map((sat) => {
+            const badgeCls =
+              sat.status === 'active_builtin'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                : sat.status === 'webhook_ready'
+                  ? 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800'
+                  : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800';
+            const badgeLabel =
+              sat.status === 'active_builtin'
+                ? t('logistics.nx.satStatusBuiltin')
+                : sat.status === 'webhook_ready'
+                  ? t('logistics.nx.satStatusWebhook')
+                  : t('logistics.nx.satStatusRequiresCreds');
+            return (
+              <div
+                key={sat.id}
+                className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950 space-y-1.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-bold text-[#101B35] dark:text-white leading-snug">{sat.name}</span>
+                  <span className={`px-1.5 py-0.5 rounded border font-mono text-[10px] shrink-0 ${badgeCls}`}>
+                    {badgeLabel}
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono text-slate-500">{sat.constellationsOrNetwork}</div>
+                <p className="text-slate-600 dark:text-slate-300 leading-snug">{sat.summary}</p>
+                <p className="text-[10px] text-slate-400">{sat.docsNote}</p>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Geofence & Corridor Rules */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="font-display font-bold text-sm flex items-center gap-2 text-[#101B35] dark:text-white">
+              <MapPin className="w-4 h-4 text-amber-600" />
+              <span>
+                {t('logistics.nx.geofenceRulesTitle')} ({geofences.length})
+              </span>
+            </h4>
+            <p className="text-slate-500 mt-0.5">{t('logistics.nx.geofenceRulesSubtitle')}</p>
+          </div>
+          {canManageDevices && (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setGeofenceModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#101B35] text-white font-semibold"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{t('logistics.nx.addGeofenceBtn')}</span>
+            </button>
+          )}
+        </div>
+        {geofences.length === 0 ? (
+          <p className="text-slate-500">{t('logistics.nx.noGeofencesYet')}</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {geofences.map((gf) => (
+              <div
+                key={gf.id}
+                className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 flex items-start justify-between gap-2"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="font-bold text-[#101B35] dark:text-white truncate">{gf.name}</div>
+                  <div className="font-mono text-[11px] text-slate-500">
+                    {gf.centerLat.toFixed(4)}, {gf.centerLng.toFixed(4)} · {gf.radiusMeters} m
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    {gf.alertOnEntry ? 'Entry ✓' : ''} {gf.alertOnExit ? 'Exit ✓' : ''}
+                  </div>
+                </div>
+                {canManageDevices && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleDeleteGeofence(gf.id)}
+                    aria-label={t('common.delete')}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* NEXORA AI Logistics Intelligence */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h4 className="font-display font-bold text-sm flex items-center gap-2 text-[#101B35] dark:text-white">
+              <Bot className="w-4 h-4 text-[#0891B2]" />
+              <span>{t('logistics.nx.aiIntelligenceTitle')}</span>
+            </h4>
+            <p className="text-slate-500 mt-0.5">{t('logistics.nx.aiIntelligenceSubtitle')}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={aiReportType}
+              onChange={(e) => setAiReportType(e.target.value as LogisticsAiReportType)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium"
+            >
+              <option value="route_analysis">{t('logistics.nx.aiReport_route_analysis')}</option>
+              <option value="eta_analysis">{t('logistics.nx.aiReport_eta_analysis')}</option>
+              <option value="unusual_movement">{t('logistics.nx.aiReport_unusual_movement')}</option>
+              <option value="shipment_status">{t('logistics.nx.aiReport_shipment_status')}</option>
+              <option value="vehicle_activity">{t('logistics.nx.aiReport_vehicle_activity')}</option>
+              <option value="delivery_performance">{t('logistics.nx.aiReport_delivery_performance')}</option>
+            </select>
+            <button
+              type="button"
+              disabled={aiLoading}
+              onClick={() => void handleRunLogisticsAi()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0891B2] hover:bg-cyan-700 text-white font-semibold disabled:opacity-50"
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>{aiLoading ? '...' : t('logistics.nx.runAiAnalysisBtn')}</span>
+            </button>
+          </div>
+        </div>
+        {aiError && (
+          <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300">
+            {aiError}
+          </div>
+        )}
+        {aiResult && (
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-[#101B35] dark:text-white">
+                {t(`logistics.nx.aiReport_${aiResult.reportType}`)}
+              </span>
+              <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                {aiResult.source === 'ai' ? 'NEXORA AI' : 'VERIFIED TELEMETRY FALLBACK'} ·{' '}
+                {formatUtcToLocalTimestamp(aiResult.generatedAtIso, i18n.language)}
+              </span>
+            </div>
+            <p className="text-slate-700 dark:text-slate-200 leading-relaxed">{aiResult.summary}</p>
+            {aiResult.highlights.length > 0 && (
+              <ul className="list-disc ps-4 space-y-0.5 text-slate-600 dark:text-slate-300">
+                {aiResult.highlights.map((h, i) => (
+                  <li key={i}>{h}</li>
+                ))}
+              </ul>
+            )}
+            {aiResult.warnings.length > 0 && (
+              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-300 space-y-0.5">
+                {aiResult.warnings.map((w, i) => (
+                  <p key={i}>⚠ {w}</p>
+                ))}
+              </div>
+            )}
+            {aiResult.recommendations.length > 0 && (
+              <div className="text-teal-800 dark:text-teal-300 space-y-0.5">
+                {aiResult.recommendations.map((r, i) => (
+                  <p key={i}>→ {r}</p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Security & Anti-Fraud Audit Trail */}
@@ -467,9 +748,9 @@ export function GpsDeviceGatewayPanel({
                 <div className="space-y-0.5">
                   <span
                     className={`inline-block px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${
-                      log.severity === 'critical'
+                      log.severity === 'critical' || log.severity === 'high'
                         ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                        : log.severity === 'warning'
+                        : log.severity === 'medium'
                           ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                           : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                     }`}
@@ -638,6 +919,104 @@ export function GpsDeviceGatewayPanel({
                 <button
                   type="button"
                   onClick={() => setDeviceModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 rounded-lg bg-[#079B87] text-white font-semibold disabled:opacity-50"
+                >
+                  {busy ? '...' : t('common.save')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Create Geofence Modal */}
+      {geofenceModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-xl text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-display font-bold">{t('logistics.nx.addGeofenceBtn')}</h3>
+              <button type="button" onClick={() => setGeofenceModalOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleCreateGeofence(e)} className="space-y-3">
+              <div>
+                <label className="block font-semibold mb-1">{t('logistics.nx.geofenceNameLabel')}</label>
+                <input
+                  type="text"
+                  required
+                  value={gfName}
+                  onChange={(e) => setGfName(e.target.value)}
+                  placeholder="Dar Port Perimeter"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block font-semibold mb-1">Latitude</label>
+                  <input
+                    type="number"
+                    step="0.000001"
+                    required
+                    value={gfLat}
+                    onChange={(e) => setGfLat(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Longitude</label>
+                  <input
+                    type="number"
+                    step="0.000001"
+                    required
+                    value={gfLng}
+                    onChange={(e) => setGfLng(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold mb-1">{t('logistics.nx.geofenceRadiusLabel')}</label>
+                <input
+                  type="number"
+                  min={50}
+                  max={100000}
+                  required
+                  value={gfRadius}
+                  onChange={(e) => setGfRadius(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono"
+                />
+              </div>
+              <div className="flex flex-wrap gap-4 pt-1">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={gfAlertEntry}
+                    onChange={(e) => setGfAlertEntry(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300"
+                  />
+                  <span>{t('logistics.nx.alertOnEntryLabel')}</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={gfAlertExit}
+                    onChange={(e) => setGfAlertExit(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300"
+                  />
+                  <span>{t('logistics.nx.alertOnExitLabel')}</span>
+                </label>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setGeofenceModalOpen(false)}
                   className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold"
                 >
                   {t('common.cancel')}

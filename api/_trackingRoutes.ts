@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import {
   detectGpsSpoofingAnomaly,
+  evaluateGeofenceAndDeviation,
   normalizeHardwareTelemetryPayload,
   validateTelemetryTimestampSkew,
 } from '../shared/gpsGatewayEngine.js';
@@ -10,6 +11,8 @@ import {
   DEFAULT_ACCESS_TOKEN_TTL_HOURS,
 } from '../shared/personalTrackingEngine.js';
 import type {
+  GeofenceAlertEvent,
+  GeofenceZone,
   GpsAdapterKey,
   GpsDevice,
   GpsProvider,
@@ -21,6 +24,7 @@ import type {
 } from '../src/types/domain';
 import {
   driverHeartbeatSchema,
+  geofenceCreateSchema,
   gpsDeviceAssignSchema,
   gpsDeviceDisconnectSchema,
   gpsDeviceRegisterSchema,
@@ -54,6 +58,12 @@ export interface TrackingGatewayDeps {
   // Optional storage overrides for deterministic integration testing
   findDeviceByExternalId?: (externalId: string) => Promise<GpsDevice | null>;
   findProviderById?: (providerId: string) => Promise<GpsProvider | null>;
+  findGeofencesByBusiness?: (businessId: string) => Promise<GeofenceZone[]>;
+  fetchRouteHistory?: (params: {
+    entityId: string;
+    businessId?: string;
+    limit?: number;
+  }) => Promise<Array<Record<string, unknown>>>;
   persistDeviceTelemetryUpdate?: (params: {
     device: GpsDevice;
     liveLocation?: LiveLocationRecord | null;
@@ -68,7 +78,10 @@ export interface TrackingGatewayDeps {
         | 'revoked_access_rejected'
         | 'gps_consent_revoked'
         | 'device_registered'
-        | 'device_disconnected';
+        | 'device_disconnected'
+        | 'geofence_breach'
+        | 'route_deviation'
+        | 'unusual_movement';
       severity: 'low' | 'medium' | 'high' | 'critical';
       details: string;
     };
@@ -172,15 +185,64 @@ export function registerGlobalTrackingRoutes(
     prefix: 'track-api',
   });
 
-  // In-memory replay nonce & last-telemetry guard (pruned continuously)
+  // In-memory replay nonce, last telemetry, and geofence presence guard (pruned continuously)
   const replayNonces = new Map<string, number>();
   const lastTelemetryByDeviceId = new Map<
     string,
     { lat: number; lng: number; timestampUtc: string }
   >();
+  const lastGeofencePresenceByEntity = new Map<string, Set<string>>();
 
   const nowFn = () => (ctx.deps?.nowMs ? ctx.deps.nowMs() : Date.now());
   const fetchImpl = ctx.deps?.fetchFn ?? fetch;
+
+  const loadBusinessGeofences = async (
+    businessId: string,
+    authToken?: string | null,
+  ): Promise<GeofenceZone[]> => {
+    if (ctx.deps?.findGeofencesByBusiness) {
+      return ctx.deps.findGeofencesByBusiness(businessId);
+    }
+    if (!authToken) return [];
+    try {
+      const qRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'geofences' }],
+            where: {
+              compositeFilter: {
+                op: 'AND',
+                filters: [
+                  { fieldFilter: { field: { fieldPath: 'businessId' }, op: 'EQUAL', value: { stringValue: businessId } } },
+                  { fieldFilter: { field: { fieldPath: 'active' }, op: 'EQUAL', value: { booleanValue: true } } },
+                ],
+              },
+            },
+            limit: 60,
+          },
+        }),
+      });
+      if (!qRes.ok) return [];
+      const rows = (await qRes.json().catch(() => [])) as Array<{
+        document?: { name?: string; fields?: Record<string, Record<string, unknown>> };
+      }>;
+      if (!Array.isArray(rows)) return [];
+      return rows
+        .filter((r) => r.document?.name)
+        .map((r) => {
+          const docId = r.document!.name!.split('/').pop() || '';
+          const decoded = ctx.decodeFirestoreFields(r.document!.fields);
+          return { ...(decoded as unknown as GeofenceZone), id: String(decoded.id || docId) };
+        });
+    } catch {
+      return [];
+    }
+  };
 
   const pruneReplayNonces = (nowMs: number) => {
     for (const [key, exp] of replayNonces.entries()) {
@@ -226,7 +288,10 @@ export function registerGlobalTrackingRoutes(
       | 'revoked_access_rejected'
       | 'gps_consent_revoked'
       | 'device_registered'
-      | 'device_disconnected';
+      | 'device_disconnected'
+      | 'geofence_breach'
+      | 'route_deviation'
+      | 'unusual_movement';
     severity: 'low' | 'medium' | 'high' | 'critical';
     targetId?: string;
     details: string;
@@ -642,6 +707,9 @@ export function registerGlobalTrackingRoutes(
         'queclink_json',
         'concox_json',
         'custom_fleet_webhook',
+        'satellite_iot_iridium',
+        'satellite_iot_orbcomm',
+        'satellite_iot_swarm',
       ];
       if (!allowedAdapters.includes(adapterParam)) {
         res.status(400).json({ errorCode: 'UNSUPPORTED_ADAPTER', error: 'Unsupported GPS adapter.' });
@@ -960,6 +1028,10 @@ export function registerGlobalTrackingRoutes(
           ? { accuracyMeters: packet.accuracyMeters }
           : {}),
         ...(packet.batteryPct !== undefined ? { batteryPct: packet.batteryPct } : {}),
+        ...(packet.gnssConstellation ? { gnssConstellation: packet.gnssConstellation } : {}),
+        ...(packet.satellitesCount !== undefined ? { satellitesCount: packet.satellitesCount } : {}),
+        ...(packet.hdop !== undefined ? { hdop: packet.hdop } : {}),
+        ...(packet.altitudeMeters !== undefined ? { altitudeMeters: packet.altitudeMeters } : {}),
         sourceType: 'gps_hardware',
         signalHealth: 'live',
         operationalStatus: packet.operationalStatus,
@@ -979,18 +1051,66 @@ export function registerGlobalTrackingRoutes(
           ? { lastAccuracyMeters: packet.accuracyMeters }
           : {}),
         ...(packet.batteryPct !== undefined ? { batteryPct: packet.batteryPct } : {}),
+        ...(packet.gnssConstellation ? { gnssConstellation: packet.gnssConstellation } : {}),
+        ...(packet.satellitesCount !== undefined ? { satellitesCount: packet.satellitesCount } : {}),
+        ...(packet.hdop !== undefined ? { hdop: packet.hdop } : {}),
+        ...(packet.altitudeMeters !== undefined ? { altitudeMeters: packet.altitudeMeters } : {}),
         lastAnomalyReason: '',
       };
+
+      const businessGeofences = await loadBusinessGeofences(device.businessId, adminToken);
+      const prevInsideSet = lastGeofencePresenceByEntity.get(liveLocationId);
+      const geoEval = evaluateGeofenceAndDeviation({
+        entityId: liveLocationId,
+        lat: packet.lat,
+        lng: packet.lng,
+        geofences: businessGeofences,
+        previouslyInsideIds: prevInsideSet,
+        timestampUtc: packet.timestampUtc,
+      });
+      lastGeofencePresenceByEntity.set(liveLocationId, new Set(geoEval.insideGeofenceIds));
 
       if (ctx.deps?.persistDeviceTelemetryUpdate) {
         await ctx.deps.persistDeviceTelemetryUpdate({
           device,
           deviceUpdates,
           liveLocation: liveLoc,
+          ...(geoEval.alerts.length > 0
+            ? {
+                auditEvent: {
+                  eventType:
+                    geoEval.alerts[0].eventType === 'route_deviation'
+                      ? 'route_deviation'
+                      : 'geofence_breach',
+                  severity: geoEval.alerts[0].severity,
+                  details: geoEval.alerts[0].message,
+                },
+              }
+            : {}),
         });
       } else if (adminToken) {
+        const deviceUpdateMasks = [
+          'connectionStatus',
+          'lastCommunicationAtIso',
+          'lastValidFixAtIso',
+          'lastLat',
+          'lastLng',
+          'lastAnomalyReason',
+          'updatedAt',
+          ...(packet.speedKmh !== undefined ? ['lastSpeedKmh'] : []),
+          ...(packet.headingDeg !== undefined ? ['lastHeadingDeg'] : []),
+          ...(packet.accuracyMeters !== undefined ? ['lastAccuracyMeters'] : []),
+          ...(packet.batteryPct !== undefined ? ['batteryPct'] : []),
+          ...(packet.gnssConstellation ? ['gnssConstellation'] : []),
+          ...(packet.satellitesCount !== undefined ? ['satellitesCount'] : []),
+          ...(packet.hdop !== undefined ? ['hdop'] : []),
+          ...(packet.altitudeMeters !== undefined ? ['altitudeMeters'] : []),
+        ]
+          .map((fp) => `updateMask.fieldPaths=${encodeURIComponent(fp)}`)
+          .join('&');
+
         await fetchImpl(
-          `${ctx.firestoreBase}/documents/gps_devices/${encodeURIComponent(device.id)}?updateMask.fieldPaths=connectionStatus&updateMask.fieldPaths=lastCommunicationAtIso&updateMask.fieldPaths=lastValidFixAtIso&updateMask.fieldPaths=lastLat&updateMask.fieldPaths=lastLng&updateMask.fieldPaths=lastSpeedKmh&updateMask.fieldPaths=lastHeadingDeg&updateMask.fieldPaths=lastAccuracyMeters&updateMask.fieldPaths=batteryPct&updateMask.fieldPaths=updatedAt`,
+          `${ctx.firestoreBase}/documents/gps_devices/${encodeURIComponent(device.id)}?${deviceUpdateMasks}`,
           {
             method: 'PATCH',
             headers: {
@@ -1075,6 +1195,10 @@ export function registerGlobalTrackingRoutes(
                   ? { accuracyMeters: packet.accuracyMeters }
                   : {}),
                 ...(packet.batteryPct !== undefined ? { batteryPct: packet.batteryPct } : {}),
+                ...(packet.gnssConstellation ? { gnssConstellation: packet.gnssConstellation } : {}),
+                ...(packet.satellitesCount !== undefined ? { satellitesCount: packet.satellitesCount } : {}),
+                ...(packet.hdop !== undefined ? { hdop: packet.hdop } : {}),
+                ...(packet.altitudeMeters !== undefined ? { altitudeMeters: packet.altitudeMeters } : {}),
                 sourceType: 'gps_hardware',
                 timestampUtc: packet.timestampUtc,
                 createdAt: { __serverTimestamp: true },
@@ -1082,6 +1206,18 @@ export function registerGlobalTrackingRoutes(
             }),
           },
         );
+
+        for (const geoAlert of geoEval.alerts) {
+          await writeAuditWithAuth({
+            authToken: adminToken,
+            businessId: device.businessId,
+            ownerId: device.ownerId,
+            eventType: geoAlert.eventType === 'route_deviation' ? 'route_deviation' : 'geofence_breach',
+            severity: geoAlert.severity,
+            targetId: liveLocationId,
+            details: geoAlert.message,
+          });
+        }
       }
 
       res.json({
@@ -1092,6 +1228,9 @@ export function registerGlobalTrackingRoutes(
         operationalStatus: packet.operationalStatus,
         timestampUtc: packet.timestampUtc,
         storedCoordinates: true,
+        ...(packet.gnssConstellation ? { gnssConstellation: packet.gnssConstellation } : {}),
+        ...(packet.satellitesCount !== undefined ? { satellitesCount: packet.satellitesCount } : {}),
+        ...(geoEval.alerts.length > 0 ? { geofenceAlerts: geoEval.alerts } : {}),
       });
     } catch (err) {
       console.error('GPS ingest error:', err);
@@ -1561,15 +1700,297 @@ export function registerGlobalTrackingRoutes(
             ? 'moving'
             : 'stopped';
 
+        const drvEntityId = body.shipmentId || body.vehicleId || entityKey;
+        let drvGeoAlerts: GeofenceAlertEvent[] = [];
+        if (!accuracyLost) {
+          const businessGeofences = await loadBusinessGeofences(body.businessId, caller.token);
+          if (businessGeofences.length > 0) {
+            const prevInside = lastGeofencePresenceByEntity.get(drvEntityId);
+            const evalRes = evaluateGeofenceAndDeviation({
+              entityId: drvEntityId,
+              lat: body.lat,
+              lng: body.lng,
+              geofences: businessGeofences,
+              previouslyInsideIds: prevInside,
+              timestampUtc,
+            });
+            lastGeofencePresenceByEntity.set(drvEntityId, new Set(evalRes.insideGeofenceIds));
+            drvGeoAlerts = evalRes.alerts;
+            for (const alertItem of drvGeoAlerts) {
+              await writeAuditWithAuth({
+                authToken: caller.token,
+                businessId: body.businessId,
+                ownerId: caller.account.uid,
+                actorUid: caller.account.uid,
+                eventType: alertItem.eventType === 'route_deviation' ? 'route_deviation' : 'geofence_breach',
+                severity: alertItem.severity,
+                targetId: drvEntityId,
+                details: alertItem.message,
+              });
+            }
+          }
+        }
+
         res.json({
           ok: true,
           signalHealth,
           operationalStatus,
           timestampUtc,
+          ...(drvGeoAlerts.length > 0 ? { geofenceAlerts: drvGeoAlerts } : {}),
         });
       } catch (err) {
         console.error('Driver heartbeat error:', err);
         res.status(500).json({ error: 'Unable to record driver GPS heartbeat.' });
+      }
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // 10. Authorized Route History (Breadcrumb Telemetry Playback)
+  // -------------------------------------------------------------------------
+  app.get('/api/gps/history/:entityId', trackingSensitiveLimiter.middleware(), async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const entityId = String(req.params.entityId || '').trim();
+      const businessId = String(req.query.businessId || '').trim();
+      const limitNum = Math.max(10, Math.min(250, Number(req.query.limit || 150) || 150));
+      if (!entityId || entityId.length > 160) {
+        res.status(400).json({ error: 'Valid entityId is required.' });
+        return;
+      }
+
+      if (businessId) {
+        const accessCheck = ctx.deps?.verifyBusinessAccess
+          ? await ctx.deps.verifyBusinessAccess(
+              ctx.firestoreBase,
+              caller.token,
+              caller.account.uid,
+              businessId,
+              'logistics',
+            )
+          : await ctx.verifyBusinessMemberPermission(
+              ctx.firestoreBase,
+              caller.token,
+              caller.account.uid,
+              businessId,
+              'logistics',
+              fetchImpl,
+            );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({ error: accessCheck.error });
+          return;
+        }
+      } else {
+        // Without a verified businessId scope, block arbitrary history scraping
+        res.status(403).json({ error: 'Authorized business workspace context required for route history.' });
+        return;
+      }
+
+      if (ctx.deps?.fetchRouteHistory) {
+        const mocked = await ctx.deps.fetchRouteHistory({ entityId, businessId, limit: limitNum });
+        res.json({ entityId, points: mocked.slice(0, limitNum) });
+        return;
+      }
+
+      const filters: Array<Record<string, unknown>> = [
+        { fieldFilter: { field: { fieldPath: 'entityId' }, op: 'EQUAL', value: { stringValue: entityId } } },
+        { fieldFilter: { field: { fieldPath: 'businessId' }, op: 'EQUAL', value: { stringValue: businessId } } },
+      ];
+      const qRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${caller.token}`,
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'telemetry_chunks' }],
+            where: { compositeFilter: { op: 'AND', filters } },
+            limit: limitNum,
+          },
+        }),
+      });
+      if (!qRes.ok) {
+        res.status(502).json({ error: 'Unable to load route telemetry history.' });
+        return;
+      }
+      const rows = (await qRes.json().catch(() => [])) as Array<{
+        document?: { name?: string; fields?: Record<string, Record<string, unknown>> };
+      }>;
+      const points = rows
+        .filter((r) => r.document?.fields)
+        .map((r) => {
+          const decoded = ctx.decodeFirestoreFields(r.document!.fields);
+          return {
+            lat: Number(decoded.lat),
+            lng: Number(decoded.lng),
+            speedKmh: decoded.speedKmh !== undefined ? Number(decoded.speedKmh) : undefined,
+            headingDeg: decoded.headingDeg !== undefined ? Number(decoded.headingDeg) : undefined,
+            gnssConstellation: decoded.gnssConstellation ? String(decoded.gnssConstellation) : undefined,
+            satellitesCount: decoded.satellitesCount !== undefined ? Number(decoded.satellitesCount) : undefined,
+            sourceType: String(decoded.sourceType || 'gps_hardware'),
+            timestampUtc: String(decoded.timestampUtc || ''),
+          };
+        })
+        .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Boolean(p.timestampUtc))
+        .sort((a, b) => a.timestampUtc.localeCompare(b.timestampUtc));
+
+      res.json({ entityId, points });
+    } catch (err) {
+      console.error('GPS history fetch error:', err);
+      res.status(500).json({ error: 'Unable to fetch route telemetry history.' });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 11. Geofencing & Route Corridor Zones CRUD
+  // -------------------------------------------------------------------------
+  app.post('/api/gps/geofences', trackingSensitiveLimiter.middleware(), async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = geofenceCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Valid geofence parameters required.' });
+        return;
+      }
+
+      const data = parsed.data;
+      const accessCheck = ctx.deps?.verifyBusinessAccess
+        ? await ctx.deps.verifyBusinessAccess(
+            ctx.firestoreBase,
+            caller.token,
+            caller.account.uid,
+            data.businessId,
+            'logistics',
+          )
+        : await ctx.verifyBusinessMemberPermission(
+            ctx.firestoreBase,
+            caller.token,
+            caller.account.uid,
+            data.businessId,
+            'logistics',
+            fetchImpl,
+          );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ error: accessCheck.error });
+        return;
+      }
+
+      const geofenceId = `gf_${data.businessId.slice(0, 12)}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+      const docFieldsPayload: Record<string, unknown> = {
+        id: geofenceId,
+        businessId: data.businessId,
+        ownerId: accessCheck.ownerId,
+        name: data.name,
+        centerLat: data.centerLat,
+        centerLng: data.centerLng,
+        radiusMeters: data.radiusMeters,
+        alertOnEntry: data.alertOnEntry,
+        alertOnExit: data.alertOnExit,
+        active: true,
+        ...(data.corridorOriginLat !== undefined ? { corridorOriginLat: data.corridorOriginLat } : {}),
+        ...(data.corridorOriginLng !== undefined ? { corridorOriginLng: data.corridorOriginLng } : {}),
+        ...(data.corridorDestLat !== undefined ? { corridorDestLat: data.corridorDestLat } : {}),
+        ...(data.corridorDestLng !== undefined ? { corridorDestLng: data.corridorDestLng } : {}),
+        ...(data.maxRouteDeviationMeters !== undefined
+          ? { maxRouteDeviationMeters: data.maxRouteDeviationMeters }
+          : {}),
+      };
+
+      const docPath = `projects/${ctx.projectId}/databases/${ctx.databaseId}/documents/geofences/${encodeURIComponent(geofenceId)}`;
+      const fsRes = await fetchImpl(`${ctx.firestoreBase}/documents:commit`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${caller.token}`,
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: docPath,
+                fields: encodeFsFields(docFieldsPayload),
+              },
+              updateTransforms: [
+                { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+            },
+          ],
+        }),
+      });
+      if (!fsRes.ok) {
+        res.status(502).json({ error: 'Unable to save geofence rule.' });
+        return;
+      }
+
+      const nowIso = new Date(nowFn()).toISOString();
+      res.status(201).json({
+        geofence: {
+          ...docFieldsPayload,
+          id: geofenceId,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      });
+    } catch (err) {
+      console.error('Geofence create error:', err);
+      res.status(500).json({ error: 'Unable to create geofence.' });
+    }
+  });
+
+  app.delete(
+    '/api/gps/geofences/:geofenceId',
+    trackingSensitiveLimiter.middleware(),
+    async (req, res) => {
+      try {
+        const caller = await requireVerifiedCaller(req, res);
+        if (!caller) return;
+        const geofenceId = String(req.params.geofenceId || '').trim();
+        const businessId = String(req.query.businessId || req.body?.businessId || '').trim();
+        if (!geofenceId || !businessId) {
+          res.status(400).json({ error: 'geofenceId and businessId are required.' });
+          return;
+        }
+        const accessCheck = ctx.deps?.verifyBusinessAccess
+          ? await ctx.deps.verifyBusinessAccess(
+              ctx.firestoreBase,
+              caller.token,
+              caller.account.uid,
+              businessId,
+              'logistics',
+            )
+          : await ctx.verifyBusinessMemberPermission(
+              ctx.firestoreBase,
+              caller.token,
+              caller.account.uid,
+              businessId,
+              'logistics',
+              fetchImpl,
+            );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({ error: accessCheck.error });
+          return;
+        }
+
+        const delRes = await fetchImpl(
+          `${ctx.firestoreBase}/documents/geofences/${encodeURIComponent(geofenceId)}`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${caller.token}` },
+          },
+        );
+        if (!delRes.ok && delRes.status !== 404) {
+          res.status(502).json({ error: 'Unable to delete geofence.' });
+          return;
+        }
+
+        res.json({ ok: true, geofenceId });
+      } catch (err) {
+        console.error('Geofence delete error:', err);
+        res.status(500).json({ error: 'Unable to delete geofence.' });
       }
     },
   );

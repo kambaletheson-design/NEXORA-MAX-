@@ -2,6 +2,7 @@ import type {
   Business,
   BusinessSmartAlertEvaluation,
   Crop,
+  Customer,
   DateRangePreset,
   DebtPaymentRecord,
   DebtRecord,
@@ -269,6 +270,7 @@ export function buildBusinessAiSnapshot(
     purchases?: Purchase[];
     debts?: DebtRecord[];
     debtPayments?: DebtPaymentRecord[];
+    customers?: Customer[];
     stockMovements?: StockMovementRecord[];
     weeklyReports?: WeeklyBusinessReport[];
     smartAlertEvaluation?: BusinessSmartAlertEvaluation | null;
@@ -617,8 +619,61 @@ export function buildBusinessAiSnapshot(
       harvestsCount: extra?.harvests?.length ?? 0,
       harvestEstimatedValue: safeSumMoney(extra?.harvests ?? [], (h) => h.estimatedValue),
     },
+    ...(extra?.customers
+      ? {
+          customersSummary: (() => {
+            const spentByCustName = new Map<string, number>();
+            for (const s of allSales) {
+              const key = (s.customerName || '').trim().toLowerCase();
+              if (key) {
+                spentByCustName.set(
+                  key,
+                  Math.round(((spentByCustName.get(key) || 0) + Number(s.totalAmount || 0)) * 100) / 100,
+                );
+              }
+            }
+            const debtByCustName = new Map<string, number>();
+            for (const d of openCustomerDebts) {
+              const key = (d.counterpartyName || '').trim().toLowerCase();
+              if (key) {
+                debtByCustName.set(
+                  key,
+                  Math.round(((debtByCustName.get(key) || 0) + Number(d.remainingBalance || 0)) * 100) / 100,
+                );
+              }
+            }
+            const enriched = extra.customers.map((c) => {
+              const key = c.name.trim().toLowerCase();
+              return {
+                name: c.name,
+                phone: c.phone || '',
+                creditLimit: Number(c.creditLimit || 0),
+                totalSpent: spentByCustName.get(key) || 0,
+                outstandingBalance: debtByCustName.get(key) || 0,
+              };
+            });
+            return {
+              totalCount: extra.customers.length,
+              withOutstandingBalanceCount: enriched.filter((c) => c.outstandingBalance > 0).length,
+              topCustomers: enriched
+                .slice()
+                .sort((a, b) => b.totalSpent - a.totalSpent || b.outstandingBalance - a.outstandingBalance)
+                .slice(0, 8),
+            };
+          })(),
+        }
+      : {}),
     logisticsSummary: {
       vehiclesCount: extra?.vehicles?.length ?? 0,
+      shipmentsTotal: extra?.shipments?.length ?? 0,
+      shipmentsInTransit:
+        extra?.shipments?.filter(
+          (s) => s.status === 'in_transit' || s.status === 'out_for_delivery',
+        ).length ?? 0,
+      shipmentsDelayed:
+        extra?.shipments?.filter((s) => s.status === 'delayed').length ?? 0,
+      shipmentsDelivered:
+        extra?.shipments?.filter((s) => s.status === 'delivered').length ?? 0,
       activeShipmentsCount:
         extra?.shipments?.filter((s) => s.status === 'pending' || s.status === 'in_transit').length ??
         0,

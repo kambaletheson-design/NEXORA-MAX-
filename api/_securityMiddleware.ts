@@ -403,6 +403,9 @@ export const gpsAdapterEnum = z.enum([
   'queclink_json',
   'concox_json',
   'custom_fleet_webhook',
+  'satellite_iot_iridium',
+  'satellite_iot_orbcomm',
+  'satellite_iot_swarm',
 ]);
 
 export const gpsProviderCreateSchema = z.object({
@@ -433,6 +436,87 @@ export const gpsDeviceDisconnectSchema = z.object({
   businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
   reason: z.string().trim().max(240).optional(),
 });
+
+export const geofenceCreateSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  name: z.string().trim().min(2).max(120),
+  centerLat: z.number().finite().min(-90).max(90),
+  centerLng: z.number().finite().min(-180).max(180),
+  radiusMeters: z.number().finite().min(50).max(100000),
+  alertOnEntry: z.boolean().default(true),
+  alertOnExit: z.boolean().default(true),
+  corridorOriginLat: z.number().finite().min(-90).max(90).optional(),
+  corridorOriginLng: z.number().finite().min(-180).max(180).optional(),
+  corridorDestLat: z.number().finite().min(-90).max(90).optional(),
+  corridorDestLng: z.number().finite().min(-180).max(180).optional(),
+  maxRouteDeviationMeters: z.number().finite().min(100).max(100000).optional(),
+});
+
+export const logisticsAiIntelligenceSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  reportType: z.enum([
+    'route_analysis',
+    'eta_analysis',
+    'unusual_movement',
+    'shipment_status',
+    'vehicle_activity',
+    'delivery_performance',
+  ]),
+  language: z.string().max(16).optional(),
+  trackingCode: z.string().trim().max(64).optional(),
+  vehicleId: z.string().trim().max(128).optional(),
+});
+
+export function sealSensitiveCredential(
+  plaintext: string,
+  envKey = process.env.NEXORA_DATA_ENCRYPTION_KEY,
+): { ok: true; sealed: string } | { ok: false; reason: 'encryption_key_missing' | 'invalid_input' } {
+  if (!plaintext || typeof plaintext !== 'string') {
+    return { ok: false, reason: 'invalid_input' };
+  }
+  const secret = (envKey || '').trim();
+  if (!secret || secret.length < 16) {
+    return { ok: false, reason: 'encryption_key_missing' };
+  }
+  const key = crypto.createHash('sha256').update(secret, 'utf8').digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return {
+    ok: true,
+    sealed: `v1:${iv.toString('base64url')}:${authTag.toString('base64url')}:${encrypted.toString('base64url')}`,
+  };
+}
+
+export function unsealSensitiveCredential(
+  sealed: string,
+  envKey = process.env.NEXORA_DATA_ENCRYPTION_KEY,
+): { ok: true; plaintext: string } | { ok: false; reason: 'encryption_key_missing' | 'invalid_payload' | 'decryption_failed' } {
+  const secret = (envKey || '').trim();
+  if (!secret || secret.length < 16) {
+    return { ok: false, reason: 'encryption_key_missing' };
+  }
+  if (!sealed || typeof sealed !== 'string') {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  const parts = sealed.split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1') {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  try {
+    const key = crypto.createHash('sha256').update(secret, 'utf8').digest();
+    const iv = Buffer.from(parts[1], 'base64url');
+    const authTag = Buffer.from(parts[2], 'base64url');
+    const ciphertext = Buffer.from(parts[3], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return { ok: true, plaintext: decrypted.toString('utf8') };
+  } catch {
+    return { ok: false, reason: 'decryption_failed' };
+  }
+}
 
 export const trackingShareTokenCreateSchema = z.object({
   businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),

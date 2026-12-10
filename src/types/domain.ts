@@ -777,12 +777,23 @@ export type FleetRbacRole =
 
 export type ShipmentPrivacyMode = 'authorized_only' | 'public_with_consent';
 
+export type SatelliteProviderCategory =
+  | 'gnss_positioning'
+  | 'satellite_iot'
+  | 'satellite_imagery'
+  | 'satellite_geospatial';
+
+export type GnssConstellation = 'GPS' | 'Galileo' | 'GLONASS' | 'BeiDou' | 'Multi-GNSS';
+
 export type GpsAdapterKey =
   | 'teltonika_json'
   | 'traccar_osmand'
   | 'queclink_json'
   | 'concox_json'
-  | 'custom_fleet_webhook';
+  | 'custom_fleet_webhook'
+  | 'satellite_iot_iridium'
+  | 'satellite_iot_orbcomm'
+  | 'satellite_iot_swarm';
 
 export type GpsDistanceUnit = 'km' | 'mi';
 
@@ -1368,6 +1379,10 @@ export interface GpsDevice {
   lastHeadingDeg?: number;
   lastAccuracyMeters?: number;
   batteryPct?: number;
+  gnssConstellation?: GnssConstellation;
+  satellitesCount?: number;
+  hdop?: number;
+  altitudeMeters?: number;
   lastAnomalyReason?: string;
   createdBy: string;
   createdAt?: unknown;
@@ -1411,6 +1426,10 @@ export interface LiveLocationRecord {
   headingDeg?: number;
   accuracyMeters?: number;
   batteryPct?: number;
+  gnssConstellation?: GnssConstellation;
+  satellitesCount?: number;
+  hdop?: number;
+  altitudeMeters?: number;
   sourceType: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
   signalHealth: GpsSignalHealthState;
   operationalStatus: VehicleOperationalStatus;
@@ -1431,9 +1450,75 @@ export interface GpsTelemetryPoint {
   headingDeg?: number;
   accuracyMeters?: number;
   batteryPct?: number;
+  gnssConstellation?: GnssConstellation;
+  satellitesCount?: number;
+  hdop?: number;
+  altitudeMeters?: number;
   sourceType: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
   timestampUtc: string;
   createdAt?: unknown;
+}
+
+export interface GeofenceZone {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  name: string;
+  centerLat: number;
+  centerLng: number;
+  radiusMeters: number;
+  alertOnEntry: boolean;
+  alertOnExit: boolean;
+  active: boolean;
+  corridorOriginLat?: number;
+  corridorOriginLng?: number;
+  corridorDestLat?: number;
+  corridorDestLng?: number;
+  maxRouteDeviationMeters?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface GeofenceAlertEvent {
+  geofenceId: string;
+  geofenceName: string;
+  entityId: string;
+  eventType: 'geofence_entry' | 'geofence_exit' | 'route_deviation';
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  message: string;
+  distanceMeters: number;
+  timestampUtc: string;
+}
+
+export type LogisticsAiReportType =
+  | 'route_analysis'
+  | 'eta_analysis'
+  | 'unusual_movement'
+  | 'shipment_status'
+  | 'vehicle_activity'
+  | 'delivery_performance';
+
+export interface LogisticsAiAnalysisResult {
+  reportType: LogisticsAiReportType;
+  language: string;
+  generatedAtIso: string;
+  summary: string;
+  highlights: string[];
+  warnings: string[];
+  recommendations: string[];
+  groundedMetrics: {
+    shipmentsTotal: number;
+    shipmentsInTransit: number;
+    shipmentsDelayed: number;
+    shipmentsDelivered: number;
+    vehiclesTotal: number;
+    vehiclesOnlineOrMoving: number;
+    activeTripsCount: number;
+    gpsDevicesOnlineCount: number;
+    activeGeofencesCount: number;
+    recentSecurityAlertsCount: number;
+  };
+  source: 'ai' | 'deterministic_fallback';
 }
 
 export interface SecurityAuditLogRecord {
@@ -1450,7 +1535,10 @@ export interface SecurityAuditLogRecord {
     | 'revoked_access_rejected'
     | 'gps_consent_revoked'
     | 'device_registered'
-    | 'device_disconnected';
+    | 'device_disconnected'
+    | 'geofence_breach'
+    | 'route_deviation'
+    | 'unusual_movement';
   severity: 'low' | 'medium' | 'high' | 'critical';
   targetId?: string;
   details: string;

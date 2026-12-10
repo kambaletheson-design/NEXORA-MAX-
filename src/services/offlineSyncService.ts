@@ -2019,8 +2019,8 @@ export async function createVehicleOfflineFirst(params: {
     registration: clampStr(params.registration, 40),
     vehicleType: clampStr(params.vehicleType, 60),
     capacityKg: Math.max(1, roundCurrency(params.capacityKg)),
-    status: 'available',
-    operationalStatus: 'offline',
+    status: 'available' as const,
+    operationalStatus: 'offline' as const,
     ...(params.branchId ? { branchId: clampStr(params.branchId, 128) } : {}),
     ...(params.branchName ? { branchName: clampStr(params.branchName, 120) } : {}),
     ...(typeof params.odometerKm === 'number' && Number.isFinite(params.odometerKm) && params.odometerKm >= 0
@@ -2030,7 +2030,7 @@ export async function createVehicleOfflineFirst(params: {
     ...(params.assignedDriverName ? { assignedDriverName: clampStr(params.assignedDriverName, 120) } : {}),
     createdAt: nowIso,
     updatedAt: nowIso,
-  });
+  }) as Vehicle;
 
   await queueAndNotify({
     id: `op_${clientTxId}`,
