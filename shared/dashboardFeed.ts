@@ -1,4 +1,4 @@
-import type { BusinessAnalytics } from '../src/lib/analytics';
+import type { BusinessAnalytics } from '../src/lib/analytics.js';
 import type {
   BusinessNotification,
   Customer,
@@ -9,8 +9,8 @@ import type {
   Sale,
   Shipment,
   SupportedLanguage,
-} from '../src/types/domain';
-import { getLocalizedStatusLabel, getStatusMeta } from './nexoraTrackEngine';
+} from '../src/types/domain.js';
+import { getLocalizedStatusLabel, getStatusMeta } from './nexoraTrackEngine.js';
 
 export interface TodayPerformanceSummary {
   todayDate: string;

@@ -75,7 +75,7 @@ import type {
   VehicleTrip,
   WeeklyAiInsights,
   WeeklyBusinessReport,
-} from '../src/types/domain';
+} from '../src/types/domain.js';
 import {
   SATELLITE_DATA_PROVIDERS,
   SUPPORTED_GPS_ADAPTERS,
@@ -174,8 +174,13 @@ const LANGUAGE_NAMES: Record<string, string> = {
   pt: 'Portuguese (Português)',
   de: 'German (Deutsch)',
   zh: 'Simplified Chinese (中文)',
+  ja: 'Japanese (日本語)',
   hi: 'Hindi (हिन्दी)',
   it: 'Italian (Italiano)',
+  ru: 'Russian (Русский)',
+  tr: 'Turkish (Türkçe)',
+  id: 'Indonesian (Bahasa Indonesia)',
+  ko: 'Korean (한국어)',
 };
 
 interface BusinessAiSnapshot {
@@ -292,7 +297,6 @@ export function getResolvedGeminiApiKeys(): string[] {
   const candidates = [
     process.env.GEMINI_API_KEY,
     process.env.GOOGLE_API_KEY,
-    process.env.VITE_GEMINI_API_KEY,
     process.env.GOOGLE_GEMINI_API_KEY,
     process.env.GEMINI_KEY,
     process.env.GOOGLE_AI_API_KEY,
@@ -1186,6 +1190,11 @@ export interface CreateApiAppOptions {
     ) => Promise<{ ok: true; ownerId: string; isOwner: boolean } | { ok: false; status: number; error: string }>;
     generateContent?: (
       params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+      opts?: {
+        timeoutMs?: number;
+        maxAttempts?: number;
+        totalBudgetMs?: number;
+      },
     ) => Promise<{ text?: string }>;
     fetchBusinessContext?: (params: {
       firestoreBase: string;
@@ -1324,6 +1333,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       firebaseProjectId: firebaseConfig.projectId,
       firestoreDatabaseId: firebaseConfig.firestoreDatabaseId || '(default)',
       aiConfigured: Boolean(resolvedKey),
+      aiKeyEnvVar: hasGeminiKeyEnv
+        ? 'GEMINI_API_KEY'
+        : hasGoogleApiKeyEnv
+          ? 'GOOGLE_API_KEY'
+          : resolvedKey
+            ? 'SECONDARY_SERVER_ENV'
+            : 'none',
+      aiEndpointMode: resolveVertexOverrideFlag() === true ? 'vertex' : 'developer',
       aiModels: {
         primary: 'gemini-4-hydrogen',
         fallback: 'gemini-3.5-flash-lite',
@@ -1637,11 +1654,16 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     }
   });
 
+  const computeRemainingAiBudget = (reqStartMs: number) =>
+    Math.max(8_000, Math.min(25_500, 27_500 - (Date.now() - reqStartMs)));
+
   app.post('/api/ai/analyze', async (req: Request, res: Response) => {
+    const reqStart = Date.now();
     try {
       const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
       const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
       const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+      const fetchBizContext = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
 
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -1675,10 +1697,11 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
       const body = parsedBody.data as unknown as AnalyzeRequestBody;
       const reportType = body.reportType || 'daily_brief';
-      const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : 'en';
+      const rawAnalyzeLang = (body.language || '').trim().toLowerCase().split(/[-_]/)[0];
+      const langCode = rawAnalyzeLang && LANGUAGE_NAMES[rawAnalyzeLang] ? rawAnalyzeLang : 'en';
       const targetLanguage = LANGUAGE_NAMES[langCode];
       const userPrompt = (body.prompt || '').trim().slice(0, 500);
-      const businessContext = body.businessContext;
+      let businessContext = body.businessContext as unknown as Record<string, unknown>;
 
       if (!businessContext || !businessContext.businessName) {
         res.status(400).json({ errorCode: 'AI_INVALID_REQUEST', error: 'Missing authorized business context.' });
@@ -1703,6 +1726,20 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             error: accessCheck.error,
           });
           return;
+        }
+        if (!options?.aiDeps?.verifyBusinessAccess || options?.aiDeps?.fetchBusinessContext) {
+          try {
+            businessContext = await fetchBizContext({
+              firestoreBase,
+              token,
+              uid: verifiedAccount.uid,
+              ownerId: accessCheck.ownerId,
+              businessId: requestedBusinessId,
+              clientContext: businessContext,
+            });
+          } catch {
+            // Fall back cleanly to client snapshot if Firestore enrichment times out
+          }
         }
       }
 
@@ -1771,16 +1808,19 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           : `${bizName} Summary (${reportType}):\n• Sales revenue (Actual): ${rev.toLocaleString()} ${cur}\n• Expenses (Actual): ${exp.toLocaleString()} ${cur}\n• Net profit (Actual): ${profit.toLocaleString()} ${cur}\n• Recommendation: Review low-stock products and expense ratios before approving any financial or stock changes.`;
       };
 
-      const response = await generateAiContent({
-        model: 'gemini-4-hydrogen',
-        contents: fullPrompt,
-        config: {
-          systemInstruction,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
+      const response = await generateAiContent(
+        {
+          model: 'gemini-4-hydrogen',
+          contents: fullPrompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
           },
         },
-      });
+        { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+      );
 
       const summaryText = (response.text || '').trim();
       if (!summaryText) {
@@ -1813,9 +1853,11 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   });
 
   app.post('/api/ai/daily-summary', async (req: Request, res: Response) => {
+    const reqStart = Date.now();
     try {
       const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
       const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const fetchBizContext = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
 
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -1845,14 +1887,15 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       }
 
       const body = parsedBody.data as unknown as DailySummaryRequestBody;
-      const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : 'en';
+      const rawSummaryLang = (body.language || '').trim().toLowerCase().split(/[-_]/)[0];
+      const langCode = rawSummaryLang && LANGUAGE_NAMES[rawSummaryLang] ? rawSummaryLang : 'en';
       const targetLanguage = LANGUAGE_NAMES[langCode];
       const todayDate = (body.todayDate || new Date().toISOString().slice(0, 10)).slice(0, 20);
       const focusArea =
         body.focusArea === 'cashflow' || body.focusArea === 'inventory' || body.focusArea === 'operations'
           ? body.focusArea
           : 'all';
-      const businessContext = body.businessContext;
+      let businessContext = body.businessContext;
 
       if (!businessContext || !businessContext.businessName) {
         res.status(400).json({ error: 'Missing authorized business context.' });
@@ -1874,6 +1917,21 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         if (accessCheck.ok === false) {
           res.status(accessCheck.status).json({ error: accessCheck.error });
           return;
+        }
+        if (!options?.aiDeps?.verifyBusinessAccess || options?.aiDeps?.fetchBusinessContext) {
+          try {
+            const enriched = await fetchBizContext({
+              firestoreBase,
+              token,
+              uid: verifiedAccount.uid,
+              ownerId: accessCheck.ownerId,
+              businessId: requestedBusinessId,
+              clientContext: businessContext as unknown as Record<string, unknown>,
+            });
+            businessContext = enriched as unknown as BusinessAiSnapshot;
+          } catch {
+            // Fall back cleanly to client snapshot
+          }
         }
       }
 
@@ -1920,12 +1978,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       ].join('\n');
 
       try {
-        const response = await runGeminiGenerateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        const response = await runGeminiGenerateContent(
+          {
+            model: 'gemini-4-hydrogen',
+            contents: prompt,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -1985,7 +2044,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               required: ['headline', 'executiveOverview', 'financialTrends', 'operationalSuggestions', 'watchouts'],
             },
           },
-        });
+        },
+        { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+      );
 
         const rawText = (response.text || '').trim();
         const parsed = JSON.parse(rawText) as {
@@ -2528,7 +2589,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
     const timedFetch = async (url: string, init: RequestInit) => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3_000);
+      const timer = setTimeout(() => controller.abort(), 4_000);
       try {
         return await fetch(url, { ...init, signal: controller.signal });
       } finally {
@@ -4633,7 +4694,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return;
       }
 
-      const langCode = body.language === 'sw' ? 'sw' : body.language === 'fr' ? 'fr' : 'en';
+      const rawChatLang = String(body.language || '').trim().toLowerCase().split(/[-_]/)[0];
+      const langCode = rawChatLang && LANGUAGE_NAMES[rawChatLang] ? rawChatLang : 'en';
       const targetLanguage = LANGUAGE_NAMES[langCode] || 'English';
       const clientBusinessContext = (body.businessContext || {}) as Record<string, unknown>;
       const nestedBiz = (clientBusinessContext.business || {}) as Record<string, unknown>;
@@ -4839,14 +4901,17 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
           innerStage = 'gemini_generate';
           const aiStart = Date.now();
-          const response = await generateAiContent({
-            model: 'gemini-4-hydrogen',
-            contents: turns,
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          const response = await generateAiContent(
+            {
+              model: 'gemini-4-hydrogen',
+              contents: turns,
+              config: {
+                systemInstruction,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              },
             },
-          });
+            { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+          );
           aiMs = Date.now() - aiStart;
           const usedModel = (response as { modelVersion?: string }).modelVersion || 'gemini-4-hydrogen';
 

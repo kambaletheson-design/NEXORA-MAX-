@@ -371,7 +371,7 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                 className="inline-flex items-center gap-2 px-5 min-h-[42px] rounded-xl bg-[#101B35] dark:bg-[#079B87] text-white font-semibold"
               >
                 <span>{t('auth.signInBtn')}</span>
-                <ArrowRight className="w-4 h-4" />
+                <ArrowRight className="w-4 h-4 rtl:rotate-180" />
               </Link>
             </div>
           ) : createdResult ? (
@@ -857,7 +857,7 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                   onClick={() => (step > 1 ? setStep((s) => s - 1) : onClose())}
                   className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
                   <span>{step > 1 ? t('trackPublic.stepBackBtn') : t('common.cancel')}</span>
                 </button>
 
@@ -868,7 +868,7 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                     className="inline-flex items-center gap-1.5 px-5 min-h-[42px] rounded-xl bg-[#101B35] hover:bg-[#19284C] text-white font-semibold"
                   >
                     <span>{t('trackPublic.stepNextBtn')}</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
                   </button>
                 ) : (
                   <button

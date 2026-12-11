@@ -597,7 +597,7 @@ export function PublicTrackPage() {
               compactOnMobile
               ariaLabel={t('nexoraConnect.openAria')}
             />
-            <div className="hidden sm:flex items-center">
+            <div className="flex items-center">
               <HeaderLanguageToggle
                 language={i18n.language}
                 onSelect={(code) => handleSelectLanguage(code)}
@@ -611,7 +611,7 @@ export function PublicTrackPage() {
               <span className="hidden min-[380px]:inline">
                 {user ? t('serviceHub.backToHubBtn') : t('auth.signInBtn')}
               </span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
             </Link>
           </div>
         </div>
@@ -1360,7 +1360,7 @@ export function PublicTrackPage() {
                       className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#101B35] dark:bg-[#079B87] text-white font-semibold shrink-0"
                     >
                       <span>{t('auth.signInBtn')}</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
+                      <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
                     </Link>
                   </div>
                 )}

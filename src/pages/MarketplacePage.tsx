@@ -19,6 +19,7 @@ import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { getModuleTheme } from '../lib/moduleTheme';
 import { ModuleHeader, ModuleStatCard, StatusBadge } from '../components/ui/ModuleChrome';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { MAX_FINANCIAL_AMOUNT } from '../../shared/inventoryHelpers';
@@ -64,6 +65,8 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
     fmtDate,
     todayBizDate,
     pendingRecordIds,
+    language,
+    changeLanguage,
   } = useAuth();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -441,15 +444,22 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
             <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
             <span>{t('serviceHub.backToHubBtn')}</span>
           </Link>
-          {!activeBusiness && (
-            <button
-              type="button"
-              onClick={() => navigate('/onboarding')}
-              className="text-xs font-semibold text-[#079B87] hover:underline"
-            >
-              {t('serviceHub.setupBiasharaBtn')}
-            </button>
-          )}
+          <div className="flex items-center gap-2 ms-auto">
+            <HeaderLanguageToggle
+              language={language}
+              onSelect={(code) => void changeLanguage(code)}
+              ariaLabel={t('common.language')}
+            />
+            {!activeBusiness && (
+              <button
+                type="button"
+                onClick={() => navigate('/onboarding')}
+                className="text-xs font-semibold text-[#079B87] hover:underline"
+              >
+                {t('serviceHub.setupBiasharaBtn')}
+              </button>
+            )}
+          </div>
         </div>
       )}
 

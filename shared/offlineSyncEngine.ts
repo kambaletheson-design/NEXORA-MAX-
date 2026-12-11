@@ -28,18 +28,18 @@ import type {
   SocialVisibility,
   SupportedCurrency,
   WeeklyBusinessReport,
-} from '../src/types/domain';
+} from '../src/types/domain.js';
 import {
   applyDebtPaymentMath,
   classifyDebtStatus,
   getLinkedSaleDebtId,
-} from './debtEngine';
+} from './debtEngine.js';
 import {
   MAX_FINANCIAL_AMOUNT,
   safeAddMoney,
   safeRoundCurrency,
   safeSubtractMoney,
-} from './inventoryHelpers';
+} from './inventoryHelpers.js';
 
 export type OfflineOpType =
   | 'sale_create'

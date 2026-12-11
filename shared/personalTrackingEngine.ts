@@ -5,7 +5,7 @@ import type {
   ShipmentParticipant,
   TrackingInvite,
   TrackingPermission,
-} from '../src/types/domain';
+} from '../src/types/domain.js';
 
 export interface CountryDialOption {
   code: string;

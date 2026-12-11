@@ -484,7 +484,7 @@ export function AdminDashboardPage() {
               onClick={() => navigate(ownBusinesses.length > 0 ? '/dashboard' : '/onboarding')}
               className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
             >
-              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <ArrowLeft className="w-4 h-4 shrink-0 rtl:rotate-180" />
               <span className="truncate">{t('admin.nav.backToWorkspace')}</span>
             </button>
           </div>
@@ -598,7 +598,7 @@ export function AdminDashboardPage() {
             onClick={() => navigate(ownBusinesses.length > 0 ? '/dashboard' : '/onboarding')}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
+            <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
             <span>{t('admin.nav.backToWorkspace')}</span>
           </button>
         </div>

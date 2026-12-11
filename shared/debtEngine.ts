@@ -7,14 +7,14 @@ import type {
   DebtStatus,
   SupportedCurrency,
   SupportedLanguage,
-} from '../src/types/domain';
+} from '../src/types/domain.js';
 import {
   safeAddMoney,
   safeRoundCurrency,
   safeSubtractMoney,
   toMinorUnits,
-} from './inventoryHelpers';
-import { formatDebtPushMessage } from './pushNotificationEngine';
+} from './inventoryHelpers.js';
+import { formatDebtPushMessage } from './pushNotificationEngine.js';
 
 export const LINKED_SALE_DEBT_PREFIX = 'debt_sale_';
 

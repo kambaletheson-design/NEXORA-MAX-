@@ -1,26 +1,44 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import i18n from '../../lib/i18n';
 import { performanceMonitor } from '../../lib/performanceMonitor';
 import { getFriendlyErrorMessage, logDevError } from '../../lib/friendlyError';
+import { tryParseSupportedLanguage, type SupportedLanguage } from '../../types/domain';
 
 interface State {
   hasError: boolean;
   message: string;
 }
 
+const BOUNDARY_FALLBACKS: Record<SupportedLanguage, { title: string; reload: string }> = {
+  en: { title: 'Workspace Recovery Needed', reload: 'Reload Workspace' },
+  sw: { title: 'Ukurasa Unahitaji Kuwashwa Upya', reload: 'Fungua Tena Eneo la Kazi' },
+  fr: { title: 'Récupération de l’espace requise', reload: 'Recharger l’espace de travail' },
+  ar: { title: 'يلزم استعادة مساحة العمل', reload: 'إعادة تحميل مساحة العمل' },
+  es: { title: 'Se necesita recuperar el espacio de trabajo', reload: 'Recargar espacio de trabajo' },
+  pt: { title: 'Recuperação necessária', reload: 'Recarregar espaço de trabalho' },
+  de: { title: 'Wiederherstellung erforderlich', reload: 'Arbeitsbereich neu laden' },
+  zh: { title: '需要恢复工作区', reload: '重新加载工作区' },
+  ja: { title: 'ワークスペースの復元が必要です', reload: 'ワークスペースを再読み込み' },
+  hi: { title: 'वर्कस्पेस रिकवरी आवश्यक है', reload: 'वर्कस्पेस पुनः लोड करें' },
+  it: { title: 'Ripristino spazio di lavoro necessario', reload: 'Ricarica spazio di lavoro' },
+  ru: { title: 'Требуется восстановление рабочего пространства', reload: 'Перезагрузить рабочее пространство' },
+  tr: { title: 'Çalışma Alanı Kurtarma Gerekli', reload: 'Çalışma Alanını Yenile' },
+  id: { title: 'Pemulihan Ruang Kerja Diperlukan', reload: 'Muat Ulang Ruang Kerja' },
+  ko: { title: '작업 공간 복구가 필요합니다', reload: '작업 공간 새로고침' },
+};
+
 function getBoundaryLabels(): { title: string; reload: string } {
-  const lang =
-    (typeof document !== 'undefined' && document.documentElement?.lang) || 'sw';
-  if (lang.toLowerCase().startsWith('sw')) {
+  const docLang = typeof document !== 'undefined' ? document.documentElement?.lang : undefined;
+  const resolved = tryParseSupportedLanguage(i18n.language || docLang) ?? 'en';
+  const fallback = BOUNDARY_FALLBACKS[resolved] || BOUNDARY_FALLBACKS.en;
+  if (i18n.hasResourceBundle(resolved, 'translation')) {
     return {
-      title: 'Ukurasa Unahitaji Kuwashwa Upya',
-      reload: 'Fungua Tena Eneo la Kazi',
+      title: i18n.t('errors.boundaryTitle', { defaultValue: fallback.title }),
+      reload: i18n.t('errors.boundaryReload', { defaultValue: fallback.reload }),
     };
   }
-  return {
-    title: 'Workspace Recovery Needed',
-    reload: 'Reload Workspace',
-  };
+  return fallback;
 }
 
 export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, State> {

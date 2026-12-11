@@ -15,14 +15,14 @@ import type {
   WeeklyInventoryMovements,
   WeeklyProductSoldSummary,
   WeeklyReportGenerationSource,
-} from '../src/types/domain';
-import { safeRoundCurrency, safeSumMoney } from './inventoryHelpers';
+} from '../src/types/domain.js';
+import { safeRoundCurrency, safeSumMoney } from './inventoryHelpers.js';
 import {
   DEFAULT_SALES_TIMEZONE,
   getTzDateKey,
   getWeekStartDateKey,
   resolveSaleDateKey,
-} from './salesAggregation';
+} from './salesAggregation.js';
 
 export const WEEKLY_CYCLE_TIMEZONE = DEFAULT_SALES_TIMEZONE; // 'Africa/Dar_es_Salaam'
 

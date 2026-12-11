@@ -409,7 +409,7 @@ export function AdminLoginPage() {
               to="/auth"
               className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
               <span>{t('admin.backToApp')}</span>
             </Link>
           </div>

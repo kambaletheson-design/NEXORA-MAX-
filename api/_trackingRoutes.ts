@@ -21,7 +21,7 @@ import type {
   ShipmentParticipant,
   TrackingInvite,
   TrackingPermission,
-} from '../src/types/domain';
+} from '../src/types/domain.js';
 import {
   driverHeartbeatSchema,
   geofenceCreateSchema,

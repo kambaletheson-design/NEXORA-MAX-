@@ -3001,9 +3001,7 @@ export function DailyNotificationsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
               <div>
                 <div className="text-[11px] font-semibold tracking-wider uppercase text-teal-700 dark:text-teal-400">
-                  {t('settings.notificationPreferences.mipangilioTitle', {
-                    defaultValue: 'MIPANGILIO YA TAARIFA',
-                  })}
+                  {t('settings.notificationPreferences.mipangilioTitle')}
                 </div>
                 <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                   {t('dailyNotifications.settingsTitle')}

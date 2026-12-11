@@ -3,7 +3,7 @@ import type {
   DirectConversationParticipantSnapshot,
   GroupMembershipLink,
   SupportedLanguage,
-} from '../src/types/domain';
+} from '../src/types/domain.js';
 
 export type MessagingLang = 'sw' | 'en' | 'fr';
 

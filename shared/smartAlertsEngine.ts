@@ -30,13 +30,13 @@ import type {
   SupportedCurrency,
   SupportedLanguage,
   WeeklyBusinessReport,
-} from '../src/types/domain';
-import { getBusinessDateAndTime } from './dailyReportCalculator';
+} from '../src/types/domain.js';
+import { getBusinessDateAndTime } from './dailyReportCalculator.js';
 import {
   computeDebtDashboardMetrics,
   generateDebtReminders,
   getLinkedSaleDebtId,
-} from './debtEngine';
+} from './debtEngine.js';
 
 export const DEFAULT_EXPIRY_ALERT_DAYS = 30;
 export const DEFAULT_PAYMENT_REMINDER_DAYS = 7;

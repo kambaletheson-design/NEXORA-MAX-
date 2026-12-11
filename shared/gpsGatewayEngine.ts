@@ -7,7 +7,7 @@ import type {
   GpsSignalHealthState,
   SatelliteProviderCategory,
   VehicleOperationalStatus,
-} from '../src/types/domain';
+} from '../src/types/domain.js';
 
 export interface GpsAdapterDescriptor {
   key: GpsAdapterKey;

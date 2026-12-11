@@ -5,7 +5,7 @@ import type {
   SocialProductItem,
   SocialStatus,
   SupportedCurrency,
-} from '../src/types/domain';
+} from '../src/types/domain.js';
 
 export const SOCIAL_MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB pre-optimization source limit
 export const SOCIAL_MAX_VIDEO_BYTES = 25 * 1024 * 1024; // 25 MB final upload limit

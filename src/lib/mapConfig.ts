@@ -62,22 +62,33 @@ function parseSubdomains(raw: string | undefined): string | string[] {
 }
 
 export function resolveMapTileConfig(envOverride?: Record<string, string | undefined>): MapTileConfig {
-  const env =
-    envOverride ||
-    ((import.meta as { env?: Record<string, string | undefined> }).env ?? {});
+  let rawTileUrl: string | undefined = envOverride?.VITE_MAP_TILE_URL;
+  let rawAttr: string | undefined = envOverride?.VITE_MAP_TILE_ATTRIBUTION;
+  let rawSubdomains: string | undefined = envOverride?.VITE_MAP_TILE_SUBDOMAINS;
+  let rawMaxZoom: string | undefined = envOverride?.VITE_MAP_MAX_ZOOM;
+  if (!envOverride) {
+    try {
+      rawTileUrl = import.meta.env.VITE_MAP_TILE_URL;
+      rawAttr = import.meta.env.VITE_MAP_TILE_ATTRIBUTION;
+      rawSubdomains = import.meta.env.VITE_MAP_TILE_SUBDOMAINS;
+      rawMaxZoom = import.meta.env.VITE_MAP_MAX_ZOOM;
+    } catch {
+      // Non-Vite runtime
+    }
+  }
 
-  const configuredUrl = sanitizeTileUrl(env.VITE_MAP_TILE_URL);
+  const configuredUrl = sanitizeTileUrl(rawTileUrl);
   const urlTemplate = configuredUrl || DEFAULT_OSM_TILE_URL;
   const isDefaultPublicOsm = urlTemplate.includes('tile.openstreetmap.org');
 
-  const rawAttribution = env.VITE_MAP_TILE_ATTRIBUTION?.trim().replace(/^["']|["']$/g, '');
+  const rawAttribution = rawAttr?.trim().replace(/^["']|["']$/g, '');
   const attribution = rawAttribution || DEFAULT_OSM_ATTRIBUTION;
 
   return {
     urlTemplate,
     attribution,
-    subdomains: parseSubdomains(env.VITE_MAP_TILE_SUBDOMAINS),
-    maxZoom: parseMaxZoom(env.VITE_MAP_MAX_ZOOM),
+    subdomains: parseSubdomains(rawSubdomains),
+    maxZoom: parseMaxZoom(rawMaxZoom),
     minZoom: 2,
     // Low-bandwidth optimization for Android & metered mobile networks
     detectRetina: false,
@@ -128,15 +139,22 @@ function sanitizeRoutingUrl(raw: string | undefined): string | null {
 export function resolveRoutingProviderConfig(
   envOverride?: Record<string, string | undefined>,
 ): RoutingProviderConfig {
-  const env =
-    envOverride ||
-    ((import.meta as { env?: Record<string, string | undefined> }).env ?? {});
+  let envType: string | undefined = envOverride?.VITE_ROUTING_PROVIDER_TYPE;
+  let envUrl: string | undefined = envOverride?.VITE_ROUTING_PROVIDER_URL;
+  if (!envOverride) {
+    try {
+      envType = import.meta.env.VITE_ROUTING_PROVIDER_TYPE;
+      envUrl = import.meta.env.VITE_ROUTING_PROVIDER_URL;
+    } catch {
+      // Non-Vite runtime
+    }
+  }
 
-  const rawType = (env.VITE_ROUTING_PROVIDER_TYPE || '')
+  const rawType = (envType || '')
     .trim()
     .replace(/^["']|["']$/g, '')
     .toLowerCase();
-  const baseUrl = sanitizeRoutingUrl(env.VITE_ROUTING_PROVIDER_URL);
+  const baseUrl = sanitizeRoutingUrl(envUrl);
 
   if (!baseUrl) {
     return {

@@ -393,7 +393,7 @@ function VehicleMarkerWithInfo({
         >
           <VehicleInfoCard
             item={item}
-            publicMode={publicMode}
+            publicMode={Boolean(publicMode)}
             distanceUnit={distanceUnit}
             language={language}
           />

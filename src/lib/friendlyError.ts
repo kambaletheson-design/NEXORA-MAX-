@@ -19,10 +19,7 @@ export interface FriendlyErrorOptions {
 
 export function isDevLoggingEnabled(): boolean {
   try {
-    const metaEnv = (import.meta as { env?: { DEV?: boolean } }).env;
-    if (metaEnv && typeof metaEnv.DEV === 'boolean') {
-      return metaEnv.DEV;
-    }
+    return Boolean(import.meta.env.DEV);
   } catch {
     // Ignore in non-Vite environments
   }

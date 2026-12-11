@@ -30,10 +30,16 @@ const EXPECTED_PROJECT_ID = firebaseConfig.projectId;
 const EXPECTED_AUTH_DOMAIN = firebaseConfig.authDomain;
 
 function resolveFirebaseConfig(): FirebaseOptions {
-  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
-  const envProjectId = env?.VITE_FIREBASE_PROJECT_ID?.trim();
-  const envAuthDomain = env?.VITE_FIREBASE_AUTH_DOMAIN?.trim();
-  const envApiKey = env?.VITE_FIREBASE_API_KEY?.trim();
+  let envProjectId: string | undefined;
+  let envAuthDomain: string | undefined;
+  let envApiKey: string | undefined;
+  try {
+    envProjectId = import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim();
+    envAuthDomain = import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim();
+    envApiKey = import.meta.env.VITE_FIREBASE_API_KEY?.trim();
+  } catch {
+    // Non-Vite runtime
+  }
 
   if (envProjectId && envProjectId !== EXPECTED_PROJECT_ID) {
     logDevWarn(
@@ -73,9 +79,13 @@ export const DEFAULT_FIREBASE_VAPID_KEY =
   'BIaf4aEmm8mSv-QxuuWajM4CQqNYzWiQRJpkXNJDNwXT28pnynfTjZmoS6i4vMWVS09B-VGTJTpngzB82hERtJ0';
 
 export function getResolvedVapidPublicKey(): string {
-  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
-  const envKey = env?.VITE_FIREBASE_VAPID_KEY?.trim();
-  return envKey || DEFAULT_FIREBASE_VAPID_KEY;
+  try {
+    const envKey = import.meta.env.VITE_FIREBASE_VAPID_KEY?.trim();
+    if (envKey) return envKey;
+  } catch {
+    // Non-Vite runtime
+  }
+  return DEFAULT_FIREBASE_VAPID_KEY;
 }
 
 export const firebaseProjectInfo = {

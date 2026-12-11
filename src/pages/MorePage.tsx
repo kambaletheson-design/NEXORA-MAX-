@@ -84,7 +84,7 @@ export function MorePage() {
         id: 'business',
         title: t('more.categories.business'),
         items: [
-          { id: 'crm', label: language === 'sw' ? 'Wateja (CRM)' : 'Customers (CRM)', to: '/crm', icon: UserCheck, module: 'customers', perm: 'customers' },
+          { id: 'crm', label: t('more.items.crm'), to: '/crm', icon: UserCheck, module: 'customers', perm: 'customers' },
           { id: 'purchases', label: t('more.items.purchases'), to: '/purchases', icon: ShoppingBag, module: 'finance', perm: 'finance' },
           { id: 'suppliers', label: t('more.items.suppliers'), to: '/partners?tab=suppliers', icon: Building2, module: 'customers', perm: 'customers' },
           { id: 'employees', label: t('more.items.employees'), to: '/partners?tab=employees', icon: Users, module: 'customers', perm: 'customers' },

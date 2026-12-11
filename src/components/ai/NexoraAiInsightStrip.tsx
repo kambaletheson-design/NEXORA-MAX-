@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { ArrowRight, Bot, ShieldAlert, TrendingUp } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { computeBusinessAnalytics } from '../../lib/analytics';
@@ -19,6 +20,7 @@ export function NexoraAiInsightStrip({
   securityAlerts = [],
   stockMovements = [],
 }: Props) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const {
     activeBusiness,
@@ -54,27 +56,26 @@ export function NexoraAiInsightStrip({
         stockMovements,
         securityAlerts,
         lookbackDays: 30,
+        language,
       }),
-    [products, analytics.filteredSales, analytics.filteredExpenses, stockMovements, securityAlerts],
+    [products, analytics.filteredSales, analytics.filteredExpenses, stockMovements, securityAlerts, language],
   );
-
-  const isSw = language === 'sw';
 
   const content = useMemo(() => {
     if (context === 'sales') {
       const f = intelligence.forecast;
       return {
-        badge: isSw ? 'NEXORA AI · UTABIRI WA MAUZO' : 'NEXORA AI · SALES FORECAST',
-        tag: isSw ? 'MAKADIRIO YA AI' : 'AI ESTIMATE',
+        badge: t('nexoraBi.strips.salesBadge'),
+        tag: t('nexoraBi.estimateBadge'),
         headline:
           f.actualTotalSales === 0
-            ? isSw
-              ? 'Rekodi mauzo ya kwanza ili kufungua utabiri wa mwenendo wa siku 30.'
-              : 'Record your first sale to unlock 30-day sales trend forecasting.'
-            : isSw
-              ? `Wastani halisi kwa siku: ${fmtMoney(f.actualDailyAverage)} · Makadirio ya siku 30 zijazo: ${fmtMoney(f.estimatedNext30DaysLow)} – ${fmtMoney(f.estimatedNext30DaysHigh)}`
-              : `Actual daily avg: ${fmtMoney(f.actualDailyAverage)} · Est. next 30d: ${fmtMoney(f.estimatedNext30DaysLow)} – ${fmtMoney(f.estimatedNext30DaysHigh)}`,
-        detail: isSw ? f.uncertaintyNoteSw : f.uncertaintyNoteEn,
+            ? t('nexoraBi.strips.salesEmptyHeadline')
+            : t('nexoraBi.strips.salesForecastHeadline', {
+                dailyAvg: fmtMoney(f.actualDailyAverage),
+                low: fmtMoney(f.estimatedNext30DaysLow),
+                high: fmtMoney(f.estimatedNext30DaysHigh),
+              }),
+        detail: f.uncertaintyNote,
       };
     }
 
@@ -84,23 +85,26 @@ export function NexoraAiInsightStrip({
       const ratio = rev > 0 ? Math.round((exp / rev) * 100) : 0;
       const highRatio = rev > 0 && exp > rev * 0.65;
       return {
-        badge: isSw ? 'NEXORA AI · UCHAMBUZI WA MATUMIZI' : 'NEXORA AI · EXPENSE INTELLIGENCE',
-        tag: isSw ? 'DATA HALISI' : 'ACTUAL DATA',
+        badge: t('nexoraBi.strips.expenseBadge'),
+        tag: t('nexoraBi.actualBadge'),
         headline:
           exp === 0
-            ? isSw
-              ? 'Hakuna matumizi yaliyorekodiwa ndani ya siku 30 zilizopita.'
-              : 'No expenses recorded in the last 30 days.'
+            ? t('nexoraBi.strips.expenseEmptyHeadline')
             : highRatio
-              ? isSw
-                ? `Tahadhari: Matumizi (${fmtMoney(exp)}) ni ${ratio}% ya mauzo (${fmtMoney(rev)}). Kagua matumizi yasiyo ya lazima.`
-                : `Watchout: Expenses (${fmtMoney(exp)}) are ${ratio}% of sales (${fmtMoney(rev)}). Review non-essential outflows.`
-              : isSw
-                ? `Matumizi ya siku 30 ni ${fmtMoney(exp)}${rev > 0 ? ` (${ratio}% ya mauzo)` : ''}. Uwiano uko katika hali ya kawaida.`
-                : `30-day expenses total ${fmtMoney(exp)}${rev > 0 ? ` (${ratio}% of sales)` : ''}. Cost ratio is within normal range.`,
-        detail: isSw
-          ? 'Mabadiliko yoyote ya bajeti au matumizi yanahitaji idhini yako.'
-          : 'All budget or expense adjustments require your explicit approval.',
+              ? t('nexoraBi.strips.expenseHighHeadline', {
+                  expenses: fmtMoney(exp),
+                  ratio,
+                  revenue: fmtMoney(rev),
+                })
+              : rev > 0
+                ? t('nexoraBi.strips.expenseNormalWithRatioHeadline', {
+                    expenses: fmtMoney(exp),
+                    ratio,
+                  })
+                : t('nexoraBi.strips.expenseNormalHeadline', {
+                    expenses: fmtMoney(exp),
+                  }),
+        detail: t('nexoraBi.strips.expenseDetail'),
       };
     }
 
@@ -108,56 +112,54 @@ export function NexoraAiInsightStrip({
       const restock = intelligence.inventory.restockQueue;
       const top = restock[0];
       return {
-        badge: isSw ? 'NEXORA AI · STOO MAHIRI' : 'NEXORA AI · SMART INVENTORY',
-        tag: isSw ? 'MAKADIRIO YA AI' : 'AI ESTIMATE',
+        badge: t('nexoraBi.strips.inventoryBadge'),
+        tag: t('nexoraBi.estimateBadge'),
         headline:
           restock.length === 0
-            ? isSw
-              ? `Bidhaa ${intelligence.inventory.fastMoving.length} zinazouzika haraka · Hakuna uhaba wa haraka wa stoo uliotabiriwa.`
-              : `${intelligence.inventory.fastMoving.length} fast-moving SKU(s) · No urgent stockouts predicted.`
-            : isSw
-              ? `Bidhaa ${restock.length} zinahitaji kuongezwa stoo. Kipaumbele: ${top.name} (imebaki ${top.currentStock}, pendekezo +${top.recommendedRestockQty}).`
-              : `${restock.length} product(s) recommended for restocking. Priority: ${top.name} (${top.currentStock} left, suggest +${top.recommendedRestockQty}).`,
-        detail: isSw
-          ? 'Idhini yako inahitajika kabla ya kuongeza au kurekebisha stoo.'
-          : 'Human approval is required before applying any stock or purchase change.',
+            ? t('nexoraBi.strips.inventoryHealthyHeadline', {
+                count: intelligence.inventory.fastMoving.length,
+              })
+            : t('nexoraBi.strips.inventoryRestockHeadline', {
+                count: restock.length,
+                name: top.name,
+                stock: top.currentStock,
+                qty: top.recommendedRestockQty,
+              }),
+        detail: t('nexoraBi.strips.inventoryDetail'),
       };
     }
 
     if (context === 'guard') {
       const f = intelligence.fraudSummary;
       return {
-        badge: isSw ? 'NEXORA AI · UCHAMBUZI WA USALAMA' : 'NEXORA AI · FRAUD INTELLIGENCE',
-        tag: isSw ? 'UKAGUZI WA BINADAMU' : 'HUMAN REVIEW',
+        badge: t('nexoraBi.strips.guardBadge'),
+        tag: t('nexoraBi.strips.guardReviewTag'),
         headline:
           f.openAlerts === 0
-            ? isSw
-              ? 'Hakuna kasoro za stoo au miamala yenye mashaka zilizo wazi kwa sasa.'
-              : 'No open stock discrepancies or suspicious transaction alerts right now.'
-            : isSw
-              ? `Tahadhari ${f.openAlerts} zilizo wazi: kasoro za stoo ${f.stockDiscrepancies}, miamala ya kukagua ${f.suspiciousTransactions}.`
-              : `${f.openAlerts} open alert(s): ${f.stockDiscrepancies} stock discrepancy(ies), ${f.suspiciousTransactions} transaction flag(s).`,
-        detail: isSw
-          ? 'NEXORA AI inaeleza kasoro za takwimu kwa ukaguzi wa msimamizi pekee na haimtuhumu mfanyakazi yeyote moja kwa moja.'
-          : 'NEXORA AI explains objective anomalies for manager review only and never accuses any employee of fraud.',
+            ? t('nexoraBi.strips.guardClearHeadline')
+            : t('nexoraBi.strips.guardAlertsHeadline', {
+                openAlerts: f.openAlerts,
+                stockDiscrepancies: f.stockDiscrepancies,
+                suspiciousTransactions: f.suspiciousTransactions,
+              }),
+        detail: t('nexoraBi.strips.guardDetail'),
       };
     }
 
     // reports
     const topRec = intelligence.advisor[0];
     return {
-      badge: isSw ? 'NEXORA AI · MUHTASARI WA RIPOTI' : 'NEXORA AI · EXECUTIVE INSIGHT',
-      tag: isSw ? 'DATA HALISI + AI' : 'ACTUAL + AI',
+      badge: t('nexoraBi.strips.reportsBadge'),
+      tag: t('nexoraBi.strips.reportsTag'),
       headline: topRec
-        ? isSw
-          ? `${topRec.titleSw} — ${topRec.rationaleSw}`
-          : `${topRec.titleEn} — ${topRec.rationaleEn}`
-        : isSw
-          ? `Mapato ya siku 30: ${fmtMoney(analytics.revenue)} · Faida halisi: ${fmtMoney(analytics.netProfit)}`
-          : `30-day revenue: ${fmtMoney(analytics.revenue)} · Net profit: ${fmtMoney(analytics.netProfit)}`,
-      detail: isSw ? intelligence.forecast.uncertaintyNoteSw : intelligence.forecast.uncertaintyNoteEn,
+        ? `${topRec.title} — ${topRec.rationale}`
+        : t('nexoraBi.strips.reportsHeadline', {
+            revenue: fmtMoney(analytics.revenue),
+            profit: fmtMoney(analytics.netProfit),
+          }),
+      detail: intelligence.forecast.uncertaintyNote,
     };
-  }, [context, intelligence, analytics, isSw, fmtMoney]);
+  }, [context, intelligence, analytics, t, fmtMoney]);
 
   if (!activeBusiness) return null;
 
@@ -194,8 +196,8 @@ export function NexoraAiInsightStrip({
           onClick={() => navigate('/ai')}
           className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[36px] rounded-lg border border-cyan-200 dark:border-cyan-800 bg-white dark:bg-slate-800 text-xs font-semibold text-cyan-900 dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-950/50 transition-colors whitespace-nowrap shrink-0"
         >
-          <span>{isSw ? 'Uliza NEXORA AI' : 'Ask NEXORA AI'}</span>
-          <ArrowRight className="w-3.5 h-3.5" />
+          <span>{t('nexoraBi.askNexoraAiBtn')}</span>
+          <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
         </button>
       </div>
     </div>

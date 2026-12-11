@@ -19,6 +19,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
 import {
   ModuleBarDistributionChart,
   ModuleHeader,
@@ -84,6 +85,7 @@ export function AiAssistantPage() {
     aiReports,
     smartAlertEvaluation,
     language,
+    changeLanguage,
   } = useAuth();
   const [searchParams] = useSearchParams();
   const focusSection = searchParams.get('section');
@@ -190,15 +192,14 @@ export function AiAssistantPage() {
         stockMovements,
         securityAlerts,
         lookbackDays,
+        language,
       }),
-    [products, analytics.filteredSales, analytics.filteredExpenses, stockMovements, securityAlerts, lookbackDays],
+    [products, analytics.filteredSales, analytics.filteredExpenses, stockMovements, securityAlerts, lookbackDays, language],
   );
 
   if (!user) return null;
 
   const aiLang = normalizeAiLanguage(language);
-  const isSw = aiLang === 'sw';
-  const isFr = aiLang === 'fr';
 
   const handleDeleteReport = async (reportId: string) => {
     if (deletingId) return;
@@ -306,26 +307,12 @@ export function AiAssistantPage() {
     }
   };
 
-  const globalStarterQuestions = isSw
-    ? [
-        'Nisaidie kupanga bajeti ya biashara ndogo kwa mwezi.',
-        'Mbinu gani za kilimo cha kisasa huongeza mavuno ya mahindi?',
-        'Eleza kwa ufupi jinsi API zinavyosaidia programu kuwasiliana.',
-        'Ninawezaje kuboresha huduma kwa wateja na kukuza mauzo?',
-      ]
-    : isFr
-      ? [
-          'Comment structurer le budget mensuel d’une petite entreprise ?',
-          'Quelles pratiques agricoles modernes améliorent les rendements ?',
-          'Explique simplement comment les API connectent les logiciels.',
-          'Comment fidéliser les clients et augmenter les ventes ?',
-        ]
-      : [
-          'How should a growing business price products for healthy profit?',
-          'What modern farming practices increase grain yields sustainably?',
-          'Explain simply how cloud APIs connect mobile apps and databases.',
-          'What are practical ways to manage cash flow and reduce overdue credit?',
-        ];
+  const globalStarterQuestions = [
+    t('nexoraBi.starterGlobal.q1'),
+    t('nexoraBi.starterGlobal.q2'),
+    t('nexoraBi.starterGlobal.q3'),
+    t('nexoraBi.starterGlobal.q4'),
+  ];
 
   if (!activeBusiness) {
     return (
@@ -345,12 +332,18 @@ export function AiAssistantPage() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <HeaderLanguageToggle
+              language={language}
+              onSelect={(code) => void changeLanguage(code)}
+              ariaLabel={t('common.language')}
+              darkSurface
+            />
             <button
               type="button"
               onClick={() => navigate('/hub')}
               className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
               <span>{t('nexoraBi.backToHub')}</span>
             </button>
             <button
@@ -394,7 +387,7 @@ export function AiAssistantPage() {
                   key={q}
                   type="button"
                   onClick={() => void handleSendChat(q)}
-                  className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#079B87] hover:bg-teal-50/40 dark:hover:bg-teal-950/20 text-left transition-colors"
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#079B87] hover:bg-teal-50/40 dark:hover:bg-teal-950/20 text-start transition-colors"
                 >
                   {q}
                 </button>
@@ -402,16 +395,16 @@ export function AiAssistantPage() {
             </div>
           )}
 
-          <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+          <div className="space-y-3 max-h-[540px] overflow-y-auto pe-1">
             {chatMessages.map((msg) => (
               <div
                 key={msg.id}
                 className={`p-3.5 rounded-xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
                   msg.role === 'user'
-                    ? 'bg-[#101B35] text-white ml-8 sm:ml-16 shadow-xs'
+                    ? 'bg-[#101B35] text-white ms-8 sm:ms-16 shadow-xs'
                     : msg.isError
-                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800 text-amber-950 dark:text-amber-100 mr-8 sm:mr-16'
-                      : 'bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-slate-800 dark:text-slate-100 mr-8 sm:mr-16'
+                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800 text-amber-950 dark:text-amber-100 me-8 sm:me-16'
+                      : 'bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-slate-800 dark:text-slate-100 me-8 sm:me-16'
                 }`}
               >
                 <div>{msg.text}</div>
@@ -506,13 +499,7 @@ export function AiAssistantPage() {
         setCustomPrompt('');
       }
     } catch {
-      setAnalysisError(
-        isSw
-          ? 'Imeshindikana kuhifadhi au kuandaa ripoti ya AI. Jaribu tena.'
-          : isFr
-            ? 'Impossible d’enregistrer ou de préparer le rapport IA. Veuillez réessayer.'
-            : 'Unable to save or prepare the AI report right now. Please try again.',
-      );
+      setAnalysisError(t('nexoraBi.reportSaveError'));
     } finally {
       setLoading(false);
     }
@@ -534,26 +521,12 @@ export function AiAssistantPage() {
     { id: 'reports', label: t('nexoraBi.tabs.reports'), icon: FileBarChart2 },
   ];
 
-  const starterQuestions = isSw
-    ? [
-        'Hali ya biashara yangu ikoje leo?',
-        'Bidhaa gani imeuzwa zaidi wiki hii?',
-        'Nina madeni kiasi gani?',
-        'Nipe ushauri mfupi wa kuongeza faida ya biashara.',
-      ]
-    : isFr
-      ? [
-          'Quel est l’état de mon entreprise aujourd’hui ?',
-          'Quel produit s’est le mieux vendu cette semaine ?',
-          'Quel est le montant total de mes dettes ?',
-          'Quels conseils pratiques pour augmenter la rentabilité ?',
-        ]
-      : [
-          'How is my business performing today?',
-          'Which product sold the most this week?',
-          'How much do customers and suppliers owe or are owed?',
-          'Share brief ideas to improve pricing and cash flow.',
-        ];
+  const starterQuestions = [
+    t('nexoraBi.starterBiz.q1'),
+    t('nexoraBi.starterBiz.q2'),
+    t('nexoraBi.starterBiz.q3'),
+    t('nexoraBi.starterBiz.q4'),
+  ];
 
   return (
     <div className="space-y-6">
@@ -595,7 +568,7 @@ export function AiAssistantPage() {
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                {isSw ? 'Uzalishaji (Live)' : isFr ? 'Production (Live)' : 'Production (Live)'}
+                {t('nexoraBi.envProdLabel')}
               </button>
               <button
                 type="button"
@@ -606,7 +579,7 @@ export function AiAssistantPage() {
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                {isSw ? 'Majaribio (Sandbox)' : isFr ? 'Bac à sable (Lecture seule)' : 'Sandbox (No Write)'}
+                {t('nexoraBi.envSandboxLabel')}
               </button>
             </div>
             <button
@@ -630,17 +603,7 @@ export function AiAssistantPage() {
         }`}
       >
         <span>
-          {envMode === 'production'
-            ? isSw
-              ? 'Hali ya Uzalishaji: Imeunganishwa na data halisi ya Firebase ya biashara hii pekee.'
-              : isFr
-                ? 'Mode Production : connecté uniquement aux données Firebase réelles de cette entreprise.'
-                : 'Production Mode: Connected to live business-isolated Firebase records.'
-            : isSw
-              ? 'Hali ya Majaribio (Sandbox): Hakuna data ya majaribio itakayoandikwa kwenye Firebase ya uzalishaji.'
-              : isFr
-                ? 'Mode Bac à sable : test en lecture seule actif — aucune donnée de test n’est écrite dans Firebase.'
-                : 'Sandbox Mode: Read-only testing active — zero test data is written to production Firebase.'}
+          {envMode === 'production' ? t('nexoraBi.envProdBanner') : t('nexoraBi.envSandboxBanner')}
         </span>
         <span className="font-mono text-[11px] font-semibold uppercase">
           {envMode === 'production' ? 'PRODUCTION · LIVE' : 'SANDBOX · READ-ONLY'}
@@ -754,7 +717,7 @@ export function AiAssistantPage() {
                   key={q}
                   type="button"
                   onClick={() => void handleSendChat(q)}
-                  className="px-3 py-2 rounded-lg border border-cyan-200/80 dark:border-cyan-800/60 bg-cyan-50/50 dark:bg-cyan-950/25 text-xs font-medium text-cyan-900 dark:text-cyan-200 hover:bg-cyan-100/70 dark:hover:bg-cyan-950/50 text-left transition-colors"
+                  className="px-3 py-2 rounded-lg border border-cyan-200/80 dark:border-cyan-800/60 bg-cyan-50/50 dark:bg-cyan-950/25 text-xs font-medium text-cyan-900 dark:text-cyan-200 hover:bg-cyan-100/70 dark:hover:bg-cyan-950/50 text-start transition-colors"
                 >
                   {q}
                 </button>
@@ -762,16 +725,16 @@ export function AiAssistantPage() {
             </div>
           )}
 
-          <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+          <div className="space-y-3 max-h-[540px] overflow-y-auto pe-1">
             {chatMessages.map((msg) => (
               <div
                 key={msg.id}
                 className={`p-3.5 rounded-xl text-xs leading-relaxed whitespace-pre-wrap break-words ${
                   msg.role === 'user'
-                    ? 'bg-gradient-to-r from-[#0891B2] to-[#079B87] text-white ml-8 shadow-xs'
+                    ? 'bg-gradient-to-r from-[#0891B2] to-[#079B87] text-white ms-8 shadow-xs'
                     : msg.isError
-                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800 text-amber-950 dark:text-amber-100 mr-8'
-                      : 'bg-slate-50 dark:bg-slate-800/60 border border-cyan-200/60 dark:border-slate-700 text-slate-800 dark:text-slate-100 mr-8'
+                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800 text-amber-950 dark:text-amber-100 me-8'
+                      : 'bg-slate-50 dark:bg-slate-800/60 border border-cyan-200/60 dark:border-slate-700 text-slate-800 dark:text-slate-100 me-8'
                 }`}
               >
                 <div>{msg.text}</div>
@@ -855,10 +818,14 @@ export function AiAssistantPage() {
                       <div>
                         <div className="font-semibold text-slate-900 dark:text-slate-100">{item.name}</div>
                         <div className="text-slate-500 font-mono-tabular">
-                          {item.sku} · Stock: {item.currentStock} / Min: {item.minStock}
+                          {t('nexoraBi.stockMetricLine', {
+                            sku: item.sku,
+                            current: item.currentStock,
+                            min: item.minStock,
+                          })}
                         </div>
                       </div>
-                      <div className="text-right font-mono-tabular shrink-0">
+                      <div className="text-end font-mono-tabular shrink-0">
                         <div className="font-semibold text-amber-700 dark:text-amber-400">
                           +{item.recommendedRestockQty} {t('nexoraBi.restockQty')}
                         </div>
@@ -886,7 +853,10 @@ export function AiAssistantPage() {
                       <div key={item.productId} className="flex items-center justify-between text-xs">
                         <span className="font-medium">{item.name}</span>
                         <span className="font-mono-tabular text-emerald-700 dark:text-emerald-400 font-semibold">
-                          {item.unitsSoldPeriod} sold ({item.avgDailySales}/d)
+                          {t('nexoraBi.soldPerDay', {
+                            sold: item.unitsSoldPeriod,
+                            rate: item.avgDailySales,
+                          })}
                         </span>
                       </div>
                     ))}
@@ -904,7 +874,10 @@ export function AiAssistantPage() {
                       <div key={item.productId} className="flex items-center justify-between text-xs">
                         <span className="font-medium">{item.name}</span>
                         <span className="font-mono-tabular text-slate-500">
-                          {item.currentStock} in stock · {item.unitsSoldPeriod} sold
+                          {t('nexoraBi.inStockSold', {
+                            stock: item.currentStock,
+                            sold: item.unitsSoldPeriod,
+                          })}
                         </span>
                       </div>
                     ))}
@@ -981,7 +954,7 @@ export function AiAssistantPage() {
           />
 
           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed bg-cyan-50/40 dark:bg-slate-800/50 border border-cyan-200/70 dark:border-slate-800 rounded-lg p-3.5">
-            {isSw ? intelligence.forecast.uncertaintyNoteSw : intelligence.forecast.uncertaintyNoteEn}
+            {intelligence.forecast.uncertaintyNote}
           </p>
         </div>
       )}
@@ -1003,13 +976,13 @@ export function AiAssistantPage() {
                     className="p-3.5 rounded-lg border border-cyan-200/70 dark:border-slate-800 bg-cyan-50/30 dark:bg-slate-800/40 space-y-1.5"
                   >
                     <div className="text-xs font-semibold text-[#101B35] dark:text-slate-100">
-                      {isSw ? rec.titleSw : rec.titleEn}
+                      {rec.title}
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-300">
-                      {isSw ? rec.rationaleSw : rec.rationaleEn}
+                      {rec.rationale}
                     </p>
                     <p className="text-xs font-medium text-[#0891B2] dark:text-cyan-400">
-                      {isSw ? rec.actionSw : rec.actionEn}
+                      {rec.action}
                     </p>
                   </div>
                 ))}
@@ -1036,11 +1009,7 @@ export function AiAssistantPage() {
             <p className="text-xs text-slate-500 dark:text-slate-400">{t('guard.disclaimer')}</p>
             {intelligence.fraudSummary.recentFindings.length === 0 ? (
               <p className="text-xs text-emerald-700 dark:text-emerald-400 py-2">
-                {isSw
-                  ? 'Hakuna tahadhari za udanganyifu au kasoro zilizo wazi kwa sasa.'
-                  : isFr
-                    ? 'Aucune alerte d’anomalie ou de fraude ouverte pour le moment.'
-                    : 'No open anomaly or fraud-review alerts right now.'}
+                {t('nexoraBi.noFraudAlerts')}
               </p>
             ) : (
               <div className="space-y-2.5">

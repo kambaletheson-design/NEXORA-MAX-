@@ -1,4 +1,4 @@
-import type { CurrencyCode, Sale, Expense, Product, Customer, Shipment, Business, LoginActivityRecord } from '../src/types/domain';
+import type { CurrencyCode, Sale, Expense, Product, Customer, Shipment, Business, LoginActivityRecord } from '../src/types/domain.js';
 
 export interface PasswordStrengthResult {
   valid: boolean;

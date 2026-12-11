@@ -15,7 +15,7 @@ import type {
   Vehicle,
   VehicleOperationalStatus,
   VehicleTrip,
-} from '../src/types/domain';
+} from '../src/types/domain.js';
 
 export interface NxStatusMeta {
   code: NxShipmentStatus;

@@ -1,5 +1,5 @@
-import type { Sale } from '../src/types/domain';
-import { safeRoundCurrency, safeSumMoney } from './inventoryHelpers';
+import type { Sale } from '../src/types/domain.js';
+import { safeRoundCurrency, safeSumMoney } from './inventoryHelpers.js';
 
 export const DEFAULT_SALES_TIMEZONE = 'Africa/Dar_es_Salaam';
 

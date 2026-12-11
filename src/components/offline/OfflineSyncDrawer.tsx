@@ -517,13 +517,15 @@ export function OfflineSyncDrawer() {
                 <span>{t('offline.telemetryTitle', { defaultValue: 'Sync & Engine Performance' })}</span>
               </span>
               <span className="text-[10px] font-mono-tabular uppercase px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                {perf.device.tier === 'low_end_android' ? 'Low-End / Weak Net' : 'Standard'}
+                {perf.device.tier === 'low_end_android'
+                  ? t('offline.deviceTierLowEnd')
+                  : t('offline.deviceTierStandard')}
               </span>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
               <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
-                <div className="text-slate-500 dark:text-slate-400">Initial Boot</div>
+                <div className="text-slate-500 dark:text-slate-400">{t('offline.metricInitialBoot')}</div>
                 <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                   {perf.firstTier1LoadedMs !== null
                     ? `${perf.firstTier1LoadedMs} ms`
@@ -533,31 +535,31 @@ export function OfflineSyncDrawer() {
                 </div>
               </div>
               <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
-                <div className="text-slate-500 dark:text-slate-400">Avg Write Latency</div>
+                <div className="text-slate-500 dark:text-slate-400">{t('offline.metricAvgWriteLatency')}</div>
                 <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                   {perf.avgMutationLatencyMs !== null ? `${perf.avgMutationLatencyMs} ms` : '—'}
                 </div>
               </div>
               <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
-                <div className="text-slate-500 dark:text-slate-400">Avg Sync Delay</div>
+                <div className="text-slate-500 dark:text-slate-400">{t('offline.metricAvgSyncDelay')}</div>
                 <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                   {perf.avgSyncDelayMs !== null ? `${perf.avgSyncDelayMs} ms` : '—'}
                 </div>
               </div>
               <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
-                <div className="text-slate-500 dark:text-slate-400">Firestore Read</div>
+                <div className="text-slate-500 dark:text-slate-400">{t('offline.metricFirestoreRead')}</div>
                 <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                   {perf.avgReadLatencyMs !== null ? `${perf.avgReadLatencyMs} ms` : '—'}
                 </div>
               </div>
               <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
-                <div className="text-slate-500 dark:text-slate-400">Synced / Failed</div>
+                <div className="text-slate-500 dark:text-slate-400">{t('offline.metricSyncedFailed')}</div>
                 <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                   {perf.syncedOpsCount} / {perf.failedOpsCount}
                 </div>
               </div>
               <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
-                <div className="text-slate-500 dark:text-slate-400">Dupes / Crashes</div>
+                <div className="text-slate-500 dark:text-slate-400">{t('offline.metricDupesCrashes')}</div>
                 <div className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                   {perf.dedupedDuplicatesCount} / {perf.crashesCount}
                 </div>

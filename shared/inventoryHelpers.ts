@@ -1,4 +1,4 @@
-import type { Product } from '../src/types/domain';
+import type { Product } from '../src/types/domain.js';
 
 /**
  * Maximum safe monetary bound (1 Trillion) aligned with Firestore security rules

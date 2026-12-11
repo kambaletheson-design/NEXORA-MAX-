@@ -789,7 +789,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
               <div className="hidden sm:flex items-center">
                 <ConnectionStatusBadge compact />
               </div>
-              <div className="hidden md:flex items-center">
+              <div className="flex items-center">
                 <HeaderLanguageToggle
                   language={language}
                   onSelect={(code) => void changeLanguage(code)}

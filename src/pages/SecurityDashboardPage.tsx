@@ -944,12 +944,12 @@ export function SecurityDashboardPage() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
+                <table className="w-full text-xs text-start">
                   <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                     <tr>
                       <th className="px-4 py-2.5 font-medium">Product</th>
                       <th className="px-4 py-2.5 font-medium">Type</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Change</th>
+                      <th className="px-4 py-2.5 font-medium text-end">Change</th>
                       <th className="px-4 py-2.5 font-medium">Reason</th>
                       <th className="px-4 py-2.5 font-medium">Recorded By</th>
                       <th className="px-4 py-2.5 font-medium">Timestamp</th>
@@ -965,7 +965,7 @@ export function SecurityDashboardPage() {
                           {mv.movementType}
                         </td>
                         <td
-                          className={`px-4 py-3 text-right font-mono-tabular font-semibold ${
+                          className={`px-4 py-3 text-end font-mono-tabular font-semibold ${
                             mv.quantityChange < 0
                               ? 'text-rose-600 dark:text-rose-400'
                               : 'text-emerald-700 dark:text-emerald-400'
@@ -1078,13 +1078,13 @@ export function SecurityDashboardPage() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
+                <table className="w-full text-xs text-start">
                   <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                     <tr>
                       <th className="px-4 py-2.5 font-medium">Transaction ID</th>
                       <th className="px-4 py-2.5 font-medium">Type</th>
                       <th className="px-4 py-2.5 font-medium">Counterparty</th>
-                      <th className="px-4 py-2.5 font-medium text-right">Amount</th>
+                      <th className="px-4 py-2.5 font-medium text-end">Amount</th>
                       <th className="px-4 py-2.5 font-medium">Status</th>
                       <th className="px-4 py-2.5 font-medium">User</th>
                       <th className="px-4 py-2.5 font-medium">Timestamp</th>
@@ -1100,7 +1100,7 @@ export function SecurityDashboardPage() {
                           {tx.txType.replace('_', ' ')}
                         </td>
                         <td className="px-4 py-3 text-slate-900 dark:text-slate-100">{tx.counterparty}</td>
-                        <td className="px-4 py-3 text-right font-mono-tabular font-semibold">
+                        <td className="px-4 py-3 text-end font-mono-tabular font-semibold">
                           {fmtMoney(tx.amount)}
                         </td>
                         <td className="px-4 py-3 capitalize text-slate-600 dark:text-slate-300">
@@ -1393,7 +1393,7 @@ export function SecurityDashboardPage() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
+                <table className="w-full text-xs text-start">
                   <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                     <tr>
                       <th className="px-4 py-2.5 font-medium">Tracking Code</th>
@@ -1461,7 +1461,7 @@ export function SecurityDashboardPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
+              <table className="w-full text-xs text-start">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                   <tr>
                     <th className="px-4 py-2.5 font-medium">Action</th>
@@ -1547,7 +1547,7 @@ export function SecurityDashboardPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
+              <table className="w-full text-xs text-start">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                   <tr>
                     <th className="px-4 py-2.5 font-medium">{t('guard.reportsFilter.colType')}</th>

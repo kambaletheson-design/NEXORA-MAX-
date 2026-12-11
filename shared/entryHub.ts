@@ -1,4 +1,4 @@
-import { extractTrackingCodeFromInput, isValidTrackingCodeFormat } from './nexoraTrackEngine';
+import { extractTrackingCodeFromInput, isValidTrackingCodeFormat } from './nexoraTrackEngine.js';
 
 export type HubServiceId =
   | 'biashara'

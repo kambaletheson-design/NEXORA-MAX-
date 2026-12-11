@@ -38,14 +38,12 @@ export function CrmPage() {
     activeBusiness,
     customers,
     sales,
-    language,
     fmtMoney,
     fmtNum,
     fmtDate,
     pendingRecordIds,
   } = useAuth();
 
-  const isSw = language === 'sw';
   const [search, setSearch] = useState('');
   const [segmentFilter, setSegmentFilter] = useState<CustomerSegment>('all');
   const [crmPage, setCrmPage] = useState(1);
@@ -209,9 +207,7 @@ export function CrmPage() {
     if (duplicate) {
       setBanner({
         type: 'err',
-        text: isSw
-          ? `Mteja mwenye jina au namba hii tayari yupo (${duplicate.name}).`
-          : `A customer with this name or phone already exists (${duplicate.name}).`,
+        text: t('crm.duplicateError', { name: duplicate.name }),
       });
       return;
     }
@@ -237,12 +233,8 @@ export function CrmPage() {
         mutation.applyOutcome(
           res.mode,
           {
-            saved: isSw
-              ? 'Taarifa za mteja zimesasishwa na kuthibitishwa kwenye seva.'
-              : 'Customer profile updated and confirmed on server.',
-            pending: isSw
-              ? 'Mabadiliko ya mteja yamehifadhiwa nje ya mtandao — yanasubiri kusawazishwa.'
-              : 'Customer changes saved offline — queued for server sync.',
+            saved: t('crm.updatedSaved'),
+            pending: t('crm.updatedPending'),
           },
           res.entityId,
         );
@@ -261,12 +253,8 @@ export function CrmPage() {
         mutation.applyOutcome(
           res.mode,
           {
-            saved: isSw
-              ? 'Mteja mpya amehifadhiwa na kuthibitishwa kwenye seva.'
-              : 'New customer saved and confirmed on server.',
-            pending: isSw
-              ? 'Mteja amehifadhiwa nje ya mtandao — anasubiri kusawazishwa na seva.'
-              : 'Customer saved offline — queued for server sync.',
+            saved: t('crm.createdSaved'),
+            pending: t('crm.createdPending'),
           },
           res.entityId,
         );
@@ -287,7 +275,7 @@ export function CrmPage() {
     try {
       await deleteCustomer(c, user.uid);
       if (selectedCustomerId === c.id) setSelectedCustomerId(null);
-      setBanner({ type: 'ok', text: isSw ? 'Mteja ameondolewa.' : 'Customer removed.' });
+      setBanner({ type: 'ok', text: t('crm.removed') });
     } catch (err) {
       setBanner({
         type: 'err',
@@ -298,20 +286,7 @@ export function CrmPage() {
     }
   };
 
-  const segmentLabel = (seg: CustomerSegment) => {
-    if (isSw) {
-      if (seg === 'new') return 'Wapya';
-      if (seg === 'regular') return 'Wa Kawaida';
-      if (seg === 'high_value') return 'Thamani Kubwa';
-      if (seg === 'inactive') return 'Hawajanunua Muda';
-      return 'Wote';
-    }
-    if (seg === 'new') return 'New';
-    if (seg === 'regular') return 'Regular';
-    if (seg === 'high_value') return 'High-Value';
-    if (seg === 'inactive') return 'Inactive';
-    return 'All';
-  };
+  const segmentLabel = (seg: CustomerSegment) => t(`crm.segments.${seg}`);
 
   const segmentCounts = useMemo(() => {
     const counts = { new: 0, regular: 0, high_value: 0, inactive: 0 };
@@ -331,15 +306,11 @@ export function CrmPage() {
       <ModuleHeader
         module="customers"
         icon={Users}
-        title={isSw ? 'Wateja & CRM' : 'Customers & CRM'}
-        subtitle={
-          isSw
-            ? 'Dhibiti wateja, makundi, historia ya manunuzi na madeni.'
-            : 'Manage customer profiles, segmentation, purchase history, and balances.'
-        }
+        title={t('crm.title')}
+        subtitle={t('crm.subtitle')}
         badge={
           <StatusBadge tone="info">
-            {fmtNum(metrics.total)} {isSw ? 'Wateja' : 'Customers'}
+            {t('crm.badgeCount', { count: fmtNum(metrics.total) })}
           </StatusBadge>
         }
         actions={
@@ -349,7 +320,7 @@ export function CrmPage() {
             className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#0284C7] hover:bg-sky-700 text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            <span>{isSw ? 'Ongeza Mteja' : 'Add Customer'}</span>
+            <span>{t('crm.addCustomer')}</span>
           </button>
         }
       />
@@ -366,7 +337,7 @@ export function CrmPage() {
         >
           <span>{banner.text}</span>
           <button type="button" onClick={() => setBanner(null)} className="underline">
-            {isSw ? 'Funga' : 'Dismiss'}
+            {t('crm.dismiss')}
           </button>
         </div>
       )}
@@ -375,25 +346,25 @@ export function CrmPage() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <ModuleStatCard
           module="customers"
-          label={isSw ? 'Jumla ya Wateja' : 'Total Customers'}
+          label={t('crm.totalCustomers')}
           value={fmtNum(metrics.total)}
           icon={Users}
         />
         <ModuleStatCard
           module="sales"
-          label={isSw ? 'Wateja Wanaorudi' : 'Returning Customers'}
+          label={t('crm.returningCustomers')}
           value={`${fmtNum(metrics.returning)} (${metrics.retentionPct}%)`}
           icon={UserCheck}
         />
         <ModuleStatCard
           module="customers"
-          label={isSw ? 'Wateja wa Thamani Kubwa' : 'High-Value Customers'}
+          label={t('crm.highValueCustomers')}
           value={fmtNum(metrics.highValue)}
           icon={Users}
         />
         <ModuleStatCard
           module={metrics.totalOutstanding > 0 ? 'tracking' : 'customers'}
-          label={isSw ? 'Madeni ya Wateja' : 'Outstanding Balances'}
+          label={t('crm.outstandingBalances')}
           value={fmtMoney(metrics.totalOutstanding)}
           isMoney
           icon={Wallet}
@@ -402,7 +373,7 @@ export function CrmPage() {
 
       <ModuleBarDistributionChart
         module="customers"
-        title={isSw ? 'Mgawanyo wa Makundi ya Wateja' : 'Customer Segment Distribution'}
+        title={t('crm.segmentDistribution')}
         subtitle={`${fmtNum(metrics.total)}`}
         items={[
           {
@@ -435,13 +406,13 @@ export function CrmPage() {
       {/* Filters */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={isSw ? 'Tafuta jina, simu, au barua pepe...' : 'Search name, phone, or email...'}
-            className="w-full pl-9 pr-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
+            placeholder={t('crm.searchPlaceholder')}
+            className="w-full ps-9 pe-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
           />
         </div>
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -467,18 +438,18 @@ export function CrmPage() {
         <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden">
           {filtered.length === 0 ? (
             <div className="p-10 text-center text-xs text-slate-500">
-              {isSw ? 'Hakuna wateja waliopatikana.' : 'No customers match your filter yet.'}
+              {t('crm.emptyFiltered')}
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
+              <table className="w-full text-xs text-start">
                 <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="px-4 py-2.5 font-medium">{isSw ? 'Mteja' : 'Customer'}</th>
-                    <th className="px-4 py-2.5 font-medium">{isSw ? 'Kundi' : 'Segment'}</th>
-                    <th className="px-4 py-2.5 font-medium">{isSw ? 'Jumla ya Manunuzi' : 'Total Spent'}</th>
-                    <th className="px-4 py-2.5 font-medium">{isSw ? 'Deni' : 'Balance'}</th>
-                    <th className="px-4 py-2.5 font-medium text-right">{isSw ? 'Hatua' : 'Actions'}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('crm.colCustomer')}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('crm.colSegment')}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('crm.colTotalSpent')}</th>
+                    <th className="px-4 py-2.5 font-medium">{t('crm.colBalance')}</th>
+                    <th className="px-4 py-2.5 font-medium text-end">{t('crm.colActions')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -512,23 +483,25 @@ export function CrmPage() {
                       <td className="px-4 py-3 font-mono-tabular text-amber-700 dark:text-amber-400">
                         {fmtMoney(c.outstandingBalance)}
                       </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-2" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(c)}
-                          className="text-[#0284C7] dark:text-sky-400 hover:underline font-semibold"
-                        >
-                          {isSw ? 'Hariri' : 'Edit'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleDelete(c)}
-                          className="text-rose-600 hover:underline"
-                          title={isSw ? 'Futa' : 'Delete'}
-                        >
-                          <Trash2 className="w-3.5 h-3.5 inline" />
-                        </button>
+                      <td className="px-4 py-3 text-end whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(c)}
+                            className="text-[#0284C7] dark:text-sky-400 hover:underline font-semibold"
+                          >
+                            {t('crm.edit')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleDelete(c)}
+                            className="text-rose-600 hover:underline"
+                            title={t('crm.delete')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5 inline" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -567,9 +540,7 @@ export function CrmPage() {
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
           {!selectedCustomer ? (
             <div className="py-10 text-center text-xs text-slate-500">
-              {isSw
-                ? 'Chagua mteja kuona historia yake ya manunuzi na mawasiliano.'
-                : 'Select a customer to view their purchase history and engagement timeline.'}
+              {t('crm.selectPrompt')}
             </div>
           ) : (
             <>
@@ -590,11 +561,11 @@ export function CrmPage() {
 
               <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                 <div className="text-xs font-semibold">
-                  {isSw ? 'Historia ya Manunuzi' : 'Recent Purchase History'} ({selectedCustomer.salesCount})
+                  {t('crm.purchaseHistory')} ({selectedCustomer.salesCount})
                 </div>
                 {selectedCustomer.recentSales.length === 0 ? (
                   <p className="text-xs text-slate-500">
-                    {isSw ? 'Hajarekodiwa mauzo bado.' : 'No linked sales recorded yet.'}
+                    {t('crm.noLinkedSales')}
                   </p>
                 ) : (
                   <div className="space-y-2">
@@ -604,7 +575,7 @@ export function CrmPage() {
                           <div className="font-mono font-medium">{s.invoiceNumber}</div>
                           <div className="text-[11px] text-slate-500">{fmtDate(s.saleDate)}</div>
                         </div>
-                        <div className="text-right font-mono-tabular font-semibold">
+                        <div className="text-end font-mono-tabular font-semibold">
                           {fmtMoney(s.totalAmount)}
                         </div>
                       </div>
@@ -628,7 +599,7 @@ export function CrmPage() {
             <div className="p-6 space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-display font-bold text-[#101B35] dark:text-white">
-                  {editing ? (isSw ? 'Hariri Mteja' : 'Edit Customer') : isSw ? 'Ongeza Mteja Mpya' : 'Add Customer'}
+                  {editing ? t('crm.editCustomerModal') : t('crm.addCustomerModal')}
                 </h3>
                 <button type="button" onClick={() => setModalOpen(false)}>
                   <X className="w-4 h-4 text-slate-400" />
@@ -639,33 +610,33 @@ export function CrmPage() {
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder={isSw ? 'Jina la Mteja *' : 'Customer Name *'}
+                  placeholder={t('crm.namePlaceholder')}
                   className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
                 />
                 <input
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  placeholder={isSw ? 'Namba ya Simu (mf. +255712345678)' : 'Phone (e.g. +255712345678)'}
+                  placeholder={t('crm.phonePlaceholder')}
                   className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
                 />
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder={isSw ? 'Barua Pepe (hiari)' : 'Email (optional)'}
+                  placeholder={t('crm.emailPlaceholder')}
                   className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
                 />
                 <input
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
-                  placeholder={isSw ? 'Anwani / Eneo' : 'Address / Location'}
+                  placeholder={t('crm.addressPlaceholder')}
                   className="w-full px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
                 />
                 <textarea
                   rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder={isSw ? 'Maelezo au ukumbusho wa ufuatiliaji...' : 'Notes or follow-up reminder...'}
+                  placeholder={t('crm.notesPlaceholder')}
                   className="w-full p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]/30 focus:border-[#0EA5E9]"
                 />
               </div>
@@ -675,14 +646,14 @@ export function CrmPage() {
                   onClick={() => setModalOpen(false)}
                   className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
                 >
-                  {isSw ? 'Ghairi' : 'Cancel'}
+                  {t('crm.cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={busy}
                   className="px-4 py-2 rounded-lg bg-[#0284C7] hover:bg-sky-700 text-white text-xs font-semibold disabled:opacity-50"
                 >
-                  {busy ? (isSw ? 'Inahifadhi...' : 'Saving...') : isSw ? 'Hifadhi' : 'Save'}
+                  {busy ? t('crm.saving') : t('crm.save')}
                 </button>
               </div>
             </div>

@@ -28,6 +28,8 @@ const LOCALE_LOADERS: Partial<Record<SupportedLanguage, () => Promise<Record<str
   ko: () => import('../locales/ko').then((m) => m.ko),
 };
 
+const inFlightLocaleLoads = new Map<SupportedLanguage, Promise<void>>();
+
 export function isSupportedLanguage(lang: unknown): lang is SupportedLanguage {
   return typeof lang === 'string' && SUPPORTED_LANGUAGE_CODES.includes(lang as SupportedLanguage);
 }
@@ -42,13 +44,32 @@ export async function ensureLanguageLoaded(lang: SupportedLanguage): Promise<voi
   if (i18n.hasResourceBundle(lang, 'translation')) return;
   const loader = LOCALE_LOADERS[lang];
   if (!loader) return;
-  const bundle = await loader();
-  i18n.addResourceBundle(lang, 'translation', bundle, true, true);
+  const existing = inFlightLocaleLoads.get(lang);
+  if (existing) {
+    await existing;
+    return;
+  }
+  const loadPromise = loader()
+    .then((bundle) => {
+      i18n.addResourceBundle(lang, 'translation', bundle, true, true);
+    })
+    .finally(() => {
+      inFlightLocaleLoads.delete(lang);
+    });
+  inFlightLocaleLoads.set(lang, loadPromise);
+  await loadPromise;
 }
 
 export async function setAppLanguage(lang: SupportedLanguage): Promise<void> {
   const normalized = tryParseSupportedLanguage(lang) ?? 'en';
   syncDocumentDirection(normalized);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem('nexora_lang', normalized);
+    } catch {
+      // Ignore storage access errors in restricted iframes
+    }
+  }
   await ensureLanguageLoaded(normalized);
   await i18n.changeLanguage(normalized);
 }
@@ -77,7 +98,7 @@ const syncInitialLang: SupportedLanguage =
 
 syncDocumentDirection(initialLang);
 
-void i18n.use(initReactI18next).init({
+const initPromise = i18n.use(initReactI18next).init({
   resources: {
     en: { translation: en },
     sw: { translation: sw },
@@ -90,8 +111,13 @@ void i18n.use(initReactI18next).init({
   parseMissingKeyHandler: (key, defaultValue) => humanizeFallbackKey(key, defaultValue),
 });
 
-if (initialLang !== syncInitialLang) {
-  void setAppLanguage(initialLang);
-}
+export const initialLanguageReady: Promise<void> =
+  initialLang !== syncInitialLang
+    ? initPromise
+        .then(() => setAppLanguage(initialLang))
+        .catch(() => {
+          syncDocumentDirection(syncInitialLang);
+        })
+    : initPromise.then(() => undefined);
 
 export default i18n;

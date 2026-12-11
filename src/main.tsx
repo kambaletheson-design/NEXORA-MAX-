@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+import { initialLanguageReady } from './lib/i18n';
 import { performanceMonitor } from './lib/performanceMonitor';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
@@ -58,8 +59,21 @@ if (typeof window !== 'undefined') {
   };
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+async function bootstrap() {
+  try {
+    await Promise.race([
+      initialLanguageReady,
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  } catch {
+    // Non-fatal; fallback language already loaded synchronously
+  }
+
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+}
+
+void bootstrap();

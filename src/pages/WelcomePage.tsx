@@ -177,10 +177,19 @@ export function WelcomePage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl';
       if (e.key === 'ArrowRight') {
-        setActiveSlide((prev) => (prev + 1) % SLIDE_IDS.length);
+        setActiveSlide((prev) =>
+          isRtl
+            ? (prev - 1 + SLIDE_IDS.length) % SLIDE_IDS.length
+            : (prev + 1) % SLIDE_IDS.length,
+        );
       } else if (e.key === 'ArrowLeft') {
-        setActiveSlide((prev) => (prev - 1 + SLIDE_IDS.length) % SLIDE_IDS.length);
+        setActiveSlide((prev) =>
+          isRtl
+            ? (prev + 1) % SLIDE_IDS.length
+            : (prev - 1 + SLIDE_IDS.length) % SLIDE_IDS.length,
+        );
       }
     };
     window.addEventListener('keydown', onKeyDown);

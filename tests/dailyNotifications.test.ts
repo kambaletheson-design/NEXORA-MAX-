@@ -642,7 +642,7 @@ async function runTests() {
     }
   });
 
-  await test('API /api/health automatically detects VITE_GEMINI_API_KEY without user prompts', async () => {
+  await test('API /api/health detects server-side GEMINI_API_KEY and ignores client VITE_GEMINI_API_KEY', async () => {
     const prevGemini = process.env.GEMINI_API_KEY;
     const prevVite = process.env.VITE_GEMINI_API_KEY;
     const prevGoogle = process.env.GOOGLE_API_KEY;
@@ -663,15 +663,25 @@ async function runTests() {
       const noKeyJson = (await noKeyRes.json()) as { aiConfigured?: boolean };
       assert.equal(noKeyJson.aiConfigured, false);
 
-      process.env.VITE_GEMINI_API_KEY = 'MY_GEMINI_API_KEY';
+      process.env.GEMINI_API_KEY = 'MY_GEMINI_API_KEY';
       const placeholderRes = await fetch(`${baseUrl}/api/health`);
       const placeholderJson = (await placeholderRes.json()) as { aiConfigured?: boolean };
       assert.equal(placeholderJson.aiConfigured, false);
 
-      process.env.VITE_GEMINI_API_KEY = 'test-vercel-injected-key';
-      const viteKeyRes = await fetch(`${baseUrl}/api/health`);
-      const viteKeyJson = (await viteKeyRes.json()) as { aiConfigured?: boolean };
-      assert.equal(viteKeyJson.aiConfigured, true);
+      process.env.VITE_GEMINI_API_KEY = 'should-never-be-read-on-server';
+      delete process.env.GEMINI_API_KEY;
+      const viteIgnoredRes = await fetch(`${baseUrl}/api/health`);
+      const viteIgnoredJson = (await viteIgnoredRes.json()) as { aiConfigured?: boolean };
+      assert.equal(viteIgnoredJson.aiConfigured, false);
+
+      process.env.GEMINI_API_KEY = 'test-vercel-injected-key';
+      const geminiKeyRes = await fetch(`${baseUrl}/api/health`);
+      const geminiKeyJson = (await geminiKeyRes.json()) as {
+        aiConfigured?: boolean;
+        aiPrimaryEnvSet?: boolean;
+      };
+      assert.equal(geminiKeyJson.aiConfigured, true);
+      assert.equal(geminiKeyJson.aiPrimaryEnvSet, true);
     } finally {
       if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
       else process.env.GEMINI_API_KEY = prevGemini;
@@ -684,19 +694,19 @@ async function runTests() {
     }
   });
 
-  await test('getResolvedGeminiApiKeys returns both GEMINI_API_KEY and VITE_GEMINI_API_KEY in fallback order', () => {
+  await test('getResolvedGeminiApiKeys returns server GEMINI_API_KEY first and falls back to GOOGLE_API_KEY', () => {
     const prevGemini = process.env.GEMINI_API_KEY;
     const prevVite = process.env.VITE_GEMINI_API_KEY;
     const prevGoogle = process.env.GOOGLE_API_KEY;
 
     try {
       process.env.GEMINI_API_KEY = 'primary-gemini-key';
-      process.env.VITE_GEMINI_API_KEY = 'secondary-vite-key';
-      delete process.env.GOOGLE_API_KEY;
-      assert.deepEqual(getResolvedGeminiApiKeys(), ['primary-gemini-key', 'secondary-vite-key']);
+      process.env.GOOGLE_API_KEY = 'secondary-google-key';
+      process.env.VITE_GEMINI_API_KEY = 'ignored-vite-key';
+      assert.deepEqual(getResolvedGeminiApiKeys(), ['primary-gemini-key', 'secondary-google-key']);
 
       process.env.GEMINI_API_KEY = 'same-key';
-      process.env.VITE_GEMINI_API_KEY = 'same-key';
+      process.env.GOOGLE_API_KEY = 'same-key';
       assert.deepEqual(getResolvedGeminiApiKeys(), ['same-key']);
     } finally {
       if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;

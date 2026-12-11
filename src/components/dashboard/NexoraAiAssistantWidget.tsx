@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { ArrowRight, Bot, Loader2, RotateCcw, Send } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { normalizeAiLanguage, requestNexoraAiChat } from '../../lib/aiClient';
@@ -26,6 +27,7 @@ interface ChatMessage {
 }
 
 export function NexoraAiAssistantWidget() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const {
     user,
@@ -143,8 +145,6 @@ export function NexoraAiAssistantWidget() {
   if (!user || !activeBusiness) return null;
 
   const aiLang = normalizeAiLanguage(language);
-  const isSw = aiLang === 'sw';
-  const isFr = aiLang === 'fr';
 
   const sendMessage = async (
     promptText: string,
@@ -253,23 +253,11 @@ export function NexoraAiAssistantWidget() {
     }
   };
 
-  const quickReportPrompts: Array<{ label: string; prompt: string; range: DateRangePreset }> = isSw
-    ? [
-        { label: 'Ripoti ya Leo', prompt: 'Hali ya biashara yangu ikoje leo (mauzo, matumizi, faida, na stoo)?', range: '7d' },
-        { label: 'Ripoti ya Wiki (7d)', prompt: 'Chambua mauzo, faida, bidhaa iliyouzwa zaidi wiki hii, na uhaba wa stoo.', range: '7d' },
-        { label: 'Hali ya Madeni', prompt: 'Nina madeni kiasi gani (madeni ya wateja na madeni ya biashara) na yapi yamechelewa?', range: '30d' },
-      ]
-    : isFr
-      ? [
-          { label: 'Rapport du jour', prompt: 'Quel est l’état de mon entreprise aujourd’hui (ventes, dépenses, bénéfices et stock) ?', range: '7d' },
-          { label: 'Rapport 7 jours', prompt: 'Analysez les ventes, le bénéfice, le produit le plus vendu cette semaine et les stocks faibles.', range: '7d' },
-          { label: 'État des dettes', prompt: 'Quel est le montant total des dettes clients et dettes fournisseurs, et lesquelles sont en retard ?', range: '30d' },
-        ]
-      : [
-          { label: 'Daily Report', prompt: 'How is my business performing today (sales, expenses, profit, and stock)?', range: '7d' },
-          { label: 'Weekly Report (7d)', prompt: 'Analyze sales, profit, best-selling product this week, and stock shortages.', range: '7d' },
-          { label: 'Debt Status', prompt: 'How much are my customer debts and business debts, and which ones are overdue?', range: '30d' },
-        ];
+  const quickReportPrompts: Array<{ label: string; prompt: string; range: DateRangePreset }> = [
+    { label: t('nexoraBi.quickDailyLabel'), prompt: t('nexoraBi.quickDailyPrompt'), range: '7d' },
+    { label: t('nexoraBi.quickWeeklyLabel'), prompt: t('nexoraBi.quickWeeklyPrompt'), range: '7d' },
+    { label: t('nexoraBi.quickDebtLabel'), prompt: t('nexoraBi.quickDebtPrompt'), range: '30d' },
+  ];
 
   return (
     <section className="relative overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
@@ -282,18 +270,10 @@ export function NexoraAiAssistantWidget() {
             </div>
             <div>
               <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-slate-100">
-                {isSw
-                  ? 'Msaidizi wa Biashara — NEXORA AI'
-                  : isFr
-                    ? 'Assistant d’Entreprise — NEXORA IA'
-                    : 'NEXORA AI Business Assistant'}
+                {t('nexoraBi.widgetTitle')}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isSw
-                  ? 'Uliza maswali kuhusu data yako halisi ya Firebase au tengeneza ripoti za siku, wiki na mwezi.'
-                  : isFr
-                    ? 'Posez des questions sur vos données Firebase réelles ou générez des rapports quotidiens et hebdomadaires.'
-                    : 'Ask questions about your live Firebase records or generate daily, weekly, and monthly reports.'}
+                {t('nexoraBi.widgetSubtitle')}
               </p>
             </div>
           </div>
@@ -304,7 +284,7 @@ export function NexoraAiAssistantWidget() {
                 type="button"
                 onClick={() => setMessages([])}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                title={isSw ? 'Anza mazungumzo mapya' : isFr ? 'Nouvelle conversation' : 'Clear session chat'}
+                title={t('nexoraBi.clearSessionChat')}
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
@@ -314,14 +294,8 @@ export function NexoraAiAssistantWidget() {
               onClick={() => navigate('/ai')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-200 dark:border-cyan-800 bg-cyan-50/70 dark:bg-cyan-950/40 text-xs font-semibold text-cyan-900 dark:text-cyan-300 hover:bg-cyan-100/70 dark:hover:bg-cyan-950/70 whitespace-nowrap transition-colors"
             >
-              <span>
-                {isSw
-                  ? 'Fungua NEXORA AI'
-                  : isFr
-                    ? 'Ouvrir NEXORA IA'
-                    : 'Open Full NEXORA AI'}
-              </span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <span>{t('nexoraBi.openFullAi')}</span>
+              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
             </button>
           </div>
         </div>
@@ -345,17 +319,17 @@ export function NexoraAiAssistantWidget() {
         {messages.length > 0 && (
           <div
             ref={scrollRef}
-            className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1 pt-1 border-t border-slate-100 dark:border-slate-800"
+            className="space-y-2.5 max-h-[380px] overflow-y-auto pe-1 pt-1 border-t border-slate-100 dark:border-slate-800"
           >
             {messages.map((msg) => (
               <div
                 key={msg.id}
                 className={`p-3 rounded-xl text-xs leading-relaxed whitespace-pre-wrap break-words ${
                   msg.role === 'user'
-                    ? 'bg-[#101B35] dark:bg-[#0891B2] text-white ml-8'
+                    ? 'bg-[#101B35] dark:bg-[#0891B2] text-white ms-8'
                     : msg.isError
-                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800 text-amber-950 dark:text-amber-100 mr-8'
-                      : 'bg-cyan-50/40 dark:bg-slate-800/60 border border-cyan-200/70 dark:border-slate-700 text-slate-800 dark:text-slate-100 mr-8'
+                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800 text-amber-950 dark:text-amber-100 me-8'
+                      : 'bg-cyan-50/40 dark:bg-slate-800/60 border border-cyan-200/70 dark:border-slate-700 text-slate-800 dark:text-slate-100 me-8'
                 }`}
               >
                 <div>{msg.text}</div>
@@ -368,7 +342,7 @@ export function NexoraAiAssistantWidget() {
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold disabled:opacity-50"
                     >
                       <RotateCcw className="w-3 h-3" />
-                      <span>{isSw ? 'Jaribu Tena' : isFr ? 'Réessayer' : 'Retry'}</span>
+                      <span>{t('nexoraBi.retry')}</span>
                     </button>
                   </div>
                 )}
@@ -382,13 +356,7 @@ export function NexoraAiAssistantWidget() {
             {loading && (
               <div className="flex items-center gap-2 text-xs text-cyan-700 dark:text-cyan-400 px-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>
-                  {isSw
-                    ? 'NEXORA AI inachambua rekodi zako...'
-                    : isFr
-                      ? 'NEXORA IA analyse vos données...'
-                      : 'NEXORA AI is analyzing your records...'}
-                </span>
+                <span>{t('nexoraBi.analyzingRecords')}</span>
               </div>
             )}
           </div>
@@ -407,13 +375,7 @@ export function NexoraAiAssistantWidget() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             maxLength={1500}
-            placeholder={
-              isSw
-                ? 'Uliza kuhusu mauzo, matumizi, madeni, faida au stoo...'
-                : isFr
-                  ? 'Posez une question sur vos ventes, dépenses, dettes, bénéfices ou stocks...'
-                  : 'Ask about sales, expenses, debts, profit, or stock...'
-            }
+            placeholder={t('nexoraBi.widgetPlaceholder')}
             className="flex-1 px-3.5 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-cyan-500/40"
           />
           <button
@@ -422,7 +384,7 @@ export function NexoraAiAssistantWidget() {
             className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[40px] rounded-lg bg-gradient-to-r from-[#0891B2] to-[#079B87] text-white text-xs font-semibold hover:opacity-95 disabled:opacity-50 whitespace-nowrap transition-opacity"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>{isSw ? 'Tuma' : isFr ? 'Envoyer' : 'Ask AI'}</span>
+            <span>{t('nexoraBi.askAiBtn')}</span>
           </button>
         </form>
       </div>

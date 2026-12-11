@@ -6,8 +6,8 @@ import type {
   NotificationCategoriesConfig,
   SupportedCurrency,
   SupportedLanguage,
-} from '../src/types/domain';
-import { safeRoundCurrency } from './inventoryHelpers';
+} from '../src/types/domain.js';
+import { safeRoundCurrency } from './inventoryHelpers.js';
 
 export const DEFAULT_TIMEZONE = 'Africa/Dar_es_Salaam';
 export const BRANDED_PUSH_TITLE = 'NEXORA MAX';
