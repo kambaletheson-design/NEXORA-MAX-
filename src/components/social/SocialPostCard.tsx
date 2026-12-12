@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import {
   BadgeCheck,
   Bookmark,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   Flag,
   Heart,
@@ -11,6 +13,7 @@ import {
   MessageCircle,
   MoreHorizontal,
   Package,
+  Pencil,
   Share2,
   ShieldBan,
   ShoppingBag,
@@ -38,6 +41,7 @@ interface SocialPostCardProps {
   onInquireProduct: (post: SocialPost, product?: SocialProductItem) => void;
   onReportPost: (post: SocialPost) => void;
   onBlockOwner: (post: SocialPost) => void;
+  onEditPost?: (post: SocialPost) => void;
   onDeletePost: (post: SocialPost) => void;
   onFirstVideoPlay: (postId: string) => void;
   formatDateTime: (val: unknown) => string;
@@ -67,6 +71,7 @@ export function SocialPostCard({
   onInquireProduct,
   onReportPost,
   onBlockOwner,
+  onEditPost,
   onDeletePost,
   onFirstVideoPlay,
   formatDateTime,
@@ -75,12 +80,23 @@ export function SocialPostCard({
   const [menuOpen, setMenuOpen] = useState(false);
   const [expandedDesc, setExpandedDesc] = useState(false);
   const [logoError, setLogoError] = useState(false);
-  const [photoError, setPhotoError] = useState(false);
+  const [photoErrors, setPhotoErrors] = useState<Set<number>>(new Set());
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
   const [failedProductImages, setFailedProductImages] = useState<Set<string>>(new Set());
 
   const isOwn = Boolean(currentUid && post.ownerId === currentUid);
   const safeLogo = !logoError && isSafeHttpUrl(post.businessLogoUrl) ? post.businessLogoUrl!.trim() : '';
-  const safeMedia = !photoError && isSafeHttpUrl(post.mediaUrl) ? post.mediaUrl!.trim() : '';
+  const photoUrls = (
+    Array.isArray(post.mediaUrls) && post.mediaUrls.length > 0
+      ? post.mediaUrls
+      : post.mediaUrl
+        ? [post.mediaUrl]
+        : []
+  )
+    .filter((u): u is string => isSafeHttpUrl(u))
+    .map((u) => u.trim());
+  const clampedIdx = Math.min(activePhotoIdx, Math.max(0, photoUrls.length - 1));
+  const safeMedia = !photoErrors.has(clampedIdx) ? photoUrls[clampedIdx] || '' : '';
 
   return (
     <article className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
@@ -220,17 +236,32 @@ export function SocialPostCard({
                   </>
                 )}
                 {isOwn && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onDeletePost(post);
-                    }}
-                    className="w-full px-3.5 py-2 text-start text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>{t('social.deleteBtn')}</span>
-                  </button>
+                  <>
+                    {onEditPost && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onEditPost(post);
+                        }}
+                        className="w-full px-3.5 py-2 text-start text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Edit post</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onDeletePost(post);
+                      }}
+                      className="w-full px-3.5 py-2 text-start text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{t('social.deleteBtn')}</span>
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -281,15 +312,55 @@ export function SocialPostCard({
       {post.type === 'photo' && (
         <div className="px-4 pb-3">
           {safeMedia ? (
-            <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 aspect-[4/3] max-h-[420px] w-full">
+            <div className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 aspect-[4/3] max-h-[420px] w-full">
               <img
                 src={safeMedia}
-                alt={post.caption}
+                alt={`${post.caption}${photoUrls.length > 1 ? ` (${clampedIdx + 1}/${photoUrls.length})` : ''}`}
                 loading="lazy"
                 referrerPolicy="no-referrer"
-                onError={() => setPhotoError(true)}
+                onError={() =>
+                  setPhotoErrors((prev) => new Set(prev).add(clampedIdx))
+                }
                 className="w-full h-full object-cover"
               />
+              {photoUrls.length > 1 && (
+                <>
+                  <span className="absolute top-2.5 end-2.5 px-2 py-0.5 rounded-full bg-slate-950/70 text-white text-[11px] font-mono-tabular font-semibold">
+                    {clampedIdx + 1} / {photoUrls.length}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Previous photo"
+                    onClick={() =>
+                      setActivePhotoIdx((i) => (i - 1 + photoUrls.length) % photoUrls.length)
+                    }
+                    className="absolute start-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-slate-950/60 text-white flex items-center justify-center hover:bg-slate-950/85"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Next photo"
+                    onClick={() => setActivePhotoIdx((i) => (i + 1) % photoUrls.length)}
+                    className="absolute end-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-slate-950/60 text-white flex items-center justify-center hover:bg-slate-950/85"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <div className="absolute bottom-2.5 inset-x-0 flex items-center justify-center gap-1.5">
+                    {photoUrls.map((u, idx) => (
+                      <button
+                        key={`${u}_${idx}`}
+                        type="button"
+                        aria-label={`View photo ${idx + 1}`}
+                        onClick={() => setActivePhotoIdx(idx)}
+                        className={`h-1.5 rounded-full transition-all ${
+                          idx === clampedIdx ? 'w-5 bg-white' : 'w-1.5 bg-white/55'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 aspect-[4/3] max-h-[280px] w-full flex flex-col items-center justify-center text-slate-400">

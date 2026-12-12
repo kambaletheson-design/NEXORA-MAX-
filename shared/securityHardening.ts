@@ -1,4 +1,25 @@
-import type { CurrencyCode, Sale, Expense, Product, Customer, Shipment, Business, LoginActivityRecord } from '../src/types/domain.js';
+import type {
+  AiConversation,
+  AiReport,
+  AuditLog,
+  Business,
+  CurrencyCode,
+  Customer,
+  DebtPaymentRecord,
+  DebtRecord,
+  Employee,
+  Expense,
+  Income,
+  LoginActivityRecord,
+  Product,
+  Purchase,
+  Sale,
+  Shipment,
+  SocialBusinessProfile,
+  SocialPost,
+  StockMovementRecord,
+  Supplier,
+} from '../src/types/domain.js';
 
 export interface PasswordStrengthResult {
   valid: boolean;
@@ -330,34 +351,86 @@ export interface PrivacyExportInput {
   customers: Customer[];
   shipments: Shipment[];
   loginActivity: LoginActivityRecord[];
+  debts?: DebtRecord[];
+  debtPayments?: DebtPaymentRecord[];
+  incomes?: Income[];
+  purchases?: Purchase[];
+  suppliers?: Supplier[];
+  employees?: Employee[];
+  stockMovements?: StockMovementRecord[];
+  aiReports?: AiReport[];
+  aiConversations?: AiConversation[];
+  socialPosts?: SocialPost[];
+  socialBusinessProfiles?: SocialBusinessProfile[];
+  auditLogs?: AuditLog[];
 }
 
 export function buildPrivacyExportBundle(input: PrivacyExportInput): {
   jsonString: string;
   csvString: string;
+  counts: Record<string, number>;
 } {
   const exportedAt = input.exportedAtIso || new Date().toISOString();
+  const debts = input.debts || [];
+  const debtPayments = input.debtPayments || [];
+  const incomes = input.incomes || [];
+  const purchases = input.purchases || [];
+  const suppliers = input.suppliers || [];
+  const employees = input.employees || [];
+  const stockMovements = input.stockMovements || [];
+  const aiReports = input.aiReports || [];
+  const aiConversations = input.aiConversations || [];
+  const socialPosts = input.socialPosts || [];
+  const socialBusinessProfiles = input.socialBusinessProfiles || [];
+  const auditLogs = input.auditLogs || [];
+
+  const counts: Record<string, number> = {
+    businesses: input.businesses.length,
+    products: input.products.length,
+    sales: input.sales.length,
+    debts: debts.length,
+    debtPayments: debtPayments.length,
+    incomes: incomes.length,
+    expenses: input.expenses.length,
+    purchases: purchases.length,
+    customers: input.customers.length,
+    suppliers: suppliers.length,
+    employees: employees.length,
+    stockMovements: stockMovements.length,
+    shipments: input.shipments.length,
+    aiReports: aiReports.length,
+    aiConversations: aiConversations.length,
+    socialPosts: socialPosts.length,
+    socialBusinessProfiles: socialBusinessProfiles.length,
+    auditLogs: auditLogs.length,
+    loginActivity: input.loginActivity.length,
+  };
+
   const payload = {
-    schemaVersion: '1.0',
+    schemaVersion: '2.0',
     exportedAt,
     account: input.user,
     activeBusinessId: input.activeBusinessId,
     workspaces: input.businesses,
-    counts: {
-      businesses: input.businesses.length,
-      products: input.products.length,
-      sales: input.sales.length,
-      expenses: input.expenses.length,
-      customers: input.customers.length,
-      shipments: input.shipments.length,
-      loginActivity: input.loginActivity.length,
-    },
+    counts,
     data: {
       products: input.products,
       sales: input.sales,
+      debts,
+      debtPayments,
+      incomes,
       expenses: input.expenses,
+      purchases,
       customers: input.customers,
+      suppliers,
+      employees,
+      stockMovements,
       shipments: input.shipments,
+      aiReports,
+      aiConversations,
+      socialPosts,
+      socialBusinessProfiles,
+      auditLogs,
       loginActivity: input.loginActivity,
     },
   };
@@ -389,9 +462,37 @@ export function buildPrivacyExportBundle(input: PrivacyExportInput): {
         .join(','),
     );
   }
+  for (const d of debts) {
+    rows.push(
+      ['Debt', d.id, d.dueDate || d.debtDate || '', d.counterpartyName, d.status, d.originalAmount, d.currency || '', `${d.debtType} | Paid ${d.amountPaid} | Remaining ${d.remainingBalance}`]
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
+  for (const dp of debtPayments) {
+    rows.push(
+      ['DebtPayment', dp.id, dp.paymentDate || '', dp.debtId, dp.paymentMethod || '', dp.amountPaid, dp.currency || '', `BalanceAfter ${dp.remainingBalanceAfter}`]
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
+  for (const inc of incomes) {
+    rows.push(
+      ['Income', inc.id, inc.incomeDate || '', inc.title, inc.source || '', inc.amount, inc.currency || '', inc.payer || '']
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
   for (const e of input.expenses) {
     rows.push(
       ['Expense', e.id, e.expenseDate, e.title, e.category, e.amount, e.currency || '', e.vendor || '']
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
+  for (const pu of purchases) {
+    rows.push(
+      ['Purchase', pu.id, pu.purchaseDate || '', pu.supplierName || pu.productName || '', pu.paymentStatus || '', pu.totalCost, pu.currency || '', `Qty ${pu.quantity}`]
         .map(escapeCsvCell)
         .join(','),
     );
@@ -403,9 +504,44 @@ export function buildPrivacyExportBundle(input: PrivacyExportInput): {
         .join(','),
     );
   }
+  for (const sup of suppliers) {
+    rows.push(
+      ['Supplier', sup.id, '', sup.name, 'active', '', '', sup.phone || sup.email || sup.country || '']
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
+  for (const emp of employees) {
+    rows.push(
+      ['Employee', emp.id, '', emp.fullName, emp.status || 'active', emp.monthlySalary || 0, '', emp.jobTitle || emp.phone || '']
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
   for (const sh of input.shipments) {
     rows.push(
       ['Shipment', sh.id, sh.estimatedDeliveryDate || '', sh.trackingCode, sh.status, sh.deliveryFee, '', `${sh.origin} -> ${sh.destination}`]
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
+  for (const r of aiReports) {
+    rows.push(
+      ['AiReport', r.id, '', r.reportType, r.model || '', '', '', r.prompt]
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
+  for (const conv of aiConversations) {
+    rows.push(
+      ['AiConversation', conv.id, conv.lastMessageAtIso || '', conv.title, conv.language, conv.messageCount || 0, '', conv.lastMessagePreview || '']
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
+  for (const sp of socialPosts) {
+    rows.push(
+      ['SocialPost', sp.id, '', sp.caption, sp.moderationStatus, sp.likesCount || 0, sp.type, sp.businessName]
         .map(escapeCsvCell)
         .join(','),
     );
@@ -421,5 +557,6 @@ export function buildPrivacyExportBundle(input: PrivacyExportInput): {
   return {
     jsonString: JSON.stringify(payload, null, 2),
     csvString: rows.join('\n'),
+    counts,
   };
 }

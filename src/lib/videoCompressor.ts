@@ -126,7 +126,6 @@ export async function compressVideoIfNeeded(
   const video = document.createElement('video');
   video.playsInline = true;
   video.preload = 'auto';
-  video.crossOrigin = 'anonymous';
   video.src = objectUrl;
 
   let audioCtx: AudioContext | null = null;
@@ -135,25 +134,58 @@ export async function compressVideoIfNeeded(
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const onAbort = () => reject(new DOMException('Video optimization cancelled', 'AbortError'));
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        options.signal?.removeEventListener('abort', onAbort);
+        video.onloadeddata = null;
+        video.oncanplay = null;
+        video.onerror = null;
+        resolve();
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        video.onloadeddata = null;
+        video.oncanplay = null;
+        video.onerror = null;
+        reject(new DOMException('Video optimization cancelled', 'AbortError'));
+      };
       if (options.signal) {
         if (options.signal.aborted) return onAbort();
         options.signal.addEventListener('abort', onAbort, { once: true });
       }
       const timer = window.setTimeout(
-        () => reject(new Error('Video decoding timed out during optimization.')),
+        () => {
+          if (settled) return;
+          settled = true;
+          video.onloadeddata = null;
+          video.oncanplay = null;
+          video.onerror = null;
+          reject(new Error('Video decoding timed out during optimization.'));
+        },
         15000,
       );
-      video.onloadeddata = () => {
-        window.clearTimeout(timer);
-        options.signal?.removeEventListener('abort', onAbort);
-        resolve();
-      };
+      video.onloadeddata = done;
+      video.oncanplay = done;
       video.onerror = () => {
+        if (settled) return;
+        settled = true;
         window.clearTimeout(timer);
         options.signal?.removeEventListener('abort', onAbort);
+        video.onloadeddata = null;
+        video.oncanplay = null;
+        video.onerror = null;
         reject(new Error('Unable to decode video for optimization.'));
       };
+      try {
+        video.load();
+      } catch {
+        // Ignore eager load error
+      }
     });
 
     const canvas = document.createElement('canvas');
@@ -398,8 +430,8 @@ export async function compressVideoIfNeeded(
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
     }
-    // Graceful fallback if original file already fits within Firebase Storage limit
-    if (file.size <= SOCIAL_MAX_VIDEO_BYTES && normalizedMime !== 'video/quicktime') {
+    // Graceful fallback if original file already fits within Firebase Storage limit (including valid .mov)
+    if (file.size <= SOCIAL_MAX_VIDEO_BYTES) {
       return {
         blob: file,
         mimeType: normalizedMime,

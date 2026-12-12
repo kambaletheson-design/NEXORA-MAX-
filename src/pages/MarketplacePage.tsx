@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowLeft, Globe, Plus, Search, ShoppingBag, Store, Trash2, Users, X } from 'lucide-react';
+import { ArrowLeft, Bookmark, Film, Globe, Plus, Search, ShoppingBag, Sparkles, Store, Trash2, Users, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createMarketplaceListing,
@@ -27,7 +27,12 @@ import {
   GLOBAL_COUNTRIES,
   type MarketplaceListing,
   type MarketplaceOrder,
+  type SocialPostType,
 } from '../types/domain';
+import {
+  MarketplaceSocialFeed,
+  type MarketplaceSocialMode,
+} from '../components/marketplace/MarketplaceSocialFeed';
 
 const MARKETPLACE_PAGE_SIZE = 20;
 
@@ -69,23 +74,34 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
     changeLanguage,
   } = useAuth();
 
+  type MarketplaceTab = 'feed' | 'videos' | 'listings' | 'orders' | 'sellers' | 'buyers' | 'saved';
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab');
-  const [tab, setTab] = useState<'listings' | 'orders' | 'buyers'>(
-    initialTab === 'orders' || initialTab === 'buyers' ? initialTab : 'listings',
-  );
+  const isValidTab = (v: string | null): v is MarketplaceTab =>
+    v === 'feed' ||
+    v === 'videos' ||
+    v === 'listings' ||
+    v === 'orders' ||
+    v === 'sellers' ||
+    v === 'buyers' ||
+    v === 'saved';
+  const [tab, setTab] = useState<MarketplaceTab>(isValidTab(initialTab) ? initialTab : 'feed');
+  const [socialCounts, setSocialCounts] = useState({ posts: 0, videos: 0, sellers: 0, saved: 0 });
+  const openSocialComposerRef = useRef<((initialType?: SocialPostType) => void) | null>(null);
 
   useEffect(() => {
     const qp = searchParams.get('tab');
-    if (qp === 'listings' || qp === 'orders' || qp === 'buyers') {
+    if (isValidTab(qp)) {
       setTab(qp);
     }
   }, [searchParams]);
 
-  const selectTab = (next: 'listings' | 'orders' | 'buyers') => {
+  const selectTab = (next: MarketplaceTab) => {
     setTab(next);
     setSearchParams({ tab: next }, { replace: true });
   };
+
+  const isSocialTab = tab === 'feed' || tab === 'videos' || tab === 'sellers' || tab === 'saved';
 
   const [search, setSearch] = useState('');
   const [sectorFilter, setSectorFilter] = useState<'all' | 'agricultural' | 'wholesale' | 'industrial'>('all');
@@ -472,6 +488,17 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
           <>
             <button
               type="button"
+              onClick={() => {
+                if (!isSocialTab) selectTab('feed');
+                window.setTimeout(() => openSocialComposerRef.current?.('photo'), 0);
+              }}
+              className={`inline-flex items-center gap-2 px-4 min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${mktTheme.primaryBtn}`}
+            >
+              <Plus className="w-4 h-4" />
+              {t('social.publishBtn', 'Publish Post')}
+            </button>
+            <button
+              type="button"
               disabled={activeListings.length === 0}
               onClick={() => openOrderForListing()}
               className={`inline-flex items-center gap-2 px-3.5 min-h-[40px] rounded-xl border text-xs font-semibold transition-colors disabled:opacity-50 ${mktTheme.softBtn}`}
@@ -482,9 +509,9 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
             <button
               type="button"
               onClick={openNewListing}
-              className={`inline-flex items-center gap-2 px-4 min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${mktTheme.primaryBtn}`}
+              className={`inline-flex items-center gap-2 px-3.5 min-h-[40px] rounded-xl border text-xs font-semibold transition-colors ${mktTheme.softBtn}`}
             >
-              <Plus className="w-4 h-4" />
+              <Store className="w-4 h-4" />
               {t('marketplace.addListing')}
             </button>
           </>
@@ -554,6 +581,30 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
         <div className="inline-flex flex-wrap rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
           <button
             type="button"
+            onClick={() => selectTab('feed')}
+            className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors ${
+              tab === 'feed'
+                ? mktTheme.activeTab
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Feed{socialCounts.posts > 0 ? ` (${fmtNum(socialCounts.posts)})` : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => selectTab('videos')}
+            className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors ${
+              tab === 'videos'
+                ? mktTheme.activeTab
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Film className="w-3.5 h-3.5" />
+            Videos{socialCounts.videos > 0 ? ` (${fmtNum(socialCounts.videos)})` : ''}
+          </button>
+          <button
+            type="button"
             onClick={() => selectTab('listings')}
             className={`px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors ${
               tab === 'listings'
@@ -576,6 +627,17 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
           </button>
           <button
             type="button"
+            onClick={() => selectTab('sellers')}
+            className={`px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors ${
+              tab === 'sellers'
+                ? mktTheme.activeTab
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            Sellers{socialCounts.sellers > 0 ? ` (${fmtNum(socialCounts.sellers)})` : ''}
+          </button>
+          <button
+            type="button"
             onClick={() => selectTab('buyers')}
             className={`px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors ${
               tab === 'buyers'
@@ -584,6 +646,18 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
             }`}
           >
             {t('more.items.buyers')} ({fmtNum(buyersDirectory.length)})
+          </button>
+          <button
+            type="button"
+            onClick={() => selectTab('saved')}
+            className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors ${
+              tab === 'saved'
+                ? mktTheme.activeTab
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Bookmark className="w-3.5 h-3.5" />
+            Saved{socialCounts.saved > 0 ? ` (${fmtNum(socialCounts.saved)})` : ''}
           </button>
         </div>
 
@@ -617,7 +691,19 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
         )}
       </div>
 
-      {workspaceDataLoading ? (
+      {/* Business Social Marketplace Feed (always mounted cleanly when social tab is active) */}
+      <div className={isSocialTab ? '' : 'hidden'}>
+        <MarketplaceSocialFeed
+          mode={(isSocialTab ? tab : 'feed') as MarketplaceSocialMode}
+          standalone={standalone}
+          onOpenComposerRef={(fn) => {
+            openSocialComposerRef.current = fn;
+          }}
+          onCountsChange={setSocialCounts}
+        />
+      </div>
+
+      {isSocialTab ? null : workspaceDataLoading ? (
         <TableSkeleton />
       ) : tab === 'listings' ? (
         filteredListings.length === 0 ? (

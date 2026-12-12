@@ -7,12 +7,14 @@ import {
   getDocs,
   increment,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
   writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
@@ -31,6 +33,8 @@ import type {
   SocialFollow,
   SocialInquiry,
   SocialInquiryStatus,
+  SocialNotification,
+  SocialNotificationType,
   SocialPost,
   SocialPostType,
   SocialProductItem,
@@ -297,6 +301,7 @@ export async function createSocialPost(params: {
   caption: string;
   description?: string;
   mediaUrl?: string;
+  mediaUrls?: string[];
   posterUrl?: string;
   mediaMimeType?: string;
   mediaSizeBytes?: number;
@@ -355,11 +360,33 @@ export async function createSocialPost(params: {
   const businessName = safeBusinessName.length >= 2 ? safeBusinessName : 'NEXORA Business';
   const caption = sanitizePublicText(params.caption, 600) || businessName;
   const description = sanitizePublicText(params.description, 2000);
-  const safeMediaUrl = isSafeHttpUrl(params.mediaUrl) ? params.mediaUrl!.trim() : undefined;
+  const safeMediaUrls = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(params.mediaUrls) ? params.mediaUrls : []),
+        ...(params.mediaUrl ? [params.mediaUrl] : []),
+      ]
+        .filter((u): u is string => isSafeHttpUrl(u))
+        .map((u) => u.trim()),
+    ),
+  ).slice(0, 6);
+  const safeMediaUrl =
+    params.type === 'photo'
+      ? safeMediaUrls[0]
+      : isSafeHttpUrl(params.mediaUrl)
+        ? params.mediaUrl!.trim()
+        : undefined;
   const safePosterUrl = isSafeHttpUrl(params.posterUrl) ? params.posterUrl!.trim() : undefined;
   const safeLogoUrl = isSafeHttpUrl(params.businessLogoUrl)
     ? params.businessLogoUrl!.trim()
     : undefined;
+
+  if (params.type === 'video' && !safeMediaUrl) {
+    throw new Error('Video upload did not return a confirmed storage URL. Post was not published.');
+  }
+  if (params.type === 'photo' && safeMediaUrls.length === 0) {
+    throw new Error('Photo upload did not return a confirmed storage URL. Post was not published.');
+  }
 
   const docData = clean({
     id: postId,
@@ -376,6 +403,7 @@ export async function createSocialPost(params: {
     caption,
     ...(description ? { description } : {}),
     ...(safeMediaUrl ? { mediaUrl: safeMediaUrl } : {}),
+    ...(params.type === 'photo' && safeMediaUrls.length > 0 ? { mediaUrls: safeMediaUrls } : {}),
     ...(safePosterUrl ? { posterUrl: safePosterUrl } : {}),
     ...(params.mediaMimeType ? { mediaMimeType: params.mediaMimeType.slice(0, 64) } : {}),
     ...(typeof params.mediaSizeBytes === 'number'
@@ -498,6 +526,12 @@ export async function toggleSocialLike(
   postId: string,
   uid: string,
   currentlyLiked: boolean,
+  notify?: {
+    recipientUid: string;
+    actorName: string;
+    businessId?: string;
+    postPreview?: string;
+  },
 ): Promise<boolean> {
   const likeId = `${postId}_${uid}`;
   const path = `social_likes/${likeId}`;
@@ -519,6 +553,17 @@ export async function toggleSocialLike(
       });
       batch.update(postRef, { likesCount: increment(1) });
       await batch.commit();
+      if (notify && notify.recipientUid && notify.recipientUid !== uid) {
+        void emitSocialNotification({
+          recipientUid: notify.recipientUid,
+          actorUid: uid,
+          actorName: notify.actorName,
+          type: 'like',
+          postId,
+          businessId: notify.businessId,
+          preview: notify.postPreview || '',
+        });
+      }
       return true;
     }
   } catch (err) {
@@ -598,6 +643,16 @@ export async function toggleSocialFollow(params: {
       }
       await batch.commit();
       invalidateSocialCaches();
+      if (params.businessOwnerId && params.businessOwnerId !== params.followerUid) {
+        void emitSocialNotification({
+          recipientUid: params.businessOwnerId,
+          actorUid: params.followerUid,
+          actorName: params.followerName,
+          type: 'follow',
+          businessId: params.businessId,
+          preview: params.businessName,
+        });
+      }
       return true;
     }
   } catch (err) {
@@ -666,6 +721,9 @@ export async function addPostComment(params: {
   authorName: string;
   authorBusinessName?: string;
   content: string;
+  postOwnerId?: string;
+  postBusinessId?: string;
+  parentCommentAuthorUid?: string;
 }): Promise<SocialComment> {
   const commentId = newDocId();
   const path = `social_comments/${commentId}`;
@@ -697,6 +755,36 @@ export async function addPostComment(params: {
     });
     await batch.commit();
     commentsCache.delete(params.postId);
+
+    const notified = new Set<string>();
+    if (params.parentCommentId && params.parentCommentAuthorUid && params.parentCommentAuthorUid !== params.authorUid) {
+      notified.add(params.parentCommentAuthorUid);
+      void emitSocialNotification({
+        recipientUid: params.parentCommentAuthorUid,
+        actorUid: params.authorUid,
+        actorName: params.authorName,
+        type: 'reply',
+        postId: params.postId,
+        businessId: params.postBusinessId,
+        preview: cleanContent,
+      });
+    }
+    if (
+      params.postOwnerId &&
+      params.postOwnerId !== params.authorUid &&
+      !notified.has(params.postOwnerId)
+    ) {
+      void emitSocialNotification({
+        recipientUid: params.postOwnerId,
+        actorUid: params.authorUid,
+        actorName: params.authorName,
+        type: 'comment',
+        postId: params.postId,
+        businessId: params.postBusinessId,
+        preview: cleanContent,
+      });
+    }
+
     return {
       ...(docData as unknown as SocialComment),
       createdAt: new Date().toISOString(),
@@ -1099,4 +1187,123 @@ export async function resolveSocialReportAdmin(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Social Notifications & Followers/Following Lists
+// ---------------------------------------------------------------------------
+
+export async function emitSocialNotification(params: {
+  recipientUid: string;
+  actorUid: string;
+  actorName: string;
+  type: SocialNotificationType;
+  postId?: string;
+  businessId?: string;
+  preview?: string;
+}): Promise<void> {
+  if (!params.recipientUid || !params.actorUid || params.recipientUid === params.actorUid) {
+    return;
+  }
+  const notificationId = newDocId();
+  const payload = clean({
+    id: notificationId,
+    recipientUid: params.recipientUid,
+    actorUid: params.actorUid,
+    actorName: sanitizePublicText(params.actorName, 100) || 'Member',
+    type: params.type,
+    ...(params.postId ? { postId: params.postId } : {}),
+    ...(params.businessId ? { businessId: params.businessId } : {}),
+    preview: sanitizePublicText(params.preview || '', 220),
+    isRead: false,
+    createdAtIso: new Date().toISOString(),
+    createdAt: serverTimestamp(),
+  });
+  try {
+    await setDoc(doc(db, 'social_notifications', notificationId), payload);
+  } catch {
+    // Non-blocking notification write so the primary like/follow/comment remains atomic
+  }
+}
+
+export function subscribeSocialNotifications(
+  recipientUid: string,
+  callback: (items: SocialNotification[]) => void,
+): Unsubscribe {
+  if (!recipientUid) {
+    callback([]);
+    return () => undefined;
+  }
+  const q = query(
+    collection(db, 'social_notifications'),
+    where('recipientUid', '==', recipientUid),
+    limit(50),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({ ...(d.data() as SocialNotification), id: d.id }))
+        .sort((a, b) => (b.createdAtIso || '').localeCompare(a.createdAtIso || ''));
+      callback(items);
+    },
+    () => {
+      callback([]);
+    },
+  );
+}
+
+export async function markSocialNotificationRead(notificationId: string): Promise<void> {
+  if (!notificationId) return;
+  try {
+    await updateDoc(doc(db, 'social_notifications', notificationId), { isRead: true });
+  } catch {
+    // Ignore transient failure; next snapshot stays honest
+  }
+}
+
+export async function markAllSocialNotificationsRead(
+  notifications: SocialNotification[],
+): Promise<void> {
+  const unread = notifications.filter((n) => !n.isRead);
+  if (unread.length === 0) return;
+  for (let i = 0; i < unread.length; i += 350) {
+    const batch = writeBatch(db);
+    for (const n of unread.slice(i, i + 350)) {
+      batch.update(doc(db, 'social_notifications', n.id), { isRead: true });
+    }
+    await batch.commit();
+  }
+}
+
+export async function fetchSocialFollowersForOwner(
+  businessId: string,
+  businessOwnerId: string,
+): Promise<SocialFollow[]> {
+  if (!businessId || !businessOwnerId) return [];
+  const snap = await getDocs(
+    query(
+      collection(db, 'social_follows'),
+      where('businessId', '==', businessId),
+      where('businessOwnerId', '==', businessOwnerId),
+      limit(120),
+    ),
+  );
+  return snap.docs
+    .map((d) => d.data() as SocialFollow)
+    .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
+}
+
+export async function fetchSocialFollowingForUser(uid: string): Promise<SocialFollow[]> {
+  if (!uid) return [];
+  const snap = await getDocs(
+    query(
+      collection(db, 'social_follows'),
+      where('followerUid', '==', uid),
+      limit(120),
+    ),
+  );
+  return snap.docs
+    .map((d) => d.data() as SocialFollow)
+    .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
 }

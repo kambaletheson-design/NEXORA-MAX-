@@ -434,8 +434,6 @@ export async function recordSaleOfflineFirst(params: {
     );
     const rawDiscount = Number(params.discountAmount);
     const safeDiscount = Number.isFinite(rawDiscount) && rawDiscount >= 0 ? roundCurrency(rawDiscount) : 0;
-    const rawTaxRate = Number(params.taxRate);
-    const safeTaxRate = Number.isFinite(rawTaxRate) && rawTaxRate >= 0 ? Math.min(100, rawTaxRate) : 0;
     const rawPaid = Number(params.amountPaid);
 
     if (Number.isFinite(rawPaid) && roundCurrency(rawPaid) < 0) {
@@ -445,8 +443,8 @@ export async function recordSaleOfflineFirst(params: {
     const preliminaryAmounts = computeSaleAmounts({
       lines: lineItems,
       discountAmount: safeDiscount,
-      taxRate: safeTaxRate,
-      applyTax: safeTaxRate > 0,
+      taxRate: 0,
+      applyTax: false,
       paymentMethod: params.paymentMethod,
       amountPaidInput: Number.isFinite(rawPaid) ? rawPaid : 0,
     });
@@ -2079,12 +2077,14 @@ export async function queueOfflineSocialPost(params: {
   caption: string;
   description?: string;
   selectedFile: File | null;
+  selectedFiles?: File[];
   videoDurationSec?: number;
   preCompressedVideoBlob?: Blob;
   preCompressedMimeType?: string;
   preExtractedPosterBlob?: Blob | null;
   preExtractedPosterMimeType?: string;
   uploadedMediaUrl?: string;
+  uploadedMediaUrls?: string[];
   uploadedPosterUrl?: string;
   products: SocialProductItem[];
   visibility: SocialVisibility;
@@ -2104,30 +2104,55 @@ export async function queueOfflineSocialPost(params: {
   let mediaSizeBytes: number | undefined = params.preCompressedVideoBlob?.size;
   let durationSec = params.videoDurationSec;
   const mediaBlobIds: string[] = [];
+  const uploadedPhotoUrls = Array.isArray(params.uploadedMediaUrls)
+    ? [...params.uploadedMediaUrls]
+    : params.uploadedMediaUrl && params.type === 'photo'
+      ? [params.uploadedMediaUrl]
+      : [];
 
-  if (params.type === 'photo' && params.selectedFile && !params.uploadedMediaUrl) {
-    const optimized = await optimizeImageForUpload(params.selectedFile, {
-      maxDimension: 1280,
-      quality: 0.78,
-      preferWebp: true,
-    });
-    mediaBlobId = `blob_${postId}_img`;
-    mediaMimeType = optimized.mimeType;
-    mediaSizeBytes = optimized.optimizedBytes;
-    await storeOfflineMediaBlob({
-      id: mediaBlobId,
-      scopeKey,
-      uid: scopeActorUid,
-      businessId: params.businessId,
-      queueItemId,
-      role: 'media',
-      mimeType: optimized.mimeType,
-      fileName: optimized.fileName,
-      sizeBytes: optimized.optimizedBytes,
-      blob: optimized.blob,
-      createdAtMs: nowMs,
-    });
-    mediaBlobIds.push(mediaBlobId);
+  const photoFiles =
+    params.type === 'photo'
+      ? (params.selectedFiles && params.selectedFiles.length > 0
+          ? params.selectedFiles
+          : params.selectedFile
+            ? [params.selectedFile]
+            : []
+        ).slice(0, 6)
+      : [];
+
+  if (params.type === 'photo' && photoFiles.length > 0) {
+    let totalBytes = 0;
+    for (let i = 0; i < photoFiles.length; i++) {
+      if (isSafeHttpUrl(uploadedPhotoUrls[i])) {
+        continue;
+      }
+      const optimized = await optimizeImageForUpload(photoFiles[i], {
+        maxDimension: 1280,
+        quality: 0.78,
+        preferWebp: true,
+      });
+      const id = i === 0 ? `blob_${postId}_img` : `blob_${postId}_img_${i}`;
+      if (i === 0) {
+        mediaBlobId = id;
+        mediaMimeType = optimized.mimeType;
+      }
+      totalBytes += optimized.optimizedBytes;
+      await storeOfflineMediaBlob({
+        id,
+        scopeKey,
+        uid: scopeActorUid,
+        businessId: params.businessId,
+        queueItemId,
+        role: 'media',
+        mimeType: optimized.mimeType,
+        fileName: optimized.fileName,
+        sizeBytes: optimized.optimizedBytes,
+        blob: optimized.blob,
+        createdAtMs: nowMs,
+      });
+      mediaBlobIds.push(id);
+    }
+    if (totalBytes > 0) mediaSizeBytes = totalBytes;
   } else if (params.type === 'video' && (params.preCompressedVideoBlob || params.selectedFile)) {
     let finalVideoBlob: Blob | undefined = params.preCompressedVideoBlob;
     let finalMimeType = params.preCompressedMimeType;
@@ -2221,8 +2246,10 @@ export async function queueOfflineSocialPost(params: {
     mediaMimeType,
     mediaSizeBytes,
     mediaBlobId,
+    ...(mediaBlobIds.length > 0 ? { mediaBlobIds } : {}),
     posterBlobId,
     ...(params.uploadedMediaUrl ? { uploadedMediaUrl: params.uploadedMediaUrl } : {}),
+    ...(uploadedPhotoUrls.length > 0 ? { uploadedMediaUrls: uploadedPhotoUrls } : {}),
     ...(params.uploadedPosterUrl ? { uploadedPosterUrl: params.uploadedPosterUrl } : {}),
   };
 
@@ -3728,6 +3755,11 @@ async function replaySingleOperationToFirestore(
 
       let mediaUrl: string | undefined = sp.uploadedMediaUrl;
       let posterUrl: string | undefined = sp.uploadedPosterUrl;
+      const mediaUrls: string[] = Array.isArray(sp.uploadedMediaUrls)
+        ? sp.uploadedMediaUrls.filter((u) => isSafeHttpUrl(u))
+        : mediaUrl && isSafeHttpUrl(mediaUrl)
+          ? [mediaUrl]
+          : [];
 
       const persistSocialMediaUrls = async () => {
         await updateQueuedOperation({
@@ -3735,6 +3767,7 @@ async function replaySingleOperationToFirestore(
           payload: {
             ...op.payload,
             ...(mediaUrl ? { uploadedMediaUrl: mediaUrl } : {}),
+            ...(mediaUrls.length > 0 ? { uploadedMediaUrls: mediaUrls } : {}),
             ...(posterUrl ? { uploadedPosterUrl: posterUrl } : {}),
           },
         }).catch(() => {});
@@ -3755,7 +3788,30 @@ async function replaySingleOperationToFirestore(
         }
       }
 
-      if (!mediaUrl && sp.mediaBlobId) {
+      if (sp.type === 'photo' && Array.isArray(sp.mediaBlobIds) && sp.mediaBlobIds.length > 0) {
+        const photoBlobIds = sp.mediaBlobIds.filter((id) => !id.endsWith('_poster')).slice(0, 6);
+        for (let i = 0; i < photoBlobIds.length; i++) {
+          if (isSafeHttpUrl(mediaUrls[i])) continue;
+          const blobRec = await getOfflineMediaBlob(photoBlobIds[i], op.uid, op.businessId);
+          if (!blobRec) {
+            throw new Error('Queued photo attachment is missing from local storage.');
+          }
+          const uploaded = await uploadBlobWithProgress(
+            `social_media/${sp.authorUid}/posts/${sp.postId}_${i}_${blobRec.fileName}`,
+            blobRec.blob,
+            blobRec.mimeType || 'image/webp',
+            (pct) =>
+              onMediaPct?.(Math.round(((i + pct / 100) / Math.max(1, photoBlobIds.length)) * 100)),
+            { expectedUid: sp.authorUid },
+          );
+          if (!isSafeHttpUrl(uploaded)) {
+            throw new Error('Photo upload did not return a confirmed storage URL.');
+          }
+          mediaUrls[i] = uploaded;
+          if (!mediaUrl) mediaUrl = uploaded;
+          await persistSocialMediaUrls();
+        }
+      } else if (!mediaUrl && sp.mediaBlobId) {
         const blobRec = await getOfflineMediaBlob(sp.mediaBlobId, op.uid, op.businessId);
         if (!blobRec) {
           throw new Error('Queued media attachment is missing from local storage.');
@@ -3778,9 +3834,24 @@ async function replaySingleOperationToFirestore(
             onMediaPct,
             { expectedUid: sp.authorUid },
           );
+          if (isSafeHttpUrl(mediaUrl) && !mediaUrls.includes(mediaUrl)) {
+            mediaUrls.unshift(mediaUrl);
+          }
         }
         await persistSocialMediaUrls();
       }
+
+      if (sp.type === 'video' && !isSafeHttpUrl(mediaUrl)) {
+        throw new Error('Video upload did not return a confirmed storage URL. Will retry.');
+      }
+      if (sp.type === 'photo' && mediaUrls.filter((u) => isSafeHttpUrl(u)).length === 0) {
+        throw new Error('Photo upload did not return a confirmed storage URL. Will retry.');
+      }
+
+      const finalMediaUrls =
+        sp.type === 'photo' ? mediaUrls.filter((u) => isSafeHttpUrl(u)).slice(0, 6) : [];
+      const finalPrimaryUrl =
+        sp.type === 'photo' ? finalMediaUrls[0] : mediaUrl;
 
       let actualVerified = false;
       try {
@@ -3806,7 +3877,8 @@ async function replaySingleOperationToFirestore(
         country: sanitizePublicText(sp.country, 80) || 'Global',
         caption: sanitizePublicText(sp.caption, 600) || sp.businessName,
         ...(sp.description ? { description: sanitizePublicText(sp.description, 2000) } : {}),
-        ...(mediaUrl ? { mediaUrl } : {}),
+        ...(finalPrimaryUrl ? { mediaUrl: finalPrimaryUrl } : {}),
+        ...(finalMediaUrls.length > 0 ? { mediaUrls: finalMediaUrls } : {}),
         ...(posterUrl ? { posterUrl } : {}),
         ...(sp.mediaMimeType ? { mediaMimeType: sp.mediaMimeType.slice(0, 64) } : {}),
         ...(typeof sp.mediaSizeBytes === 'number' ? { mediaSizeBytes: Math.round(sp.mediaSizeBytes) } : {}),

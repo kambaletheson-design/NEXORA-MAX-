@@ -42,6 +42,7 @@ export function ReportsPage() {
     activeBusiness,
     todayBizDate,
     fmtMoney,
+    fmtNum,
     fmtDate,
     verifiedWorkspace,
     offlinePendingSummary,
@@ -137,6 +138,37 @@ export function ReportsPage() {
         s.invoiceNumber.toLowerCase().includes(q),
     );
   }, [openDebts, debtCustomerFilter]);
+
+  const frequentProducts = useMemo(() => {
+    const map = new Map<
+      string,
+      { productId: string; productName: string; sku: string; ordersCount: number; quantitySold: number; revenue: number }
+    >();
+    for (const sale of analytics.filteredSales) {
+      const seenInSale = new Set<string>();
+      for (const item of sale.items) {
+        const key = item.productId || item.sku || item.productName;
+        const curr = map.get(key) || {
+          productId: item.productId,
+          productName: item.productName,
+          sku: item.sku || '—',
+          ordersCount: 0,
+          quantitySold: 0,
+          revenue: 0,
+        };
+        curr.quantitySold += Number(item.quantity) || 0;
+        curr.revenue += Number(item.lineTotal) || 0;
+        if (!seenInSale.has(key)) {
+          curr.ordersCount += 1;
+          seenInSale.add(key);
+        }
+        map.set(key, curr);
+      }
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.quantitySold - a.quantitySold || b.ordersCount - a.ordersCount || b.revenue - a.revenue)
+      .slice(0, 10);
+  }, [analytics.filteredSales]);
 
   if (!activeBusiness || !user) return null;
   const cur = activeBusiness.currency;
@@ -409,6 +441,55 @@ export function ReportsPage() {
             emptyText={t('common.noData')}
           />
         </div>
+      </div>
+
+      {/* Most Frequently Sold Products */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-indigo-50/30 dark:bg-indigo-950/15">
+          <h2 className="text-base font-display font-bold text-[#101B35] dark:text-white">
+            {t('dashboard.topProductsTitle')}
+          </h2>
+          <StatusBadge tone="indigo">{t(`dashboard.ranges.${range}`)}</StatusBadge>
+        </div>
+        {frequentProducts.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+            {t('common.noData')}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="text-start py-2.5 px-5 font-medium">{t('inventory.name')}</th>
+                  <th className="text-end py-2.5 px-4 font-medium">{t('salesSummary.transactionsShort')}</th>
+                  <th className="text-end py-2.5 px-4 font-medium">{t('sales.qty')}</th>
+                  <th className="text-end py-2.5 px-5 font-medium">{t('sales.total')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {frequentProducts.map((p, idx) => (
+                  <tr key={`${p.productId || p.sku}-${idx}`} className="hover:bg-indigo-50/30 dark:hover:bg-slate-800/40 transition-colors">
+                    <td className="py-3 px-5">
+                      <div className="font-medium text-[#101B35] dark:text-slate-100">
+                        {idx + 1}. {p.productName}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono">{p.sku}</div>
+                    </td>
+                    <td className="py-3 px-4 text-end font-mono-tabular text-slate-600 dark:text-slate-300">
+                      {fmtNum(p.ordersCount)}
+                    </td>
+                    <td className="py-3 px-4 text-end font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400">
+                      {fmtNum(p.quantitySold)}
+                    </td>
+                    <td className="py-3 px-5 text-end font-mono-tabular font-medium">
+                      {fmtMoney(p.revenue)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Automatic Monday–Sunday Weekly Business History & AI Analysis */}

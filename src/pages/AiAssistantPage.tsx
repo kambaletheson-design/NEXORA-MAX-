@@ -36,10 +36,19 @@ import { buildBusinessAiSnapshot, computeBusinessAnalytics } from '../lib/analyt
 import { computeBusinessIntelligence } from '../../shared/businessIntelligence';
 import { deleteAiReport, saveAiReport } from '../services/firestoreService';
 import {
+  deleteAiConversation,
+  loadAiConversationMessages,
+  renameAiConversation,
+  saveAiConversationExchange,
+  subscribeAiConversations,
+} from '../services/aiConversationService';
+import {
   subscribeSecurityAlerts,
   subscribeStockMovements,
 } from '../services/securityService';
+import { AiConversationHistoryPanel } from '../components/ai/AiConversationHistoryPanel';
 import type {
+  AiConversation,
   AiReportType,
   DateRangePreset,
   SecurityAlertRecord,
@@ -105,44 +114,69 @@ export function AiAssistantPage() {
   const [securityAlerts, setSecurityAlerts] = useState<SecurityAlertRecord[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovementRecord[]>([]);
 
-  // Interactive AI Chat state (isolated per business or global user session)
+  // Interactive AI Chat state backed by Firestore ai_conversations (owner-private)
   const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const chatSessionKey = activeBusiness
-    ? `nexora_ai_session_${activeBusiness.id}`
+  const [conversations, setConversations] = useState<AiConversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [loadingConversations, setLoadingConversations] = useState(true);
+  const [chatSavingState, setChatSavingState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [chatSaveError, setChatSaveError] = useState<string | null>(null);
+
+  const chatDraftKey = activeBusiness
+    ? `nexora_ai_draft_${activeBusiness.id}`
     : user
-      ? `nexora_ai_global_${user.uid}`
+      ? `nexora_ai_draft_global_${user.uid}`
       : '';
 
   useEffect(() => {
-    if (!chatSessionKey) {
-      setChatMessages([]);
-      return;
-    }
+    if (!chatDraftKey) return;
     try {
-      const saved = sessionStorage.getItem(chatSessionKey);
-      if (saved) {
-        const parsed = JSON.parse(saved) as ChatMessage[];
-        if (Array.isArray(parsed)) {
-          setChatMessages(parsed);
-          return;
-        }
-      }
+      const savedDraft = sessionStorage.getItem(chatDraftKey);
+      if (savedDraft) setChatInput(savedDraft);
     } catch {
-      // Ignore storage parse error
+      // Ignore draft restore errors
     }
-    setChatMessages([]);
-  }, [chatSessionKey]);
+  }, [chatDraftKey]);
 
   useEffect(() => {
-    if (!chatSessionKey) return;
+    if (!chatDraftKey) return;
     try {
-      sessionStorage.setItem(chatSessionKey, JSON.stringify(chatMessages.slice(-24)));
+      if (chatInput) sessionStorage.setItem(chatDraftKey, chatInput);
+      else sessionStorage.removeItem(chatDraftKey);
     } catch {
-      // Ignore storage quota error
+      // Ignore storage quota errors
     }
-  }, [chatSessionKey, chatMessages]);
+  }, [chatDraftKey, chatInput]);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setConversations([]);
+      setLoadingConversations(false);
+      return;
+    }
+    setLoadingConversations(true);
+    const unsub = subscribeAiConversations(
+      user.uid,
+      activeBusiness?.id || null,
+      (list) => {
+        setConversations(list);
+        setLoadingConversations(false);
+      },
+      () => {
+        setLoadingConversations(false);
+      },
+    );
+    return () => unsub();
+  }, [user?.uid, activeBusiness?.id]);
+
+  useEffect(() => {
+    setActiveConversationId(null);
+    setChatMessages([]);
+    setChatSavingState('idle');
+    setChatSaveError(null);
+  }, [activeBusiness?.id]);
 
   useEffect(() => {
     if (focusSection === 'reports') {
@@ -237,6 +271,59 @@ export function AiAssistantPage() {
     });
   };
 
+  const handleSelectConversation = async (conv: AiConversation) => {
+    if (chatLoading) return;
+    setActiveConversationId(conv.id);
+    setChatSavingState('idle');
+    setChatSaveError(null);
+    try {
+      const rows = await loadAiConversationMessages(conv.id, user.uid);
+      setChatMessages(
+        rows.map((m) => ({
+          id: m.id,
+          role: m.role,
+          text: m.text,
+          note: m.note,
+        })),
+      );
+    } catch {
+      setChatMessages([]);
+      setChatSavingState('error');
+      setChatSaveError(t('aiHistory.loadFailed'));
+    }
+  };
+
+  const handleNewConversation = () => {
+    if (chatLoading) return;
+    setActiveConversationId(null);
+    setChatMessages([]);
+    setChatSavingState('idle');
+    setChatSaveError(null);
+  };
+
+  const handleRenameConversation = async (conversationId: string, newTitle: string) => {
+    try {
+      await renameAiConversation(conversationId, newTitle);
+    } catch {
+      setChatSavingState('error');
+      setChatSaveError(t('aiHistory.saveFailed'));
+    }
+  };
+
+  const handleDeleteConversation = async (conversationId: string) => {
+    try {
+      await deleteAiConversation(conversationId, user.uid);
+      if (activeConversationId === conversationId) {
+        setActiveConversationId(null);
+        setChatMessages([]);
+      }
+      setChatSavingState('idle');
+    } catch {
+      setChatSavingState('error');
+      setChatSaveError(t('aiHistory.saveFailed'));
+    }
+  };
+
   const handleSendChat = async (promptText?: string, isRetry = false) => {
     const text = (promptText ?? chatInput).trim();
     if (!text || chatLoading) return;
@@ -318,6 +405,26 @@ export function AiAssistantPage() {
             },
           ]);
         }
+
+        // Persist the confirmed user + assistant exchange to Firestore
+        setChatSavingState('saving');
+        setChatSaveError(null);
+        try {
+          const saved = await saveAiConversationExchange({
+            conversationId: activeConversationId,
+            ownerId: user.uid,
+            businessId: activeBusiness?.id || null,
+            language: aiLang,
+            userText: text,
+            assistantText: result.reply,
+            assistantNote: result.isEstimateNote,
+          });
+          setActiveConversationId(saved.conversationId);
+          setChatSavingState('saved');
+        } catch {
+          setChatSavingState('error');
+          setChatSaveError(t('aiHistory.saveFailed'));
+        }
       } else {
         const errorBubble: ChatMessage = {
           id: streamMsgId,
@@ -389,7 +496,21 @@ export function AiAssistantPage() {
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col lg:flex-row gap-4">
+          <AiConversationHistoryPanel
+            conversations={conversations}
+            activeConversationId={activeConversationId}
+            loadingList={loadingConversations}
+            savingState={chatSavingState}
+            saveErrorText={chatSaveError}
+            disabled={chatLoading}
+            onSelectConversation={(conv) => void handleSelectConversation(conv)}
+            onNewConversation={handleNewConversation}
+            onRenameConversation={handleRenameConversation}
+            onDeleteConversation={handleDeleteConversation}
+            formatDateTime={fmtDateTime}
+          />
+          <div className="flex-1 min-w-0 space-y-4">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-[#079B87]/15 text-[#079B87] flex items-center justify-center shrink-0">
@@ -403,7 +524,7 @@ export function AiAssistantPage() {
               <button
                 type="button"
                 disabled={chatLoading}
-                onClick={() => setChatMessages([])}
+                onClick={handleNewConversation}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 shrink-0"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -487,6 +608,7 @@ export function AiAssistantPage() {
               <span>{t('nexoraBi.chatSend')}</span>
             </button>
           </form>
+          </div>
         </div>
       </div>
     );
@@ -711,7 +833,21 @@ export function AiAssistantPage() {
 
       {/* TAB 1: INTERACTIVE AI BUSINESS ASSISTANT CHAT */}
       {activeTab === 'chat' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row gap-4">
+          <AiConversationHistoryPanel
+            conversations={conversations}
+            activeConversationId={activeConversationId}
+            loadingList={loadingConversations}
+            savingState={chatSavingState}
+            saveErrorText={chatSaveError}
+            disabled={chatLoading}
+            onSelectConversation={(conv) => void handleSelectConversation(conv)}
+            onNewConversation={handleNewConversation}
+            onRenameConversation={handleRenameConversation}
+            onDeleteConversation={handleDeleteConversation}
+            formatDateTime={fmtDateTime}
+          />
+          <div className="flex-1 min-w-0 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#06B6D4] to-[#079B87] text-white flex items-center justify-center shrink-0">
@@ -729,7 +865,7 @@ export function AiAssistantPage() {
                 <button
                   type="button"
                   disabled={chatLoading}
-                  onClick={() => setChatMessages([])}
+                  onClick={handleNewConversation}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
@@ -822,6 +958,7 @@ export function AiAssistantPage() {
               <span>{t('nexoraBi.chatSend')}</span>
             </button>
           </form>
+          </div>
         </div>
       )}
 

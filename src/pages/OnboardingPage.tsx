@@ -126,7 +126,7 @@ export function OnboardingPage() {
       timezone: savedDraft?.data?.timezone || 'Africa/Dar_es_Salaam',
       dateFormat: savedDraft?.data?.dateFormat || 'YYYY-MM-DD',
       numberFormat: savedDraft?.data?.numberFormat || 'en-US',
-      taxRate: typeof savedDraft?.data?.taxRate === 'number' ? savedDraft?.data.taxRate : 18,
+      taxRate: 0,
       lowStockThreshold:
         typeof savedDraft?.data?.lowStockThreshold === 'number'
           ? savedDraft.data.lowStockThreshold
@@ -608,21 +608,6 @@ export function OnboardingPage() {
                   </option>
                 ))}
               </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                {t('onboarding.taxRate')}
-              </label>
-              <input
-                type="number"
-                step="0.1"
-                {...form.register('taxRate', { valueAsNumber: true })}
-                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular focus:outline-none focus:ring-2 focus:ring-teal-600"
-              />
-              {form.formState.errors.taxRate && (
-                <p className="text-xs text-red-600 mt-1">{form.formState.errors.taxRate.message || t('common.errorOccurred')}</p>
-              )}
             </div>
 
             <div>

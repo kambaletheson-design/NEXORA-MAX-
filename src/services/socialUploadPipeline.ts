@@ -1,5 +1,6 @@
 import {
   buildSocialUploadFingerprint,
+  isSafeHttpUrl,
   normalizeVideoMimeType,
   validateRawSocialVideoFile,
   validateSocialImageFile,
@@ -58,6 +59,7 @@ export interface SocialPostUploadRequest {
   caption: string;
   description?: string;
   file: File | null;
+  files?: File[];
   videoDurationSec?: number;
   products: SocialProductItem[];
   visibility: SocialVisibility;
@@ -91,6 +93,14 @@ export interface PipelinePreparedMedia {
   mediaBlob: Blob;
   mediaMimeType: string;
   mediaFileName: string;
+  mediaItems?: Array<{
+    blob: Blob;
+    mimeType: string;
+    fileName: string;
+    optimizedBytes: number;
+    originalBytes: number;
+    uploadedUrl?: string;
+  }>;
   posterBlob: Blob | null;
   posterMimeType: string;
   durationSec?: number;
@@ -99,6 +109,7 @@ export interface PipelinePreparedMedia {
   optimizedBytes: number;
   uploadedPosterUrl?: string;
   uploadedMediaUrl?: string;
+  uploadedMediaUrls?: string[];
 }
 
 export interface PipelineDependencies {
@@ -139,6 +150,7 @@ export interface PipelineDependencies {
     caption: string;
     description?: string;
     mediaUrl?: string;
+    mediaUrls?: string[];
     posterUrl?: string;
     mediaMimeType?: string;
     mediaSizeBytes?: number;
@@ -161,12 +173,14 @@ export interface PipelineDependencies {
     caption: string;
     description?: string;
     selectedFile: File | null;
+    selectedFiles?: File[];
     videoDurationSec?: number;
     preCompressedVideoBlob?: Blob;
     preCompressedMimeType?: string;
     preExtractedPosterBlob?: Blob | null;
     preExtractedPosterMimeType?: string;
     uploadedMediaUrl?: string;
+    uploadedMediaUrls?: string[];
     uploadedPosterUrl?: string;
     products: SocialProductItem[];
     visibility: SocialVisibility;
@@ -268,14 +282,19 @@ export function createSocialPostUploadPipelineExecutor(
   deps: PipelineDependencies = createDefaultPipelineDeps(),
 ) {
   function buildRequestFingerprint(req: SocialPostUploadRequest): string {
+    const primaryFile = req.files && req.files.length > 0 ? req.files[0] : req.file;
+    const totalSize =
+      req.files && req.files.length > 0
+        ? req.files.reduce((acc, f) => acc + f.size, 0)
+        : req.file?.size;
     return buildSocialUploadFingerprint({
       uid: req.uid,
       businessId: req.businessId,
       postType: req.type,
       caption: req.caption,
-      fileName: req.file?.name,
-      fileSize: req.file?.size,
-      fileLastModified: req.file?.lastModified,
+      fileName: primaryFile?.name,
+      fileSize: totalSize,
+      fileLastModified: primaryFile?.lastModified,
     });
   }
 
@@ -342,12 +361,14 @@ export function createSocialPostUploadPipelineExecutor(
         caption: req.caption,
         description: req.description,
         selectedFile: req.file,
+        selectedFiles: req.type === 'photo' ? (req.files && req.files.length > 0 ? req.files : req.file ? [req.file] : undefined) : undefined,
         videoDurationSec: prepared?.durationSec ?? req.videoDurationSec,
         preCompressedVideoBlob: req.type === 'video' ? prepared?.mediaBlob : undefined,
         preCompressedMimeType: req.type === 'video' ? prepared?.mediaMimeType : undefined,
         preExtractedPosterBlob: req.type === 'video' ? prepared?.posterBlob : undefined,
         preExtractedPosterMimeType: req.type === 'video' ? prepared?.posterMimeType : undefined,
         uploadedMediaUrl: prepared?.uploadedMediaUrl,
+        uploadedMediaUrls: prepared?.uploadedMediaUrls,
         uploadedPosterUrl: prepared?.uploadedPosterUrl,
         products: req.products,
         visibility: req.visibility,
@@ -363,11 +384,15 @@ export function createSocialPostUploadPipelineExecutor(
 
     const prepareMediaIfNeeded = async (): Promise<PipelinePreparedMedia | null> => {
       if (prepared) return prepared;
-      if (!req.file) return null;
-
-      if (req.type === 'photo') {
-        const check = validateSocialImageFile(req.file);
-        if (!check.valid) throw new Error(check.message || 'Invalid image file.');
+      const photoList =
+        req.type === 'photo'
+          ? (req.files && req.files.length > 0 ? req.files : req.file ? [req.file] : []).slice(0, 6)
+          : [];
+      if (req.type === 'photo' && photoList.length > 0) {
+        for (const f of photoList) {
+          const check = validateSocialImageFile(f);
+          if (!check.valid) throw new Error(check.message || 'Invalid image file.');
+        }
 
         emit({
           stage: 'optimizing',
@@ -375,17 +400,38 @@ export function createSocialPostUploadPipelineExecutor(
           etaSeconds: null,
         });
 
-        const opt = await deps.optimizeImage(req.file);
+        const mediaItems: NonNullable<PipelinePreparedMedia['mediaItems']> = [];
+        let origSum = 0;
+        let optSum = 0;
+        for (let i = 0; i < photoList.length; i++) {
+          const opt = await deps.optimizeImage(photoList[i]);
+          origSum += opt.originalBytes;
+          optSum += opt.optimizedBytes;
+          mediaItems.push({
+            blob: opt.blob,
+            mimeType: opt.mimeType,
+            fileName: opt.fileName,
+            optimizedBytes: opt.optimizedBytes,
+            originalBytes: opt.originalBytes,
+          });
+          emit({
+            stage: 'optimizing',
+            progressPct: Math.round(((i + 1) / photoList.length) * 100),
+          });
+        }
+
         prepared = {
           postId,
-          mediaBlob: opt.blob,
-          mediaMimeType: opt.mimeType,
-          mediaFileName: opt.fileName,
+          mediaBlob: mediaItems[0].blob,
+          mediaMimeType: mediaItems[0].mimeType,
+          mediaFileName: mediaItems[0].fileName,
+          mediaItems,
           posterBlob: null,
           posterMimeType: 'image/webp',
-          compressed: opt.optimizedBytes < opt.originalBytes,
-          originalBytes: opt.originalBytes,
-          optimizedBytes: opt.optimizedBytes,
+          compressed: optSum < origSum,
+          originalBytes: origSum,
+          optimizedBytes: optSum,
+          uploadedMediaUrls: [],
         };
         emit({
           compressed: prepared.compressed,
@@ -395,6 +441,7 @@ export function createSocialPostUploadPipelineExecutor(
         });
         return prepared;
       }
+      if (!req.file) return null;
 
       if (req.type === 'video') {
         const rawPrelim = validateRawSocialVideoFile(req.file);
@@ -541,39 +588,91 @@ export function createSocialPostUploadPipelineExecutor(
           media.uploadedMediaUrl = await activeController.promise;
           activeController = null;
         }
-      } else if (media && req.type === 'photo' && !media.uploadedMediaUrl) {
-        const photoPath = `social_media/${req.uid}/posts/${postId}_${media.mediaFileName}`;
-        emit({
-          stage: 'uploading_photo',
-          progressPct: 0,
-          bytesTransferred: 0,
-          totalBytes: media.mediaBlob.size,
-          bytesPerSecond: 0,
-          etaSeconds: null,
-        });
-        activeController = deps.startStorageUpload(
-          photoPath,
-          media.mediaBlob,
-          media.mediaMimeType,
-          (info) => {
-            if (userPaused || userCancelled) return;
-            emit({
-              stage: 'uploading_photo',
-              progressPct: info.pct,
-              bytesTransferred: info.bytesTransferred,
-              totalBytes: info.totalBytes,
-              bytesPerSecond: info.bytesPerSecond,
-              etaSeconds: info.etaSeconds,
-            });
-          },
+      } else if (media && req.type === 'photo') {
+        const items =
+          media.mediaItems && media.mediaItems.length > 0
+            ? media.mediaItems
+            : [
+                {
+                  blob: media.mediaBlob,
+                  mimeType: media.mediaMimeType,
+                  fileName: media.mediaFileName,
+                  optimizedBytes: media.optimizedBytes,
+                  originalBytes: media.originalBytes,
+                  uploadedUrl: media.uploadedMediaUrl,
+                },
+              ];
+        const totalPhotoBytes = Math.max(
+          1,
+          items.reduce((acc, it) => acc + (it.blob.size || it.optimizedBytes || 0), 0),
         );
-        media.uploadedMediaUrl = await activeController.promise;
-        activeController = null;
+        let bytesBeforeCurrent = 0;
+        const confirmedUrls: string[] = [];
+
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (item.uploadedUrl && isSafeHttpUrl(item.uploadedUrl)) {
+            confirmedUrls.push(item.uploadedUrl);
+            bytesBeforeCurrent += item.blob.size || item.optimizedBytes || 0;
+            continue;
+          }
+          const photoPath =
+            items.length === 1
+              ? `social_media/${req.uid}/posts/${postId}_${item.fileName}`
+              : `social_media/${req.uid}/posts/${postId}_${i}_${item.fileName}`;
+          emit({
+            stage: 'uploading_photo',
+            progressPct: Math.round((bytesBeforeCurrent / totalPhotoBytes) * 100),
+            bytesTransferred: bytesBeforeCurrent,
+            totalBytes: totalPhotoBytes,
+            bytesPerSecond: 0,
+            etaSeconds: null,
+          });
+          activeController = deps.startStorageUpload(
+            photoPath,
+            item.blob,
+            item.mimeType,
+            (info) => {
+              if (userPaused || userCancelled) return;
+              const combinedBytes = bytesBeforeCurrent + info.bytesTransferred;
+              emit({
+                stage: 'uploading_photo',
+                progressPct: Math.min(100, Math.round((combinedBytes / totalPhotoBytes) * 100)),
+                bytesTransferred: combinedBytes,
+                totalBytes: totalPhotoBytes,
+                bytesPerSecond: info.bytesPerSecond,
+                etaSeconds: info.etaSeconds,
+              });
+            },
+          );
+          const url = await activeController.promise;
+          activeController = null;
+          if (!isSafeHttpUrl(url)) {
+            throw new Error('Photo upload did not return a confirmed storage URL.');
+          }
+          item.uploadedUrl = url;
+          confirmedUrls.push(url);
+          bytesBeforeCurrent += item.blob.size || item.optimizedBytes || 0;
+          media.uploadedMediaUrls = [...confirmedUrls];
+          if (!media.uploadedMediaUrl) media.uploadedMediaUrl = confirmedUrls[0];
+        }
+        media.uploadedMediaUrls = confirmedUrls;
+        media.uploadedMediaUrl = confirmedUrls[0];
       }
 
       if (userCancelled) {
         emit({ stage: 'cancelled', etaSeconds: null });
         return snapshot;
+      }
+
+      if (req.type === 'video' && !isSafeHttpUrl(media?.uploadedMediaUrl)) {
+        throw new Error('Video upload did not return a confirmed storage URL. Post was not published.');
+      }
+      if (
+        req.type === 'photo' &&
+        (!media?.uploadedMediaUrls || media.uploadedMediaUrls.filter((u) => isSafeHttpUrl(u)).length === 0)
+      ) {
+        throw new Error('Photo upload did not return a confirmed storage URL. Post was not published.');
       }
 
       emit({
@@ -599,6 +698,7 @@ export function createSocialPostUploadPipelineExecutor(
         caption: req.caption,
         description: req.description,
         mediaUrl: media?.uploadedMediaUrl,
+        mediaUrls: req.type === 'photo' ? media?.uploadedMediaUrls : undefined,
         posterUrl: media?.uploadedPosterUrl,
         mediaMimeType: media?.mediaMimeType,
         mediaSizeBytes: media?.optimizedBytes,

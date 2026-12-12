@@ -3,8 +3,10 @@ import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
+  Bell,
   Bookmark,
   Building2,
+  Check,
   CheckCircle2,
   Compass,
   Film,
@@ -46,6 +48,9 @@ import {
   fetchUserSocialEngagement,
   incrementPostShare,
   incrementPostView,
+  markAllSocialNotificationsRead,
+  markSocialNotificationRead,
+  subscribeSocialNotifications,
   toggleSocialFollow,
   toggleSocialLike,
   toggleSocialSave,
@@ -57,6 +62,7 @@ import type {
   SocialBusinessProfile,
   SocialInquiry,
   SocialInquiryStatus,
+  SocialNotification,
   SocialPost,
   SocialProductItem,
   SocialStatus,
@@ -130,6 +136,7 @@ export function SocialPage() {
 
   // Modals & Drawers
   const [composerOpen, setComposerOpen] = useState(false);
+  const [editingPost, setEditingPost] = useState<SocialPost | null>(null);
   const [statusComposerOpen, setStatusComposerOpen] = useState(false);
   const [viewingStatus, setViewingStatus] = useState<SocialStatus | null>(null);
   const [viewingBusinessModal, setViewingBusinessModal] = useState<{
@@ -156,6 +163,19 @@ export function SocialPage() {
   const [errorBanner, setErrorBanner] = useState('');
   const [usingCachedFeed, setUsingCachedFeed] = useState(false);
   const [feedCachedAtIso, setFeedCachedAtIso] = useState<string | null>(null);
+  const [socialNotifications, setSocialNotifications] = useState<SocialNotification[]>([]);
+  const [notifOpen, setNotifOpen] = useState(false);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setSocialNotifications([]);
+      return;
+    }
+    const unsub = subscribeSocialNotifications(user.uid, setSocialNotifications);
+    return () => unsub();
+  }, [user?.uid]);
+
+  const unreadNotifCount = socialNotifications.filter((n) => !n.isRead).length;
 
   const toastTimerRef = useRef<number | null>(null);
 
@@ -424,7 +444,12 @@ export function SocialPage() {
       ),
     );
     try {
-      await toggleSocialLike(post.id, user.uid, currentlyLiked);
+      await toggleSocialLike(post.id, user.uid, currentlyLiked, {
+        recipientUid: post.ownerId,
+        actorName: profile?.displayName || activeBusiness?.name || 'Member',
+        businessId: post.businessId,
+        postPreview: post.caption,
+      });
     } catch (err) {
       setErrorBanner(extractSocialErrorMessage(err));
       void loadSocialWorkspace();
@@ -645,6 +670,20 @@ export function SocialPage() {
 
             <button
               type="button"
+              onClick={() => setNotifOpen((prev) => !prev)}
+              aria-label={t('social.notifications.title')}
+              className="relative inline-flex items-center justify-center w-[42px] h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotifCount > 0 && (
+                <span className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                  {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleOpenProfile(activeBusiness.id, true)}
               className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
             >
@@ -654,6 +693,104 @@ export function SocialPage() {
           </>
         }
       />
+
+      {notifOpen && (
+        <div
+          role="region"
+          aria-label={t('social.notifications.title')}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-lg p-4 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-2">
+              <Bell className="w-4 h-4 text-[#079B87]" />
+              <h2 className="text-sm font-display font-bold text-slate-900 dark:text-slate-100">
+                {t('social.notifications.title')}
+              </h2>
+              {unreadNotifCount > 0 && (
+                <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  ({unreadNotifCount})
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {unreadNotifCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void markAllSocialNotificationsRead(socialNotifications)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>{t('social.notifications.markAllRead')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setNotifOpen(false)}
+                aria-label={t('common.close')}
+                className="p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {socialNotifications.length === 0 ? (
+            <div className="py-5 text-center text-xs text-slate-500 dark:text-slate-400">
+              {t('social.notifications.empty')}
+            </div>
+          ) : (
+            <ul className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+              {socialNotifications.map((n) => (
+                <li key={n.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!n.isRead) void markSocialNotificationRead(n.id);
+                      if (n.businessId && n.type === 'follow') {
+                        setNotifOpen(false);
+                        void handleOpenProfile(n.businessId);
+                      } else if (n.postId) {
+                        const targetPost = postById.get(n.postId);
+                        if (targetPost) {
+                          setNotifOpen(false);
+                          setCommentsPost(targetPost);
+                        }
+                      }
+                    }}
+                    className={`w-full text-start px-3 py-2.5 rounded-lg flex items-start gap-2.5 transition-colors ${
+                      n.isRead
+                        ? 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                        : 'bg-teal-50/60 dark:bg-teal-950/25 hover:bg-teal-50 dark:hover:bg-teal-950/40'
+                    }`}
+                  >
+                    <span
+                      className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
+                        n.isRead ? 'bg-slate-300 dark:bg-slate-700' : 'bg-[#079B87]'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="text-xs text-slate-800 dark:text-slate-100">
+                        <span className="font-semibold">{n.actorName}</span>{' '}
+                        <span className="text-slate-600 dark:text-slate-300">
+                          {t(`social.notifications.types.${n.type}`)}
+                        </span>
+                      </div>
+                      {n.preview && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {n.preview}
+                        </div>
+                      )}
+                      <div className="text-[10px] text-slate-400 font-mono-tabular">
+                        {fmtDateTime(n.createdAtIso || n.createdAt)}
+                      </div>
+                    </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Inline Notifications & Error Feedback */}
       {toast && (
@@ -889,6 +1026,10 @@ export function SocialPage() {
                     }
                     onReportPost={(p) => setReportTargetPost(p)}
                     onBlockOwner={(p) => void handleBlockOwner(p)}
+                    onEditPost={(p) => {
+                      setEditingPost(p);
+                      setComposerOpen(true);
+                    }}
                     onDeletePost={(p) => setConfirmDeleteTarget(p)}
                     onFirstVideoPlay={(postId) => void incrementPostView(postId)}
                     formatDateTime={fmtDateTime}
@@ -931,10 +1072,18 @@ export function SocialPage() {
           business={activeBusiness}
           socialProfile={ownSocialProfile}
           inventoryProducts={inventoryProducts}
-          onClose={() => setComposerOpen(false)}
+          editingPost={editingPost}
+          onClose={() => {
+            setComposerOpen(false);
+            setEditingPost(null);
+          }}
           onPublished={(created) => {
             setPosts((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
             showToast('Published to NEXORA SOCIAL.');
+          }}
+          onUpdated={(updated) => {
+            setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+            showToast('Post updated.');
           }}
           onQueuedOffline={() => {
             showToast(t('offline.socialQueuedToast'));

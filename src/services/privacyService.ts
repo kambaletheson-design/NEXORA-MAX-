@@ -25,13 +25,25 @@ import { auth, db, googleProvider } from '../lib/firebase';
 import { clearAllNexoraDrafts } from '../lib/draftStorage';
 import { buildPrivacyExportBundle } from '../../shared/securityHardening';
 import type {
+  AiConversation,
+  AiReport,
+  AuditLog,
   Business,
   Customer,
+  DebtPaymentRecord,
+  DebtRecord,
+  Employee,
   Expense,
+  Income,
   LoginActivityRecord,
   Product,
+  Purchase,
   Sale,
   Shipment,
+  SocialBusinessProfile,
+  SocialPost,
+  StockMovementRecord,
+  Supplier,
   SupportedLanguage,
 } from '../types/domain';
 
@@ -174,12 +186,43 @@ export async function exportOwnerWorkspaceData(params: {
   businesses: Business[];
   activeBusinessId: string | null;
 }): Promise<{ counts: Record<string, number> }> {
-  const [products, sales, expenses, customers, shipments, loginActivity] = await Promise.all([
+  const [
+    products,
+    sales,
+    debts,
+    debtPayments,
+    incomes,
+    expenses,
+    purchases,
+    customers,
+    suppliers,
+    employees,
+    stockMovements,
+    shipments,
+    aiReports,
+    aiConversations,
+    socialPosts,
+    socialBusinessProfiles,
+    auditLogs,
+    loginActivity,
+  ] = await Promise.all([
     fetchOwnerDocs<Product>('products', params.user.uid),
     fetchOwnerDocs<Sale>('sales', params.user.uid),
+    fetchOwnerDocs<DebtRecord>('debts', params.user.uid),
+    fetchOwnerDocs<DebtPaymentRecord>('debt_payments', params.user.uid),
+    fetchOwnerDocs<Income>('incomes', params.user.uid),
     fetchOwnerDocs<Expense>('expenses', params.user.uid),
+    fetchOwnerDocs<Purchase>('purchases', params.user.uid),
     fetchOwnerDocs<Customer>('customers', params.user.uid),
+    fetchOwnerDocs<Supplier>('suppliers', params.user.uid),
+    fetchOwnerDocs<Employee>('employees', params.user.uid),
+    fetchOwnerDocs<StockMovementRecord>('stock_movements', params.user.uid),
     fetchOwnerDocs<Shipment>('shipments', params.user.uid),
+    fetchOwnerDocs<AiReport>('ai_reports', params.user.uid),
+    fetchOwnerDocs<AiConversation>('ai_conversations', params.user.uid),
+    fetchOwnerDocs<SocialPost>('social_posts', params.user.uid),
+    fetchOwnerDocs<SocialBusinessProfile>('social_business_profiles', params.user.uid),
+    fetchOwnerDocs<AuditLog>('audit_logs', params.user.uid),
     fetchOwnerDocs<LoginActivityRecord>('login_activity', params.user.uid),
   ]);
 
@@ -189,9 +232,21 @@ export async function exportOwnerWorkspaceData(params: {
     activeBusinessId: params.activeBusinessId,
     products,
     sales,
+    debts,
+    debtPayments,
+    incomes,
     expenses,
+    purchases,
     customers,
+    suppliers,
+    employees,
+    stockMovements,
     shipments,
+    aiReports,
+    aiConversations,
+    socialPosts,
+    socialBusinessProfiles,
+    auditLogs,
     loginActivity,
   });
 
@@ -211,14 +266,7 @@ export async function exportOwnerWorkspaceData(params: {
   }
 
   return {
-    counts: {
-      businesses: params.businesses.length,
-      products: products.length,
-      sales: sales.length,
-      expenses: expenses.length,
-      customers: customers.length,
-      shipments: shipments.length,
-    },
+    counts: bundle.counts,
   };
 }
 
@@ -278,6 +326,7 @@ export async function deleteUserAccountAndWorkspaceData(params: {
     'marketplace_listings',
     'marketplace_orders',
     'ai_reports',
+    'ai_conversations',
     'employee_access_controls',
     'notification_preferences',
     'daily_business_reports',
@@ -286,6 +335,34 @@ export async function deleteUserAccountAndWorkspaceData(params: {
     'tracking_settings',
     'login_activity',
   ];
+
+  // Clean up AI conversation message subcollections before deleting parent threads
+  try {
+    const convSnap = await getDocs(
+      query(collection(db, 'ai_conversations'), where('ownerId', '==', user.uid)),
+    );
+    for (const convDoc of convSnap.docs) {
+      try {
+        const msgSnap = await getDocs(
+          query(
+            collection(db, 'ai_conversations', convDoc.id, 'messages'),
+            where('ownerId', '==', user.uid),
+          ),
+        );
+        for (let i = 0; i < msgSnap.docs.length; i += 350) {
+          const batch = writeBatch(db);
+          for (const d of msgSnap.docs.slice(i, i + 350)) {
+            batch.delete(d.ref);
+          }
+          await batch.commit();
+        }
+      } catch {
+        // Continue deleting remaining user data cleanly
+      }
+    }
+  } catch {
+    // Ignore if absent
+  }
 
   for (const colName of operationalCollections) {
     await deleteCollectionByOwner(colName, user.uid);

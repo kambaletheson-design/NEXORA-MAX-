@@ -224,7 +224,7 @@
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "category": { "type": "string", "enum": ["inventory_purchase", "rent", "utilities", "payroll", "transport", "marketing", "equipment", "taxes_fees", "other"] },
+        "category": { "type": "string", "enum": ["inventory_purchase", "rent", "utilities", "payroll", "transport", "marketing", "equipment", "taxes_fees", "tax_payment", "other"] },
         "amount": { "type": "number" },
         "vendor": { "type": "string", "maxLength": 120 },
         "paymentMethod": { "type": "string", "enum": ["cash", "mobile_money", "bank_transfer", "card"] },
@@ -574,6 +574,40 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "businessId", "ownerId", "createdBy", "reportType", "prompt", "summary", "model", "createdAt"]
+    },
+    "AiConversation": {
+      "title": "AiConversation",
+      "description": "Owner-private persistent NEXORA AI conversation metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "language": { "type": "string", "minLength": 2, "maxLength": 10 },
+        "messageCount": { "type": "integer" },
+        "lastMessagePreview": { "type": "string", "maxLength": 200 },
+        "lastMessageAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "language", "messageCount", "lastMessagePreview", "lastMessageAtIso", "createdAt", "updatedAt"]
+    },
+    "AiConversationMessage": {
+      "title": "AiConversationMessage",
+      "description": "Immutable owner-private message inside an AI conversation thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 12000 },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "ownerId", "role", "text", "createdAtIso", "createdAt"]
     },
     "AuditLog": {
       "title": "AuditLog",
@@ -1187,6 +1221,7 @@
         "caption": { "type": "string", "minLength": 1, "maxLength": 600 },
         "description": { "type": "string", "maxLength": 2000 },
         "mediaUrl": { "type": "string", "maxLength": 1500 },
+        "mediaUrls": { "type": "array", "maxItems": 6 },
         "posterUrl": { "type": "string", "maxLength": 1500 },
         "mediaMimeType": { "type": "string", "maxLength": 80 },
         "mediaSizeBytes": { "type": "integer", "minimum": 0 },
@@ -1357,6 +1392,25 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "blockerUid", "blockedOwnerUid", "blockedBusinessName", "createdAt"]
+    },
+    "SocialNotification": {
+      "title": "SocialNotification",
+      "description": "Recipient-scoped notifications for Nexora Social follows, likes, comments, replies, messages, and group events.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["follow", "like", "comment", "reply", "message", "group"] },
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "preview": { "type": "string", "maxLength": 240 },
+        "isRead": { "type": "boolean" },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientUid", "actorUid", "actorName", "type", "preview", "isRead", "createdAtIso", "createdAt"]
     },
     "SmartScanHistory": {
       "title": "SmartScanHistory",
@@ -2112,6 +2166,8 @@
     "/marketplace_listings/{listingId}": { "schema": { "$ref": "#/entities/MarketplaceListing" }, "description": "B2B and agricultural produce listings." },
     "/marketplace_orders/{orderId}": { "schema": { "$ref": "#/entities/MarketplaceOrder" }, "description": "B2B marketplace orders and payments." },
     "/ai_reports/{reportId}": { "schema": { "$ref": "#/entities/AiReport" }, "description": "Saved NEXORA AI analytical reports." },
+    "/ai_conversations/{conversationId}": { "schema": { "$ref": "#/entities/AiConversation" }, "description": "Owner-private persistent NEXORA AI conversation threads." },
+    "/ai_conversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/AiConversationMessage" }, "description": "Messages belonging to an owner-private AI conversation thread." },
     "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Append-only business activity audit logs." },
     "/notification_preferences/{prefId}": { "schema": { "$ref": "#/entities/NotificationPreferences" }, "description": "Per-business daily notification schedules, categories, and push settings." },
     "/daily_business_reports/{reportId}": { "schema": { "$ref": "#/entities/DailyBusinessReport" }, "description": "Daily business performance reports with AI-generated analysis grounded in real user records." },
@@ -2142,6 +2198,7 @@
     "/social_inquiries/{inquiryId}": { "schema": { "$ref": "#/entities/SocialInquiry" }, "description": "Private buyer-to-business product inquiries and order requests." },
     "/social_reports/{reportId}": { "schema": { "$ref": "#/entities/SocialReport" }, "description": "Social commerce moderation reports." },
     "/social_blocks/{blockId}": { "schema": { "$ref": "#/entities/SocialBlock" }, "description": "Blocked social business owners indexed as blockerUid_blockedOwnerUid." },
+    "/social_notifications/{notificationId}": { "schema": { "$ref": "#/entities/SocialNotification" }, "description": "Persistent recipient-scoped notifications for Nexora Social activity." },
     "/smart_scans/{scanRecordId}": { "schema": { "$ref": "#/entities/SmartScanHistory" }, "description": "Confirmed NEXORA SMART SCAN history records scoped strictly to business owner." },
     "/messaging_profiles/{userId}": { "schema": { "$ref": "#/entities/MessagingProfile" }, "description": "Non-PII directory profile for user search and real-time online status." },
     "/messaging_blocks/{blockId}": { "schema": { "$ref": "#/entities/MessagingBlock" }, "description": "User messaging block pairs." },

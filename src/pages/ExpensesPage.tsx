@@ -10,6 +10,7 @@ import {
   Clock,
   Download,
   Edit3,
+  Landmark,
   Layers,
   Plus,
   Receipt,
@@ -58,6 +59,7 @@ const expenseSchema = z.object({
     'marketing',
     'equipment',
     'taxes_fees',
+    'tax_payment',
     'other',
   ]),
   amount: z.number().positive().max(MAX_FINANCIAL_AMOUNT),
@@ -243,6 +245,26 @@ export function ExpensesPage() {
     setModalOpen(true);
   };
 
+  const openNewTaxPayment = () => {
+    setEditingExpense(null);
+    setFormError(null);
+    expenseClientTxIdRef.current = generateEntityId('txexp');
+    form.reset({
+      title: '',
+      category: 'tax_payment',
+      amount: 0,
+      vendor: '',
+      paymentMethod: 'mobile_money',
+      paymentStatus: 'paid',
+      obligationType: 'tax',
+      dueDate: '',
+      reference: '',
+      expenseDate: todayBizDate,
+      notes: '',
+    });
+    setModalOpen(true);
+  };
+
   const openEdit = (exp: Expense) => {
     setEditingExpense(exp);
     setFormError(null);
@@ -273,7 +295,9 @@ export function ExpensesPage() {
     try {
       const cleanDueDate = values.dueDate?.trim() || '';
       const resolvedPayStatus: ExpensePaymentStatus = values.paymentStatus || 'paid';
-      const resolvedObligationType: ExpenseObligationType = values.obligationType || 'other';
+      const resolvedObligationType: ExpenseObligationType =
+        values.category === 'tax_payment' ? 'tax' : values.obligationType || 'other';
+      const cleanReference = values.reference?.trim() || '';
       const res = editingExpense
         ? await updateExpense(
             editingExpense,
@@ -284,6 +308,7 @@ export function ExpensesPage() {
               obligationType: resolvedObligationType,
               category: values.category as ExpenseCategory,
               paymentMethod: values.paymentMethod as ExpensePaymentMethod,
+              reference: cleanReference,
             },
             user.uid,
             txId,
@@ -294,6 +319,7 @@ export function ExpensesPage() {
             actorUid: user.uid,
             ...values,
             dueDate: cleanDueDate || undefined,
+            reference: cleanReference || undefined,
             paymentStatus: resolvedPayStatus,
             obligationType: resolvedObligationType,
             currency: activeBusiness.currency,
@@ -426,6 +452,14 @@ export function ExpensesPage() {
             >
               <Download className="w-3.5 h-3.5" />
               {t('common.exportCsv')}
+            </button>
+            <button
+              type="button"
+              onClick={openNewTaxPayment}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+            >
+              <Landmark className="w-3.5 h-3.5" />
+              {t('expenses.recordTaxPayment')}
             </button>
             <button
               type="button"
@@ -759,7 +793,11 @@ export function ExpensesPage() {
             <div className="p-6">
               <div className="flex items-center justify-between mb-4">
                 <h2 className="text-lg font-display font-semibold text-[#101B35] dark:text-white">
-                  {editingExpense ? t('expenses.editExpense') : t('expenses.addExpense')}
+                  {editingExpense
+                    ? t('expenses.editExpense')
+                    : form.watch('category') === 'tax_payment'
+                      ? t('expenses.recordTaxPayment')
+                      : t('expenses.addExpense')}
                 </h2>
                 <button
                   type="button"
@@ -778,9 +816,18 @@ export function ExpensesPage() {
 
               <form onSubmit={form.handleSubmit(handleSave)} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-medium mb-1">{t('expenses.expenseTitle')}</label>
+                  <label className="block text-xs font-medium mb-1">
+                    {form.watch('category') === 'tax_payment'
+                      ? t('expenses.taxDescription')
+                      : t('expenses.expenseTitle')}
+                  </label>
                   <input
                     type="text"
+                    placeholder={
+                      form.watch('category') === 'tax_payment'
+                        ? t('expenses.taxDescriptionPlaceholder')
+                        : undefined
+                    }
                     {...form.register('title')}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
                   />
@@ -793,7 +840,13 @@ export function ExpensesPage() {
                   <div>
                     <label className="block text-xs font-medium mb-1">{t('expenses.category')}</label>
                     <select
-                      {...form.register('category')}
+                      {...form.register('category', {
+                        onChange: (e) => {
+                          if (e.target.value === 'tax_payment') {
+                            form.setValue('obligationType', 'tax');
+                          }
+                        },
+                      })}
                       className="w-full min-h-[48px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
                     >
                       {EXPENSE_CATEGORIES.map((cat) => (
@@ -804,7 +857,11 @@ export function ExpensesPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('common.amount')}</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {form.watch('category') === 'tax_payment'
+                        ? t('expenses.taxAmount')
+                        : t('common.amount')}
+                    </label>
                     <CurrencyInput
                       allowDecimals
                       allowZero={false}
@@ -835,7 +892,11 @@ export function ExpensesPage() {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-medium mb-1">{t('common.date')}</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {form.watch('category') === 'tax_payment'
+                        ? t('expenses.paymentDate')
+                        : t('common.date')}
+                    </label>
                     <input
                       type="date"
                       {...form.register('expenseDate')}

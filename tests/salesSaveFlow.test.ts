@@ -301,7 +301,8 @@ async function runSalesSaveFlowTests() {
     assert.equal(agg.totalOutstandingPayments, 300_000);
   });
 
-  await test('5. computeSaleAmounts guarantees UI/service parity across discounts, VAT, partial/credit payments, and large TZS amounts', () => {
+  await test('5. computeSaleAmounts guarantees ZERO automatic tax across prices, discounts, partial/credit payments, and large TZS amounts', () => {
+    // Even if legacy callers pass applyTax: true or taxRate: 16 / 18, NO tax is added.
     const calcPaid = computeSaleAmounts({
       lines: [
         { quantity: 12.5, unitPrice: 48_000 },
@@ -309,26 +310,41 @@ async function runSalesSaveFlowTests() {
       ],
       discountAmount: 10_000,
       applyTax: true,
-      taxRate: 18,
+      taxRate: 16,
       paymentMethod: 'cash',
     });
     assert.equal(calcPaid.subtotal, 300_600_000.99);
     assert.equal(calcPaid.taxableBase, 300_590_000.99);
-    assert.equal(calcPaid.taxAmount, safeRoundCurrency(safeMultiplyMoney(300_590_000.99, 18) / 100));
-    assert.equal(calcPaid.totalAmount, safeAddMoney(300_590_000.99, calcPaid.taxAmount));
+    assert.equal(calcPaid.taxRate, 0);
+    assert.equal(calcPaid.taxAmount, 0);
+    assert.equal(calcPaid.totalAmount, 300_590_000.99);
     assert.equal(calcPaid.amountPaid, calcPaid.totalAmount);
     assert.equal(calcPaid.balanceDue, 0);
     assert.equal(calcPaid.paymentStatus, 'paid');
     assert.equal(calcPaid.exceedsFinancialLimit, false);
 
+    // Check multiple retail selling prices: customer pays exact selling price only.
+    for (const unitPrice of [10_000, 250_500, 1_250_000]) {
+      const simpleSale = computeSaleAmounts({
+        lines: [{ quantity: 1, unitPrice }],
+        applyTax: true,
+        taxRate: 18,
+        paymentMethod: 'cash',
+      });
+      assert.equal(simpleSale.taxAmount, 0);
+      assert.equal(simpleSale.totalAmount, unitPrice);
+      assert.equal(simpleSale.amountPaid, unitPrice);
+    }
+
     const calcPartial = computeSaleAmounts({
       lines: [{ quantity: 1, unitPrice: 500_000 }],
       discountAmount: 50_000,
-      applyTax: false,
-      taxRate: 18,
+      applyTax: true,
+      taxRate: 16,
       paymentMethod: 'cash',
       amountPaidInput: 150_000,
     });
+    assert.equal(calcPartial.taxAmount, 0);
     assert.equal(calcPartial.totalAmount, 450_000);
     assert.equal(calcPartial.amountPaid, 150_000);
     assert.equal(calcPartial.balanceDue, 300_000);
@@ -337,10 +353,11 @@ async function runSalesSaveFlowTests() {
     const calcUnpaid = computeSaleAmounts({
       lines: [{ quantity: 1, unitPrice: 500_000 }],
       discountAmount: 0,
-      applyTax: false,
-      taxRate: 18,
+      applyTax: true,
+      taxRate: 16,
       paymentMethod: 'credit',
     });
+    assert.equal(calcUnpaid.taxAmount, 0);
     assert.equal(calcUnpaid.paymentStatus, 'unpaid');
     assert.equal(calcUnpaid.amountPaid, 0);
     assert.equal(calcUnpaid.balanceDue, 500_000);

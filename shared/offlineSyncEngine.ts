@@ -680,8 +680,10 @@ export interface OfflineSocialPostPayload {
   mediaMimeType?: string;
   mediaSizeBytes?: number;
   mediaBlobId?: string;
+  mediaBlobIds?: string[];
   posterBlobId?: string;
   uploadedMediaUrl?: string;
+  uploadedMediaUrls?: string[];
   uploadedPosterUrl?: string;
 }
 

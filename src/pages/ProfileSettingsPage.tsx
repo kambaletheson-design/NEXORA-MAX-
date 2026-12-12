@@ -808,20 +808,6 @@ export function ProfileSettingsPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium mb-1">{t('onboarding.taxRate')}</label>
-              <input
-                type="number"
-                step="0.1"
-                {...bizForm.register('taxRate', { valueAsNumber: true })}
-                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono-tabular"
-              />
-              {bizForm.formState.errors.taxRate && (
-                <p className="text-xs text-red-600 mt-1">
-                  {bizForm.formState.errors.taxRate.message || t('common.errorOccurred')}
-                </p>
-              )}
-            </div>
-            <div>
               <label className="block text-xs font-medium mb-1">{t('onboarding.lowStock')}</label>
               <input
                 type="number"
@@ -1214,6 +1200,9 @@ export function ProfileSettingsPage() {
                 {exportBusy === 'csv' ? '...' : t('securityPrivacy.exportCsvBtn')}
               </button>
             </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1 max-w-xl">
+              {t('securityPrivacy.backupNote')}
+            </p>
           </div>
 
           <button

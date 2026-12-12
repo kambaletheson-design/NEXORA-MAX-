@@ -2561,8 +2561,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const resolvedLanguage = input.language || language;
     const resolvedDateFormat = input.dateFormat || activeBusiness?.dateFormat || 'DD MMM YYYY';
     const resolvedNumberFormat = input.numberFormat || activeBusiness?.numberFormat || 'en-US';
-    const resolvedTaxRate =
-      typeof input.taxRate === 'number' ? input.taxRate : activeBusiness?.taxRate ?? 18;
+    const resolvedTaxRate = typeof input.taxRate === 'number' ? input.taxRate : 0;
     const resolvedLowStock =
       typeof input.lowStockThreshold === 'number'
         ? input.lowStockThreshold

@@ -822,6 +822,7 @@ export async function recordSaleAtomic(params: {
   businessId: string;
   ownerId: string;
   actorUid: string;
+  actorName?: string;
   customerName: string;
   customerPhone?: string;
   items: Array<{ product: Product; quantity: number; unitPrice: number }>;
@@ -956,11 +957,35 @@ export async function recordSaleAtomic(params: {
             0,
           );
 
-          // 4. Perform atomic writes (deduct stock + save sale in both scopes + audit log)
+          // 4. Perform atomic writes (deduct stock + immutable stock movement history + save sale in both scopes + audit log)
+          const safeActorName = clampStr(params.actorName || 'Seller', 120) || 'Seller';
           for (const [prodId, remainingQty] of nextStockByProdId.entries()) {
+            const liveProd = liveProductById.get(prodId)!;
+            const prevQty = Math.max(0, roundCurrency(Number(liveProd.quantity) || 0));
+            const soldQty = qtyByProductId.get(prodId) ?? 0;
             tx.update(doc(db, 'products', prodId), {
               quantity: remainingQty,
               updatedAt: serverTimestamp(),
+            });
+
+            const safeProdKey = prodId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'item';
+            const movementId = `stm_sale_${saleData.saleId}_${safeProdKey}`;
+            tx.set(doc(db, 'stock_movements', movementId), {
+              id: movementId,
+              businessId: params.businessId,
+              ownerId: params.ownerId,
+              productId: prodId,
+              productName: clampStr(liveProd.name || 'Product', FIELD_LIMITS.PRODUCT_NAME_MAX) || 'Product',
+              sku: clampStr(liveProd.sku || prodId.slice(0, 16), FIELD_LIMITS.SKU_MAX) || 'ITEM',
+              movementType: 'sale',
+              previousQuantity: prevQty,
+              quantityChange: -soldQty,
+              newQuantity: remainingQty,
+              reason: clampStr(`Sale ${saleData.invoiceNumber} (${saleData.customerName})`, 240),
+              actorUid: params.actorUid,
+              actorName: safeActorName,
+              requiresApproval: false,
+              createdAt: serverTimestamp(),
             });
           }
 

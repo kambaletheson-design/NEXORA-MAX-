@@ -216,6 +216,8 @@ export function computeInventoryTotals(products: readonly Product[]): InventoryT
 }
 
 export interface ComputedSaleAmounts {
+  distinctItems: number;
+  totalUnits: number;
   subtotal: number;
   discountAmount: number;
   taxableBase: number;
@@ -241,6 +243,13 @@ export function computeSaleAmounts(params: {
   paymentMethod?: 'cash' | 'mobile_money' | 'bank_transfer' | 'card' | 'credit';
   amountPaidInput?: number | '';
 }): ComputedSaleAmounts {
+  let distinctItems = 0;
+  const totalUnits = safeSumMoney(params.lines, (l) => {
+    const qty = Math.max(0, Number(l.quantity) || 0);
+    if (qty > 0) distinctItems += 1;
+    return qty;
+  });
+
   const subtotal = safeSumMoney(params.lines, (l) => {
     const qty = Math.max(0, Number(l.quantity) || 0);
     const price = Math.max(0, Number(l.unitPrice) || 0);
@@ -254,10 +263,12 @@ export function computeSaleAmounts(params: {
   const discountAmount = Math.max(0, Math.min(subtotal, rawDiscount));
   const taxableBase = Math.max(0, safeSubtractMoney(subtotal, discountAmount));
 
-  const rawTaxRate = params.applyTax === false ? 0 : Number(params.taxRate ?? 0);
-  const taxRate = Number.isFinite(rawTaxRate) && rawTaxRate > 0 ? Math.min(100, rawTaxRate) : 0;
-  const taxAmount = taxRate > 0 ? safeRoundCurrency(safeMultiplyMoney(taxableBase, taxRate) / 100) : 0;
-  const totalAmount = safeAddMoney(taxableBase, taxAmount);
+  // Automatic sales tax calculation is permanently disabled. Customers pay only
+  // the actual selling price entered (minus any explicit discount). Tax payments
+  // are recorded manually under Expenses (category: 'tax_payment').
+  const taxRate = 0;
+  const taxAmount = 0;
+  const totalAmount = taxableBase;
 
   let amountPaid = totalAmount;
   if (params.paymentMethod === 'credit') {
@@ -282,6 +293,8 @@ export function computeSaleAmounts(params: {
     totalAmount > MAX_FINANCIAL_AMOUNT;
 
   return {
+    distinctItems,
+    totalUnits,
     subtotal,
     discountAmount,
     taxableBase,

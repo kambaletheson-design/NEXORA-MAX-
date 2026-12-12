@@ -743,6 +743,167 @@ async function runTests() {
   assert.ok(statusModalsSrc.includes('uploadAbortRef'));
   assert.ok(statusModalsSrc.includes('signal: controller.signal'));
 
+  // -------------------------------------------------------------------------
+  // 7. Multi-photo upload, retry preservation, unsafe-URL block & .mov fixes
+  // -------------------------------------------------------------------------
+  {
+    const uploadedPaths: string[] = [];
+    let publishAttempts = 0;
+    let publishedPayload: { mediaUrl?: string; mediaUrls?: string[] } | null = null;
+    const p1 = new File([new Uint8Array(512)], 'item_front.jpg', { type: 'image/jpeg' });
+    const p2 = new File([new Uint8Array(512)], 'item_side.jpg', { type: 'image/jpeg' });
+    const p3 = new File([new Uint8Array(512)], 'item_pack.jpg', { type: 'image/jpeg' });
+
+    const executor = createSocialPostUploadPipelineExecutor({
+      allocateId: () => 'socp_multi_001',
+      isOnline: () => true,
+      isLowBandwidth: () => false,
+      inspectVideo: async () => {
+        throw new Error('unused');
+      },
+      compressVideo: async () => {
+        throw new Error('unused');
+      },
+      optimizeImage: async (f) => ({
+        blob: f,
+        mimeType: 'image/webp',
+        fileName: f.name.replace(/\.jpg$/, '.webp'),
+        optimizedBytes: f.size,
+        originalBytes: f.size,
+      }),
+      startStorageUpload: (path, blob, _type, onProgress) => {
+        uploadedPaths.push(path);
+        return {
+          promise: (async () => {
+            onProgress({
+              pct: 100,
+              bytesTransferred: blob.size,
+              totalBytes: blob.size,
+              bytesPerSecond: 100_000,
+              etaSeconds: 0,
+            });
+            return `https://firebasestorage.googleapis.com/v0/b/nexora-max/o/${encodeURIComponent(path)}`;
+          })(),
+          pause: () => true,
+          resume: () => true,
+          cancel: () => true,
+        };
+      },
+      publishPost: async (p) => {
+        publishAttempts += 1;
+        if (publishAttempts === 1) {
+          throw new Error('Failed to fetch: temporary Firestore timeout');
+        }
+        publishedPayload = { mediaUrl: p.mediaUrl, mediaUrls: p.mediaUrls };
+        return { id: p.postId, ...p } as unknown as SocialPost;
+      },
+      queueOffline: async () => ({
+        queueItemId: 'q_multi',
+        clientTxId: 'tx_multi',
+        postId: 'socp_multi_001',
+      }),
+      sleep: async () => {},
+    });
+
+    const run = executor.startRun(
+      {
+        uid: 'u_seller',
+        businessId: 'biz_seller',
+        ownerId: 'u_seller',
+        businessName: 'Arusha Market',
+        businessVerified: false,
+        type: 'photo',
+        category: 'Wholesale',
+        location: 'Arusha',
+        country: 'Tanzania',
+        caption: '3-angle product set',
+        file: p1,
+        files: [p1, p2, p3],
+        products: [],
+        visibility: 'public',
+      },
+      () => {},
+    );
+    const done = await run.promise;
+    assert.equal(done.stage, 'completed');
+    assert.equal(publishAttempts, 2);
+    assert.equal(uploadedPaths.length, 3, 'Already-uploaded photos must NOT re-upload on retry');
+    const finalPublished = publishedPayload as { mediaUrl?: string; mediaUrls?: string[] } | null;
+    assert.equal(finalPublished?.mediaUrls?.length, 3);
+    assert.equal(finalPublished?.mediaUrl, finalPublished?.mediaUrls?.[0]);
+  }
+
+  // Unsafe/empty storage URL MUST fail publish instead of falsely marking completed
+  {
+    const executor = createSocialPostUploadPipelineExecutor({
+      allocateId: () => 'socp_badurl',
+      isOnline: () => true,
+      isLowBandwidth: () => false,
+      inspectVideo: async () => ({
+        durationSec: 10,
+        width: 720,
+        height: 1280,
+        posterBlob: null,
+        posterMimeType: 'image/jpeg',
+        posterPreviewUrl: null,
+      }),
+      compressVideo: async (file) => ({
+        blob: file,
+        mimeType: 'video/mp4',
+        originalBytes: file.size,
+        sizeBytes: file.size,
+        compressed: false,
+        width: 720,
+        height: 1280,
+        decision: decideVideoCompressionStrategy({
+          sizeBytes: file.size,
+          width: 720,
+          height: 1280,
+          durationSec: 10,
+          mimeType: 'video/mp4',
+        }),
+      }),
+      optimizeImage: async (f) => ({
+        blob: f,
+        mimeType: 'image/webp',
+        fileName: f.name,
+        optimizedBytes: f.size,
+        originalBytes: f.size,
+      }),
+      startStorageUpload: () => ({
+        promise: Promise.resolve(''),
+        pause: () => true,
+        resume: () => true,
+        cancel: () => true,
+      }),
+      publishPost: async () => {
+        throw new Error('publishPost must never be called without a confirmed storage URL');
+      },
+      queueOffline: async () => {
+        throw new Error('unused');
+      },
+      sleep: async () => {},
+    });
+    const run = executor.startRun(
+      baseReq(makeFakeVideoFile('clip.mp4', 2_000_000)),
+      () => {},
+    );
+    const snap = await run.promise;
+    assert.equal(snap.stage, 'failed');
+  }
+
+  assert.ok(
+    !videoCompressorSrc.includes("video.crossOrigin = 'anonymous'"),
+    'Local blob video decoding must not set crossOrigin=anonymous',
+  );
+  assert.ok(
+    !videoCompressorSrc.includes("normalizedMime !== 'video/quicktime'"),
+    'Valid <=25 MB .mov files must fall back cleanly when transcoding fails',
+  );
+  const firestoreRules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.ok(firestoreRules.includes("'mediaUrls'"));
+  assert.ok(firestoreRules.includes('incoming().mediaUrls.size() <= 6'));
+
   console.log('ALL NEXORA SOCIAL VIDEO UPLOAD & PLAYBACK TESTS PASSED');
 }
 

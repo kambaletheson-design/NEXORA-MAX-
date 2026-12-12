@@ -11,6 +11,7 @@ import {
   Upload,
   UserCheck,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -22,11 +23,14 @@ import { uploadSocialImage } from '../../lib/mediaOptimizer';
 import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
   adminSetSocialBusinessVerified,
+  fetchSocialFollowersForOwner,
+  fetchSocialFollowingForUser,
   upsertSocialBusinessProfile,
 } from '../../services/nexoraSocialService';
 import type {
   Business,
   SocialBusinessProfile,
+  SocialFollow,
   SocialPost,
   SocialProductItem,
 } from '../../types/domain';
@@ -90,6 +94,30 @@ export function SocialBusinessProfileModal({
   const [verifying, setVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [logoFailed, setLogoFailed] = useState(false);
+  const [followDrawer, setFollowDrawer] = useState<'followers' | 'following' | null>(null);
+  const [followList, setFollowList] = useState<SocialFollow[]>([]);
+  const [followLoading, setFollowLoading] = useState(false);
+
+  const openFollowList = async (mode: 'followers' | 'following') => {
+    setFollowDrawer(mode);
+    setFollowLoading(true);
+    setErrorMsg('');
+    try {
+      if (mode === 'followers') {
+        const ownerId = profile?.ownerId || (isOwner ? currentUid : '');
+        const rows = await fetchSocialFollowersForOwner(businessId, ownerId);
+        setFollowList(rows);
+      } else {
+        const rows = await fetchSocialFollowingForUser(currentUid);
+        setFollowList(rows);
+      }
+    } catch (err) {
+      setFollowList([]);
+      setErrorMsg(getFriendlyErrorMessage(err));
+    } finally {
+      setFollowLoading(false);
+    }
+  };
 
   const bizPosts = posts.filter((p) => p.businessId === businessId && p.moderationStatus === 'active');
   const bizVideos = bizPosts.filter((p) => p.type === 'video');
@@ -360,11 +388,75 @@ export function SocialBusinessProfileModal({
                         {profile?.country || bizPosts[0]?.country || 'Global'}
                       </span>
                     </div>
-                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 font-mono-tabular mt-1.5">
-                      {t('social.followersCount', { count: profile?.followerCount || 0 })}
-                      {' · '}
-                      {bizPosts.length} posts
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-700 dark:text-slate-300 font-mono-tabular mt-1.5">
+                      {isOwner || isAdmin ? (
+                        <button
+                          type="button"
+                          onClick={() => void openFollowList('followers')}
+                          className="underline decoration-dotted underline-offset-2 hover:text-teal-700 dark:hover:text-teal-400"
+                        >
+                          {t('social.followersCount', { count: profile?.followerCount || 0 })}
+                        </button>
+                      ) : (
+                        <span>{t('social.followersCount', { count: profile?.followerCount || 0 })}</span>
+                      )}
+                      {isOwner && (
+                        <>
+                          <span>·</span>
+                          <button
+                            type="button"
+                            onClick={() => void openFollowList('following')}
+                            className="underline decoration-dotted underline-offset-2 hover:text-teal-700 dark:hover:text-teal-400"
+                          >
+                            {t('social.profileModal.followingList')}
+                          </button>
+                        </>
+                      )}
+                      <span>·</span>
+                      <span>{bizPosts.length} posts</span>
                     </div>
+                    {followDrawer && (
+                      <div className="mt-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            <Users className="w-3.5 h-3.5 text-teal-600" />
+                            {followDrawer === 'followers'
+                              ? t('social.profileModal.followersList')
+                              : t('social.profileModal.followingList')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setFollowDrawer(null)}
+                            className="p-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                            aria-label={t('common.close')}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        {followLoading ? (
+                          <div className="text-xs text-slate-500 py-2">...</div>
+                        ) : followList.length === 0 ? (
+                          <div className="text-xs text-slate-500 py-1">
+                            {followDrawer === 'followers'
+                              ? t('social.profileModal.noFollowers')
+                              : t('social.profileModal.noFollowing')}
+                          </div>
+                        ) : (
+                          <ul className="max-h-40 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-700/70">
+                            {followList.map((f) => (
+                              <li
+                                key={f.id}
+                                className="py-1.5 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                                  {followDrawer === 'followers' ? f.followerName : f.businessName}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
                     {profile?.bio && (
                       <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-2 leading-relaxed">
                         {profile.bio}

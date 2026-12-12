@@ -313,6 +313,7 @@ export type ExpenseCategory =
   | 'marketing'
   | 'equipment'
   | 'taxes_fees'
+  | 'tax_payment'
   | 'other';
 
 export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
@@ -324,6 +325,7 @@ export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   'marketing',
   'equipment',
   'taxes_fees',
+  'tax_payment',
   'other',
 ];
 
@@ -1085,6 +1087,30 @@ export interface AiReport {
   prompt: string;
   summary: string;
   model: string;
+  createdAt?: unknown;
+}
+
+export interface AiConversation {
+  id: string;
+  ownerId: string;
+  businessId?: string;
+  title: string;
+  language: SupportedLanguage;
+  messageCount: number;
+  lastMessagePreview: string;
+  lastMessageAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AiConversationMessage {
+  id: string;
+  conversationId: string;
+  ownerId: string;
+  role: 'user' | 'assistant';
+  text: string;
+  note?: string;
+  createdAtIso: string;
   createdAt?: unknown;
 }
 
@@ -2674,6 +2700,7 @@ export interface SocialPost {
   caption: string;
   description?: string;
   mediaUrl?: string;
+  mediaUrls?: string[];
   posterUrl?: string;
   mediaMimeType?: string;
   mediaSizeBytes?: number;
@@ -2712,6 +2739,28 @@ export interface SocialFollow {
   businessOwnerId: string;
   followerUid: string;
   followerName: string;
+  createdAt?: unknown;
+}
+
+export type SocialNotificationType =
+  | 'follow'
+  | 'like'
+  | 'comment'
+  | 'reply'
+  | 'message'
+  | 'group';
+
+export interface SocialNotification {
+  id: string;
+  recipientUid: string;
+  actorUid: string;
+  actorName: string;
+  type: SocialNotificationType;
+  postId?: string;
+  businessId?: string;
+  preview: string;
+  isRead: boolean;
+  createdAtIso: string;
   createdAt?: unknown;
 }
 

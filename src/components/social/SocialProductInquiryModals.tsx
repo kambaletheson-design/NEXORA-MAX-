@@ -412,6 +412,9 @@ export function CommentsDrawer({
         authorName,
         authorBusinessName,
         content: text,
+        postOwnerId: post.ownerId,
+        postBusinessId: post.businessId,
+        parentCommentAuthorUid: replyTo?.authorUid,
       });
       setComments((prev) => [...prev, created]);
       onCommentCountDelta(post.id, 1);
