@@ -1038,6 +1038,94 @@ async function runNexoraAiTests() {
     });
   });
 
+  await test('formatAiErrorForUser distinguishes Vercel, Firebase, Auth, Network, Server Unreachable, Rate Limit, and Timeout errors in Swahili', () => {
+    const offline = formatAiErrorForUser({ errorCode: 'NETWORK_OFFLINE', isNetworkOffline: true, language: 'sw' });
+    const unreachable = formatAiErrorForUser({ errorCode: 'SERVER_UNREACHABLE', language: 'sw' });
+    const vercel = formatAiErrorForUser({ errorCode: 'VERCEL_SERVER_ERROR', status: 500, language: 'sw' });
+    const fbAuth = formatAiErrorForUser({ errorCode: 'FIREBASE_AUTH_ERROR', status: 401, language: 'sw' });
+    const fbDb = formatAiErrorForUser({ errorCode: 'FIREBASE_ERROR', status: 503, language: 'sw' });
+    const notConfigured = formatAiErrorForUser({ errorCode: 'AI_NOT_CONFIGURED', status: 503, language: 'sw' });
+    const rateLimit = formatAiErrorForUser({ errorCode: 'AI_RATE_LIMIT', status: 429, language: 'sw' });
+    const timeout = formatAiErrorForUser({ errorCode: 'AI_TIMEOUT', isTimeout: true, status: 504, language: 'sw' });
+
+    const all = [offline, unreachable, vercel, fbAuth, fbDb, notConfigured, rateLimit, timeout];
+    for (const msg of all) {
+      assert.ok(msg.length > 20, `Expected descriptive message, got: ${msg}`);
+    }
+    assert.equal(new Set(all).size, all.length, 'Every error category must return a distinct user-facing message');
+    assert.ok(vercel.toLowerCase().includes('vercel'));
+    assert.ok(fbDb.toLowerCase().includes('firebase'));
+    assert.ok(fbAuth.toLowerCase().includes('firebase'));
+    assert.ok(!unreachable.toLowerCase().includes('hakuna muunganisho wa intaneti'));
+  });
+
+  await test('POST /api/ai/chat SSE streaming emits status, delta, and done events cleanly', async () => {
+    const parsed = aiChatRequestSchema.safeParse({
+      message: 'Mauzo ya leo?',
+      language: 'sw',
+      stream: true,
+    });
+    assert.equal(parsed.success, true);
+
+    const app = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({ uid: 'u-stream', email: 'stream@example.com', emailVerified: true, disabled: false }),
+        generateContentStream: async (_params, opts) => {
+          opts?.onChunk('**Mauzo** ya leo ');
+          opts?.onChunk('ni TZS 50,000.');
+          return { text: '**Mauzo** ya leo ni TZS 50,000.', modelVersion: 'gemini-4-hydrogen' };
+        },
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          Authorization: 'Bearer tok',
+        },
+        body: JSON.stringify({
+          message: 'Mauzo ya leo?',
+          language: 'sw',
+          stream: true,
+        }),
+      });
+      assert.equal(res.status, 200);
+      assert.ok((res.headers.get('content-type') || '').includes('text/event-stream'));
+      const raw = await res.text();
+      assert.ok(raw.includes('event: status'));
+      assert.ok(raw.includes('event: delta'));
+      assert.ok(raw.includes('event: done'));
+      assert.ok(raw.includes('Mauzo ya leo ni TZS 50,000.'));
+      assert.ok(!raw.includes('"reply":"**Mauzo**'));
+    });
+  });
+
+  await test('POST /api/ai/chat SSE streaming emits event: error when provider fails', async () => {
+    const app = createApiApp({
+      aiDeps: {
+        verifyToken: async () => ({ uid: 'u-stream-err', email: 'err@example.com', emailVerified: true, disabled: false }),
+        generateContentStream: async () => {
+          throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}');
+        },
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok' },
+        body: JSON.stringify({ message: 'Hi', language: 'en', stream: true }),
+      });
+      assert.equal(res.status, 200);
+      const raw = await res.text();
+      assert.ok(raw.includes('event: error'));
+      assert.ok(raw.includes('AI_RATE_LIMIT'));
+    });
+  });
+
   console.log(`\nALL NEXORA AI TESTS PASSED (${passed} suites).`);
 }
 

@@ -33,6 +33,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { FEATURE_FLAGS } from '../config/featureFlags';
+import {
+  extractTrackingCodeFromInput,
+  isValidTrackingCodeFormat,
+} from '../../shared/nexoraTrackEngine';
 import { NexoraBrandLockup } from '../components/layout/NexoraLogo';
 import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
 import { NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
@@ -289,8 +294,16 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   );
 
   const backLabel = useMemo(() => {
-    if (fromSource === 'driver') return t('nexoraConnect.backToDriverBtn');
-    if (fromSource === 'logistics') return t('nexoraConnect.backToLogisticsBtn');
+    if (fromSource === 'driver') {
+      return FEATURE_FLAGS.ENABLE_TRANSPORTATION_MODULE
+        ? t('nexoraConnect.backToDriverBtn')
+        : t('liveTracking.navLabel');
+    }
+    if (fromSource === 'logistics') {
+      return FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
+        ? t('nexoraConnect.backToLogisticsBtn')
+        : t('liveTracking.navLabel');
+    }
     if (fromSource === 'track') return t('nexoraConnect.backToTrackingBtn');
     if (fromSource === 'hub') return t('serviceHub.backToHubBtn');
     return activeBusiness ? t('nav.dashboard') : t('serviceHub.backToHubBtn');
@@ -769,7 +782,16 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     else if (ref.entityType === 'sale') navigate('/sales');
     else if (ref.entityType === 'debt') navigate('/debts');
     else if (ref.entityType === 'shipment') {
-      navigate(activeBusiness ? '/logistics' : '/track');
+      if (FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE && activeBusiness) {
+        navigate('/logistics');
+      } else {
+        const candidate = extractTrackingCodeFromInput(ref.title || ref.subtitle || '');
+        if (candidate && isValidTrackingCodeFormat(candidate)) {
+          navigate(`/track/${encodeURIComponent(candidate)}`);
+        } else {
+          navigate('/track');
+        }
+      }
     }
   };
 

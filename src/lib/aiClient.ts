@@ -41,24 +41,64 @@ export function formatAiErrorForUser(params: {
   const code = (params.errorCode || '').toUpperCase();
   const status = params.status || 0;
 
-  if (params.isNetworkOffline) {
+  if (params.isNetworkOffline || code === 'NETWORK_OFFLINE') {
     if (lang === 'sw') {
-      return 'Hakuna muunganisho wa intaneti au seva haikufikiwa. Tafadhali kagua intaneti yako kisha ujaribu tena.';
+      return 'Hakuna muunganisho wa intaneti kwenye kifaa chako. Tafadhali kagua intaneti yako kisha ujaribu tena.';
     }
     if (lang === 'fr') {
-      return 'Impossible de joindre le service IA en raison d’un problème de connexion Internet ou réseau. Vérifiez votre connexion et réessayez.';
+      return 'Aucune connexion Internet détectée sur votre appareil. Vérifiez votre réseau et réessayez.';
     }
-    return 'Unable to reach the AI service due to a network or internet connection issue. Please check your connection and try again.';
+    return 'No internet connection detected on your device. Please check your connection and try again.';
+  }
+
+  if (code === 'SERVER_UNREACHABLE') {
+    if (lang === 'sw') {
+      return 'Intaneti yako ipo lakini seva ya NEXORA AI haikujibu. Tafadhali jaribu tena baada ya muda mfupi.';
+    }
+    if (lang === 'fr') {
+      return 'Votre connexion est active mais le serveur NEXORA IA est injoignable pour le moment. Réessayez dans un instant.';
+    }
+    return 'Your internet connection is active, but the NEXORA AI server could not be reached. Please try again shortly.';
+  }
+
+  if (code === 'VERCEL_SERVER_ERROR') {
+    if (lang === 'sw') {
+      return 'Seva ya uzalishaji ya NEXORA (Vercel) imepata hitilafu ya uendeshaji kabla ya AI kujibu. Tafadhali wasiliana na msimamizi au jaribu tena baadaye.';
+    }
+    if (lang === 'fr') {
+      return 'Le serveur de production NEXORA (Vercel) a rencontré une erreur d’exécution avant la réponse IA. Réessayez plus tard ou contactez l’administrateur.';
+    }
+    return 'The NEXORA production server (Vercel) encountered a runtime error before AI could respond. Please try again later or contact support.';
+  }
+
+  if (code === 'FIREBASE_AUTH_ERROR') {
+    if (lang === 'sw') {
+      return 'Imeshindwa kuthibitisha akaunti yako ya Firebase kwa sasa. Tafadhali ingia tena au jaribu tena.';
+    }
+    if (lang === 'fr') {
+      return 'Impossible de vérifier votre session Firebase pour le moment. Reconnectez-vous ou réessayez.';
+    }
+    return 'Could not verify your Firebase sign-in token right now. Please sign in again or retry.';
+  }
+
+  if (code === 'FIREBASE_ERROR') {
+    if (lang === 'sw') {
+      return 'Seva imeshindwa kusoma taarifa za biashara kutoka hifadhidata ya Firebase kwa sasa. Tafadhali jaribu tena.';
+    }
+    if (lang === 'fr') {
+      return 'Le serveur n’a pas pu lire les données de l’entreprise depuis Firebase pour le moment. Veuillez réessayer.';
+    }
+    return 'The server could not read your business records from Firebase right now. Please try again shortly.';
   }
 
   if (params.isTimeout || status === 504 || status === 408 || code === 'AI_TIMEOUT') {
     if (lang === 'sw') {
-      return 'Muda wa kusubiri jibu la AI umeisha. Tafadhali jaribu kutuma swali lako tena.';
+      return 'Muda wa kusubiri jibu la AI umeisha. Tafadhali jaribu kutuma swali fupi au jaribu tena.';
     }
     if (lang === 'fr') {
-      return 'La requête IA a expiré en attente de réponse. Veuillez renvoyer votre question.';
+      return 'La requête IA a expiré en attente de réponse. Essayez une question plus courte ou réessayez.';
     }
-    return 'The AI request timed out while waiting for a response. Please try sending your question again.';
+    return 'The AI request timed out while waiting for a response. Please try a shorter question or send it again.';
   }
 
   if (code === 'EMAIL_NOT_VERIFIED') {
@@ -103,12 +143,22 @@ export function formatAiErrorForUser(params: {
 
   if (status === 429 || code === 'AI_RATE_LIMIT') {
     if (lang === 'sw') {
-      return 'Kikomo cha matumizi ya AI kwa muda kimefikiwa. Tafadhali subiri sekunde chache kisha ujaribu tena.';
+      return 'Kikomo cha matumizi ya AI (rate limit) kimefikiwa kwa muda. Tafadhali subiri sekunde chache kisha ujaribu tena.';
     }
     if (lang === 'fr') {
-      return 'La limite temporaire de requêtes IA ou de quota est atteinte. Patientez quelques instants puis réessayez.';
+      return 'La limite temporaire de requêtes IA est atteinte. Patientez quelques instants puis réessayez.';
     }
     return 'AI request limit or usage quota was reached temporarily. Please wait a few seconds and try again.';
+  }
+
+  if (code === 'AI_NOT_CONFIGURED') {
+    if (lang === 'sw') {
+      return 'Huduma ya Gemini AI haijasanidiwa kwenye seva hii kwa sasa. Tafadhali wasiliana na msimamizi.';
+    }
+    if (lang === 'fr') {
+      return 'Le service Gemini IA n’est pas encore configuré sur ce serveur. Veuillez contacter l’administrateur.';
+    }
+    return 'The Gemini AI service is not configured on this server yet. Please contact the administrator.';
   }
 
   if (
@@ -118,22 +168,22 @@ export function formatAiErrorForUser(params: {
     code === 'AI_MODEL_NOT_FOUND'
   ) {
     if (lang === 'sw') {
-      return 'Huduma ya AI imeshindwa kuthibitishwa kwa sasa. Tafadhali jaribu tena baadaye au wasiliana na msimamizi.';
+      return 'Ufunguo au ruhusa ya Gemini API imekataliwa na mtoa huduma. Tafadhali wasiliana na msimamizi.';
     }
     if (lang === 'fr') {
-      return 'Le service IA n’a pas pu s’authentifier pour le moment. Réessayez plus tard ou contactez l’administrateur.';
+      return 'La clé ou les autorisations de l’API Gemini ont été refusées. Veuillez contacter l’administrateur.';
     }
-    return 'The AI provider could not authorize this request right now. Please try again later or contact support.';
+    return 'The Gemini API key or permissions were rejected by the provider. Please contact the administrator.';
   }
 
-  if (status === 503 || status === 502 || code === 'AI_UNAVAILABLE' || code === 'AI_NOT_CONFIGURED') {
+  if (status === 503 || status === 502 || code === 'AI_UNAVAILABLE') {
     if (lang === 'sw') {
-      return 'Mtoa huduma wa AI ana msongamano wa maombi au hayupo hewani kwa sasa. Tafadhali jaribu tena baada ya muda mfupi.';
+      return 'Huduma ya Gemini AI ina msongamano wa maombi au haipatikani kwa muda. Tafadhali jaribu tena baada ya muda mfupi.';
     }
     if (lang === 'fr') {
-      return 'Le service IA est temporairement surchargé ou indisponible. Veuillez réessayer dans un instant.';
+      return 'Le service Gemini IA est temporairement surchargé ou indisponible. Veuillez réessayer dans un instant.';
     }
-    return 'The AI provider is temporarily experiencing high demand or is unavailable. Please try again shortly.';
+    return 'The Gemini AI service is temporarily experiencing high demand or is unavailable. Please try again shortly.';
   }
 
   if (status === 400 || status === 413 || code === 'AI_INVALID_REQUEST') {
@@ -155,21 +205,184 @@ export function formatAiErrorForUser(params: {
   return 'A server error occurred while processing your AI request. Please try again.';
 }
 
+const CLIENT_AI_TOTAL_TIMEOUT_MS = 28_000;
+const CLIENT_AI_STREAM_IDLE_TIMEOUT_MS = 18_000;
+
 async function fetchWithTimeout(
   input: RequestInfo | URL,
   init: RequestInit,
-  timeoutMs = 40_000,
-): Promise<Response> {
+  timeoutMs = CLIENT_AI_TOTAL_TIMEOUT_MS,
+): Promise<{ res: Response; controller: AbortController; clear: () => void }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const clear = () => clearTimeout(timer);
   try {
-    return await fetch(input, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
+    const res = await fetch(input, { ...init, signal: controller.signal });
+    return { res, controller, clear };
+  } catch (err) {
+    clear();
+    throw err;
   }
 }
 
+function classifyProxyHttpError(
+  res: Response,
+  rawText: string,
+  payloadErrorCode?: string,
+): string {
+  const vercelErrorHeader = (res.headers.get('x-vercel-error') || '').toUpperCase();
+  const lowerRaw = rawText.toLowerCase();
+
+  if (payloadErrorCode) return payloadErrorCode;
+  if (vercelErrorHeader.includes('TIMEOUT') || lowerRaw.includes('function_invocation_timeout')) {
+    return 'AI_TIMEOUT';
+  }
+  if (
+    vercelErrorHeader ||
+    lowerRaw.includes('function_invocation_failed') ||
+    lowerRaw.includes('function_throttled')
+  ) {
+    return 'VERCEL_SERVER_ERROR';
+  }
+  if (res.status === 429) return 'AI_RATE_LIMIT';
+  if (res.status === 504 || res.status === 408 || /gateway time-?out|timed out/i.test(lowerRaw)) {
+    return 'AI_TIMEOUT';
+  }
+  if (
+    res.status === 503 ||
+    res.status === 502 ||
+    (!rawText.trim() && res.status >= 500) ||
+    (res.status >= 500 && rawText.trim().startsWith('<'))
+  ) {
+    return 'AI_UNAVAILABLE';
+  }
+  if (res.status === 401) return 'AUTH_INVALID';
+  if (res.status === 413 || res.status === 400) return 'AI_INVALID_REQUEST';
+  return 'AI_SERVER_ERROR';
+}
+
+function isDeviceOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
 const inFlightChatRequests = new Map<string, Promise<AiChatResponseResult>>();
+
+async function consumeSseChatStream(params: {
+  res: Response;
+  controller: AbortController;
+  lang: AiSupportedLanguage;
+  onStreamDelta?: (partialText: string) => void;
+}): Promise<AiChatResponseResult> {
+  const { res, controller, lang, onStreamDelta } = params;
+  const reader = res.body?.getReader();
+  if (!reader) {
+    return {
+      ok: false,
+      status: 502,
+      errorCode: 'AI_UNAVAILABLE',
+      errorMessage: formatAiErrorForUser({ status: 502, errorCode: 'AI_UNAVAILABLE', language: lang }),
+      retryable: true,
+    };
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let accumulated = '';
+  let finalReply = '';
+  let finalModel = 'gemini-4-hydrogen';
+  let finalEstimateNote: string | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const resetIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => controller.abort(), CLIENT_AI_STREAM_IDLE_TIMEOUT_MS);
+  };
+
+  try {
+    resetIdle();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      resetIdle();
+      buffer += decoder.decode(value, { stream: true });
+
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop() ?? '';
+
+      for (const frame of frames) {
+        const lines = frame.split('\n');
+        let eventName = 'message';
+        const dataLines: string[] = [];
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length === 0) continue;
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+
+        if (eventName === 'delta' && typeof parsed.text === 'string') {
+          accumulated += parsed.text;
+          onStreamDelta?.(accumulated);
+        } else if (eventName === 'done') {
+          if (typeof parsed.reply === 'string') finalReply = parsed.reply;
+          if (typeof parsed.model === 'string') finalModel = parsed.model;
+          if (typeof parsed.isEstimateNote === 'string') finalEstimateNote = parsed.isEstimateNote;
+        } else if (eventName === 'error') {
+          const status = typeof parsed.status === 'number' ? parsed.status : 500;
+          const errorCode =
+            typeof parsed.errorCode === 'string' ? parsed.errorCode : 'AI_SERVER_ERROR';
+          logDevWarn('NEXORA AI Chat stream error event', {
+            status,
+            errorCode,
+            stage: parsed.stage,
+            serverError: parsed.error,
+          });
+          return {
+            ok: false,
+            status,
+            errorCode,
+            errorMessage: formatAiErrorForUser({
+              status,
+              errorCode,
+              isTimeout: errorCode === 'AI_TIMEOUT',
+              language: lang,
+            }),
+            retryable: status >= 500 || status === 429 || status === 408,
+          };
+        }
+      }
+    }
+
+    const reply = (finalReply || accumulated).trim();
+    if (!reply) {
+      return {
+        ok: false,
+        status: 502,
+        errorCode: 'AI_UNAVAILABLE',
+        errorMessage: formatAiErrorForUser({ status: 502, errorCode: 'AI_UNAVAILABLE', language: lang }),
+        retryable: true,
+      };
+    }
+
+    return {
+      ok: true,
+      reply,
+      model: finalModel,
+      isEstimateNote: finalEstimateNote,
+    };
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    reader.releaseLock();
+  }
+}
 
 export async function requestNexoraAiChat(params: {
   user: User;
@@ -178,10 +391,11 @@ export async function requestNexoraAiChat(params: {
   language?: string | null;
   history: AiChatHistoryItem[];
   businessContext?: Record<string, unknown>;
+  onStreamDelta?: (partialText: string) => void;
 }): Promise<AiChatResponseResult> {
   const lang = normalizeAiLanguage(params.language);
 
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  if (isDeviceOffline()) {
     return {
       ok: false,
       status: 0,
@@ -201,16 +415,20 @@ export async function requestNexoraAiChat(params: {
 
   const normalizedBusinessId = (params.businessId || '').trim();
   const trimmedMessage = params.message.trim().slice(0, 1800);
-  const dedupKey = `${params.user.uid}:${normalizedBusinessId || 'global'}:${lang}:${trimmedMessage}:${outboundHistory.length}`;
-  const existingFlight = inFlightChatRequests.get(dedupKey);
-  if (existingFlight) {
-    return existingFlight;
+  const useStream = typeof params.onStreamDelta === 'function';
+  const dedupKey = `${params.user.uid}:${normalizedBusinessId || 'global'}:${lang}:${useStream ? 's' : 'j'}:${trimmedMessage}:${outboundHistory.length}`;
+  if (!useStream) {
+    const existingFlight = inFlightChatRequests.get(dedupKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
   }
 
   const requestPayload: Record<string, unknown> = {
     message: trimmedMessage,
     language: lang,
     history: outboundHistory,
+    ...(useStream ? { stream: true } : {}),
   };
   if (normalizedBusinessId) {
     requestPayload.businessId = normalizedBusinessId;
@@ -219,87 +437,87 @@ export async function requestNexoraAiChat(params: {
     }
   }
 
-  const sendAttempt = async (forceRefreshToken: boolean) => {
-    const idToken = await params.user.getIdToken(forceRefreshToken);
-    const res = await fetchWithTimeout(
+  const sendAttempt = async (forceRefreshToken: boolean): Promise<AiChatResponseResult | 'RETRY_AUTH'> => {
+    let idToken: string;
+    try {
+      idToken = await params.user.getIdToken(forceRefreshToken);
+    } catch (authErr) {
+      logDevError('NEXORA AI Chat getIdToken failed', authErr);
+      const offline = isDeviceOffline();
+      return {
+        ok: false,
+        status: 401,
+        errorCode: offline ? 'NETWORK_OFFLINE' : 'FIREBASE_AUTH_ERROR',
+        errorMessage: formatAiErrorForUser({
+          isNetworkOffline: offline,
+          errorCode: offline ? 'NETWORK_OFFLINE' : 'FIREBASE_AUTH_ERROR',
+          language: lang,
+        }),
+        retryable: true,
+      };
+    }
+
+    const { res, controller, clear } = await fetchWithTimeout(
       '/api/ai/chat',
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Accept: useStream ? 'text/event-stream, application/json' : 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify(requestPayload),
       },
-      40_000,
+      CLIENT_AI_TOTAL_TIMEOUT_MS,
     );
-    const rawText = await res.text().catch(() => '');
-    let payload: {
-      reply?: string;
-      model?: string;
-      isEstimateNote?: string;
-      error?: string;
-      errorCode?: string;
-      stage?: string;
-    } | null = null;
-    if (rawText) {
-      try {
-        payload = JSON.parse(rawText) as {
-          reply?: string;
-          model?: string;
-          isEstimateNote?: string;
-          error?: string;
-          errorCode?: string;
-          stage?: string;
-        };
-      } catch {
-        payload = null;
-      }
-    }
-    return { res, payload, rawText };
-  };
 
-  const task = (async (): Promise<AiChatResponseResult> => {
     try {
-      let { res, payload, rawText } = await sendAttempt(false);
+      if (res.status === 401 && !forceRefreshToken) {
+        return 'RETRY_AUTH';
+      }
 
-      // Automatically refresh Firebase ID token once if rejected with 401
-      if (res.status === 401) {
-        ({ res, payload, rawText } = await sendAttempt(true));
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && contentType.includes('text/event-stream')) {
+        return await consumeSseChatStream({
+          res,
+          controller,
+          lang,
+          onStreamDelta: params.onStreamDelta,
+        });
+      }
+
+      const rawText = await res.text().catch(() => '');
+      let payload: {
+        reply?: string;
+        model?: string;
+        isEstimateNote?: string;
+        error?: string;
+        errorCode?: string;
+        stage?: string;
+      } | null = null;
+      if (rawText) {
+        try {
+          payload = JSON.parse(rawText) as {
+            reply?: string;
+            model?: string;
+            isEstimateNote?: string;
+            error?: string;
+            errorCode?: string;
+            stage?: string;
+          };
+        } catch {
+          payload = null;
+        }
       }
 
       if (!res.ok || !payload?.reply) {
-        const lowerRaw = rawText.toLowerCase();
-        const isProxyTimeout =
-          res.status === 504 ||
-          res.status === 408 ||
-          (!payload && /function_invocation_timeout|gateway time-?out|timed out/i.test(lowerRaw));
-        const isProxyUnavailable =
-          res.status === 503 ||
-          res.status === 502 ||
-          (!payload &&
-            res.status >= 500 &&
-            (!rawText.trim() || rawText.trim().startsWith('<') || /bad gateway|unavailable/i.test(lowerRaw)));
-
-        const errorCode =
-          payload?.errorCode ||
-          (res.status === 429
-            ? 'AI_RATE_LIMIT'
-            : isProxyTimeout
-              ? 'AI_TIMEOUT'
-              : isProxyUnavailable
-                ? 'AI_UNAVAILABLE'
-                : res.status === 401
-                  ? 'AUTH_INVALID'
-                  : res.status === 413 || res.status === 400
-                    ? 'AI_INVALID_REQUEST'
-                    : 'AI_SERVER_ERROR');
-
+        const errorCode = classifyProxyHttpError(res, rawText, payload?.errorCode);
         logDevWarn('NEXORA AI Chat HTTP error', {
           status: res.status,
           errorCode,
           stage: payload?.stage,
-          contentType: res.headers.get('content-type') || '',
+          vercelError: res.headers.get('x-vercel-error') || undefined,
+          contentType,
           serverError: payload?.error || rawText.slice(0, 140),
         });
 
@@ -313,7 +531,11 @@ export async function requestNexoraAiChat(params: {
             isTimeout: errorCode === 'AI_TIMEOUT',
             language: lang,
           }),
-          retryable: res.status >= 500 || res.status === 429 || res.status === 408,
+          retryable:
+            res.status >= 500 ||
+            res.status === 429 ||
+            res.status === 408 ||
+            errorCode === 'VERCEL_SERVER_ERROR',
         };
       }
 
@@ -323,26 +545,59 @@ export async function requestNexoraAiChat(params: {
         model: payload.model || 'gemini-4-hydrogen',
         isEstimateNote: payload.isEstimateNote,
       };
+    } finally {
+      clear();
+    }
+  };
+
+  const task = (async (): Promise<AiChatResponseResult> => {
+    try {
+      const first = await sendAttempt(false);
+      if (first === 'RETRY_AUTH') {
+        const second = await sendAttempt(true);
+        if (second === 'RETRY_AUTH') {
+          return {
+            ok: false,
+            status: 401,
+            errorCode: 'AUTH_INVALID',
+            errorMessage: formatAiErrorForUser({ status: 401, errorCode: 'AUTH_INVALID', language: lang }),
+            retryable: false,
+          };
+        }
+        return second;
+      }
+      return first;
     } catch (err) {
       const isTimeout = err instanceof Error && err.name === 'AbortError';
-      logDevError('NEXORA AI Chat request exception', err);
+      const offline = !isTimeout && isDeviceOffline();
+      const errorCode = isTimeout
+        ? 'AI_TIMEOUT'
+        : offline
+          ? 'NETWORK_OFFLINE'
+          : 'SERVER_UNREACHABLE';
+      logDevError('NEXORA AI Chat request exception', { errorCode, err });
       return {
         ok: false,
         status: isTimeout ? 504 : 0,
-        errorCode: isTimeout ? 'AI_TIMEOUT' : 'NETWORK_OFFLINE',
+        errorCode,
         errorMessage: formatAiErrorForUser({
           isTimeout,
-          isNetworkOffline: !isTimeout,
+          isNetworkOffline: offline,
+          errorCode,
           language: lang,
         }),
         retryable: true,
       };
     } finally {
-      inFlightChatRequests.delete(dedupKey);
+      if (!useStream) {
+        inFlightChatRequests.delete(dedupKey);
+      }
     }
   })();
 
-  inFlightChatRequests.set(dedupKey, task);
+  if (!useStream) {
+    inFlightChatRequests.set(dedupKey, task);
+  }
   return task;
 }
 
@@ -369,7 +624,7 @@ export async function requestNexoraAiAnalyze(params: {
 }): Promise<AiAnalyzeResponseResult> {
   const lang = normalizeAiLanguage(params.language);
 
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  if (isDeviceOffline()) {
     return {
       ok: false,
       status: 0,
@@ -378,9 +633,26 @@ export async function requestNexoraAiAnalyze(params: {
     };
   }
 
-  const sendAttempt = async (forceRefreshToken: boolean) => {
-    const idToken = await params.user.getIdToken(forceRefreshToken);
-    const res = await fetchWithTimeout(
+  const sendAttempt = async (forceRefreshToken: boolean): Promise<AiAnalyzeResponseResult | 'RETRY_AUTH'> => {
+    let idToken: string;
+    try {
+      idToken = await params.user.getIdToken(forceRefreshToken);
+    } catch (authErr) {
+      logDevError('NEXORA AI Analyze getIdToken failed', authErr);
+      const offline = isDeviceOffline();
+      return {
+        ok: false,
+        status: 401,
+        errorCode: offline ? 'NETWORK_OFFLINE' : 'FIREBASE_AUTH_ERROR',
+        errorMessage: formatAiErrorForUser({
+          isNetworkOffline: offline,
+          errorCode: offline ? 'NETWORK_OFFLINE' : 'FIREBASE_AUTH_ERROR',
+          language: lang,
+        }),
+      };
+    }
+
+    const { res, clear } = await fetchWithTimeout(
       '/api/ai/analyze',
       {
         method: 'POST',
@@ -396,57 +668,97 @@ export async function requestNexoraAiAnalyze(params: {
           businessContext: params.businessContext,
         }),
       },
-      40_000,
+      CLIENT_AI_TOTAL_TIMEOUT_MS,
     );
-    const payload = (await res.json().catch(() => null)) as {
-      summary?: string;
-      model?: string;
-      error?: string;
-      errorCode?: string;
-    } | null;
-    return { res, payload };
+
+    try {
+      if (res.status === 401 && !forceRefreshToken) {
+        return 'RETRY_AUTH';
+      }
+
+      const rawText = await res.text().catch(() => '');
+      let payload: {
+        summary?: string;
+        model?: string;
+        error?: string;
+        errorCode?: string;
+      } | null = null;
+      if (rawText) {
+        try {
+          payload = JSON.parse(rawText) as {
+            summary?: string;
+            model?: string;
+            error?: string;
+            errorCode?: string;
+          };
+        } catch {
+          payload = null;
+        }
+      }
+
+      if (!res.ok || !payload?.summary) {
+        const errorCode = classifyProxyHttpError(res, rawText, payload?.errorCode);
+        logDevWarn('NEXORA AI Analyze HTTP error', {
+          status: res.status,
+          errorCode,
+          vercelError: res.headers.get('x-vercel-error') || undefined,
+          serverError: payload?.error || rawText.slice(0, 140),
+        });
+        return {
+          ok: false,
+          status: res.status,
+          errorCode,
+          errorMessage: formatAiErrorForUser({
+            status: res.status,
+            errorCode,
+            isTimeout: errorCode === 'AI_TIMEOUT',
+            language: lang,
+          }),
+        };
+      }
+
+      return {
+        ok: true,
+        summary: payload.summary,
+        model: payload.model || 'gemini-4-hydrogen',
+      };
+    } finally {
+      clear();
+    }
   };
 
   try {
-    let { res, payload } = await sendAttempt(false);
-    if (res.status === 401) {
-      ({ res, payload } = await sendAttempt(true));
+    const first = await sendAttempt(false);
+    if (first === 'RETRY_AUTH') {
+      const second = await sendAttempt(true);
+      if (second === 'RETRY_AUTH') {
+        return {
+          ok: false,
+          status: 401,
+          errorCode: 'AUTH_INVALID',
+          errorMessage: formatAiErrorForUser({ status: 401, errorCode: 'AUTH_INVALID', language: lang }),
+        };
+      }
+      return second;
     }
-
-    if (!res.ok || !payload?.summary) {
-      const errorCode = payload?.errorCode || 'AI_SERVER_ERROR';
-      logDevWarn('NEXORA AI Analyze HTTP error', {
-        status: res.status,
-        errorCode,
-        serverError: payload?.error,
-      });
-      return {
-        ok: false,
-        status: res.status,
-        errorCode,
-        errorMessage: formatAiErrorForUser({
-          status: res.status,
-          errorCode,
-          language: lang,
-        }),
-      };
-    }
-
-    return {
-      ok: true,
-      summary: payload.summary,
-      model: payload.model || 'gemini-4-hydrogen',
-    };
+    return first;
   } catch (err) {
     const isTimeout = err instanceof Error && err.name === 'AbortError';
-    logDevError('NEXORA AI Analyze request exception', err);
+    const offline = !isTimeout && isDeviceOffline();
+    const errorCode = isTimeout
+      ? 'AI_TIMEOUT'
+      : offline
+        ? 'NETWORK_OFFLINE'
+        : 'SERVER_UNREACHABLE';
+    logDevError('NEXORA AI Analyze request exception', { errorCode, err });
     return {
       ok: false,
       status: isTimeout ? 504 : 0,
-      errorCode: isTimeout ? 'AI_TIMEOUT' : 'NETWORK_OFFLINE',
+      errorCode,
       errorMessage: formatAiErrorForUser({
         isTimeout,
-        isNetworkOffline: !isTimeout,
+        isNetworkOffline: offline,
+        errorCode,
         language: lang,
       }),
     };

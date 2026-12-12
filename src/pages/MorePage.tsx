@@ -40,6 +40,7 @@ import {
   Wheat,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import { useAiAvailability } from '../lib/aiConfig';
 import { ModuleHeader } from '../components/ui/ModuleChrome';
 import { getModuleTheme, type ModuleKey } from '../lib/moduleTheme';
@@ -105,21 +106,38 @@ export function MorePage() {
           { id: 'agroInventory', label: t('more.items.agroInventory'), to: '/agriculture?tab=stock', icon: Boxes, module: 'agriculture', perm: 'inventory' },
         ],
       },
-      {
-        id: 'logistics',
-        title: t('more.categories.logistics'),
-        items: [
-          { id: 'nxDashboard', label: 'NEXORA TRACK', to: '/logistics?tab=dashboard', icon: Truck, module: 'tracking', perm: 'logistics' },
-          { id: 'driverConsole', label: t('logistics.nx.openDriverConsole'), to: '/driver', icon: Truck, module: 'tracking', perm: 'logistics' },
-          { id: 'shipments', label: t('more.items.shipments'), to: '/logistics?tab=shipments', icon: FileSpreadsheet, module: 'tracking', perm: 'logistics' },
-          { id: 'qrScanner', label: t('logistics.nx.tabScanner'), to: '/logistics?tab=scanner', icon: ScanLine, module: 'tracking', perm: 'logistics' },
-          { id: 'deliveries', label: t('more.items.deliveries'), to: '/logistics?tab=deliveries', icon: MapPin, module: 'tracking', perm: 'logistics' },
-          { id: 'vehicles', label: t('more.items.vehicles'), to: '/logistics?tab=vehicles', icon: Truck, module: 'tracking', perm: 'logistics' },
-          { id: 'drivers', label: t('more.items.drivers'), to: '/logistics?tab=drivers', icon: UserCheck, module: 'tracking', perm: 'logistics' },
-          { id: 'cargo', label: t('more.items.cargo'), to: '/logistics?tab=shipments&view=cargo', icon: Package, module: 'tracking', perm: 'logistics' },
-          { id: 'publicTrack', label: t('logistics.nx.publicPortalBtn'), to: '/track', icon: Globe, module: 'tracking' },
-        ],
-      },
+      FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ||
+      FEATURE_FLAGS.ENABLE_DELIVERY_MODULE ||
+      FEATURE_FLAGS.ENABLE_TRANSPORTATION_MODULE
+        ? {
+            id: 'logistics',
+            title: t('more.categories.logistics'),
+            items: [
+              { id: 'nxDashboard', label: 'NEXORA TRACK', to: '/logistics?tab=dashboard', icon: Truck, module: 'tracking', perm: 'logistics' },
+              ...(FEATURE_FLAGS.ENABLE_TRANSPORTATION_MODULE
+                ? [{ id: 'driverConsole', label: t('logistics.nx.openDriverConsole'), to: '/driver', icon: Truck, module: 'tracking' as ModuleKey, perm: 'logistics' as const }]
+                : []),
+              { id: 'shipments', label: t('more.items.shipments'), to: '/logistics?tab=shipments', icon: FileSpreadsheet, module: 'tracking', perm: 'logistics' },
+              { id: 'qrScanner', label: t('logistics.nx.tabScanner'), to: '/logistics?tab=scanner', icon: ScanLine, module: 'tracking', perm: 'logistics' },
+              ...(FEATURE_FLAGS.ENABLE_DELIVERY_MODULE
+                ? [{ id: 'deliveries', label: t('more.items.deliveries'), to: '/logistics?tab=deliveries', icon: MapPin, module: 'tracking' as ModuleKey, perm: 'logistics' as const }]
+                : []),
+              { id: 'vehicles', label: t('more.items.vehicles'), to: '/logistics?tab=vehicles', icon: Truck, module: 'tracking', perm: 'logistics' },
+              ...(FEATURE_FLAGS.ENABLE_TRANSPORTATION_MODULE
+                ? [{ id: 'drivers', label: t('more.items.drivers'), to: '/logistics?tab=drivers', icon: UserCheck, module: 'tracking' as ModuleKey, perm: 'logistics' as const }]
+                : []),
+              { id: 'cargo', label: t('more.items.cargo'), to: '/logistics?tab=shipments&view=cargo', icon: Package, module: 'tracking', perm: 'logistics' },
+              { id: 'publicTrack', label: t('logistics.nx.publicPortalBtn'), to: '/track', icon: Globe, module: 'tracking' },
+            ],
+          }
+        : {
+            id: 'liveTracking',
+            title: t('liveTracking.moreCategoryTitle'),
+            items: [
+              { id: 'liveTrackingMap', label: t('liveTracking.moreOpenLabel'), to: '/track', icon: MapPin, module: 'tracking' },
+              { id: 'liveTrackingCreate', label: t('liveTracking.moreCreateLabel'), to: '/track?register=1', icon: Plus, module: 'tracking' },
+            ],
+          },
       {
         id: 'trade',
         title: t('more.categories.trade'),

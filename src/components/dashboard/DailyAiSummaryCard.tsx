@@ -23,6 +23,7 @@ import type {
   DailyAiSummaryResult,
   DateRangePreset,
 } from '../../types/domain';
+import { FEATURE_FLAGS } from '../../config/featureFlags';
 
 interface DailyAiSummaryCardProps {
   analytics: BusinessAnalytics;
@@ -34,7 +35,7 @@ const AREA_ROUTES: Record<DailyAiOperationalSuggestion['area'], string> = {
   sales: '/sales',
   cashflow: '/reports',
   expenses: '/expenses',
-  logistics: '/logistics',
+  logistics: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? '/logistics' : '/track',
   agriculture: '/agriculture',
 };
 
@@ -155,7 +156,6 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
       setLoading(true);
 
       try {
-        const idToken = await user.getIdToken();
         const businessContext = buildBusinessAiSnapshot(activeBusiness, analytics, range, {
           farms,
           crops,
@@ -173,20 +173,36 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
           todayDate: todayBizDate,
         });
 
-        const res = await fetch('/api/ai/daily-summary', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            businessId: activeBusiness.id,
-            language,
-            todayDate: todayBizDate,
-            focusArea: targetFocus,
-            businessContext,
-          }),
-        });
+        const sendDailySummary = async (token: string) => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 28_000);
+          try {
+            return await fetch('/api/ai/daily-summary', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({
+                businessId: activeBusiness.id,
+                language,
+                todayDate: todayBizDate,
+                focusArea: targetFocus,
+                businessContext,
+              }),
+              signal: controller.signal,
+            });
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+
+        let idToken = await user.getIdToken();
+        let res = await sendDailySummary(idToken);
+        if (res.status === 401) {
+          idToken = await user.getIdToken(true);
+          res = await sendDailySummary(idToken);
+        }
 
         const payload = (await res.json().catch(() => null)) as
           | (Partial<DailyAiSummaryResult> & { error?: string; aiConfigured?: boolean })
@@ -236,6 +252,14 @@ export function DailyAiSummaryCard({ analytics, range }: DailyAiSummaryCardProps
           vehicles,
           shipments,
           orders: marketplaceOrders,
+          products,
+          sales,
+          expenses,
+          incomes,
+          purchases,
+          debts,
+          smartAlertEvaluation,
+          todayDate: todayBizDate,
         });
         const fallbackResult = buildGroundedDailySummaryBrief(
           businessContext,

@@ -19,13 +19,10 @@ const LOCALE_LOADERS: Partial<Record<SupportedLanguage, () => Promise<Record<str
   pt: () => import('../locales/pt').then((m) => m.pt),
   de: () => import('../locales/de').then((m) => m.de),
   zh: () => import('../locales/zh').then((m) => m.zh),
-  ja: () => import('../locales/ja').then((m) => m.ja),
   hi: () => import('../locales/hi').then((m) => m.hi),
   it: () => import('../locales/it').then((m) => m.it),
   ru: () => import('../locales/ru').then((m) => m.ru),
   tr: () => import('../locales/tr').then((m) => m.tr),
-  id: () => import('../locales/id').then((m) => m.id),
-  ko: () => import('../locales/ko').then((m) => m.ko),
 };
 
 const inFlightLocaleLoads = new Map<SupportedLanguage, Promise<void>>();

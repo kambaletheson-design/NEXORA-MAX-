@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import { db } from '../lib/firebase';
 import { setAppLanguage } from '../lib/i18n';
 import { getPublicShipmentByTrackingCode } from '../services/nexoraTrackService';
@@ -108,6 +109,7 @@ export function PublicTrackPage() {
   const { trackingNumber } = useParams<{ trackingNumber?: string }>();
   const [searchParams] = useSearchParams();
   const urlAccessToken = (searchParams.get('token') || '').trim();
+  const wantsRegister = searchParams.get('register') === '1';
   const navigate = useNavigate();
 
   const [queryInput, setQueryInput] = useState(trackingNumber || '');
@@ -123,6 +125,14 @@ export function PublicTrackPage() {
   }>({ checked: false, liveGpsAuthorized: false, reason: 'unauthorized_bare_code', liveLocation: null });
   const [distanceUnit, setDistanceUnit] = useState<GpsDistanceUnit>('km');
   const [sajiliOpen, setSajiliOpen] = useState(false);
+  const autoOpenedRegisterRef = useRef(false);
+
+  useEffect(() => {
+    if (wantsRegister && !autoOpenedRegisterRef.current && user && user.emailVerified) {
+      autoOpenedRegisterRef.current = true;
+      setSajiliOpen(true);
+    }
+  }, [wantsRegister, user]);
   const [myInvites, setMyInvites] = useState<TrackingInvite[]>([]);
   const [inviteBusyId, setInviteBusyId] = useState<string | null>(null);
   const [inviteNotice, setInviteNotice] = useState<string | null>(null);
@@ -624,10 +634,10 @@ export function PublicTrackPage() {
           <div className="p-6 sm:p-8 space-y-4">
             <div className="max-w-2xl space-y-1.5">
               <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-[#101B35] dark:text-white">
-                {t('trackPublic.title')}
+                {FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? t('trackPublic.title') : t('liveTracking.navLabel')}
               </h1>
               <p className="text-sm text-slate-500 dark:text-slate-400">
-                {t('trackPublic.subtitle')}
+                {FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? t('trackPublic.subtitle') : t('liveTracking.hubDesc')}
               </p>
             </div>
 
@@ -656,7 +666,7 @@ export function PublicTrackPage() {
                 disabled={loading}
                 className="inline-flex items-center justify-center gap-2 px-6 min-h-[46px] rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#101B35] text-sm font-semibold disabled:opacity-60 shrink-0 transition-colors"
               >
-                <Truck className="w-4 h-4" />
+                <MapPin className="w-4 h-4" />
                 <span>{loading ? '...' : t('trackPublic.trackBtn')}</span>
               </button>
             </form>
@@ -678,7 +688,9 @@ export function PublicTrackPage() {
                 className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl bg-[#101B35] hover:bg-[#19284D] dark:bg-[#079B87] text-white text-xs font-semibold shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{t('trackPublic.sajiliMzigoBtn')}</span>
+                <span>
+                  {FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? t('trackPublic.sajiliMzigoBtn') : t('liveTracking.createIdBtn')}
+                </span>
               </button>
             </div>
           </div>
@@ -794,6 +806,94 @@ export function PublicTrackPage() {
               {t('trackPublic.notFoundBody', { code: notFoundCode })}
             </p>
           </div>
+        )}
+
+        {!record && !notFoundCode && !loading && (
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 space-y-6 shadow-[0_1px_3px_rgba(16,27,53,0.04)]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h2 className="text-lg sm:text-xl font-display font-bold text-[#101B35] dark:text-white">
+                  {t('liveTracking.guideHeading')}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                  {t('liveTracking.guideSubheading')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!user || !user.emailVerified) {
+                    navigate('/auth');
+                  } else {
+                    setSajiliOpen(true);
+                  }
+                }}
+                className="inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-[#101B35] text-xs sm:text-sm font-bold shrink-0 transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                <span>
+                  {user && user.emailVerified ? t('liveTracking.startNowBtn') : t('liveTracking.signInToStartBtn')}
+                </span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {[
+                {
+                  icon: QrCode,
+                  title: t('liveTracking.steps.createTitle'),
+                  desc: t('liveTracking.steps.createDesc'),
+                  tone: 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800',
+                },
+                {
+                  icon: MapPin,
+                  title: t('liveTracking.steps.mapTitle'),
+                  desc: t('liveTracking.steps.mapDesc'),
+                  tone: 'bg-teal-50 dark:bg-teal-950/40 text-[#079B87] dark:text-teal-400 border-teal-200 dark:border-teal-800',
+                },
+                {
+                  icon: Lock,
+                  title: t('liveTracking.steps.accessTitle'),
+                  desc: t('liveTracking.steps.accessDesc'),
+                  tone: 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800',
+                },
+                {
+                  icon: Clock,
+                  title: t('liveTracking.steps.historyTitle'),
+                  desc: t('liveTracking.steps.historyDesc'),
+                  tone: 'bg-slate-100 dark:bg-slate-800 text-[#101B35] dark:text-slate-200 border-slate-200 dark:border-slate-700',
+                },
+              ].map((step, idx) => {
+                const StepIcon = step.icon;
+                return (
+                  <div
+                    key={step.title}
+                    className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className={`w-9 h-9 rounded-lg border flex items-center justify-center ${step.tone}`}>
+                        <StepIcon className="w-4 h-4" />
+                      </div>
+                      <span className="font-mono text-[11px] font-bold text-slate-400">
+                        0{idx + 1}
+                      </span>
+                    </div>
+                    <h3 className="text-sm font-display font-bold text-[#101B35] dark:text-white">
+                      {step.title}
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {step.desc}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 pt-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+              <Radio className="w-4 h-4 text-[#079B87] shrink-0" />
+              <span>{t('liveTracking.gpsReadyNote')}</span>
+            </div>
+          </section>
         )}
 
         {record && statusMeta && (

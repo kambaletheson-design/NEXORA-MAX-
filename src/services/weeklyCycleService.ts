@@ -317,47 +317,61 @@ export async function requestWeeklyAiAnalysis(params: {
 
   let insights: WeeklyAiInsights | null = null;
   try {
-    const idToken = await params.user.getIdToken();
-    const res = await fetch('/api/weekly-reports/analyze', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({
-        businessId: params.report.businessId,
-        language: safeLang,
-        report: {
-          weekStartDate: params.report.weekStartDate,
-          weekEndDate: params.report.weekEndDate,
-          businessName: params.report.businessName,
-          currency: params.report.currency,
-          totalSales: params.report.totalSales,
-          salesCount: params.report.salesCount,
-          otherIncome: params.report.otherIncome,
-          cogs: params.report.cogs,
-          totalExpenses: params.report.totalExpenses,
-          expensesCount: params.report.expensesCount,
-          expenseByCategory: params.report.expenseByCategory,
-          grossProfit: params.report.grossProfit,
-          netProfit: params.report.netProfit,
-          profitMarginPct: params.report.profitMarginPct,
-          outstandingCustomerDebts: params.report.outstandingCustomerDebts,
-          unpaidCustomerDebtsCount: params.report.unpaidCustomerDebtsCount,
-          supplierDebts: params.report.supplierDebts,
-          unpaidSupplierDebtsCount: params.report.unpaidSupplierDebtsCount,
-          paymentsReceived: params.report.paymentsReceived,
-          paymentsReceivedCount: params.report.paymentsReceivedCount,
-          supplierPaymentsMade: params.report.supplierPaymentsMade,
-          productsSold: params.report.productsSold.slice(0, 12),
-          inventoryMovements: params.report.inventoryMovements,
-          businessStats: params.report.businessStats,
-          previousWeekComparison: params.report.previousWeekComparison || null,
-        },
-      }),
-    });
+    const sendWeeklyAnalyze = async (bearer: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 28_000);
+      try {
+        return await fetch('/api/weekly-reports/analyze', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bearer}`,
+          },
+          body: JSON.stringify({
+            businessId: params.report.businessId,
+            language: safeLang,
+            report: {
+              weekStartDate: params.report.weekStartDate,
+              weekEndDate: params.report.weekEndDate,
+              businessName: params.report.businessName,
+              currency: params.report.currency,
+              totalSales: params.report.totalSales,
+              salesCount: params.report.salesCount,
+              otherIncome: params.report.otherIncome,
+              cogs: params.report.cogs,
+              totalExpenses: params.report.totalExpenses,
+              expensesCount: params.report.expensesCount,
+              expenseByCategory: params.report.expenseByCategory,
+              grossProfit: params.report.grossProfit,
+              netProfit: params.report.netProfit,
+              profitMarginPct: params.report.profitMarginPct,
+              outstandingCustomerDebts: params.report.outstandingCustomerDebts,
+              unpaidCustomerDebtsCount: params.report.unpaidCustomerDebtsCount,
+              supplierDebts: params.report.supplierDebts,
+              unpaidSupplierDebtsCount: params.report.unpaidSupplierDebtsCount,
+              paymentsReceived: params.report.paymentsReceived,
+              paymentsReceivedCount: params.report.paymentsReceivedCount,
+              supplierPaymentsMade: params.report.supplierPaymentsMade,
+              productsSold: params.report.productsSold.slice(0, 12),
+              inventoryMovements: params.report.inventoryMovements,
+              businessStats: params.report.businessStats,
+              previousWeekComparison: params.report.previousWeekComparison || null,
+            },
+          }),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    let idToken = await params.user.getIdToken();
+    let res = await sendWeeklyAnalyze(idToken);
+    if (res.status === 401) {
+      idToken = await params.user.getIdToken(true);
+      res = await sendWeeklyAnalyze(idToken);
+    }
     if (res.ok) {
-      const json = (await res.json()) as { insights?: WeeklyAiInsights };
+      const json = (await res.json().catch(() => null)) as { insights?: WeeklyAiInsights } | null;
       if (json?.insights && json.insights.headline) {
         insights = json.insights;
       }

@@ -244,6 +244,7 @@ export const aiChatRequestSchema = z.object({
   businessId: z.string().trim().min(1).max(128).optional(),
   message: z.string().trim().min(1).max(2000),
   language: z.string().max(16).optional(),
+  stream: z.boolean().optional(),
   history: z
     .array(
       z.object({

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Check, CreditCard, ShieldCheck, Truck } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import { ModuleHeader, StatusBadge } from '../components/ui/ModuleChrome';
 import { getModuleTheme } from '../lib/moduleTheme';
 import { DEFAULT_TRACKING_PLANS } from '../../shared/nexoraTrackEngine';
@@ -45,20 +46,26 @@ const PLANS = [
     limits: [
       'Up to 10 workspaces + multi-role staff access',
       'Unlimited SKUs & historical audit logs',
-      'Agriculture & Fleet Logistics modules',
+      FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
+        ? 'Agriculture & Fleet Logistics modules'
+        : 'Agriculture & Live Tracking modules',
       'Unlimited multilingual NEXORA AI reports',
     ],
   },
   {
     id: 'enterprise',
     name: 'Enterprise',
-    audience: 'For international distributors & logistics networks',
+    audience: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
+      ? 'For international distributors & logistics networks'
+      : 'For international distributors & multi-branch teams',
     monthlyUsd: 'Custom',
     limits: [
       'Unlimited workspaces & custom RBAC policies',
       'B2B Trade Marketplace priority verification',
       'Dedicated SLA, ERP webhooks & multi-currency rules',
-      'Reduced marketplace & logistics transaction fees',
+      FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
+        ? 'Reduced marketplace & logistics transaction fees'
+        : 'Reduced marketplace transaction fees',
     ],
   },
 ] as const;
@@ -151,7 +158,8 @@ export function PlansPage() {
         })}
       </div>
 
-      {/* NEXORA TRACK Plans Section */}
+      {/* NEXORA TRACK Plans Section (controlled by Logistics feature flag) */}
+      {FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE && (
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
         <div className={`h-1 w-full ${trackingTheme.topBarClass}`} />
         <div className="p-6 space-y-4">
@@ -240,6 +248,7 @@ export function PlansPage() {
           </div>
         </div>
       </div>
+      )}
 
       {/* Payment & Fee Architecture */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-3">

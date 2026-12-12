@@ -255,6 +255,22 @@ export function AiAssistantPage() {
       setChatInput('');
     }
     setChatLoading(true);
+    const streamMsgId = `a-${Date.now()}`;
+    let streamStarted = false;
+    const handleStreamDelta = (partialText: string) => {
+      if (!partialText) return;
+      if (!streamStarted) {
+        streamStarted = true;
+        setChatMessages((prev) => [
+          ...prev,
+          { id: streamMsgId, role: 'assistant', text: partialText },
+        ]);
+      } else {
+        setChatMessages((prev) =>
+          prev.map((m) => (m.id === streamMsgId ? { ...m, text: partialText } : m)),
+        );
+      }
+    };
 
     try {
       const result = activeBusiness
@@ -264,6 +280,7 @@ export function AiAssistantPage() {
             message: text,
             language: aiLang,
             history: nextHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+            onStreamDelta: handleStreamDelta,
             businessContext: {
               ...buildGroundedSnapshot(),
               intelligenceSummary: {
@@ -278,29 +295,44 @@ export function AiAssistantPage() {
             message: text,
             language: aiLang,
             history: nextHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+            onStreamDelta: handleStreamDelta,
           });
 
       if (result.ok) {
-        setChatMessages((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            text: result.reply,
-            note: result.isEstimateNote,
-          },
-        ]);
+        if (streamStarted) {
+          setChatMessages((prev) =>
+            prev.map((m) =>
+              m.id === streamMsgId
+                ? { ...m, text: result.reply, note: result.isEstimateNote }
+                : m,
+            ),
+          );
+        } else {
+          setChatMessages((prev) => [
+            ...prev,
+            {
+              id: streamMsgId,
+              role: 'assistant',
+              text: result.reply,
+              note: result.isEstimateNote,
+            },
+          ]);
+        }
       } else {
-        setChatMessages((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            text: result.errorMessage,
-            isError: true,
-            retryPrompt: result.retryable ? text : undefined,
-          },
-        ]);
+        const errorBubble: ChatMessage = {
+          id: streamMsgId,
+          role: 'assistant',
+          text: result.errorMessage,
+          isError: true,
+          retryPrompt: result.retryable ? text : undefined,
+        };
+        if (streamStarted) {
+          setChatMessages((prev) =>
+            prev.map((m) => (m.id === streamMsgId ? errorBubble : m)),
+          );
+        } else {
+          setChatMessages((prev) => [...prev, errorBubble]);
+        }
       }
     } finally {
       setChatLoading(false);

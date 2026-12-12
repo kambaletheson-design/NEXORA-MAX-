@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MotionConfig } from 'motion/react';
 import { useTranslation } from 'react-i18next';
@@ -10,7 +10,18 @@ import { OfflineProvider } from './contexts/OfflineContext';
 import { SocialUploadProvider } from './contexts/SocialUploadContext';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { AppShell } from './components/layout/AppShell';
+import { FEATURE_FLAGS } from './config/featureFlags';
 import type { BusinessModulePermission } from './types/domain';
+
+function LogisticsRedirect() {
+  const [params] = useSearchParams();
+  const trackCode = (params.get('track') || '').trim();
+  const registerMode = params.get('new') === '1' || params.get('register') === '1';
+  if (trackCode) {
+    return <Navigate to={`/track/${encodeURIComponent(trackCode)}`} replace />;
+  }
+  return <Navigate to={registerMode ? '/track?register=1' : '/track'} replace />;
+}
 const AuthPage = lazy(() =>
   import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })),
 );
@@ -299,7 +310,22 @@ function AppRoutes() {
           <Route path="/messages" element={<MessagesPage standalone />} />
           <Route path="/track" element={<PublicTrackPage />} />
           <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
-          <Route path="/driver" element={<DriverPortalPage standalone />} />
+          <Route
+            path="/logistics"
+            element={
+              FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE || FEATURE_FLAGS.ENABLE_DELIVERY_MODULE
+                ? <Navigate to="/onboarding" replace />
+                : <LogisticsRedirect />
+            }
+          />
+          <Route
+            path="/driver"
+            element={
+              FEATURE_FLAGS.ENABLE_TRANSPORTATION_MODULE
+                ? <DriverPortalPage standalone />
+                : <Navigate to="/track" replace />
+            }
+          />
           <Route path="/admin/login" element={<AdminLoginPage />} />
           <Route path="/admin" element={<AdminDashboardPage />} />
           <Route path="/onboarding" element={<OnboardingPage />} />
@@ -434,21 +460,29 @@ function AppRoutes() {
       <Route
         path="/logistics"
         element={
-          <AppShell>
-            <ModuleRouteGuard perm="logistics">
-              <LogisticsPage />
-            </ModuleRouteGuard>
-          </AppShell>
+          FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE || FEATURE_FLAGS.ENABLE_DELIVERY_MODULE ? (
+            <AppShell>
+              <ModuleRouteGuard perm="logistics">
+                <LogisticsPage />
+              </ModuleRouteGuard>
+            </AppShell>
+          ) : (
+            <LogisticsRedirect />
+          )
         }
       />
       <Route
         path="/driver"
         element={
-          <AppShell>
-            <ModuleRouteGuard perm="logistics">
-              <DriverPortalPage />
-            </ModuleRouteGuard>
-          </AppShell>
+          FEATURE_FLAGS.ENABLE_TRANSPORTATION_MODULE ? (
+            <AppShell>
+              <ModuleRouteGuard perm="logistics">
+                <DriverPortalPage />
+              </ModuleRouteGuard>
+            </AppShell>
+          ) : (
+            <Navigate to="/track" replace />
+          )
         }
       />
       <Route

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
 import { Globe, ImagePlus, LogOut, MailCheck, MapPin, Phone, Sparkles, Upload } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { VISIBLE_SIGNUP_ROLES } from '../config/featureFlags';
 import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 import { BusinessAvatar } from '../components/business/BusinessAvatar';
 import { CurrencySelector } from '../components/ui/CurrencySelector';
@@ -386,7 +387,7 @@ export function OnboardingPage() {
                   {...form.register('role')}
                   className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                 >
-                  {USER_ROLES.map((r) => (
+                  {VISIBLE_SIGNUP_ROLES.map((r) => (
                     <option key={r} value={r}>
                       {t(`roles.${r}`)}
                     </option>

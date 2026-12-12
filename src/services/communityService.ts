@@ -832,27 +832,56 @@ export async function callCommunityAi(payload: {
   suggestedContent?: string;
   model: string;
 }> {
-  const token = await auth.currentUser?.getIdToken();
+  const currentUser = auth.currentUser;
+  let token = await currentUser?.getIdToken();
   if (!token) {
     throw new Error('Authentication session expired. Please sign in again.');
   }
+  const sendRequest = async (bearer: string) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 28_000);
+    try {
+      return await fetch('/api/ai/community', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearer}`,
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   try {
-    const res = await fetch('/api/ai/community', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json().catch(() => null)) as {
+    let res = await sendRequest(token);
+    if (res.status === 401 && currentUser) {
+      token = await currentUser.getIdToken(true);
+      res = await sendRequest(token);
+    }
+    const rawText = await res.text().catch(() => '');
+    type CommunityAiResponse = {
       reply?: string;
       suggestedTitle?: string;
       suggestedContent?: string;
       model?: string;
       error?: string;
-    } | null;
+    };
+    const parseCommunityJson = (text: string): CommunityAiResponse | null => {
+      if (!text) return null;
+      try {
+        return JSON.parse(text) as CommunityAiResponse;
+      } catch {
+        return null;
+      }
+    };
+    const data = parseCommunityJson(rawText);
     if (!res.ok || !data) {
+      const vercelError = res.headers.get('x-vercel-error') || '';
+      if (vercelError || rawText.includes('FUNCTION_INVOCATION_FAILED')) {
+        throw new Error('AI server encountered a deployment error. Please try again shortly.');
+      }
       throw new Error(data?.error || 'Community AI service is currently unavailable.');
     }
     return {
@@ -862,10 +891,10 @@ export async function callCommunityAi(payload: {
       model: data.model || 'gemini-4-hydrogen',
     };
   } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Community AI timed out. Please try again.');
+    }
     if (err instanceof Error) throw err;
-    return {
-      reply: '',
-      model: 'gemini-4-hydrogen',
-    };
+    throw new Error('Community AI service is currently unavailable.');
   }
 }

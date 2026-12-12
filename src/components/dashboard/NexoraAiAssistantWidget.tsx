@@ -168,6 +168,22 @@ export function NexoraAiAssistantWidget() {
       setInput('');
     }
     setLoading(true);
+    const streamMsgId = `a-${Date.now()}`;
+    let streamStarted = false;
+    const handleStreamDelta = (partialText: string) => {
+      if (!partialText) return;
+      if (!streamStarted) {
+        streamStarted = true;
+        setMessages((prev) => [
+          ...prev,
+          { id: streamMsgId, role: 'assistant', text: partialText },
+        ]);
+      } else {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === streamMsgId ? { ...m, text: partialText } : m)),
+        );
+      }
+    };
 
     try {
       const rangeAnalytics = computeBusinessAnalytics(
@@ -205,6 +221,7 @@ export function NexoraAiAssistantWidget() {
         message: clean,
         language: aiLang,
         history: nextHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+        onStreamDelta: handleStreamDelta,
         businessContext: {
           ...businessContext,
           reportPeriod: reportRange,
@@ -226,27 +243,41 @@ export function NexoraAiAssistantWidget() {
       });
 
       if (result.ok) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            text: result.reply,
-            note: result.isEstimateNote,
-          },
-        ]);
+        if (streamStarted) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === streamMsgId
+                ? { ...m, text: result.reply, note: result.isEstimateNote }
+                : m,
+            ),
+          );
+        } else {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: streamMsgId,
+              role: 'assistant',
+              text: result.reply,
+              note: result.isEstimateNote,
+            },
+          ]);
+        }
       } else {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: 'assistant',
-            text: result.errorMessage,
-            isError: true,
-            retryPrompt: result.retryable ? clean : undefined,
-            retryRange: result.retryable ? reportRange : undefined,
-          },
-        ]);
+        const errorBubble: ChatMessage = {
+          id: streamMsgId,
+          role: 'assistant',
+          text: result.errorMessage,
+          isError: true,
+          retryPrompt: result.retryable ? clean : undefined,
+          retryRange: result.retryable ? reportRange : undefined,
+        };
+        if (streamStarted) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === streamMsgId ? errorBubble : m)),
+          );
+        } else {
+          setMessages((prev) => [...prev, errorBubble]);
+        }
       }
     } finally {
       setLoading(false);

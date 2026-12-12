@@ -739,15 +739,37 @@ export async function requestLogisticsAiIntelligenceApi(params: {
   vehicleId?: string;
 }): Promise<LogisticsAiAnalysisResult> {
   const token = await getCallerToken();
-  const res = await fetch('/api/ai/logistics-intelligence', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(params),
-  });
-  const data = (await res.json().catch(() => ({}))) as Partial<LogisticsAiAnalysisResult> & {
-    error?: string;
-  };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 28_000);
+  let res: Response;
+  try {
+    res = await fetch('/api/ai/logistics-intelligence', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(params),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Logistics AI request timed out. Please try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+  const rawText = await res.text().catch(() => '');
+  let data: (Partial<LogisticsAiAnalysisResult> & { error?: string }) = {};
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText) as typeof data;
+    } catch {
+      data = {};
+    }
+  }
   if (!res.ok || !data.summary) {
+    if (res.headers.get('x-vercel-error') || rawText.includes('FUNCTION_INVOCATION_FAILED')) {
+      throw new Error('AI server encountered a deployment error. Please try again shortly.');
+    }
     throw new Error(data.error || 'Unable to generate logistics intelligence.');
   }
   return data as LogisticsAiAnalysisResult;

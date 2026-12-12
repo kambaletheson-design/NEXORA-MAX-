@@ -20,6 +20,7 @@ import {
   LayoutGrid,
   LogOut,
   MailCheck,
+  MapPin,
   Menu,
   Moon,
   Package,
@@ -44,6 +45,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { FEATURE_FLAGS } from '../../config/featureFlags';
 import { useOffline } from '../../contexts/OfflineContext';
 import { CurrencySelector } from '../ui/CurrencySelector';
 import { NotificationCenter } from './NotificationCenter';
@@ -269,15 +271,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       badgeCount: messagingUnreadCount > 0 ? messagingUnreadCount : undefined,
       isActive: location.pathname.startsWith('/messages'),
     },
-    {
-      id: 'track',
-      to: '/logistics',
-      label: t('homeFeed.nav.nexoraTrack'),
-      icon: Truck,
-      module: 'tracking',
-      perm: 'logistics',
-      isActive: location.pathname.startsWith('/logistics'),
-    },
+    ...(FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
+      ? [{
+          id: 'track',
+          to: '/logistics',
+          label: t('homeFeed.nav.nexoraTrack'),
+          icon: Truck,
+          module: 'tracking' as ModuleKey,
+          perm: 'logistics' as BusinessModulePermission,
+          isActive: location.pathname.startsWith('/logistics'),
+        }]
+      : [{
+          id: 'track',
+          to: '/track',
+          label: t('liveTracking.navLabel'),
+          icon: MapPin,
+          module: 'tracking' as ModuleKey,
+          isActive: location.pathname.startsWith('/track'),
+        }]),
     {
       id: 'ai',
       to: '/ai',
@@ -331,7 +342,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     module: ModuleKey;
     perm?: BusinessModulePermission;
   }> = [
-    { to: '/driver', label: t('logistics.nx.openDriverConsole'), icon: Truck, module: 'tracking', perm: 'logistics' },
+    ...(FEATURE_FLAGS.ENABLE_TRANSPORTATION_MODULE
+      ? [{ to: '/driver', label: t('logistics.nx.openDriverConsole'), icon: Truck, module: 'tracking' as ModuleKey, perm: 'logistics' as BusinessModulePermission }]
+      : []),
     { to: '/purchases', label: t('nav.purchases'), icon: ShoppingBag, module: 'finance', perm: 'finance' },
     { to: '/income', label: t('nav.income'), icon: TrendingUp, module: 'finance', perm: 'finance' },
     { to: '/expenses', label: t('nav.expenses'), icon: Wallet, module: 'finance', perm: 'finance' },
@@ -404,15 +417,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       perm: 'inventory',
       active: location.pathname.startsWith('/inventory'),
     },
-    {
-      id: 'track',
-      label: t('bottomNav.track'),
-      to: '/logistics',
-      icon: Truck,
-      module: 'tracking',
-      perm: 'logistics',
-      active: location.pathname.startsWith('/logistics'),
-    },
+    ...(FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
+      ? [{
+          id: 'track',
+          label: t('bottomNav.track'),
+          to: '/logistics',
+          icon: Truck,
+          module: 'tracking' as ModuleKey,
+          perm: 'logistics' as BusinessModulePermission,
+          active: location.pathname.startsWith('/logistics'),
+        }]
+      : [{
+          id: 'track',
+          label: t('liveTracking.shortLabel'),
+          to: '/track',
+          icon: MapPin,
+          module: 'tracking' as ModuleKey,
+          active: location.pathname.startsWith('/track'),
+        }]),
     {
       id: 'more',
       label: t('bottomNav.more'),
@@ -424,7 +446,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         (!location.pathname.startsWith('/dashboard') &&
           !location.pathname.startsWith('/sales') &&
           !location.pathname.startsWith('/inventory') &&
-          !location.pathname.startsWith('/logistics')),
+          !location.pathname.startsWith('/logistics') &&
+          !location.pathname.startsWith('/track')),
     },
   ];
 

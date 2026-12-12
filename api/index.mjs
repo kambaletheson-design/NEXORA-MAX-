@@ -1,0 +1,11479 @@
+// api/_app.ts
+import express from "express";
+import crypto3 from "node:crypto";
+import path from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+
+// shared/dailyReportCalculator.ts
+var DEFAULT_DAILY_NOTIFICATION_TIME = "07:00";
+function round2(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100) / 100;
+}
+function formatMoneySimple(amount, currency) {
+  const zeroDec = currency === "KES" || currency === "TZS" || currency === "UGX" || currency === "JPY";
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency,
+      minimumFractionDigits: zeroDec ? 0 : 2,
+      maximumFractionDigits: 2
+    }).format(Number.isFinite(amount) ? amount : 0);
+  } catch {
+    return `${currency} ${round2(amount)}`;
+  }
+}
+function getBusinessDateAndTime(timezone = "Africa/Dar_es_Salaam", now = /* @__PURE__ */ new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone || "Africa/Dar_es_Salaam",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23"
+    }).formatToParts(now);
+    const y2 = parts.find((p) => p.type === "year")?.value;
+    const m2 = parts.find((p) => p.type === "month")?.value;
+    const d2 = parts.find((p) => p.type === "day")?.value;
+    const hRaw = parts.find((p) => p.type === "hour")?.value;
+    const minRaw = parts.find((p) => p.type === "minute")?.value;
+    if (y2 && m2 && d2 && hRaw && minRaw) {
+      const hourNum = Number(hRaw) % 24;
+      const minNum = Number(minRaw);
+      const hh2 = String(hourNum).padStart(2, "0");
+      const mm2 = String(minNum).padStart(2, "0");
+      const greetingPeriod = hourNum < 12 ? "morning" : hourNum < 17 ? "afternoon" : "evening";
+      return {
+        isoDate: `${y2}-${m2}-${d2}`,
+        timeHHMM: `${hh2}:${mm2}`,
+        hour: hourNum,
+        minute: minNum,
+        greetingPeriod
+      };
+    }
+  } catch {
+  }
+  const hour = now.getUTCHours();
+  const minute = now.getUTCMinutes();
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(now.getUTCDate()).padStart(2, "0");
+  const hh = String(hour).padStart(2, "0");
+  const mm = String(minute).padStart(2, "0");
+  return {
+    isoDate: `${y}-${m}-${d}`,
+    timeHHMM: `${hh}:${mm}`,
+    hour,
+    minute,
+    greetingPeriod: hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening"
+  };
+}
+function isValidPreferredTime(value) {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test((value || "").trim());
+}
+function isScheduleDue(preferredTime, timezone = "Africa/Dar_es_Salaam", lastSentDate, now = /* @__PURE__ */ new Date()) {
+  const { isoDate, hour, minute } = getBusinessDateAndTime(timezone, now);
+  if (lastSentDate && lastSentDate.slice(0, 10) >= isoDate) {
+    return false;
+  }
+  const cleanTime = isValidPreferredTime(preferredTime) ? preferredTime.trim() : DEFAULT_DAILY_NOTIFICATION_TIME;
+  const [prefH, prefM] = cleanTime.split(":").map(Number);
+  const currentTotalMinutes = hour * 60 + minute;
+  const preferredTotalMinutes = prefH * 60 + prefM;
+  return currentTotalMinutes >= preferredTotalMinutes;
+}
+function addDaysIso(isoDate, deltaDays) {
+  const dt = /* @__PURE__ */ new Date(`${isoDate.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return isoDate;
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+function diffDaysIso(earlierIso, laterIso) {
+  const a = (/* @__PURE__ */ new Date(`${earlierIso.slice(0, 10)}T12:00:00Z`)).getTime();
+  const b = (/* @__PURE__ */ new Date(`${laterIso.slice(0, 10)}T12:00:00Z`)).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((b - a) / 864e5);
+}
+function isIsoDateLike(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value.trim());
+}
+function priorityToSeverity(priority) {
+  if (priority === "high") return "critical";
+  if (priority === "medium") return "warning";
+  return "info";
+}
+function computeDailyBusinessMetrics(input) {
+  const targetDate = input.reportDate || getBusinessDateAndTime(input.timezone).isoDate;
+  const previousDayDate = addDaysIso(targetDate, -1);
+  const reportPeriod = `${targetDate} (vs ${previousDayDate})`;
+  const incomes = input.incomes || [];
+  const purchases = input.purchases || [];
+  const shipments = input.shipments || [];
+  const crops = input.crops || [];
+  const dailySales = input.sales.filter((s) => (s.saleDate || "").slice(0, 10) === targetDate);
+  const dailyExpenses = input.expenses.filter((e) => (e.expenseDate || "").slice(0, 10) === targetDate);
+  const dailyIncomes = incomes.filter((i) => (i.incomeDate || "").slice(0, 10) === targetDate);
+  const totalDailySales = round2(dailySales.reduce((acc, s) => acc + Number(s.totalAmount || 0), 0));
+  const otherDailyIncome = round2(dailyIncomes.reduce((acc, i) => acc + Number(i.amount || 0), 0));
+  const dailyCogs = round2(dailySales.reduce((acc, s) => acc + Number(s.totalCost || 0), 0));
+  const totalDailyExpenses = round2(dailyExpenses.reduce((acc, e) => acc + Number(e.amount || 0), 0));
+  const dailyProfitOrLoss = round2(totalDailySales + otherDailyIncome - dailyCogs - totalDailyExpenses);
+  const prevSales = input.sales.filter((s) => (s.saleDate || "").slice(0, 10) === previousDayDate);
+  const prevExpenses = input.expenses.filter((e) => (e.expenseDate || "").slice(0, 10) === previousDayDate);
+  const prevIncomes = incomes.filter((i) => (i.incomeDate || "").slice(0, 10) === previousDayDate);
+  const prevTotalSales = round2(prevSales.reduce((acc, s) => acc + Number(s.totalAmount || 0), 0));
+  const prevOtherIncome = round2(prevIncomes.reduce((acc, i) => acc + Number(i.amount || 0), 0));
+  const prevCogs = round2(prevSales.reduce((acc, s) => acc + Number(s.totalCost || 0), 0));
+  const prevTotalExpenses = round2(prevExpenses.reduce((acc, e) => acc + Number(e.amount || 0), 0));
+  const prevProfitOrLoss = round2(prevTotalSales + prevOtherIncome - prevCogs - prevTotalExpenses);
+  const salesDelta = round2(totalDailySales - prevTotalSales);
+  const salesChangePct = prevTotalSales > 0 ? round2((totalDailySales - prevTotalSales) / prevTotalSales * 100) : null;
+  const expensesDelta = round2(totalDailyExpenses - prevTotalExpenses);
+  const expensesChangePct = prevTotalExpenses > 0 ? round2((totalDailyExpenses - prevTotalExpenses) / prevTotalExpenses * 100) : null;
+  const profitDelta = round2(dailyProfitOrLoss - prevProfitOrLoss);
+  const previousDaySummary = {
+    reportDate: previousDayDate,
+    totalSales: prevTotalSales,
+    salesCount: prevSales.length,
+    otherIncome: prevOtherIncome,
+    cogs: prevCogs,
+    totalExpenses: prevTotalExpenses,
+    expensesCount: prevExpenses.length,
+    profitOrLoss: prevProfitOrLoss,
+    salesDelta,
+    salesChangePct,
+    expensesDelta,
+    expensesChangePct,
+    profitDelta
+  };
+  const activeProducts = input.products.filter((p) => p.status !== "archived");
+  const productById = new Map(activeProducts.map((p) => [p.id, p]));
+  const soldMap = /* @__PURE__ */ new Map();
+  for (const sale of dailySales) {
+    for (const item of sale.items || []) {
+      const prod = productById.get(item.productId);
+      const prev = soldMap.get(item.productId);
+      if (prev) {
+        prev.unitsSold = round2(prev.unitsSold + Number(item.quantity || 0));
+        prev.revenue = round2(prev.revenue + Number(item.lineTotal || 0));
+      } else {
+        soldMap.set(item.productId, {
+          productId: item.productId,
+          name: String(item.productName || prod?.name || "Item").slice(0, 140),
+          sku: String(item.sku || prod?.sku || "SKU").slice(0, 64),
+          unitsSold: round2(Number(item.quantity || 0)),
+          revenue: round2(Number(item.lineTotal || 0)),
+          remainingStock: round2(Number(prod?.quantity ?? 0)),
+          unit: String(prod?.unit || "pcs").slice(0, 32)
+        });
+      }
+    }
+  }
+  const productsSold = Array.from(soldMap.values()).sort((a, b) => b.revenue - a.revenue || b.unitsSold - a.unitsSold).slice(0, 50);
+  const lowStockProducts = activeProducts.filter((p) => Number(p.quantity || 0) <= Number(p.minStockLevel || 0)).sort((a, b) => Number(a.quantity || 0) - Number(b.quantity || 0)).slice(0, 50).map((p) => ({
+    productId: p.id,
+    name: String(p.name).slice(0, 140),
+    sku: String(p.sku).slice(0, 64),
+    quantity: round2(Number(p.quantity || 0)),
+    minStockLevel: round2(Number(p.minStockLevel || 0)),
+    unit: String(p.unit || "pcs").slice(0, 32)
+  }));
+  const outOfStockCount = activeProducts.filter((p) => Number(p.quantity || 0) <= 0).length;
+  const totalRemainingStockUnits = round2(
+    activeProducts.reduce((acc, p) => acc + Math.max(0, Number(p.quantity || 0)), 0)
+  );
+  let productsWithCostCount = 0;
+  let computedStockValue = 0;
+  for (const prod of activeProducts) {
+    const qty = Math.max(0, Number(prod.quantity || 0));
+    const cost = typeof prod.costPrice === "number" && Number.isFinite(prod.costPrice) ? prod.costPrice : 0;
+    if (cost > 0) {
+      productsWithCostCount += 1;
+      computedStockValue += qty * cost;
+    }
+  }
+  const hasReliableStockCostData = productsWithCostCount > 0;
+  const availableStockValue = hasReliableStockCostData ? round2(computedStockValue) : null;
+  const lookback30Start = addDaysIso(targetDate, -29);
+  const salesUpToReport = input.sales.filter((s) => {
+    const d = (s.saleDate || "").slice(0, 10);
+    return isIsoDateLike(d) && d <= targetDate;
+  });
+  const sales30d = salesUpToReport.filter((s) => (s.saleDate || "").slice(0, 10) >= lookback30Start);
+  let earliestSaleDate = null;
+  for (const s of salesUpToReport) {
+    const d = s.saleDate.slice(0, 10);
+    if (!earliestSaleDate || d < earliestSaleDate) earliestSaleDate = d;
+  }
+  const workspaceHistoryDays = earliestSaleDate ? diffDaysIso(earliestSaleDate, targetDate) + 1 : 0;
+  const hasSufficientHistoryForSlowMovers = workspaceHistoryDays >= 14 && sales30d.length >= 5;
+  const velocityByProduct = /* @__PURE__ */ new Map();
+  for (const s of salesUpToReport) {
+    const saleD = s.saleDate.slice(0, 10);
+    const in30d = saleD >= lookback30Start;
+    for (const item of s.items || []) {
+      const qty = Math.max(0, Number(item.quantity || 0));
+      if (qty <= 0) continue;
+      let acc = velocityByProduct.get(item.productId);
+      if (!acc) {
+        acc = {
+          unitsSold30d: 0,
+          saleDates30d: /* @__PURE__ */ new Set(),
+          earliestDate30d: null,
+          lastSoldDate: null
+        };
+        velocityByProduct.set(item.productId, acc);
+      }
+      if (!acc.lastSoldDate || saleD > acc.lastSoldDate) {
+        acc.lastSoldDate = saleD;
+      }
+      if (in30d) {
+        acc.unitsSold30d = round2(acc.unitsSold30d + qty);
+        acc.saleDates30d.add(saleD);
+        if (!acc.earliestDate30d || saleD < acc.earliestDate30d) {
+          acc.earliestDate30d = saleD;
+        }
+      }
+    }
+  }
+  const rawForecastRows = activeProducts.map((p) => {
+    const qty = round2(Math.max(0, Number(p.quantity || 0)));
+    const minLvl = round2(Math.max(0, Number(p.minStockLevel || 0)));
+    const acc = velocityByProduct.get(p.id);
+    const unitsSold30d = acc?.unitsSold30d ?? 0;
+    const activeSaleDays30d = acc?.saleDates30d.size ?? 0;
+    const lastSoldDate = acc?.lastSoldDate ?? null;
+    const dataSufficiency = activeSaleDays30d >= 2 && unitsSold30d > 0 ? "sufficient" : "insufficient_history";
+    let avgDailyUnitsSold = null;
+    let estimatedDaysRemaining = null;
+    let suggestedRestockQty = null;
+    if (dataSufficiency === "sufficient" && acc?.earliestDate30d) {
+      const spanDays = Math.max(7, Math.min(30, diffDaysIso(acc.earliestDate30d, targetDate) + 1));
+      avgDailyUnitsSold = round2(unitsSold30d / spanDays);
+      if (avgDailyUnitsSold > 0) {
+        estimatedDaysRemaining = qty <= 0 ? 0 : round2(qty / avgDailyUnitsSold);
+        const targetCoverUnits = Math.max(Math.ceil(avgDailyUnitsSold * 14), Math.ceil(minLvl * 1.5));
+        if (qty <= 0 || qty <= minLvl || estimatedDaysRemaining <= 14) {
+          suggestedRestockQty = Math.max(0, Math.ceil(targetCoverUnits - qty));
+        } else {
+          suggestedRestockQty = 0;
+        }
+      }
+    }
+    return {
+      p,
+      qty,
+      minLvl,
+      unitsSold30d,
+      activeSaleDays30d,
+      avgDailyUnitsSold,
+      estimatedDaysRemaining,
+      suggestedRestockQty,
+      dataSufficiency,
+      lastSoldDate
+    };
+  });
+  const activeVelocities = rawForecastRows.map((r) => r.avgDailyUnitsSold).filter((v) => v !== null && v > 0).sort((a, b) => a - b);
+  const medianVelocity = activeVelocities.length > 0 ? activeVelocities[Math.floor(activeVelocities.length / 2)] : 0;
+  const allForecastItems = rawForecastRows.map((row) => {
+    const {
+      p,
+      qty,
+      minLvl,
+      unitsSold30d,
+      activeSaleDays30d,
+      avgDailyUnitsSold,
+      estimatedDaysRemaining,
+      suggestedRestockQty,
+      dataSufficiency,
+      lastSoldDate
+    } = row;
+    const isOutOfStock = qty <= 0;
+    const isLowStock = qty > 0 && qty <= minLvl;
+    const isRunningOutSoon = !isOutOfStock && estimatedDaysRemaining !== null && estimatedDaysRemaining <= 7;
+    const isApproachingLow = !isOutOfStock && !isLowStock && (minLvl > 0 && qty <= minLvl * 1.35 || estimatedDaysRemaining !== null && estimatedDaysRemaining <= 10);
+    const isSlowMoving = hasSufficientHistoryForSlowMovers && qty > 0 && (unitsSold30d === 0 || avgDailyUnitsSold !== null && medianVelocity > 0 && avgDailyUnitsSold < medianVelocity * 0.25);
+    let status = "healthy";
+    if (isOutOfStock) status = "out_of_stock";
+    else if (isRunningOutSoon) status = "running_out_soon";
+    else if (isLowStock) status = "low_stock";
+    else if (isApproachingLow) status = "approaching_low";
+    else if (isSlowMoving) status = "slow_moving";
+    let priority = "low";
+    if (isOutOfStock || estimatedDaysRemaining !== null && estimatedDaysRemaining <= 3) {
+      priority = "high";
+    } else if (isLowStock || isRunningOutSoon || isApproachingLow || isSlowMoving) {
+      priority = "medium";
+    }
+    let note = "";
+    if (isOutOfStock) {
+      note = dataSufficiency === "sufficient" && suggestedRestockQty ? `Out of stock. Historical demand suggests restocking ${suggestedRestockQty} ${p.unit} (14-day cover).` : "Out of stock. Insufficient historical sales data to forecast restock quantity.";
+    } else if (isRunningOutSoon && estimatedDaysRemaining !== null) {
+      note = `Estimated ~${estimatedDaysRemaining} day(s) of stock left at ${avgDailyUnitsSold} ${p.unit}/day.${suggestedRestockQty ? ` Suggested restock: ${suggestedRestockQty} ${p.unit}.` : ""}`;
+    } else if (isLowStock || isApproachingLow) {
+      note = dataSufficiency === "sufficient" && estimatedDaysRemaining !== null ? `Stock near threshold (${qty}/${minLvl} ${p.unit}), ~${estimatedDaysRemaining} day(s) remaining.` : `At or approaching minimum threshold (${qty}/${minLvl} ${p.unit}). Insufficient sales history for days-left forecast.`;
+    } else if (isSlowMoving) {
+      note = unitsSold30d === 0 ? `No sales recorded in the last 30 days while ${qty} ${p.unit} remain in stock.` : `Unusually slow turnover (${unitsSold30d} ${p.unit} in 30 days vs median pace). Consider reviewing pricing or promotions.`;
+    } else if (dataSufficiency === "insufficient_history") {
+      note = "Insufficient historical sales data (fewer than 2 sale days in last 30 days) for demand forecasting.";
+    } else {
+      note = `Healthy stock (~${estimatedDaysRemaining} day(s) cover at ${avgDailyUnitsSold} ${p.unit}/day).`;
+    }
+    return {
+      productId: p.id,
+      name: String(p.name).slice(0, 140),
+      sku: String(p.sku).slice(0, 64),
+      unit: String(p.unit || "pcs").slice(0, 32),
+      currentStock: qty,
+      minStockLevel: minLvl,
+      unitsSold30d,
+      activeSaleDays30d,
+      avgDailyUnitsSold,
+      estimatedDaysRemaining,
+      suggestedRestockQty,
+      dataSufficiency,
+      status,
+      isApproachingLow: isLowStock || isApproachingLow,
+      isRunningOutSoon,
+      isSlowMoving,
+      lastSoldDate,
+      priority,
+      note,
+      route: "/inventory"
+    };
+  });
+  const priorityRank = { high: 0, medium: 1, low: 2 };
+  const statusRank = {
+    out_of_stock: 0,
+    running_out_soon: 1,
+    low_stock: 2,
+    approaching_low: 3,
+    slow_moving: 4,
+    healthy: 5
+  };
+  const stockForecasts = [...allForecastItems].sort(
+    (a, b) => priorityRank[a.priority] - priorityRank[b.priority] || statusRank[a.status] - statusRank[b.status] || (a.estimatedDaysRemaining ?? 9999) - (b.estimatedDaysRemaining ?? 9999)
+  ).slice(0, 50);
+  const slowMovingProducts = allForecastItems.filter((f) => f.isSlowMoving).slice(0, 30);
+  const stockForecastSummary = {
+    sufficientHistoryProductsCount: allForecastItems.filter((f) => f.dataSufficiency === "sufficient").length,
+    insufficientHistoryProductsCount: allForecastItems.filter(
+      (f) => f.dataSufficiency === "insufficient_history"
+    ).length,
+    approachingLowCount: allForecastItems.filter((f) => f.isApproachingLow).length,
+    runningOutSoonCount: allForecastItems.filter((f) => f.isRunningOutSoon).length,
+    slowMovingCount: slowMovingProducts.length,
+    hasSufficientHistoryForSlowMovers
+  };
+  const lookbackStart = addDaysIso(targetDate, -14);
+  const priorExpenses = input.expenses.filter((e) => {
+    const d = (e.expenseDate || "").slice(0, 10);
+    return d >= lookbackStart && d < targetDate;
+  });
+  const distinctPriorDays = new Set(priorExpenses.map((e) => e.expenseDate.slice(0, 10)));
+  const priorTotal = priorExpenses.reduce((acc, e) => acc + Number(e.amount || 0), 0);
+  const baselineDailyExpenseAvg = distinctPriorDays.size > 0 ? round2(priorTotal / distinctPriorDays.size) : 0;
+  let expenseChangePct = 0;
+  if (baselineDailyExpenseAvg > 0 && totalDailyExpenses > 0) {
+    expenseChangePct = round2(
+      (totalDailyExpenses - baselineDailyExpenseAvg) / baselineDailyExpenseAvg * 100
+    );
+  }
+  const catTotals = /* @__PURE__ */ new Map();
+  for (const exp of dailyExpenses) {
+    catTotals.set(exp.category, round2((catTotals.get(exp.category) ?? 0) + Number(exp.amount || 0)));
+  }
+  const expenseCategoriesToday = Array.from(catTotals.entries()).map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount - a.amount);
+  const unpaidSales = input.sales.filter((s) => Number(s.balanceDue || 0) > 0);
+  const outstandingDebts = round2(
+    unpaidSales.reduce((acc, s) => acc + Number(s.balanceDue || 0), 0)
+  );
+  const unpaidPurchases = purchases.filter((p) => p.paymentStatus === "unpaid");
+  let overdueCount = 0;
+  let overdueAmount = 0;
+  let dueTodayCount = 0;
+  let dueTodayAmount = 0;
+  let approachingCount = 0;
+  let approachingAmount = 0;
+  let noDueDateCount = 0;
+  let noDueDateAmount = 0;
+  const debtAlertsAll = unpaidSales.map((s) => {
+    const amountDue = round2(Number(s.balanceDue || 0));
+    const saleDate = (s.saleDate || targetDate).slice(0, 10);
+    const cleanDueDate = isIsoDateLike(s.dueDate) ? s.dueDate.trim().slice(0, 10) : null;
+    const phoneSuffix = s.customerPhone ? ` (${s.customerPhone})` : "";
+    let status = "no_due_date";
+    let daysDelta = 0;
+    let priority = "low";
+    let recommendedAction = "";
+    if (cleanDueDate) {
+      daysDelta = diffDaysIso(cleanDueDate, targetDate);
+      if (daysDelta > 0) {
+        status = "overdue";
+        priority = "high";
+        overdueCount += 1;
+        overdueAmount = round2(overdueAmount + amountDue);
+        recommendedAction = `Follow up immediately with ${s.customerName}${phoneSuffix} \u2014 invoice ${s.invoiceNumber} is ${daysDelta} day(s) overdue.`;
+      } else if (daysDelta === 0) {
+        status = "due_today";
+        priority = "high";
+        dueTodayCount += 1;
+        dueTodayAmount = round2(dueTodayAmount + amountDue);
+        recommendedAction = `Send a payment reminder to ${s.customerName}${phoneSuffix} today for invoice ${s.invoiceNumber}.`;
+      } else if (daysDelta >= -7) {
+        status = "approaching";
+        priority = "medium";
+        approachingCount += 1;
+        approachingAmount = round2(approachingAmount + amountDue);
+        recommendedAction = `Prepare courtesy reminder for ${s.customerName}${phoneSuffix}; due in ${Math.abs(daysDelta)} day(s) on ${cleanDueDate}.`;
+      } else {
+        status = "approaching";
+        priority = "low";
+        approachingCount += 1;
+        approachingAmount = round2(approachingAmount + amountDue);
+        recommendedAction = `Scheduled payment due on ${cleanDueDate} (${Math.abs(daysDelta)} day(s) remaining).`;
+      }
+    } else {
+      const ageDays = Math.max(0, diffDaysIso(saleDate, targetDate));
+      status = "no_due_date";
+      daysDelta = ageDays;
+      priority = ageDays >= 14 ? "medium" : "low";
+      noDueDateCount += 1;
+      noDueDateAmount = round2(noDueDateAmount + amountDue);
+      recommendedAction = ageDays >= 14 ? `Contact ${s.customerName}${phoneSuffix} to settle ${s.invoiceNumber} (open ${ageDays} days; no due date set).` : `Confirm a repayment date with ${s.customerName}${phoneSuffix} for ${s.invoiceNumber} (no due date set).`;
+    }
+    return {
+      saleId: s.id,
+      invoiceNumber: s.invoiceNumber,
+      customerName: s.customerName,
+      ...s.customerPhone ? { customerPhone: s.customerPhone } : {},
+      amountDue,
+      saleDate,
+      dueDate: cleanDueDate,
+      status,
+      daysDelta,
+      priority,
+      recommendedAction,
+      route: `/reports?section=debts`
+    };
+  });
+  const debtStatusRank = {
+    overdue: 0,
+    due_today: 1,
+    approaching: 2,
+    no_due_date: 3
+  };
+  debtAlertsAll.sort(
+    (a, b) => priorityRank[a.priority] - priorityRank[b.priority] || debtStatusRank[a.status] - debtStatusRank[b.status] || b.amountDue - a.amountDue
+  );
+  const debtSummary = {
+    totalOutstandingDebt: outstandingDebts,
+    openInvoicesCount: unpaidSales.length,
+    overdueCount,
+    overdueAmount,
+    dueTodayCount,
+    dueTodayAmount,
+    approachingCount,
+    approachingAmount,
+    noDueDateCount,
+    noDueDateAmount,
+    alerts: debtAlertsAll.slice(0, 30)
+  };
+  const importantChanges = [];
+  if (overdueCount > 0) {
+    importantChanges.push(
+      `${overdueCount} overdue customer debt(s) totaling ${formatMoneySimple(overdueAmount, input.currency)} require urgent follow-up.`
+    );
+  }
+  if (dueTodayCount > 0) {
+    importantChanges.push(
+      `${dueTodayCount} customer invoice(s) totaling ${formatMoneySimple(dueTodayAmount, input.currency)} are due today (${targetDate}).`
+    );
+  }
+  if (outOfStockCount > 0) {
+    importantChanges.push(`${outOfStockCount} product(s) are completely out of stock.`);
+  }
+  if (stockForecastSummary.runningOutSoonCount > 0) {
+    importantChanges.push(
+      `${stockForecastSummary.runningOutSoonCount} product(s) are forecast to run out within 7 days based on recent sales pace.`
+    );
+  }
+  if (lowStockProducts.length > outOfStockCount) {
+    importantChanges.push(
+      `${lowStockProducts.length - outOfStockCount} additional product(s) are at or below minimum stock levels.`
+    );
+  }
+  if (slowMovingProducts.length > 0) {
+    importantChanges.push(
+      `${slowMovingProducts.length} product(s) show unusually slow sales over the last 30 days.`
+    );
+  }
+  if (baselineDailyExpenseAvg > 0 && expenseChangePct >= 20) {
+    importantChanges.push(
+      `Daily expenses increased by ${expenseChangePct}% compared to your recent daily average (${formatMoneySimple(baselineDailyExpenseAvg, input.currency)}).`
+    );
+  }
+  if (salesChangePct !== null && Math.abs(salesChangePct) >= 15) {
+    importantChanges.push(
+      `Sales changed by ${salesChangePct > 0 ? "+" : ""}${salesChangePct}% vs previous day (${previousDayDate}: ${formatMoneySimple(prevTotalSales, input.currency)}).`
+    );
+  } else if (dailySales.length > 0) {
+    importantChanges.push(
+      `${dailySales.length} sale transaction(s) recorded today totaling ${formatMoneySimple(totalDailySales, input.currency)}.`
+    );
+  }
+  if (unpaidSales.length > 0 && overdueCount === 0 && dueTodayCount === 0) {
+    importantChanges.push(
+      `${unpaidSales.length} customer invoice(s) have ${formatMoneySimple(outstandingDebts, input.currency)} balance due.`
+    );
+  }
+  if (unpaidPurchases.length > 0) {
+    const unpaidSum = round2(unpaidPurchases.reduce((acc, p) => acc + Number(p.totalCost || 0), 0));
+    importantChanges.push(
+      `${unpaidPurchases.length} supplier purchase order(s) remain unpaid (${formatMoneySimple(unpaidSum, input.currency)}).`
+    );
+  }
+  const soonIso = addDaysIso(targetDate, 3);
+  const dueShipments = shipments.filter(
+    (s) => (s.status === "pending" || s.status === "in_transit") && s.scheduledDate <= soonIso
+  );
+  if (dueShipments.length > 0) {
+    importantChanges.push(
+      `${dueShipments.length} cargo shipment(s) are scheduled or due within 3 days.`
+    );
+  }
+  const dueCrops = crops.filter(
+    (c) => c.status !== "harvested" && c.expectedHarvestDate >= targetDate && c.expectedHarvestDate <= addDaysIso(targetDate, 7)
+  );
+  if (dueCrops.length > 0) {
+    importantChanges.push(
+      `${dueCrops.length} crop cycle(s) reach expected harvest within 7 days.`
+    );
+  }
+  if (importantChanges.length === 0) {
+    importantChanges.push(
+      `No critical stockouts, expense spikes, or overdue schedules detected on ${targetDate}.`
+    );
+  }
+  return {
+    businessId: input.businessId,
+    businessName: input.businessName,
+    ownerId: input.ownerId,
+    reportDate: targetDate,
+    reportPeriod,
+    timezone: input.timezone || "Africa/Dar_es_Salaam",
+    currency: input.currency || "USD",
+    totalDailySales,
+    salesCount: dailySales.length,
+    otherDailyIncome,
+    dailyCogs,
+    totalDailyExpenses,
+    expensesCount: dailyExpenses.length,
+    dailyProfitOrLoss,
+    previousDaySummary,
+    productsSold,
+    lowStockProducts,
+    totalRemainingStockUnits,
+    availableStockValue,
+    productsWithCostCount,
+    hasReliableStockCostData,
+    activeProductCount: activeProducts.length,
+    outOfStockCount,
+    baselineDailyExpenseAvg,
+    expenseChangePct,
+    outstandingDebts,
+    unpaidSalesCount: unpaidSales.length,
+    unpaidPurchasesCount: unpaidPurchases.length,
+    debtSummary,
+    stockForecasts,
+    slowMovingProducts,
+    stockForecastSummary,
+    importantChanges: importantChanges.slice(0, 15),
+    expenseCategoriesToday
+  };
+}
+function buildFallbackDailyAiInsights(metrics, language = "en") {
+  const cur = metrics.currency;
+  const salesStr = formatMoneySimple(metrics.totalDailySales, cur);
+  const expStr = formatMoneySimple(metrics.totalDailyExpenses, cur);
+  const profitStr = formatMoneySimple(metrics.dailyProfitOrLoss, cur);
+  const prevSalesStr = formatMoneySimple(metrics.previousDaySummary.totalSales, cur);
+  const isSw = language === "sw";
+  const isStarterStage = metrics.salesCount === 0 && metrics.expensesCount === 0 && metrics.previousDaySummary.salesCount === 0 && metrics.previousDaySummary.expensesCount === 0 && metrics.unpaidSalesCount === 0;
+  const urgentDebts = metrics.debtSummary.alerts.filter(
+    (d) => d.status === "overdue" || d.status === "due_today"
+  );
+  const restockForecasts = metrics.stockForecasts.filter(
+    (f) => f.status !== "healthy" && f.status !== "slow_moving"
+  );
+  if (isSw) {
+    const stockRecsSw = [];
+    for (const f of restockForecasts.slice(0, 4)) {
+      if (f.dataSufficiency === "sufficient" && f.suggestedRestockQty && f.suggestedRestockQty > 0) {
+        stockRecsSw.push(
+          `Agiza tena ${f.name} (SKU ${f.sku}): imebaki ${f.currentStock} ${f.unit}${f.estimatedDaysRemaining !== null ? ` (~siku ${f.estimatedDaysRemaining})` : ""}; pendekezo la kuagiza: ${f.suggestedRestockQty} ${f.unit}.`
+        );
+      } else {
+        stockRecsSw.push(
+          `Angalia ${f.name} (SKU ${f.sku}): imebaki ${f.currentStock} ${f.unit} dhidi ya kiwango cha chini ${f.minStockLevel}. Data ya mauzo ya kihistoria haitoshi kukadiria siku zilizobaki.`
+        );
+      }
+    }
+    if (metrics.slowMovingProducts.length > 0) {
+      const slow = metrics.slowMovingProducts[0];
+      stockRecsSw.push(
+        `Kagua ${slow.name} yenye mwendo mdogo wa mauzo (${slow.unitsSold30d} ${slow.unit} ndani ya siku 30, zimebaki ${slow.currentStock} ${slow.unit}).`
+      );
+    }
+    if (stockRecsSw.length === 0) {
+      stockRecsSw.push(
+        metrics.activeProductCount === 0 ? "Ongeza bidhaa za mwanzo kwenye Stoo ili uweze kufuatilia idadi zilizobaki na utabiri wa mahitaji." : "Stoo zote zinazotumika ziko juu ya kiwango cha chini kilichowekwa."
+      );
+    }
+    const suggestionsSw = [];
+    if (urgentDebts.length > 0) {
+      const firstDebt = urgentDebts[0];
+      suggestionsSw.push(
+        `Fuatilia mara moja deni la ${firstDebt.customerName} (${formatMoneySimple(firstDebt.amountDue, cur)}, ankara ${firstDebt.invoiceNumber}).`
+      );
+    } else if (metrics.unpaidSalesCount > 0) {
+      suggestionsSw.push(
+        `Fuatilia ankara ${metrics.unpaidSalesCount} zenye salio la ${formatMoneySimple(metrics.outstandingDebts, cur)}.`
+      );
+    }
+    if (restockForecasts.length > 0) {
+      suggestionsSw.push(
+        `Weka oda za manunuzi kwa bidhaa ${restockForecasts.length} zinazokaribia kuisha au zilizo chini ya kiwango.`
+      );
+    }
+    if (metrics.slowMovingProducts.length > 0) {
+      suggestionsSw.push(
+        `Kagua bei au matangazo kwa bidhaa ${metrics.slowMovingProducts.length} zinazotoka taratibu.`
+      );
+    }
+    if (metrics.expenseChangePct >= 20) {
+      suggestionsSw.push(
+        `Kagua matumizi yaliyoongezeka kwa ${metrics.expenseChangePct}% (${expStr}) dhidi ya wastani wa kila siku.`
+      );
+    }
+    if (suggestionsSw.length === 0) {
+      suggestionsSw.push(
+        isStarterStage ? "Sajili bidhaa zako na rekodi mauzo ya kwanza ili kufungua uchambuzi kamili wa kila siku." : "Endelea kurekodi mauzo na matumizi kila siku ili kuboresha utabiri wa stoo na mtiririko wa fedha."
+      );
+    }
+    return {
+      headline: isStarterStage ? `Biashara yako iko mwanzoni \xB7 ${metrics.businessName} (${metrics.reportDate})` : `Ripoti ya Kila Siku \xB7 ${metrics.businessName} (${metrics.reportDate})`,
+      dailyInsight: isStarterStage ? `Biashara yako iko mwanzoni \u2014 hakuna mauzo wala matumizi yaliyorekodiwa leo (${metrics.reportDate}). Kuna bidhaa ${metrics.activeProductCount} na jumla ya vipande ${metrics.totalRemainingStockUnits} stoo. Hivi ndivyo vya kufanya: sajili bidhaa zako kuu, weka bei za kuuza, na rekodi mauzo yako ya kwanza.` : `Mauzo ya leo ni ${salesStr} (${metrics.salesCount} ankara, jana ilikuwa ${prevSalesStr}), matumizi ${expStr}, na matokeo halisi ya leo ni ${profitStr}.`,
+      salesAnalysis: metrics.productsSold.length > 0 ? `Bidhaa ${metrics.productsSold.length} ziliuzwa leo. Kinara wa mauzo: ${metrics.productsSold[0].name} (${metrics.productsSold[0].unitsSold} ${metrics.productsSold[0].unit}).` : `Hakuna mauzo bado kwa tarehe ${metrics.reportDate} (jana ${metrics.previousDaySummary.reportDate}: ${prevSalesStr}).`,
+      expenseAnalysis: metrics.expenseChangePct >= 20 ? `Matumizi ya leo (${expStr}) yamepanda kwa ${metrics.expenseChangePct}% ukilinganisha na wastani wa hivi karibuni.` : metrics.expensesCount === 0 ? `Matumizi ya leo ni ${expStr} (jana ${formatMoneySimple(metrics.previousDaySummary.totalExpenses, cur)}).` : `Matumizi ya leo ni ${expStr} (${metrics.expensesCount} rekodi).`,
+      stockRecommendations: stockRecsSw.slice(0, 6),
+      suggestions: suggestionsSw.slice(0, 5)
+    };
+  }
+  const stockRecsEn = [];
+  for (const f of restockForecasts.slice(0, 4)) {
+    if (f.dataSufficiency === "sufficient" && f.suggestedRestockQty && f.suggestedRestockQty > 0) {
+      stockRecsEn.push(
+        `Restock ${f.name} (SKU ${f.sku}): ${f.currentStock} ${f.unit} remaining${f.estimatedDaysRemaining !== null ? ` (~${f.estimatedDaysRemaining} days left)` : ""}; suggested reorder: ${f.suggestedRestockQty} ${f.unit}.`
+      );
+    } else {
+      stockRecsEn.push(
+        `Review ${f.name} (SKU ${f.sku}): ${f.currentStock} ${f.unit} vs min ${f.minStockLevel} ${f.unit}. Insufficient historical sales data to forecast days remaining.`
+      );
+    }
+  }
+  if (metrics.slowMovingProducts.length > 0) {
+    const slow = metrics.slowMovingProducts[0];
+    stockRecsEn.push(
+      `Review slow-moving stock: ${slow.name} moved ${slow.unitsSold30d} ${slow.unit} in 30 days with ${slow.currentStock} ${slow.unit} on hand.`
+    );
+  }
+  if (stockRecsEn.length === 0) {
+    stockRecsEn.push(
+      metrics.activeProductCount === 0 ? "Add your starter inventory items and minimum stock thresholds to unlock demand forecasting." : `All ${metrics.activeProductCount} active products are above minimum stock levels.`
+    );
+  }
+  const suggestionsEn = [];
+  if (urgentDebts.length > 0) {
+    const firstDebt = urgentDebts[0];
+    suggestionsEn.push(
+      `Follow up immediately with ${firstDebt.customerName} on invoice ${firstDebt.invoiceNumber} (${formatMoneySimple(firstDebt.amountDue, cur)} ${firstDebt.status === "overdue" ? `${firstDebt.daysDelta} day(s) overdue` : "due today"}).`
+    );
+  } else if (metrics.unpaidSalesCount > 0) {
+    suggestionsEn.push(
+      `Follow up on ${metrics.unpaidSalesCount} unpaid customer invoice(s) totaling ${formatMoneySimple(metrics.outstandingDebts, cur)}.`
+    );
+  }
+  if (restockForecasts.length > 0) {
+    suggestionsEn.push(
+      `Restock ${restockForecasts.length} product(s) that are out of stock, below threshold, or running low based on sales velocity.`
+    );
+  }
+  if (metrics.slowMovingProducts.length > 0) {
+    suggestionsEn.push(
+      `Review pricing, bundles, or promotions for ${metrics.slowMovingProducts.length} slow-moving product(s).`
+    );
+  }
+  if (metrics.expenseChangePct >= 20) {
+    suggestionsEn.push(
+      `Monitor rising expenses: today's spending (${expStr}) is ${metrics.expenseChangePct}% above your recent daily average.`
+    );
+  }
+  if (suggestionsEn.length === 0) {
+    suggestionsEn.push(
+      isStarterStage ? "Add your core products and record your first customer sale to unlock day-over-day trends and stock forecasts." : "Log daily sales and expenses before close of business to keep tomorrow\u2019s AI forecast accurate."
+    );
+  }
+  return {
+    headline: isStarterStage ? `Getting Started \xB7 ${metrics.businessName} (${metrics.reportDate})` : `Daily Business Report \xB7 ${metrics.businessName} (${metrics.reportDate})`,
+    dailyInsight: isStarterStage ? `No sales or expenses have been logged yet for ${metrics.reportDate}. Your workspace is at the starting stage with ${metrics.totalRemainingStockUnits} stock units across ${metrics.activeProductCount} product(s). Start by adding products, recording your first sale, and logging operating expenses.` : `Today's sales reached ${salesStr} across ${metrics.salesCount} invoice(s) (previous day ${metrics.previousDaySummary.reportDate}: ${prevSalesStr}), operating expenses totaled ${expStr}, resulting in a daily net ${metrics.dailyProfitOrLoss >= 0 ? "profit" : "loss"} of ${profitStr}.`,
+    salesAnalysis: metrics.productsSold.length > 0 ? `${metrics.productsSold.length} distinct product(s) moved today, led by ${metrics.productsSold[0].name} (${metrics.productsSold[0].unitsSold} ${metrics.productsSold[0].unit}, ${formatMoneySimple(metrics.productsSold[0].revenue, cur)}).` : `Zero product sales recorded on ${metrics.reportDate} (previous day: ${prevSalesStr} across ${metrics.previousDaySummary.salesCount} invoice(s)).`,
+    expenseAnalysis: metrics.expenseChangePct >= 20 ? `Today's expenses (${expStr}) increased by ${metrics.expenseChangePct}% above your recent daily average of ${formatMoneySimple(metrics.baselineDailyExpenseAvg, cur)}.` : metrics.expensesCount === 0 ? `Logged operating expenses for ${metrics.reportDate} total ${expStr} (previous day: ${formatMoneySimple(metrics.previousDaySummary.totalExpenses, cur)}).` : `Logged operating expenses for ${metrics.reportDate} total ${expStr} across ${metrics.expensesCount} entry/entries.`,
+    stockRecommendations: stockRecsEn.slice(0, 6),
+    suggestions: suggestionsEn.slice(0, 5)
+  };
+}
+function buildGroundedDailySummaryBrief(snapshot, language = "en", todayDate = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), focusArea = "all") {
+  const isSw = language === "sw";
+  const cur = snapshot.currency || "USD";
+  const salesCount = Number(snapshot.totals.salesCount || 0);
+  const revenue = Number(snapshot.totals.revenue || 0);
+  const expenses = Number(snapshot.totals.expenses || 0);
+  const netProfit = Number(snapshot.totals.netProfit || 0);
+  const productCount = Number(snapshot.totals.productCount || 0);
+  const lowStockCount = Number(snapshot.totals.lowStockCount || 0);
+  const debts = Number(snapshot.totals.outstandingDebts || 0);
+  const isZeroActivity = salesCount === 0 && revenue === 0 && expenses === 0;
+  if (isZeroActivity) {
+    if (isSw) {
+      return {
+        headline: `Biashara yako iko mwanzoni \u2014 hatua za kuanza leo (${snapshot.businessName})`,
+        executiveOverview: productCount === 0 ? `Biashara yako (${snapshot.businessName}) bado iko mwanzoni na ina mauzo 0 na bidhaa 0 zilizorekodiwa kufikia ${todayDate}. Hivi ndivyo vya kufanya kuanza: sajili bidhaa zako stoo, rekodi mauzo ya kwanza, na fuatilia matumizi ya kila siku.` : `Biashara yako (${snapshot.businessName}) iko mwanzoni ikiwa na bidhaa ${productCount} stoo lakini mauzo 0 na matumizi 0 yaliyorekodiwa bado. Hivi ndivyo vya kufanya ili kuanza kuona mwenendo wa mapato na faida.`,
+        financialTrends: [
+          {
+            title: "Hali ya Mauzo ya Mwanzo",
+            metricSummary: `${formatMoneySimple(0, cur)} \xB7 ankara 0`,
+            direction: "stable",
+            insight: "Hakuna mauzo yaliyorekodiwa bado. Rekodi mauzo yako ya kwanza leo ili kuanza kufuatilia mapato."
+          },
+          {
+            title: "Maandalizi ya Stoo",
+            metricSummary: `Bidhaa ${productCount}`,
+            direction: productCount === 0 ? "attention" : "stable",
+            insight: productCount === 0 ? "Ongeza bidhaa zako kuu stoo pamoja na bei na kiasi kilichopo." : `Una bidhaa ${productCount} tayari kwa mauzo kwenye orodha yako.`
+          },
+          {
+            title: "Ufuatiliaji wa Matumizi",
+            metricSummary: formatMoneySimple(0, cur),
+            direction: "stable",
+            insight: "Rekodi gharama za uendeshaji mara zinapotokea ili faida halisi ikokotolewe kwa usahihi."
+          }
+        ],
+        operationalSuggestions: [
+          {
+            priority: "high",
+            area: productCount === 0 ? "inventory" : "sales",
+            action: productCount === 0 ? "Sajili bidhaa zako za kwanza kwenye Stoo (jina, gharama, na bei ya kuuza)." : "Fungua moduli ya Mauzo na urekodi ankara au risiti yako ya kwanza.",
+            expectedImpact: "Hufungua ufuatiliaji halisi wa mapato na kiwango cha faida."
+          },
+          {
+            priority: "medium",
+            area: "expenses",
+            action: "Weka gharama za mwanzo au za kila siku (usafiri, pango, au vifaa).",
+            expectedImpact: "Husaidia kupima salio la fedha na kuzuia matumizi yasiyofuatiliwa."
+          },
+          {
+            priority: "low",
+            area: "cashflow",
+            action: "Kagua ripoti yako ya kila siku asubuhi na jioni baada ya kurekodi miamala ya leo.",
+            expectedImpact: "Hutoa picha wazi ya mwenendo wa biashara tangu siku ya kwanza."
+          }
+        ],
+        watchouts: [
+          "Hakuna miamala iliyorekodiwa bado; ongeza mauzo ya kwanza ili kupata uchambuzi wa kina zaidi."
+        ],
+        model: "nexora-grounded-summary",
+        language,
+        todayDate,
+        focusArea,
+        generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+    }
+    return {
+      headline: `Your business is getting started \u2014 daily action plan (${snapshot.businessName})`,
+      executiveOverview: productCount === 0 ? `${snapshot.businessName} currently has 0 sales and 0 products recorded through ${todayDate}. Here is how to begin: add your initial inventory items, log your first customer sale, and record operating expenses so your daily trends start tracking.` : `${snapshot.businessName} is at an early stage with ${productCount} active product(s) ready and 0 recorded sales or expenses yet. Log your first sale and daily costs to activate live revenue and margin analytics.`,
+      financialTrends: [
+        {
+          title: "Starting Sales Baseline",
+          metricSummary: `${formatMoneySimple(0, cur)} \xB7 0 sales`,
+          direction: "stable",
+          insight: "No sales have been logged yet in this period. Recording your first sale starts live revenue tracking."
+        },
+        {
+          title: "Catalog & Stock Readiness",
+          metricSummary: `${productCount} product(s)`,
+          direction: productCount === 0 ? "attention" : "stable",
+          insight: productCount === 0 ? "No inventory items registered yet. Add your products and stock quantities to start selling." : `${productCount} product(s) are already set up and ready for invoicing.`
+        },
+        {
+          title: "Operating Cost Baseline",
+          metricSummary: formatMoneySimple(0, cur),
+          direction: "stable",
+          insight: "No expenses logged yet. Tracking daily costs keeps your net profit numbers realistic."
+        }
+      ],
+      operationalSuggestions: [
+        {
+          priority: "high",
+          area: productCount === 0 ? "inventory" : "sales",
+          action: productCount === 0 ? "Add your core products with unit costs and selling prices in Inventory." : "Record your first customer sale or invoice in Sales.",
+          expectedImpact: "Activates real-time revenue, stock deduction, and margin insights."
+        },
+        {
+          priority: "medium",
+          area: "expenses",
+          action: "Log initial operating expenses such as transport, rent, or supplies.",
+          expectedImpact: "Ensures cash flow and net profit reflect true operating costs."
+        },
+        {
+          priority: "low",
+          area: "cashflow",
+          action: "Review your morning and end-of-day totals after entering today\u2019s first transactions.",
+          expectedImpact: "Builds clean historical baselines for future demand insights."
+        }
+      ],
+      watchouts: [
+        "No sales activity has been logged yet\u2014record your first transaction to unlock deeper trend tracking."
+      ],
+      model: "nexora-grounded-summary",
+      language,
+      todayDate,
+      focusArea,
+      generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  const lowStockNames = (snapshot.lowStockProducts || []).slice(0, 3).map((p) => p.name).join(", ");
+  if (isSw) {
+    return {
+      headline: `${snapshot.businessName}: Mauzo ${formatMoneySimple(revenue, cur)} \xB7 Faida Halisi ${formatMoneySimple(netProfit, cur)}`,
+      executiveOverview: `Katika kipindi hiki, jumla ya mapato ni ${formatMoneySimple(revenue, cur)} (${salesCount} mauzo), matumizi ${formatMoneySimple(expenses, cur)}, na faida halisi ${formatMoneySimple(netProfit, cur)}. Kuna bidhaa ${productCount} zinazotumika stoo${lowStockCount > 0 ? ` na bidhaa ${lowStockCount} zinahitaji kuongezwa` : ""}.`,
+      financialTrends: [
+        {
+          title: "Mapato na Mauzo",
+          metricSummary: `${formatMoneySimple(revenue, cur)} \xB7 ${salesCount} mauzo`,
+          direction: revenue > 0 ? "up" : "attention",
+          insight: salesCount === 0 ? "Hakuna mauzo bado katika kipindi hiki; matumizi ya uendeshaji tayari yameanza kurekodiwa." : `Mauzo ${salesCount} yameingiza ${formatMoneySimple(revenue, cur)}.`
+        },
+        {
+          title: "Matumizi na Faida Halisi",
+          metricSummary: `${formatMoneySimple(netProfit, cur)} faida`,
+          direction: netProfit >= 0 ? "up" : "down",
+          insight: `Matumizi ya jumla ni ${formatMoneySimple(expenses, cur)} dhidi ya mapato ${formatMoneySimple(revenue, cur)}.`
+        },
+        {
+          title: "Hali ya Stoo na Madeni",
+          metricSummary: `${lowStockCount} stoo ndogo \xB7 ${formatMoneySimple(debts, cur)} madeni`,
+          direction: lowStockCount > 0 || debts > 0 ? "attention" : "stable",
+          insight: lowStockCount > 0 ? `Bidhaa zifuatazo zinakaribia kuisha: ${lowStockNames || lowStockCount}.` : "Kiwango cha stoo kiko imara kwa bidhaa zinazotumika."
+        }
+      ],
+      operationalSuggestions: [
+        {
+          priority: lowStockCount > 0 ? "high" : "medium",
+          area: lowStockCount > 0 ? "inventory" : "sales",
+          action: lowStockCount > 0 ? `Agiza tena bidhaa zenye stoo ndogo (${lowStockNames || lowStockCount}).` : "Endelea kukuza mauzo ya bidhaa zinazotoka kwa kasi zaidi.",
+          expectedImpact: "Hulinda mapato ya kila siku na kuepuka kukosa bidhaa."
+        },
+        {
+          priority: debts > 0 ? "high" : "low",
+          area: "cashflow",
+          action: debts > 0 ? `Fuatilia malipo ya wateja yanayodaiwa yenye thamani ya ${formatMoneySimple(debts, cur)}.` : "Endelea kufuatilia matumizi ya kila siku ili kuboresha faida.",
+          expectedImpact: "Huimarisha mzunguko wa fedha taslimu."
+        }
+      ],
+      watchouts: [
+        ...lowStockCount > 0 ? [`Bidhaa ${lowStockCount} ziko chini ya kiwango cha chini cha stoo.`] : [],
+        ...debts > 0 ? [`Salio la madeni ya wateja ni ${formatMoneySimple(debts, cur)}.`] : []
+      ],
+      model: "nexora-grounded-summary",
+      language,
+      todayDate,
+      focusArea,
+      generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  return {
+    headline: `${snapshot.businessName}: ${formatMoneySimple(revenue, cur)} Revenue \xB7 ${formatMoneySimple(netProfit, cur)} Net`,
+    executiveOverview: `Recorded totals show ${formatMoneySimple(revenue, cur)} across ${salesCount} sale(s), ${formatMoneySimple(expenses, cur)} in expenses, and ${formatMoneySimple(netProfit, cur)} net ${netProfit >= 0 ? "profit" : "loss"}. ${productCount} active product(s) are tracked${lowStockCount > 0 ? `, with ${lowStockCount} running low` : ""}.`,
+    financialTrends: [
+      {
+        title: "Sales & Revenue",
+        metricSummary: `${formatMoneySimple(revenue, cur)} \xB7 ${salesCount} sale(s)`,
+        direction: revenue > 0 ? "up" : "attention",
+        insight: salesCount === 0 ? "Expenses have been logged in this window with 0 sales recorded yet." : `${salesCount} recorded sale(s) generated ${formatMoneySimple(revenue, cur)}.`
+      },
+      {
+        title: "Expenses & Net Result",
+        metricSummary: `${formatMoneySimple(netProfit, cur)} net`,
+        direction: netProfit >= 0 ? "up" : "down",
+        insight: `Operating expenses stand at ${formatMoneySimple(expenses, cur)} against ${formatMoneySimple(revenue, cur)} revenue.`
+      },
+      {
+        title: "Inventory & Receivables",
+        metricSummary: `${lowStockCount} low stock \xB7 ${formatMoneySimple(debts, cur)} due`,
+        direction: lowStockCount > 0 || debts > 0 ? "attention" : "stable",
+        insight: lowStockCount > 0 ? `Low-stock attention needed on: ${lowStockNames || `${lowStockCount} item(s)`}.` : "All active inventory items are above minimum reorder thresholds."
+      }
+    ],
+    operationalSuggestions: [
+      {
+        priority: lowStockCount > 0 ? "high" : "medium",
+        area: lowStockCount > 0 ? "inventory" : "sales",
+        action: lowStockCount > 0 ? `Restock low-inventory SKUs (${lowStockNames || lowStockCount}).` : "Focus daily promotions on your top-margin active products.",
+        expectedImpact: "Protects sales continuity and reduces stockout risk."
+      },
+      {
+        priority: debts > 0 ? "high" : "low",
+        area: "cashflow",
+        action: debts > 0 ? `Follow up on ${formatMoneySimple(debts, cur)} in outstanding customer balances.` : "Review daily expense categories to maintain healthy operating margins.",
+        expectedImpact: "Improves cash collection speed and working capital."
+      }
+    ],
+    watchouts: [
+      ...lowStockCount > 0 ? [`${lowStockCount} active product(s) are at or below minimum stock levels.`] : [],
+      ...debts > 0 ? [`${formatMoneySimple(debts, cur)} remains unpaid on customer invoices.`] : []
+    ],
+    model: "nexora-grounded-summary",
+    language,
+    todayDate,
+    focusArea,
+    generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function buildNotificationPayloadsFromReport(metrics, reportId, categories, language = "en", now = /* @__PURE__ */ new Date()) {
+  const notifications = [];
+  const { greetingPeriod } = getBusinessDateAndTime(metrics.timezone, now);
+  const dateCompact = metrics.reportDate.replace(/-/g, "");
+  const prefix = `notif_${metrics.businessId}_${dateCompact}`;
+  const cur = metrics.currency;
+  const salesStr = formatMoneySimple(metrics.totalDailySales, cur);
+  const expStr = formatMoneySimple(metrics.totalDailyExpenses, cur);
+  const profitStr = formatMoneySimple(metrics.dailyProfitOrLoss, cur);
+  const prevSalesStr = formatMoneySimple(metrics.previousDaySummary.totalSales, cur);
+  const isSw = language === "sw";
+  if (categories.dailySummary) {
+    const greetingEn = greetingPeriod === "morning" ? "Good morning! Here is your business update." : greetingPeriod === "afternoon" ? "Your daily business report is available." : "End-of-day business update is ready.";
+    const greetingSw = greetingPeriod === "morning" ? "Habari za asubuhi! Huu hapa ni muhtasari wa biashara yako." : "Ripoti yako ya biashara ya kila siku iko tayari.";
+    const priority = metrics.dailyProfitOrLoss < 0 && (metrics.totalDailyExpenses > 0 || metrics.dailyCogs > 0) ? metrics.previousDaySummary.profitOrLoss < 0 ? "high" : "medium" : "low";
+    const stockValPartEn = metrics.availableStockValue !== null ? ` Stock value: ${formatMoneySimple(metrics.availableStockValue, cur)}.` : "";
+    const stockValPartSw = metrics.availableStockValue !== null ? ` Thamani ya stoo: ${formatMoneySimple(metrics.availableStockValue, cur)}.` : "";
+    notifications.push({
+      id: `${prefix}_daily_summary`,
+      category: "daily_summary",
+      severity: priorityToSeverity(priority),
+      priority,
+      reportPeriod: metrics.reportPeriod,
+      title: isSw ? greetingSw : greetingEn,
+      message: isSw ? `${metrics.businessName}: Mauzo ${salesStr} (jana ${prevSalesStr}), Matumizi ${expStr}, Faida/Hasara ${profitStr}.${stockValPartSw}` : `${metrics.businessName}: Sales ${salesStr} (prev day ${prevSalesStr}), Expenses ${expStr}, Net ${profitStr}.${stockValPartEn}`,
+      route: `/notifications?report=${reportId}`
+    });
+  }
+  if (categories.salesReports) {
+    const topItem = metrics.productsSold[0];
+    notifications.push({
+      id: `${prefix}_sales_report`,
+      category: "sales_report",
+      severity: "info",
+      priority: "low",
+      reportPeriod: metrics.reportPeriod,
+      title: isSw ? "Ripoti yako ya mauzo ya leo iko tayari." : "Your daily sales report is ready.",
+      message: isSw ? `${metrics.salesCount} ankara \xB7 Jumla ${salesStr}${topItem ? ` \xB7 Kinara: ${topItem.name} (${topItem.unitsSold} ${topItem.unit})` : ""}.` : `${metrics.salesCount} invoice(s) totaling ${salesStr}${topItem ? ` \xB7 Top item: ${topItem.name} (${topItem.unitsSold} ${topItem.unit})` : ""}.`,
+      route: `/notifications?report=${reportId}`
+    });
+  }
+  if (categories.lowStock && metrics.lowStockProducts.length > 0) {
+    const firstNames = metrics.lowStockProducts.slice(0, 3).map((p) => {
+      const forecast = metrics.stockForecasts.find((f) => f.productId === p.productId);
+      const daysPart = forecast && forecast.estimatedDaysRemaining !== null ? `, ~${forecast.estimatedDaysRemaining}d left` : "";
+      return `${p.name} (${p.quantity} ${p.unit}${daysPart})`;
+    }).join(", ");
+    const urgentImminent = metrics.outOfStockCount > 0 || metrics.stockForecasts.some(
+      (f) => f.estimatedDaysRemaining !== null && f.estimatedDaysRemaining <= 3
+    );
+    const priority = urgentImminent ? "high" : "medium";
+    notifications.push({
+      id: `${prefix}_low_stock`,
+      category: "low_stock",
+      severity: priorityToSeverity(priority),
+      priority,
+      reportPeriod: metrics.reportPeriod,
+      title: isSw ? "Stoo yako inakaribia kuisha." : "Your stock is running low.",
+      message: isSw ? `Bidhaa ${metrics.lowStockProducts.length} ziko chini ya kiwango (${metrics.outOfStockCount} zimeisha): ${firstNames}.` : `${metrics.lowStockProducts.length} product(s) need restocking (${metrics.outOfStockCount} out of stock): ${firstNames}.`,
+      route: "/inventory"
+    });
+  }
+  const forecastHighlights = metrics.stockForecasts.filter(
+    (f) => f.status === "running_out_soon" || f.status === "approaching_low" || f.status === "slow_moving"
+  );
+  if (categories.lowStock && forecastHighlights.length > 0) {
+    const runningSoon = forecastHighlights.filter((f) => f.status === "running_out_soon");
+    const approaching = forecastHighlights.filter((f) => f.status === "approaching_low");
+    const slow = forecastHighlights.filter((f) => f.status === "slow_moving");
+    const priority = runningSoon.length > 0 ? "high" : "medium";
+    const partsEn = [];
+    const partsSw = [];
+    if (runningSoon.length > 0) {
+      const sample = runningSoon.slice(0, 2).map((f) => `${f.name} (~${f.estimatedDaysRemaining}d)`).join(", ");
+      partsEn.push(`${runningSoon.length} likely to run out soon (${sample})`);
+      partsSw.push(`bidhaa ${runningSoon.length} zinakaribia kuisha haraka (${sample})`);
+    }
+    if (approaching.length > 0) {
+      partsEn.push(`${approaching.length} approaching low stock`);
+      partsSw.push(`bidhaa ${approaching.length} zinakaribia kiwango cha chini`);
+    }
+    if (slow.length > 0) {
+      partsEn.push(`${slow.length} unusually slow-moving`);
+      partsSw.push(`bidhaa ${slow.length} zina mauzo taratibu`);
+    }
+    notifications.push({
+      id: `${prefix}_stock_forecast`,
+      category: "stock_forecast",
+      severity: priorityToSeverity(priority),
+      priority,
+      reportPeriod: metrics.reportPeriod,
+      title: isSw ? "Utabiri Mahiri wa Stoo na Mwenendo wa Bidhaa." : "Smart stock forecast & demand alert.",
+      message: isSw ? `Uchambuzi wa mahitaji: ${partsSw.join("; ")}.` : `Demand analysis: ${partsEn.join("; ")}.`,
+      route: "/inventory"
+    });
+  }
+  if (categories.expenseAlerts && metrics.expenseChangePct >= 20 && metrics.totalDailyExpenses > 0) {
+    const priority = metrics.expenseChangePct >= 50 ? "high" : "medium";
+    notifications.push({
+      id: `${prefix}_expense_alert`,
+      category: "expense_alert",
+      severity: priorityToSeverity(priority),
+      priority,
+      reportPeriod: metrics.reportPeriod,
+      title: isSw ? "Matumizi ya biashara yameongezeka." : "Your business expenses have increased.",
+      message: isSw ? `Matumizi ya leo (${expStr}) yamezidi wastani wako wa hivi karibuni kwa ${metrics.expenseChangePct}%.` : `Today's expenses (${expStr}) are ${metrics.expenseChangePct}% higher than your recent daily average (${formatMoneySimple(metrics.baselineDailyExpenseAvg, cur)}).`,
+      route: "/expenses"
+    });
+  }
+  if (categories.payments && (metrics.unpaidSalesCount > 0 || metrics.unpaidPurchasesCount > 0)) {
+    const debtStr = formatMoneySimple(metrics.outstandingDebts, cur);
+    const { overdueCount, dueTodayCount, approachingCount, alerts } = metrics.debtSummary;
+    const hasUrgentDebt = overdueCount > 0 || dueTodayCount > 0;
+    const priority = hasUrgentDebt ? "high" : approachingCount > 0 || metrics.outstandingDebts > 0 ? "medium" : "low";
+    const topDebtCustomers = alerts.slice(0, 2).map((d) => `${d.customerName} (${formatMoneySimple(d.amountDue, cur)})`).join(", ");
+    const breakdownPartsEn = [];
+    const breakdownPartsSw = [];
+    if (overdueCount > 0) {
+      breakdownPartsEn.push(`${overdueCount} overdue`);
+      breakdownPartsSw.push(`${overdueCount} zimechelewa`);
+    }
+    if (dueTodayCount > 0) {
+      breakdownPartsEn.push(`${dueTodayCount} due today`);
+      breakdownPartsSw.push(`${dueTodayCount} zinadaiwa leo`);
+    }
+    if (approachingCount > 0) {
+      breakdownPartsEn.push(`${approachingCount} due soon`);
+      breakdownPartsSw.push(`${approachingCount} zinakaribia`);
+    }
+    const breakdownEn = breakdownPartsEn.length > 0 ? ` (${breakdownPartsEn.join(", ")})` : "";
+    const breakdownSw = breakdownPartsSw.length > 0 ? ` (${breakdownPartsSw.join(", ")})` : "";
+    notifications.push({
+      id: `${prefix}_payment_alert`,
+      category: "payment_alert",
+      severity: priorityToSeverity(priority),
+      priority,
+      reportPeriod: metrics.reportPeriod,
+      title: hasUrgentDebt ? isSw ? "Tahadhari ya Haraka: Madeni Yaliyochelewa au Yanayodaiwa Leo." : "Urgent Debt Alert: Overdue & Due Today Balances." : isSw ? "Malipo na madeni yanayohitaji ufuatiliaji." : "Pending payments & invoices update.",
+      message: isSw ? `Ankara ${metrics.unpaidSalesCount} zinadaiwa jumla ya ${debtStr}${breakdownSw}${topDebtCustomers ? `: ${topDebtCustomers}` : ""}.${metrics.unpaidPurchasesCount > 0 ? ` Oda ${metrics.unpaidPurchasesCount} za wasambazaji hazijalipwa.` : ""}` : `${metrics.unpaidSalesCount} customer invoice(s) totaling ${debtStr}${breakdownEn}${topDebtCustomers ? `: ${topDebtCustomers}` : ""}.${metrics.unpaidPurchasesCount > 0 ? ` ${metrics.unpaidPurchasesCount} unpaid supplier order(s).` : ""}`,
+      route: "/reports?section=debts"
+    });
+  }
+  return notifications;
+}
+
+// shared/securityEngine.ts
+var DEFAULT_ROLE_PERMISSIONS = {
+  owner: {
+    adjust_stock: true,
+    void_sale: true,
+    issue_refund: true,
+    edit_price: true,
+    resolve_alert: true,
+    manage_access: true,
+    view_audit_logs: true,
+    track_delivery: true
+  },
+  manager: {
+    adjust_stock: true,
+    void_sale: true,
+    issue_refund: true,
+    edit_price: true,
+    resolve_alert: true,
+    manage_access: false,
+    view_audit_logs: true,
+    track_delivery: true
+  },
+  cashier: {
+    adjust_stock: false,
+    void_sale: false,
+    issue_refund: false,
+    edit_price: false,
+    resolve_alert: false,
+    manage_access: false,
+    view_audit_logs: false,
+    track_delivery: false
+  },
+  inventory_clerk: {
+    adjust_stock: true,
+    void_sale: false,
+    issue_refund: false,
+    edit_price: false,
+    resolve_alert: false,
+    manage_access: false,
+    view_audit_logs: false,
+    track_delivery: false
+  },
+  driver: {
+    adjust_stock: false,
+    void_sale: false,
+    issue_refund: false,
+    edit_price: false,
+    resolve_alert: false,
+    manage_access: false,
+    view_audit_logs: false,
+    track_delivery: true
+  },
+  auditor: {
+    adjust_stock: false,
+    void_sale: false,
+    issue_refund: false,
+    edit_price: false,
+    resolve_alert: false,
+    manage_access: false,
+    view_audit_logs: true,
+    track_delivery: false
+  }
+};
+function evaluateSecurityAnomalies(input) {
+  const alerts = [];
+  const seen = /* @__PURE__ */ new Set();
+  const pushAlert = (alert) => {
+    if (seen.has(alert.fingerprint)) return;
+    seen.add(alert.fingerprint);
+    alerts.push(alert);
+  };
+  const negativeAdjustmentsBySku = /* @__PURE__ */ new Map();
+  for (const mv of input.stockMovements) {
+    const isRemovalOrAdjust = mv.movementType === "remove" || mv.movementType === "adjustment";
+    const absDrop = mv.quantityChange < 0 ? Math.abs(mv.quantityChange) : 0;
+    const pctDrop = mv.previousQuantity > 0 && mv.quantityChange < 0 ? Math.round(absDrop / mv.previousQuantity * 100) : 0;
+    if (isRemovalOrAdjust && absDrop > 0) {
+      negativeAdjustmentsBySku.set(
+        mv.productId,
+        (negativeAdjustmentsBySku.get(mv.productId) || 0) + 1
+      );
+      if (absDrop >= 20 || pctDrop >= 25) {
+        pushAlert({
+          fingerprint: `stock_drop_${mv.id}`,
+          category: "stock_discrepancy",
+          severity: pctDrop >= 50 || absDrop >= 50 ? "critical" : "high",
+          title: `Large stock reduction on ${mv.productName}`,
+          explanation: `A ${mv.movementType} reduced ${mv.productName} (${mv.sku}) by ${absDrop} units (${pctDrop}% of prior stock). Please verify physical count and supporting documentation.`,
+          evidence: `Previous: ${mv.previousQuantity} -> New: ${mv.newQuantity} | Reason: "${mv.reason}" | Recorded by: ${mv.actorName}`,
+          relatedEntityType: "stock_movement",
+          relatedEntityId: mv.id,
+          actorUid: mv.actorUid,
+          actorName: mv.actorName
+        });
+      }
+    }
+  }
+  for (const [productId, count] of negativeAdjustmentsBySku.entries()) {
+    if (count >= 3) {
+      const prod = input.products.find((p) => p.id === productId);
+      pushAlert({
+        fingerprint: `repeated_stock_adj_${productId}_${count}`,
+        category: "stock_discrepancy",
+        severity: "warning",
+        title: `Repeated negative stock adjustments (${prod?.name || productId})`,
+        explanation: `${count} separate negative stock adjustments were recorded for ${prod?.name || productId}. Repeated manual reductions may indicate shrinkage, counting errors, or unrecorded sales and warrant a physical audit.`,
+        evidence: `Count of negative adjustments: ${count} | Current stock: ${prod?.quantity ?? "N/A"}`,
+        relatedEntityType: "product",
+        relatedEntityId: productId
+      });
+    }
+  }
+  const productMap = new Map(input.products.map((p) => [p.id, p]));
+  for (const sale of input.sales) {
+    for (const item of sale.items || []) {
+      const catalog = productMap.get(item.productId);
+      if (!catalog || catalog.sellingPrice <= 0 || item.unitPrice <= 0) continue;
+      const diffPct = Math.round(
+        Math.abs(item.unitPrice - catalog.sellingPrice) / catalog.sellingPrice * 100
+      );
+      if (diffPct >= 20) {
+        pushAlert({
+          fingerprint: `price_dev_${sale.id}_${item.productId}`,
+          category: "price_change",
+          severity: diffPct >= 40 ? "high" : "warning",
+          title: `Unexpected price variance on ${sale.invoiceNumber}`,
+          explanation: `${item.productName} was billed at ${item.unitPrice} vs catalog price ${catalog.sellingPrice} (${diffPct}% variance). Review whether this price override or discount was authorized.`,
+          evidence: `Invoice: ${sale.invoiceNumber} | Date: ${sale.saleDate} | Qty: ${item.quantity} | Billed: ${item.unitPrice} vs Catalog: ${catalog.sellingPrice}`,
+          relatedEntityType: "sale",
+          relatedEntityId: sale.id,
+          actorUid: sale.createdBy
+        });
+      }
+    }
+  }
+  const txGroups = /* @__PURE__ */ new Map();
+  for (const tx of input.financialTransactions) {
+    if (tx.status === "failed") continue;
+    const key = `${tx.txType}|${tx.amount}|${tx.counterparty.trim().toLowerCase()}|${tx.txDate.slice(0, 10)}`;
+    const list = txGroups.get(key) || [];
+    list.push(tx);
+    txGroups.set(key, list);
+  }
+  for (const [, group] of txGroups.entries()) {
+    if (group.length >= 2) {
+      const first = group[0];
+      pushAlert({
+        fingerprint: `dup_tx_${first.txType}_${first.amount}_${first.txDate.slice(0, 10)}_${group.length}`,
+        category: "duplicate_transaction",
+        severity: "high",
+        title: `Potential duplicate ${first.txType} (${first.currency} ${first.amount})`,
+        explanation: `${group.length} matching ${first.txType} transactions for ${first.counterparty} of ${first.currency} ${first.amount} were logged on ${first.txDate.slice(0, 10)}. Verify whether these were separate legitimate payments or accidental duplicates.`,
+        evidence: `Transaction IDs: ${group.map((g) => g.transactionCode).join(", ")}`,
+        relatedEntityType: "transaction",
+        relatedEntityId: first.id,
+        actorUid: first.actorUid,
+        actorName: first.actorName
+      });
+    }
+  }
+  const cancellations = input.financialTransactions.filter(
+    (t) => t.txType === "cancellation" || t.txType === "refund" || t.status === "cancelled"
+  );
+  if (cancellations.length >= 3) {
+    const totalVal = cancellations.reduce((acc, c) => acc + Number(c.amount || 0), 0);
+    const sample = cancellations[0];
+    pushAlert({
+      fingerprint: `unusual_cancellations_${cancellations.length}`,
+      category: "unusual_cancellation",
+      severity: cancellations.length >= 5 ? "critical" : "high",
+      title: `Elevated sales cancellations & refunds (${cancellations.length} records)`,
+      explanation: `${cancellations.length} cancellations or refunds totaling ${sample.currency} ${totalVal} have been logged. High cancellation frequency requires supervisory review of receipts and returned stock.`,
+      evidence: `Recent IDs: ${cancellations.slice(0, 4).map((c) => c.transactionCode).join(", ")}`,
+      relatedEntityType: "transaction",
+      relatedEntityId: sample.id,
+      actorUid: sample.actorUid,
+      actorName: sample.actorName
+    });
+  }
+  const failedTxs = input.financialTransactions.filter(
+    (t) => t.txType === "failed_attempt" || t.status === "failed"
+  );
+  if (failedTxs.length >= 3) {
+    const sample = failedTxs[0];
+    pushAlert({
+      fingerprint: `failed_txs_${failedTxs.length}`,
+      category: "failed_transactions",
+      severity: failedTxs.length >= 5 ? "high" : "warning",
+      title: `Repeated failed transactions detected (${failedTxs.length} attempts)`,
+      explanation: `${failedTxs.length} failed payment or transaction attempts were recorded. Review payment terminal connectivity, customer card/mobile money limits, or unauthorized retry patterns.`,
+      evidence: `Transaction IDs: ${failedTxs.slice(0, 5).map((f) => f.transactionCode).join(", ")}`,
+      relatedEntityType: "transaction",
+      relatedEntityId: sample.id,
+      actorUid: sample.actorUid,
+      actorName: sample.actorName
+    });
+  }
+  return alerts;
+}
+function validateSensitiveOperation(params) {
+  const warnings = [];
+  const hasPerm = params.role === "owner" || Boolean(params.permissions[params.action]);
+  if (!hasPerm) {
+    return {
+      allowed: false,
+      requiresOwnerApproval: true,
+      warnings: [`Role "${params.role}" does not have permission for "${params.action}".`]
+    };
+  }
+  if (params.action === "adjust_stock" && (!params.reason || params.reason.trim().length < 3)) {
+    return {
+      allowed: false,
+      requiresOwnerApproval: false,
+      warnings: ["A clear reason (minimum 3 characters) is mandatory for every stock adjustment."]
+    };
+  }
+  const isHighRisk = params.action === "void_sale" || params.action === "issue_refund" || params.action === "edit_price" || params.action === "adjust_stock" && Math.abs(params.quantityChange || 0) >= 20 || typeof params.amount === "number" && params.amount >= 5e5;
+  const requiresOwnerApproval = params.role !== "owner" && params.requireApprovalForHighRisk && isHighRisk;
+  if (requiresOwnerApproval) {
+    warnings.push("This high-risk operation requires authorized business owner approval.");
+  }
+  return {
+    allowed: true,
+    requiresOwnerApproval,
+    warnings
+  };
+}
+
+// shared/inventoryHelpers.ts
+function toMinorUnits(value) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round((value + (value >= 0 ? Number.EPSILON : -Number.EPSILON)) * 100);
+}
+function fromMinorUnits(minorUnits) {
+  if (!Number.isFinite(minorUnits)) return 0;
+  const rounded = Math.round(minorUnits);
+  return rounded / 100;
+}
+function safeRoundCurrency(value) {
+  if (!Number.isFinite(value)) return 0;
+  return fromMinorUnits(toMinorUnits(value));
+}
+function safeAddMoney(...values) {
+  let totalMinor = 0;
+  for (const val of values) {
+    totalMinor += toMinorUnits(val);
+  }
+  return fromMinorUnits(totalMinor);
+}
+function safeSubtractMoney(a, b) {
+  return fromMinorUnits(toMinorUnits(a) - toMinorUnits(b));
+}
+function safeSumMoney(items, selector) {
+  let totalMinor = 0n;
+  for (const item of items) {
+    totalMinor += BigInt(toMinorUnits(selector(item)));
+  }
+  return Number(totalMinor) / 100;
+}
+
+// shared/pushNotificationEngine.ts
+var DEFAULT_TIMEZONE = "Africa/Dar_es_Salaam";
+var BRANDED_PUSH_TITLE = "NEXORA MAX";
+function normalizePushLanguage(lang) {
+  if (lang === "en" || lang === "fr" || lang === "sw") return lang;
+  return "sw";
+}
+function formatMoneyAmount(amount, currency = "TZS") {
+  const zeroDecimal = currency === "TZS" || currency === "UGX" || currency === "KES" || currency === "JPY";
+  const rounded = safeRoundCurrency(amount);
+  const formattedNumber = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: zeroDecimal && Math.abs(rounded - Math.round(rounded)) < 5e-3 ? 0 : 2,
+    maximumFractionDigits: zeroDecimal && Math.abs(rounded - Math.round(rounded)) < 5e-3 ? 0 : 2
+  }).format(rounded);
+  return `${currency} ${formattedNumber}`;
+}
+function formatDebtPushMessage(params) {
+  const lang = normalizePushLanguage(params.language);
+  const cur = params.currency || "TZS";
+  const formattedAmt = formatMoneyAmount(params.remainingBalance, cur);
+  const party = (params.counterpartyName || "").trim();
+  if (lang === "sw") {
+    switch (params.urgency) {
+      case "due_7_days":
+        return {
+          title: BRANDED_PUSH_TITLE,
+          body: `Ukumbusho: Deni lako la ${formattedAmt} linatakiwa kulipwa ndani ya siku 7.`
+        };
+      case "due_3_days":
+        return {
+          title: BRANDED_PUSH_TITLE,
+          body: "Tahadhari: Siku 3 zimebaki kabla ya tarehe ya kulipa deni."
+        };
+      case "due_1_day":
+        return {
+          title: BRANDED_PUSH_TITLE,
+          body: "Kesho ni siku ya mwisho ya kulipa deni lako."
+        };
+      case "due_today":
+        return {
+          title: BRANDED_PUSH_TITLE,
+          body: "Leo ni siku ya kulipa deni lako."
+        };
+      case "overdue":
+      default:
+        return {
+          title: BRANDED_PUSH_TITLE,
+          body: "Deni lako limechelewa. Fungua NEXORA MAX kuona maelezo."
+        };
+    }
+  }
+  if (lang === "fr") {
+    switch (params.urgency) {
+      case "due_7_days":
+        return {
+          title: BRANDED_PUSH_TITLE,
+          body: `Rappel : Votre dette de ${formattedAmt} (${party}) doit \xEAtre r\xE9gl\xE9e sous 7 jours.`
+        };
+      case "due_3_days":
+        return {
+          title: BRANDED_PUSH_TITLE,
+          body: `Alerte : Il reste 3 jours avant l'\xE9ch\xE9ance de la dette (${formattedAmt}).`
+        };
+      case "due_1_day":
+        return {
+          title: BRANDED_PUSH_TITLE,
+          body: `Demain est le dernier jour pour r\xE9gler votre dette (${formattedAmt}).`
+        };
+      case "due_today":
+        return {
+          title: BRANDED_PUSH_TITLE,
+          body: `Aujourd'hui est la date d'\xE9ch\xE9ance de votre dette (${formattedAmt}).`
+        };
+      case "overdue":
+      default:
+        return {
+          title: BRANDED_PUSH_TITLE,
+          body: "Votre dette est en retard. Ouvrez NEXORA MAX pour voir les d\xE9tails."
+        };
+    }
+  }
+  switch (params.urgency) {
+    case "due_7_days":
+      return {
+        title: BRANDED_PUSH_TITLE,
+        body: `Reminder: Your debt of ${formattedAmt} (${party}) is due within 7 days.`
+      };
+    case "due_3_days":
+      return {
+        title: BRANDED_PUSH_TITLE,
+        body: `Alert: 3 days remaining before debt due date (${formattedAmt}).`
+      };
+    case "due_1_day":
+      return {
+        title: BRANDED_PUSH_TITLE,
+        body: `Tomorrow is the final due date for your debt (${formattedAmt}).`
+      };
+    case "due_today":
+      return {
+        title: BRANDED_PUSH_TITLE,
+        body: `Today is the due date for your debt (${formattedAmt}).`
+      };
+    case "overdue":
+    default:
+      return {
+        title: BRANDED_PUSH_TITLE,
+        body: "Your debt is overdue. Open NEXORA MAX to view details."
+      };
+  }
+}
+function appendBusinessContextToRoute(route, businessId) {
+  const cleanRoute = (route || "").trim() || "/notifications";
+  const normalizedRoute = cleanRoute.startsWith("/") ? cleanRoute : `/${cleanRoute}`;
+  if (!businessId || !businessId.trim()) return normalizedRoute;
+  const [pathPart, queryPart = ""] = normalizedRoute.split("?");
+  const params = new URLSearchParams(queryPart);
+  if (!params.get("businessId")) {
+    params.set("businessId", businessId.trim());
+  }
+  const qs = params.toString();
+  return qs ? `${pathPart}?${qs}` : pathPart;
+}
+function resolvePushCategoryPrefix(category, language) {
+  const lang = normalizePushLanguage(language);
+  switch (category) {
+    case "customer_debt":
+    case "debt_alert":
+      return lang === "sw" ? "\u{1F534} MADENI:" : lang === "fr" ? "\u{1F534} DETTES:" : "\u{1F534} DEBTS:";
+    case "payable_debt":
+    case "upcoming_payment":
+    case "payment_alert":
+      return lang === "sw" ? "\u{1F7E1} MALIPO:" : lang === "fr" ? "\u{1F7E1} PAIEMENTS:" : "\u{1F7E1} PAYMENTS:";
+    case "low_stock":
+    case "stock_forecast":
+    case "expiring_stock":
+      return lang === "sw" ? "\u{1F7E0} STOO:" : lang === "fr" ? "\u{1F7E0} STOCK:" : "\u{1F7E0} INVENTORY:";
+    case "sales_performance":
+    case "sales_report":
+    case "business_report":
+    case "daily_summary":
+      return lang === "sw" ? "\u{1F7E2} MAUZO:" : lang === "fr" ? "\u{1F7E2} VENTES:" : "\u{1F7E2} SALES:";
+    case "expense_budget":
+    case "expense_alert":
+    case "key_activity":
+    case "shipment_update":
+    default:
+      return "\u{1F535} AI:";
+  }
+}
+function isNotificationCategoryEnabled(category, categories) {
+  if (!categories) return true;
+  switch (category) {
+    case "daily_summary":
+    case "business_report":
+      return categories.dailySummary !== false;
+    case "sales_report":
+    case "sales_performance":
+      return categories.salesReports !== false && categories.salesPerformance !== false;
+    case "low_stock":
+    case "stock_forecast":
+      return categories.lowStock !== false;
+    case "expiring_stock":
+      return categories.expiringStock !== false && categories.lowStock !== false;
+    case "expense_alert":
+    case "expense_budget":
+      return categories.expenseAlerts !== false && categories.expenseBudget !== false;
+    case "payment_alert":
+    case "upcoming_payment":
+    case "payable_debt":
+    case "customer_debt":
+    case "debt_alert":
+      return categories.payments !== false;
+    case "key_activity":
+    case "shipment_update":
+      return categories.keyActivities !== false;
+    default:
+      return true;
+  }
+}
+function buildBrandedFcmPayload(params) {
+  const { notification } = params;
+  const prefix = resolvePushCategoryPrefix(notification.category, params.language);
+  const rawBody = (params.pushBodyOverride || notification.message || notification.title || "").trim();
+  const hasPrefix = /^(🔴|🟠|🟡|🟢|🔵)\s/.test(rawBody);
+  const bizTag = notification.businessName ? `[${notification.businessName}] ` : "";
+  const body = hasPrefix ? `${bizTag}${rawBody}` : `${prefix} ${bizTag}${rawBody}`;
+  const route = appendBusinessContextToRoute(notification.route, notification.businessId);
+  const tag = `nexora_${notification.id}_${notification.reportDate || "today"}`.slice(0, 120);
+  const icon = "/pwa-192x192.png";
+  return {
+    title: BRANDED_PUSH_TITLE,
+    body,
+    route,
+    tag,
+    icon,
+    data: {
+      title: BRANDED_PUSH_TITLE,
+      body,
+      route,
+      notificationId: String(notification.id || ""),
+      businessId: String(notification.businessId || ""),
+      businessName: String(notification.businessName || ""),
+      relatedEntityId: String(notification.relatedEntityId || ""),
+      category: String(notification.category || "business_report"),
+      severity: String(notification.severity || "info"),
+      fingerprint: String(notification.fingerprint || ""),
+      icon
+    }
+  };
+}
+function classifyFcmErrorDisposal(httpStatus, errorText) {
+  const upper = (errorText || "").toUpperCase();
+  const lower = (errorText || "").toLowerCase();
+  if (upper.includes("UNREGISTERED") || lower.includes("registration-token-not-registered") || lower.includes("invalid-registration-token") || upper.includes("SENDER_ID_MISMATCH") || lower.includes("mismatch-sender-id") || httpStatus === 400 && (upper.includes("INVALID_ARGUMENT") || lower.includes("not a valid fcm registration token")) || httpStatus === 404) {
+    return { disposition: "prune_token", reason: "invalid_or_unregistered_token" };
+  }
+  if (httpStatus === 429 || httpStatus >= 500 || upper.includes("UNAVAILABLE") || upper.includes("INTERNAL") || upper.includes("QUOTA_EXCEEDED")) {
+    return { disposition: "retryable", reason: `transient_http_${httpStatus}` };
+  }
+  return { disposition: "fatal", reason: `http_${httpStatus}` };
+}
+
+// shared/debtEngine.ts
+var LINKED_SALE_DEBT_PREFIX = "debt_sale_";
+function getLinkedSaleDebtId(saleId) {
+  return `${LINKED_SALE_DEBT_PREFIX}${saleId}`;
+}
+function isValidIsoDateYmd(dateStr) {
+  if (typeof dateStr !== "string") return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) return false;
+  const parsed = /* @__PURE__ */ new Date(`${dateStr.trim()}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === dateStr.trim();
+}
+function diffDaysBetweenYmd(fromYmd, toYmd) {
+  const fromMs = Date.parse(`${fromYmd}T00:00:00Z`);
+  const toMs = Date.parse(`${toYmd}T00:00:00Z`);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return 0;
+  return Math.round((toMs - fromMs) / 864e5);
+}
+function formatDebtCurrency(amount, currency = "TZS") {
+  const zeroDecimal = currency === "TZS" || currency === "UGX" || currency === "KES" || currency === "JPY";
+  const rounded = safeRoundCurrency(amount);
+  const formattedNumber = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: zeroDecimal && Math.abs(rounded - Math.round(rounded)) < 5e-3 ? 0 : 2,
+    maximumFractionDigits: zeroDecimal && Math.abs(rounded - Math.round(rounded)) < 5e-3 ? 0 : 2
+  }).format(rounded);
+  return `${currency} ${formattedNumber}`;
+}
+function classifyDebtStatus(params) {
+  const origMinor = BigInt(Math.max(0, toMinorUnits(params.originalAmount)));
+  const paidMinor = BigInt(Math.max(0, toMinorUnits(params.amountPaid)));
+  const remMinor = params.remainingBalance !== void 0 ? BigInt(Math.max(0, toMinorUnits(params.remainingBalance))) : origMinor > paidMinor ? origMinor - paidMinor : 0n;
+  if (remMinor <= 0n || origMinor <= 0n) {
+    return "paid";
+  }
+  if (isValidIsoDateYmd(params.dueDate) && isValidIsoDateYmd(params.todayIso)) {
+    const daysRemaining = diffDaysBetweenYmd(params.todayIso, params.dueDate);
+    if (daysRemaining < 0) return "overdue";
+    if (daysRemaining <= 7) return "due_soon";
+  }
+  if (paidMinor > 0n) {
+    return "partial";
+  }
+  if (params.debtDate === params.todayIso) {
+    return "new";
+  }
+  return "pending";
+}
+function generateDebtReminders(debts, opts) {
+  const lang = opts.language || "sw";
+  const defaultCurrency = opts.currency || "TZS";
+  const reminders = [];
+  for (const debt of debts) {
+    if (opts.businessId && debt.businessId !== opts.businessId) continue;
+    const remaining = Math.max(
+      0,
+      safeSubtractMoney(debt.originalAmount, debt.amountPaid)
+    );
+    if (toMinorUnits(remaining) <= 0 || debt.status === "paid") continue;
+    if (!isValidIsoDateYmd(debt.dueDate)) continue;
+    const daysRemaining = diffDaysBetweenYmd(opts.todayIso, debt.dueDate);
+    if (daysRemaining > 7) continue;
+    const cur = debt.currency || defaultCurrency;
+    const formattedAmt = formatDebtCurrency(remaining, cur);
+    const counterparty = debt.counterpartyName.trim();
+    const isCustomer = debt.debtType === "customer";
+    let urgency;
+    let severity;
+    let title;
+    let message;
+    let detailText;
+    if (daysRemaining < 0) {
+      const overdueDays = Math.abs(daysRemaining);
+      urgency = "overdue";
+      severity = "critical";
+      title = lang === "sw" ? isCustomer ? `Deni la mteja limechelewa \xB7 ${counterparty}` : `Malipo yamechelewa \xB7 ${counterparty}` : lang === "fr" ? isCustomer ? `Dette client en retard \xB7 ${counterparty}` : `Paiement en retard \xB7 ${counterparty}` : isCustomer ? `Customer debt overdue \xB7 ${counterparty}` : `Payment overdue \xB7 ${counterparty}`;
+      message = lang === "sw" ? `Malipo ya ${counterparty} (${formattedAmt}) yamechelewa kwa siku ${overdueDays}.` : lang === "fr" ? `Le paiement de ${counterparty} (${formattedAmt}) a ${overdueDays} jour(s) de retard.` : `Payment for ${counterparty} (${formattedAmt}) is ${overdueDays} day(s) overdue.`;
+      detailText = lang === "sw" ? `Salio la ${formattedAmt} lilipaswa kulipwa tarehe ${debt.dueDate}.` : lang === "fr" ? `Solde restant de ${formattedAmt} (\xE9ch\xE9ance : ${debt.dueDate}).` : `Remaining balance of ${formattedAmt} (due ${debt.dueDate}).`;
+    } else if (daysRemaining === 0) {
+      urgency = "due_today";
+      severity = "critical";
+      title = lang === "sw" ? `Deni linadaiwa leo \xB7 ${counterparty}` : lang === "fr" ? `Paiement d\xFB aujourd'hui \xB7 ${counterparty}` : `Payment due today \xB7 ${counterparty}`;
+      message = lang === "sw" ? `Deni la ${counterparty} la ${formattedAmt} linatakiwa kulipwa leo.` : lang === "fr" ? `La dette de ${counterparty} (${formattedAmt}) doit \xEAtre r\xE9gl\xE9e aujourd'hui.` : `Payment for ${counterparty} (${formattedAmt}) is due today.`;
+      detailText = lang === "sw" ? isCustomer ? `Mfuate ${counterparty} kukamilisha malipo leo (${debt.dueDate}).` : `Kamilisha malipo kwa ${counterparty} leo (${debt.dueDate}).` : lang === "fr" ? `Effectuez le suivi pour r\xE9gler ${formattedAmt} aujourd'hui (${debt.dueDate}).` : `Follow up to settle ${formattedAmt} today (${debt.dueDate}).`;
+    } else if (daysRemaining === 1) {
+      urgency = "due_1_day";
+      severity = "warning";
+      title = lang === "sw" ? `Malipo ya deni ni kesho \xB7 ${counterparty}` : lang === "fr" ? `Paiement d\xFB demain \xB7 ${counterparty}` : `Payment due tomorrow \xB7 ${counterparty}`;
+      message = lang === "sw" ? `Kesho ni mwisho wa kulipa deni la ${counterparty} (${formattedAmt}).` : lang === "fr" ? `Demain est la date limite pour payer ${counterparty} (${formattedAmt}).` : `Tomorrow is the due date for ${counterparty} (${formattedAmt}).`;
+      detailText = lang === "sw" ? `${counterparty} \xB7 Tarehe ya mwisho: ${debt.dueDate}.` : lang === "fr" ? `${counterparty} \xB7 Date d'\xE9ch\xE9ance : ${debt.dueDate}.` : `${counterparty} \xB7 Due date: ${debt.dueDate}.`;
+    } else if (daysRemaining <= 3) {
+      urgency = "due_3_days";
+      severity = "warning";
+      title = lang === "sw" ? `Malipo ya deni yanakaribia \xB7 ${counterparty}` : lang === "fr" ? `Paiement de dette imminent \xB7 ${counterparty}` : `Debt payment due soon \xB7 ${counterparty}`;
+      message = lang === "sw" ? `Malipo ya ${counterparty} (${formattedAmt}) yanakaribia \u2014 siku ${daysRemaining} zimebaki.` : lang === "fr" ? `Le paiement de ${formattedAmt} pour ${counterparty} approche (${daysRemaining} jour(s) restant(s)).` : `Payment of ${formattedAmt} for ${counterparty} is due in ${daysRemaining} day(s).`;
+      detailText = lang === "sw" ? `${counterparty} \xB7 Tarehe ya mwisho: ${debt.dueDate}.` : lang === "fr" ? `${counterparty} \xB7 Date d'\xE9ch\xE9ance : ${debt.dueDate}.` : `${counterparty} \xB7 Due date: ${debt.dueDate}.`;
+    } else {
+      urgency = "due_7_days";
+      severity = "upcoming";
+      title = lang === "sw" ? `Malipo ya deni yanakaribia \xB7 ${counterparty}` : lang === "fr" ? `Rappel de paiement \xB7 ${counterparty}` : `Upcoming debt payment \xB7 ${counterparty}`;
+      message = lang === "sw" ? `Deni la ${counterparty} (${formattedAmt}) linatakiwa kulipwa ndani ya siku ${daysRemaining}.` : lang === "fr" ? `La dette de ${formattedAmt} pour ${counterparty} arrive \xE0 \xE9ch\xE9ance dans ${daysRemaining} jour(s).` : `Debt of ${formattedAmt} for ${counterparty} is due within ${daysRemaining} day(s).`;
+      detailText = lang === "sw" ? `${counterparty} \xB7 Tarehe ya mwisho: ${debt.dueDate}.` : lang === "fr" ? `${counterparty} \xB7 Date d'\xE9ch\xE9ance : ${debt.dueDate}.` : `${counterparty} \xB7 Due date: ${debt.dueDate}.`;
+    }
+    const pushFormatted = formatDebtPushMessage({
+      urgency,
+      remainingBalance: remaining,
+      currency: cur,
+      counterpartyName: counterparty,
+      dueDate: debt.dueDate,
+      debtType: debt.debtType,
+      language: lang
+    });
+    reminders.push({
+      id: `debt_rem_${debt.id}_${urgency}`,
+      debtId: debt.id,
+      businessId: debt.businessId,
+      debtType: debt.debtType,
+      counterpartyName: counterparty,
+      ...debt.phone ? { phone: debt.phone } : {},
+      remainingBalance: remaining,
+      currency: cur,
+      dueDate: debt.dueDate,
+      daysRemaining,
+      urgency,
+      severity,
+      title,
+      message,
+      pushBody: pushFormatted.body,
+      detailText,
+      route: `/debts?highlight=${encodeURIComponent(debt.id)}&businessId=${encodeURIComponent(debt.businessId)}`
+    });
+  }
+  const urgencyWeight = {
+    overdue: 0,
+    due_today: 1,
+    due_1_day: 2,
+    due_3_days: 3,
+    due_7_days: 4
+  };
+  return reminders.sort((a, b) => {
+    const wDiff = urgencyWeight[a.urgency] - urgencyWeight[b.urgency];
+    if (wDiff !== 0) return wDiff;
+    if (a.daysRemaining !== b.daysRemaining) return a.daysRemaining - b.daysRemaining;
+    return b.remainingBalance - a.remainingBalance;
+  });
+}
+function computeDebtDashboardMetrics(debts, payments, opts) {
+  let totalCustomerDebts = 0;
+  let openCustomerDebtsCount = 0;
+  let totalBusinessDebts = 0;
+  let openBusinessDebtsCount = 0;
+  let overdueCount = 0;
+  let overdueAmount = 0;
+  let dueSoonCount = 0;
+  let dueSoonAmount = 0;
+  let paidCount = 0;
+  let paidAmount = 0;
+  let paymentsReceivedTodayAmount = 0;
+  let paymentsReceivedTodayCount = 0;
+  for (const debt of debts) {
+    if (opts.businessId && debt.businessId !== opts.businessId) continue;
+    const remaining = Math.max(0, safeSubtractMoney(debt.originalAmount, debt.amountPaid));
+    const status = classifyDebtStatus({
+      originalAmount: debt.originalAmount,
+      amountPaid: debt.amountPaid,
+      remainingBalance: remaining,
+      debtDate: debt.debtDate,
+      dueDate: debt.dueDate,
+      todayIso: opts.todayIso
+    });
+    if (status === "paid" || toMinorUnits(remaining) <= 0) {
+      paidCount += 1;
+      paidAmount = safeAddMoney(paidAmount, debt.originalAmount);
+      continue;
+    }
+    if (debt.debtType === "customer") {
+      totalCustomerDebts = safeAddMoney(totalCustomerDebts, remaining);
+      openCustomerDebtsCount += 1;
+    } else {
+      totalBusinessDebts = safeAddMoney(totalBusinessDebts, remaining);
+      openBusinessDebtsCount += 1;
+    }
+    if (status === "overdue") {
+      overdueCount += 1;
+      overdueAmount = safeAddMoney(overdueAmount, remaining);
+    } else if (status === "due_soon") {
+      dueSoonCount += 1;
+      dueSoonAmount = safeAddMoney(dueSoonAmount, remaining);
+    }
+  }
+  for (const pay of payments) {
+    if (opts.businessId && pay.businessId !== opts.businessId) continue;
+    if (pay.paymentDate === opts.todayIso && pay.amountPaid > 0) {
+      paymentsReceivedTodayAmount = safeAddMoney(paymentsReceivedTodayAmount, pay.amountPaid);
+      paymentsReceivedTodayCount += 1;
+    }
+  }
+  return {
+    totalCustomerDebts,
+    openCustomerDebtsCount,
+    totalBusinessDebts,
+    openBusinessDebtsCount,
+    overdueCount,
+    overdueAmount,
+    dueSoonCount,
+    dueSoonAmount,
+    paidCount,
+    paidAmount,
+    paymentsReceivedTodayAmount,
+    paymentsReceivedTodayCount
+  };
+}
+
+// shared/smartAlertsEngine.ts
+var DEFAULT_EXPIRY_ALERT_DAYS = 30;
+var DEFAULT_PAYMENT_REMINDER_DAYS = 7;
+var DEFAULT_SALES_DROP_THRESHOLD_PCT = 25;
+var SEVERITY_RANK = {
+  critical: 5,
+  warning: 4,
+  upcoming: 3,
+  info: 2,
+  success: 1
+};
+function classifySimpleAlertGroup(alert) {
+  switch (alert.severity) {
+    case "critical":
+      return "attention";
+    case "warning":
+    case "upcoming":
+      return "reminder";
+    case "success":
+      return "success";
+    case "info":
+    default:
+      return "update";
+  }
+}
+function tr(lang, text) {
+  if (lang === "sw") return text.sw;
+  if (lang === "fr") return text.fr;
+  return text.en;
+}
+function round22(value) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(value * 100) / 100;
+}
+function addDaysIso2(isoDate, deltaDays) {
+  const dt = /* @__PURE__ */ new Date(`${isoDate.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return isoDate.slice(0, 10);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+function diffDaysIso2(earlierIso, laterIso) {
+  const a = (/* @__PURE__ */ new Date(`${earlierIso.slice(0, 10)}T12:00:00Z`)).getTime();
+  const b = (/* @__PURE__ */ new Date(`${laterIso.slice(0, 10)}T12:00:00Z`)).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((b - a) / 864e5);
+}
+function isIsoDateLike2(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value.trim());
+}
+function sanitizeEntityKey(raw) {
+  const clean = (raw || "item").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "");
+  return (clean || "item").slice(0, 64);
+}
+function formatMoney(amount, currency) {
+  const zeroDec = currency === "TZS" || currency === "KES" || currency === "UGX" || currency === "JPY";
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: currency || "TZS",
+      minimumFractionDigits: zeroDec ? 0 : 2,
+      maximumFractionDigits: zeroDec ? 0 : 2
+    }).format(Number.isFinite(amount) ? amount : 0);
+  } catch {
+    return `${currency || "TZS"} ${round22(amount)}`;
+  }
+}
+function normalizeSmartAlertCategory(category) {
+  switch (category) {
+    case "customer_debt":
+    case "debt_alert":
+      return "customer_debt";
+    case "payable_debt":
+      return "payable_debt";
+    case "low_stock":
+    case "stock_forecast":
+      return "low_stock";
+    case "sales_performance":
+    case "sales_report":
+      return "sales_performance";
+    case "expense_budget":
+    case "expense_alert":
+      return "expense_budget";
+    case "expiring_stock":
+      return "expiring_stock";
+    case "upcoming_payment":
+    case "payment_alert":
+      return "upcoming_payment";
+    case "business_report":
+    case "daily_summary":
+      return "business_report";
+    case "key_activity":
+    case "shipment_update":
+    default:
+      return "key_activity";
+  }
+}
+function isCategoryEnabled(category, cats) {
+  if (!cats) return true;
+  switch (category) {
+    case "customer_debt":
+    case "payable_debt":
+    case "upcoming_payment":
+      return cats.payments !== false;
+    case "low_stock":
+      return cats.lowStock !== false;
+    case "expiring_stock":
+      return cats.expiringStock !== false && cats.lowStock !== false;
+    case "sales_performance":
+      return cats.salesPerformance !== false && cats.salesReports !== false;
+    case "expense_budget":
+      return cats.expenseBudget !== false && cats.expenseAlerts !== false;
+    case "business_report":
+      return cats.dailySummary !== false;
+    case "key_activity":
+      return cats.keyActivities !== false;
+    default:
+      return true;
+  }
+}
+function inferObligationType(category, explicit) {
+  if (explicit) return explicit;
+  if (category === "rent") return "rent";
+  if (category === "utilities") return "utility";
+  if (category === "taxes_fees") return "tax";
+  if (category === "inventory_purchase") return "supplier";
+  return "other";
+}
+function computeCustomerDebtPortfolio(params) {
+  const reminderDays = Math.max(1, Math.min(90, Math.round(params.paymentReminderDays || DEFAULT_PAYMENT_REMINDER_DAYS)));
+  const targetDate = params.reportDate.slice(0, 10);
+  const customerPhoneMap = /* @__PURE__ */ new Map();
+  for (const c of params.customers || []) {
+    if (c.name && c.phone) {
+      customerPhoneMap.set(c.name.trim().toLowerCase(), c.phone.trim());
+    }
+  }
+  let totalCustomerDebts = 0;
+  let openDebtsCount = 0;
+  let overdueAmount = 0;
+  let overdueCount = 0;
+  let dueTodayAmount = 0;
+  let dueTodayCount = 0;
+  let approachingAmount = 0;
+  let approachingCount = 0;
+  let noDueDateAmount = 0;
+  let noDueDateCount = 0;
+  let paidDebtsAmount = 0;
+  let paidInvoicesCount = 0;
+  const debtorBuckets = /* @__PURE__ */ new Map();
+  const linkedSaleIds = /* @__PURE__ */ new Set();
+  const linkedDebtIds = /* @__PURE__ */ new Set();
+  for (const debt of params.debts || []) {
+    linkedDebtIds.add(debt.id);
+    if (debt.saleId) {
+      linkedSaleIds.add(debt.saleId);
+    }
+    if (debt.debtType !== "customer") continue;
+    const orig = round22(Math.max(0, Number(debt.originalAmount) || 0));
+    const paid = round22(Math.max(0, Number(debt.amountPaid) || 0));
+    const rem = round22(Math.max(0, orig - paid));
+    if (paid > 0) {
+      paidDebtsAmount = round22(paidDebtsAmount + paid);
+    }
+    if (rem <= 0 || debt.status === "paid") {
+      paidInvoicesCount += 1;
+      continue;
+    }
+    openDebtsCount += 1;
+    totalCustomerDebts = round22(totalCustomerDebts + rem);
+    const customerName = (debt.counterpartyName || "Customer").trim() || "Customer";
+    const customerKey = customerName.toLowerCase();
+    const customerPhone = (debt.phone || "").trim() || customerPhoneMap.get(customerKey) || void 0;
+    let bucket = debtorBuckets.get(customerKey);
+    if (!bucket) {
+      bucket = {
+        customerKey,
+        customerName,
+        customerPhone,
+        totalBalance: 0,
+        overdueBalance: 0,
+        dueSoonBalance: 0,
+        noDueDateBalance: 0,
+        invoiceCount: 0,
+        overdueInvoicesCount: 0,
+        dueTodayHit: false,
+        nextDueDate: null,
+        oldestDueDate: null,
+        invoiceIds: [],
+        dedicatedDebtId: debt.id
+      };
+      debtorBuckets.set(customerKey, bucket);
+    }
+    bucket.totalBalance = round22(bucket.totalBalance + rem);
+    bucket.invoiceCount += 1;
+    bucket.invoiceIds.push(debt.saleId || debt.id);
+    if (!bucket.dedicatedDebtId) bucket.dedicatedDebtId = debt.id;
+    if (!bucket.customerPhone && customerPhone) {
+      bucket.customerPhone = customerPhone;
+    }
+    const dueIso = isIsoDateLike2(debt.dueDate) ? debt.dueDate.trim().slice(0, 10) : null;
+    if (!dueIso) {
+      noDueDateCount += 1;
+      noDueDateAmount = round22(noDueDateAmount + rem);
+      bucket.noDueDateBalance = round22(bucket.noDueDateBalance + rem);
+      continue;
+    }
+    if (!bucket.oldestDueDate || dueIso < bucket.oldestDueDate) {
+      bucket.oldestDueDate = dueIso;
+    }
+    const daysUntil = diffDaysIso2(targetDate, dueIso);
+    if (daysUntil < 0) {
+      overdueCount += 1;
+      overdueAmount = round22(overdueAmount + rem);
+      bucket.overdueBalance = round22(bucket.overdueBalance + rem);
+      bucket.overdueInvoicesCount += 1;
+    } else if (daysUntil === 0) {
+      dueTodayCount += 1;
+      dueTodayAmount = round22(dueTodayAmount + rem);
+      bucket.dueSoonBalance = round22(bucket.dueSoonBalance + rem);
+      bucket.dueTodayHit = true;
+      if (!bucket.nextDueDate || dueIso < bucket.nextDueDate) {
+        bucket.nextDueDate = dueIso;
+      }
+    } else if (daysUntil <= reminderDays) {
+      approachingCount += 1;
+      approachingAmount = round22(approachingAmount + rem);
+      bucket.dueSoonBalance = round22(bucket.dueSoonBalance + rem);
+      if (!bucket.nextDueDate || dueIso < bucket.nextDueDate) {
+        bucket.nextDueDate = dueIso;
+      }
+    } else if (!bucket.nextDueDate || dueIso < bucket.nextDueDate) {
+      bucket.nextDueDate = dueIso;
+    }
+  }
+  for (const sale of params.sales) {
+    if (linkedSaleIds.has(sale.id) || linkedDebtIds.has(getLinkedSaleDebtId(sale.id)) || sale.linkedDebtId && linkedDebtIds.has(sale.linkedDebtId)) {
+      continue;
+    }
+    const balanceDue = round22(Math.max(0, Number(sale.balanceDue) || 0));
+    const amountPaid = round22(Math.max(0, Number(sale.amountPaid) || 0));
+    const isDebtRelatedPaid = sale.paymentStatus === "paid" && (sale.paymentMethod === "credit" || isIsoDateLike2(sale.dueDate)) || sale.paymentStatus === "partial" && amountPaid > 0;
+    if (isDebtRelatedPaid && amountPaid > 0) {
+      paidDebtsAmount = round22(paidDebtsAmount + amountPaid);
+      if (sale.paymentStatus === "paid") {
+        paidInvoicesCount += 1;
+      }
+    }
+    if (balanceDue <= 0) continue;
+    openDebtsCount += 1;
+    totalCustomerDebts = round22(totalCustomerDebts + balanceDue);
+    const customerName = (sale.customerName || "Walk-in Customer").trim() || "Walk-in Customer";
+    const customerKey = customerName.toLowerCase();
+    const customerPhone = (sale.customerPhone || "").trim() || customerPhoneMap.get(customerKey) || void 0;
+    let bucket = debtorBuckets.get(customerKey);
+    if (!bucket) {
+      bucket = {
+        customerKey,
+        customerName,
+        customerPhone,
+        totalBalance: 0,
+        overdueBalance: 0,
+        dueSoonBalance: 0,
+        noDueDateBalance: 0,
+        invoiceCount: 0,
+        overdueInvoicesCount: 0,
+        dueTodayHit: false,
+        nextDueDate: null,
+        oldestDueDate: null,
+        invoiceIds: []
+      };
+      debtorBuckets.set(customerKey, bucket);
+    }
+    bucket.totalBalance = round22(bucket.totalBalance + balanceDue);
+    bucket.invoiceCount += 1;
+    bucket.invoiceIds.push(sale.id);
+    if (!bucket.customerPhone && customerPhone) {
+      bucket.customerPhone = customerPhone;
+    }
+    const dueIso = isIsoDateLike2(sale.dueDate) ? sale.dueDate.trim().slice(0, 10) : null;
+    if (!dueIso) {
+      noDueDateCount += 1;
+      noDueDateAmount = round22(noDueDateAmount + balanceDue);
+      bucket.noDueDateBalance = round22(bucket.noDueDateBalance + balanceDue);
+      continue;
+    }
+    if (!bucket.oldestDueDate || dueIso < bucket.oldestDueDate) {
+      bucket.oldestDueDate = dueIso;
+    }
+    const daysUntil = diffDaysIso2(targetDate, dueIso);
+    if (daysUntil < 0) {
+      overdueCount += 1;
+      overdueAmount = round22(overdueAmount + balanceDue);
+      bucket.overdueBalance = round22(bucket.overdueBalance + balanceDue);
+      bucket.overdueInvoicesCount += 1;
+    } else if (daysUntil === 0) {
+      dueTodayCount += 1;
+      dueTodayAmount = round22(dueTodayAmount + balanceDue);
+      bucket.dueSoonBalance = round22(bucket.dueSoonBalance + balanceDue);
+      bucket.dueTodayHit = true;
+      if (!bucket.nextDueDate || dueIso < bucket.nextDueDate) {
+        bucket.nextDueDate = dueIso;
+      }
+    } else if (daysUntil <= reminderDays) {
+      approachingCount += 1;
+      approachingAmount = round22(approachingAmount + balanceDue);
+      bucket.dueSoonBalance = round22(bucket.dueSoonBalance + balanceDue);
+      if (!bucket.nextDueDate || dueIso < bucket.nextDueDate) {
+        bucket.nextDueDate = dueIso;
+      }
+    } else {
+      if (!bucket.nextDueDate || dueIso < bucket.nextDueDate) {
+        bucket.nextDueDate = dueIso;
+      }
+    }
+  }
+  const debtors = Array.from(debtorBuckets.values()).map((b) => {
+    const status = b.overdueBalance > 0 ? "overdue" : b.dueTodayHit ? "due_today" : b.dueSoonBalance > 0 || b.nextDueDate !== null ? "approaching" : "no_due_date";
+    return {
+      customerKey: b.customerKey,
+      customerName: b.customerName,
+      customerPhone: b.customerPhone,
+      totalBalance: b.totalBalance,
+      overdueBalance: b.overdueBalance,
+      dueSoonBalance: b.dueSoonBalance,
+      noDueDateBalance: b.noDueDateBalance,
+      invoiceCount: b.invoiceCount,
+      overdueInvoicesCount: b.overdueInvoicesCount,
+      nextDueDate: b.nextDueDate,
+      oldestDueDate: b.oldestDueDate,
+      invoiceIds: b.invoiceIds,
+      status,
+      route: b.dedicatedDebtId ? `/debts?highlight=${encodeURIComponent(b.dedicatedDebtId)}` : `/reports?section=debts&customer=${encodeURIComponent(b.customerName)}`
+    };
+  }).sort(
+    (a, b) => b.overdueBalance - a.overdueBalance || b.dueSoonBalance - a.dueSoonBalance || b.totalBalance - a.totalBalance
+  );
+  return {
+    totalCustomerDebts,
+    openDebtsCount,
+    overdueAmount,
+    overdueCount,
+    dueTodayAmount,
+    dueTodayCount,
+    approachingAmount,
+    approachingCount,
+    noDueDateAmount,
+    noDueDateCount,
+    paidDebtsAmount,
+    paidInvoicesCount,
+    debtors
+  };
+}
+function evaluateSmartBusinessAlerts(input) {
+  const now = input.now ?? /* @__PURE__ */ new Date();
+  const evaluatedAtIso = now.toISOString();
+  const timezone = input.preferences?.timezone || input.business.timezone || "Africa/Dar_es_Salaam";
+  const currency = input.business.currency || input.preferences?.currency || "TZS";
+  const lang = input.language || input.preferences?.language || input.business.language || "sw";
+  const reportDate = getBusinessDateAndTime(timezone, now).isoDate;
+  const businessName = input.business.name;
+  const businessId = input.business.id;
+  const expiryAlertDays = Math.max(
+    1,
+    Math.min(365, Math.round(input.preferences?.expiryAlertDays || DEFAULT_EXPIRY_ALERT_DAYS))
+  );
+  const paymentReminderDays = Math.max(
+    1,
+    Math.min(90, Math.round(input.preferences?.paymentReminderDays || DEFAULT_PAYMENT_REMINDER_DAYS))
+  );
+  const salesDropThresholdPct = Math.max(
+    5,
+    Math.min(95, Number(input.preferences?.salesDropThresholdPct || DEFAULT_SALES_DROP_THRESHOLD_PCT))
+  );
+  const configuredBudget = Number(input.preferences?.monthlyExpenseBudget) > 0 ? Number(input.preferences?.monthlyExpenseBudget) : Number(input.business.monthlyExpenseBudget) > 0 ? Number(input.business.monthlyExpenseBudget) : null;
+  const candidateAlerts = [];
+  const catConfig = input.preferences?.categories;
+  const respectPrefs = input.respectCategoryPreferences !== false;
+  const pushAlert = (alert) => {
+    const normalized = normalizeSmartAlertCategory(alert.category);
+    if (respectPrefs && !isCategoryEnabled(normalized, catConfig)) {
+      return;
+    }
+    candidateAlerts.push({
+      ...alert,
+      ownerId: input.ownerId,
+      businessId,
+      businessName,
+      currency,
+      reportDate,
+      status: "active",
+      isRead: false,
+      pushDelivered: false,
+      createdAt: alert.createdAt ?? evaluatedAtIso,
+      updatedAt: alert.updatedAt ?? evaluatedAtIso
+    });
+  };
+  const debtPortfolio = computeCustomerDebtPortfolio({
+    sales: input.sales,
+    debts: input.debts,
+    customers: input.customers,
+    reportDate,
+    paymentReminderDays,
+    currency
+  });
+  const hasCustomerDebtDocs = Boolean(
+    input.debts?.some((d) => d.debtType === "customer" && Number(d.remainingBalance) > 0)
+  );
+  if (debtPortfolio.totalCustomerDebts > 0) {
+    const overdueTag = debtPortfolio.overdueAmount > 0 ? tr(lang, {
+      sw: ` Kati yake ${formatMoney(debtPortfolio.overdueAmount, currency)} (${debtPortfolio.overdueCount}) yamechelewa.`,
+      en: ` ${formatMoney(debtPortfolio.overdueAmount, currency)} (${debtPortfolio.overdueCount}) overdue.`,
+      fr: ` Dont ${formatMoney(debtPortfolio.overdueAmount, currency)} (${debtPortfolio.overdueCount}) en retard.`
+    }) : debtPortfolio.dueTodayAmount > 0 ? tr(lang, {
+      sw: ` Kati yake ${formatMoney(debtPortfolio.dueTodayAmount, currency)} yanadaiwa leo.`,
+      en: ` ${formatMoney(debtPortfolio.dueTodayAmount, currency)} due today.`,
+      fr: ` Dont ${formatMoney(debtPortfolio.dueTodayAmount, currency)} \xE0 payer aujourd'hui.`
+    }) : debtPortfolio.approachingAmount > 0 ? tr(lang, {
+      sw: ` Kati yake ${formatMoney(debtPortfolio.approachingAmount, currency)} yanakaribia kulipwa.`,
+      en: ` ${formatMoney(debtPortfolio.approachingAmount, currency)} due soon.`,
+      fr: ` Dont ${formatMoney(debtPortfolio.approachingAmount, currency)} \xE0 \xE9ch\xE9ance proche.`
+    }) : "";
+    const summarySeverity = debtPortfolio.overdueAmount > 0 || debtPortfolio.dueTodayAmount > 0 ? "critical" : debtPortfolio.approachingAmount > 0 ? "upcoming" : "warning";
+    pushAlert({
+      id: `smart_${businessId}_customer_debt_summary`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: "customer_debt",
+      severity: summarySeverity,
+      priority: summarySeverity === "critical" ? "high" : "medium",
+      relatedEntityType: "business",
+      relatedEntityId: businessId,
+      metricValue: debtPortfolio.totalCustomerDebts,
+      fingerprint: `cust_debt_sum:${debtPortfolio.totalCustomerDebts}:${debtPortfolio.overdueAmount}:${debtPortfolio.openDebtsCount}`,
+      title: summarySeverity === "critical" ? tr(lang, {
+        sw: `Deni la mteja limechelewa (${formatMoney(debtPortfolio.overdueAmount > 0 ? debtPortfolio.overdueAmount : debtPortfolio.dueTodayAmount, currency)})`,
+        en: `Overdue customer debts (${formatMoney(debtPortfolio.overdueAmount > 0 ? debtPortfolio.overdueAmount : debtPortfolio.dueTodayAmount, currency)})`,
+        fr: `Dettes clients en retard (${formatMoney(debtPortfolio.overdueAmount > 0 ? debtPortfolio.overdueAmount : debtPortfolio.dueTodayAmount, currency)})`
+      }) : tr(lang, {
+        sw: `Madeni ya wateja: ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}`,
+        en: `Customer debts: ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}`,
+        fr: `Cr\xE9ances clients : ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}`
+      }),
+      message: tr(lang, {
+        sw: `Una wateja wenye madeni ya jumla ${formatMoney(debtPortfolio.totalCustomerDebts, currency)} (${debtPortfolio.openDebtsCount} ankara).${overdueTag}`,
+        en: `You have ${debtPortfolio.openDebtsCount} unpaid customer invoice(s) totaling ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}.${overdueTag}`,
+        fr: `Vous avez ${debtPortfolio.openDebtsCount} facture(s) client impay\xE9e(s) pour ${formatMoney(debtPortfolio.totalCustomerDebts, currency)}.${overdueTag}`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Fungua orodha ya madeni na fuatilia malipo kwanza.",
+        en: "Open the debt list and follow up on overdue payments first.",
+        fr: "Ouvrez la liste des dettes et relancez les paiements en retard."
+      }),
+      route: hasCustomerDebtDocs ? "/debts?type=customer" : "/reports?section=debts"
+    });
+    const urgentDebtors = debtPortfolio.debtors.filter((d) => d.overdueBalance > 0 || d.dueSoonBalance > 0 || d.status === "due_today").slice(0, 4);
+    for (const debtor of urgentDebtors) {
+      const debtorSev = debtor.overdueBalance > 0 || debtor.status === "due_today" ? "critical" : "upcoming";
+      const dueStr = debtor.oldestDueDate || debtor.nextDueDate || void 0;
+      pushAlert({
+        id: `smart_${businessId}_customer_debt_${sanitizeEntityKey(debtor.customerKey)}`,
+        reportId: `smart_${businessId}_${reportDate}`,
+        category: "customer_debt",
+        severity: debtorSev,
+        priority: debtorSev === "critical" ? "high" : "medium",
+        relatedEntityType: "customer",
+        relatedEntityId: debtor.invoiceIds[0] || debtor.customerKey,
+        metricValue: debtor.totalBalance,
+        dueDate: dueStr,
+        fingerprint: `debtor:${debtor.customerKey}:${debtor.totalBalance}:${debtor.overdueBalance}:${dueStr || ""}`,
+        title: debtor.overdueBalance > 0 ? tr(lang, {
+          sw: `Deni la mteja limechelewa \xB7 ${debtor.customerName}`,
+          en: `Customer debt overdue \xB7 ${debtor.customerName}`,
+          fr: `Dette client en retard \xB7 ${debtor.customerName}`
+        }) : tr(lang, {
+          sw: `Malipo ya deni yanakaribia \xB7 ${debtor.customerName}`,
+          en: `Debt payment due soon \xB7 ${debtor.customerName}`,
+          fr: `Paiement de dette proche \xB7 ${debtor.customerName}`
+        }),
+        message: debtor.overdueBalance > 0 ? tr(lang, {
+          sw: `${debtor.customerName} anadaiwa ${formatMoney(debtor.totalBalance, currency)} (${formatMoney(debtor.overdueBalance, currency)} imechelewa${dueStr ? ` tangu ${dueStr}` : ""}).`,
+          en: `${debtor.customerName} owes ${formatMoney(debtor.totalBalance, currency)} (${formatMoney(debtor.overdueBalance, currency)} overdue${dueStr ? ` since ${dueStr}` : ""}).`,
+          fr: `${debtor.customerName} doit ${formatMoney(debtor.totalBalance, currency)} (${formatMoney(debtor.overdueBalance, currency)} en retard${dueStr ? ` depuis ${dueStr}` : ""}).`
+        }) : tr(lang, {
+          sw: `${debtor.customerName} anadaiwa ${formatMoney(debtor.totalBalance, currency)}${dueStr ? ` (mwisho ${dueStr})` : ""}.`,
+          en: `${debtor.customerName} owes ${formatMoney(debtor.totalBalance, currency)}${dueStr ? ` (due ${dueStr})` : ""}.`,
+          fr: `${debtor.customerName} doit ${formatMoney(debtor.totalBalance, currency)}${dueStr ? ` (\xE9ch\xE9ance ${dueStr})` : ""}.`
+        }),
+        recommendedAction: debtor.customerPhone ? tr(lang, {
+          sw: `Wasiliana na ${debtor.customerName} (${debtor.customerPhone}) kukusanya malipo.`,
+          en: `Contact ${debtor.customerName} (${debtor.customerPhone}) to collect payment.`,
+          fr: `Contactez ${debtor.customerName} (${debtor.customerPhone}) pour encaisser.`
+        }) : tr(lang, {
+          sw: `Kagua deni la ${debtor.customerName} kwenye daftari la madeni.`,
+          en: `Review ${debtor.customerName}'s invoices in the debt ledger.`,
+          fr: `Consultez les factures de ${debtor.customerName} dans les dettes.`
+        }),
+        route: debtor.route
+      });
+    }
+  }
+  const obligationItems = [];
+  for (const p of input.purchases) {
+    if (p.paymentStatus !== "unpaid") continue;
+    const dueIso = isIsoDateLike2(p.dueDate) ? p.dueDate.slice(0, 10) : null;
+    const daysDelta = dueIso ? diffDaysIso2(reportDate, dueIso) : null;
+    const status = daysDelta === null ? "unscheduled_unpaid" : daysDelta < 0 ? "overdue" : daysDelta === 0 ? "due_today" : "upcoming";
+    obligationItems.push({
+      id: p.id,
+      sourceType: "purchase",
+      obligationType: "supplier",
+      title: `${p.orderNumber} \xB7 ${p.productName}`,
+      counterparty: p.supplierName,
+      amount: round22(Number(p.totalCost) || 0),
+      dueDate: dueIso,
+      daysDelta,
+      status,
+      route: `/purchases?highlight=${encodeURIComponent(p.id)}`
+    });
+  }
+  for (const e of input.expenses) {
+    const payStatus = e.paymentStatus || "paid";
+    if (payStatus !== "unpaid" && payStatus !== "pending") continue;
+    const dueIso = isIsoDateLike2(e.dueDate) ? e.dueDate.slice(0, 10) : null;
+    const daysDelta = dueIso ? diffDaysIso2(reportDate, dueIso) : null;
+    const status = daysDelta === null ? "unscheduled_unpaid" : daysDelta < 0 ? "overdue" : daysDelta === 0 ? "due_today" : "upcoming";
+    obligationItems.push({
+      id: e.id,
+      sourceType: "expense",
+      obligationType: inferObligationType(e.category, e.obligationType),
+      title: e.title,
+      counterparty: e.vendor || e.category,
+      amount: round22(Number(e.amount) || 0),
+      dueDate: dueIso,
+      daysDelta,
+      status,
+      route: `/expenses?highlight=${encodeURIComponent(e.id)}`
+    });
+  }
+  for (const d of input.debts || []) {
+    if (d.debtType !== "business") continue;
+    const rem = round22(Math.max(0, Number(d.originalAmount) - Number(d.amountPaid)));
+    if (rem <= 0 || d.status === "paid") continue;
+    const dueIso = isIsoDateLike2(d.dueDate) ? d.dueDate.slice(0, 10) : null;
+    const daysDelta = dueIso ? diffDaysIso2(reportDate, dueIso) : null;
+    const status = daysDelta === null ? "unscheduled_unpaid" : daysDelta < 0 ? "overdue" : daysDelta === 0 ? "due_today" : "upcoming";
+    obligationItems.push({
+      id: d.id,
+      sourceType: "debt",
+      obligationType: "other",
+      title: tr(lang, {
+        sw: `Deni la biashara \xB7 ${d.counterpartyName}`,
+        en: `Business debt \xB7 ${d.counterpartyName}`,
+        fr: `Dette entreprise \xB7 ${d.counterpartyName}`
+      }),
+      counterparty: d.counterpartyName,
+      amount: rem,
+      dueDate: dueIso,
+      daysDelta,
+      status,
+      route: `/debts?highlight=${encodeURIComponent(d.id)}`
+    });
+  }
+  obligationItems.sort((a, b) => {
+    const rank = { overdue: 0, due_today: 1, upcoming: 2, unscheduled_unpaid: 3 };
+    return rank[a.status] - rank[b.status] || b.amount - a.amount;
+  });
+  const overdueObligations = obligationItems.filter((item) => item.status === "overdue");
+  const upcomingObligations = obligationItems.filter(
+    (item) => item.status === "due_today" || item.status === "upcoming" && item.daysDelta !== null && item.daysDelta <= paymentReminderDays
+  );
+  const totalPayableAmount = round22(
+    obligationItems.reduce((sum, item) => sum + item.amount, 0)
+  );
+  const overduePayableAmount = round22(
+    overdueObligations.reduce((sum, item) => sum + item.amount, 0)
+  );
+  const upcomingPayableAmount = round22(
+    upcomingObligations.reduce((sum, item) => sum + item.amount, 0)
+  );
+  if (totalPayableAmount > 0) {
+    const hasOverduePayable = overdueObligations.length > 0;
+    const topCounterparties = Array.from(
+      new Set(obligationItems.slice(0, 3).map((item) => item.counterparty))
+    ).join(", ");
+    pushAlert({
+      id: `smart_${businessId}_payable_debt_summary`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: "payable_debt",
+      severity: hasOverduePayable ? "critical" : "warning",
+      priority: hasOverduePayable ? "high" : "medium",
+      relatedEntityType: obligationItems[0].sourceType,
+      relatedEntityId: obligationItems[0].id,
+      metricValue: totalPayableAmount,
+      dueDate: overdueObligations[0]?.dueDate || void 0,
+      fingerprint: `payable:${totalPayableAmount}:${overduePayableAmount}:${obligationItems.length}`,
+      title: hasOverduePayable ? tr(lang, {
+        sw: `Malipo ya biashara yamechelewa (${formatMoney(overduePayableAmount, currency)})`,
+        en: `Overdue business payments (${formatMoney(overduePayableAmount, currency)})`,
+        fr: `Paiements en retard (${formatMoney(overduePayableAmount, currency)})`
+      }) : tr(lang, {
+        sw: `Malipo yanayosubiriwa: ${formatMoney(totalPayableAmount, currency)}`,
+        en: `Pending payments: ${formatMoney(totalPayableAmount, currency)}`,
+        fr: `Paiements en attente : ${formatMoney(totalPayableAmount, currency)}`
+      }),
+      message: tr(lang, {
+        sw: `Biashara ina malipo ${obligationItems.length} ya kulipa (${topCounterparties}) yenye jumla ya ${formatMoney(totalPayableAmount, currency)}.`,
+        en: `You have ${obligationItems.length} unpaid bill(s) or supplier balance(s) (${topCounterparties}) totaling ${formatMoney(totalPayableAmount, currency)}.`,
+        fr: `Vous avez ${obligationItems.length} facture(s) \xE0 r\xE9gler (${topCounterparties}) pour ${formatMoney(totalPayableAmount, currency)}.`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Fungua rekodi kuangalia ankara ambazo hazijalipwa.",
+        en: "Open records to review unpaid supplier orders and bills.",
+        fr: "Ouvrez les dossiers pour v\xE9rifier les factures impay\xE9es."
+      }),
+      route: obligationItems[0].route
+    });
+  }
+  for (const item of upcomingObligations.slice(0, 5)) {
+    const isDueToday = item.status === "due_today";
+    pushAlert({
+      id: `smart_${businessId}_upcoming_payment_${sanitizeEntityKey(item.id)}`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: "upcoming_payment",
+      severity: isDueToday ? "warning" : "upcoming",
+      priority: isDueToday ? "high" : "medium",
+      relatedEntityType: item.sourceType,
+      relatedEntityId: item.id,
+      metricValue: item.amount,
+      dueDate: item.dueDate || void 0,
+      fingerprint: `upcoming:${item.id}:${item.amount}:${item.dueDate || ""}:${item.status}`,
+      title: isDueToday ? tr(lang, {
+        sw: `Malipo yanapaswa kulipwa leo \xB7 ${item.title}`,
+        en: `Payment due today \xB7 ${item.title}`,
+        fr: `Paiement d\xFB aujourd'hui \xB7 ${item.title}`
+      }) : tr(lang, {
+        sw: `Malipo ya deni yanakaribia \xB7 ${item.title}`,
+        en: `Upcoming payment \xB7 ${item.title}`,
+        fr: `Paiement \xE0 venir \xB7 ${item.title}`
+      }),
+      message: isDueToday ? tr(lang, {
+        sw: `Malipo ya ${item.counterparty} (${formatMoney(item.amount, currency)}) yanatakiwa kulipwa leo (${item.dueDate}).`,
+        en: `Payment to ${item.counterparty} (${formatMoney(item.amount, currency)}) is due today (${item.dueDate}).`,
+        fr: `Le paiement \xE0 ${item.counterparty} (${formatMoney(item.amount, currency)}) est d\xFB aujourd'hui (${item.dueDate}).`
+      }) : tr(lang, {
+        sw: `Malipo ya ${item.counterparty} (${formatMoney(item.amount, currency)}) yanakaribia \u2014 siku ${item.daysDelta} zimebaki (${item.dueDate}).`,
+        en: `Payment to ${item.counterparty} (${formatMoney(item.amount, currency)}) is due in ${item.daysDelta} day(s) (${item.dueDate}).`,
+        fr: `Le paiement \xE0 ${item.counterparty} (${formatMoney(item.amount, currency)}) est d\xFB dans ${item.daysDelta} jour(s) (${item.dueDate}).`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Andaa malipo na uweke alama imelipwa ukikamilisha.",
+        en: "Prepare payment and mark it paid once settled.",
+        fr: "Pr\xE9parez le r\xE8glement et marquez-le comme pay\xE9 une fois effectu\xE9."
+      }),
+      route: item.route
+    });
+  }
+  const activeProducts = input.products.filter((p) => p.status !== "archived");
+  const lowStockProducts = activeProducts.filter((p) => Number(p.quantity) <= Number(p.minStockLevel)).map((p) => ({
+    productId: p.id,
+    name: p.name,
+    sku: p.sku,
+    quantity: round22(Number(p.quantity) || 0),
+    minStockLevel: round22(Number(p.minStockLevel) || 0),
+    unit: p.unit
+  })).sort((a, b) => a.quantity - b.quantity);
+  for (const item of lowStockProducts.slice(0, 6)) {
+    const isOut = item.quantity <= 0;
+    pushAlert({
+      id: `smart_${businessId}_low_stock_${sanitizeEntityKey(item.productId)}`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: "low_stock",
+      severity: isOut ? "critical" : "warning",
+      priority: isOut ? "high" : "medium",
+      relatedEntityType: "product",
+      relatedEntityId: item.productId,
+      metricValue: item.quantity,
+      fingerprint: `stock:${item.productId}:${item.quantity}:${item.minStockLevel}`,
+      title: isOut ? tr(lang, {
+        sw: `Bidhaa ya ${item.name} imeisha stoo`,
+        en: `${item.name} is out of stock`,
+        fr: `${item.name} est en rupture de stock`
+      }) : tr(lang, {
+        sw: `Bidhaa ya ${item.name} imekaribia kuisha`,
+        en: `${item.name} is running low`,
+        fr: `Stock faible : ${item.name}`
+      }),
+      message: isOut ? tr(lang, {
+        sw: `${item.name} imebaki 0 ${item.unit}. Agiza mzigo mpya mapema ili usikose wateja.`,
+        en: `${item.name} has 0 ${item.unit} left. Restock soon to avoid missed sales.`,
+        fr: `${item.name} n'a plus de stock (0 ${item.unit}). R\xE9approvisionnez rapidement.`
+      }) : tr(lang, {
+        sw: `${item.name} imebaki ${item.quantity} ${item.unit} (kiwango cha chini ni ${item.minStockLevel} ${item.unit}).`,
+        en: `Only ${item.quantity} ${item.unit} left for ${item.name} (minimum is ${item.minStockLevel} ${item.unit}).`,
+        fr: `Il reste ${item.quantity} ${item.unit} de ${item.name} (seuil minimum : ${item.minStockLevel} ${item.unit}).`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Fungua stoo kuongeza mzigo au kuweka oda mpya.",
+        en: "Open inventory to restock this product.",
+        fr: "Ouvrez le stock pour r\xE9approvisionner ce produit."
+      }),
+      route: `/inventory?highlight=${encodeURIComponent(item.productId)}`
+    });
+  }
+  const expiringProducts = [];
+  for (const p of activeProducts) {
+    if (Number(p.quantity) <= 0 || !isIsoDateLike2(p.expiryDate)) continue;
+    const expiryIso = p.expiryDate.slice(0, 10);
+    const daysRemaining = diffDaysIso2(reportDate, expiryIso);
+    if (daysRemaining > expiryAlertDays) continue;
+    const status = daysRemaining <= 0 ? "expired" : daysRemaining <= 7 ? "expiring_critical" : "expiring_soon";
+    expiringProducts.push({
+      productId: p.id,
+      name: p.name,
+      sku: p.sku,
+      quantity: round22(Number(p.quantity) || 0),
+      unit: p.unit,
+      expiryDate: expiryIso,
+      daysRemaining,
+      status,
+      route: `/inventory?highlight=${encodeURIComponent(p.id)}`
+    });
+  }
+  expiringProducts.sort((a, b) => a.daysRemaining - b.daysRemaining);
+  for (const exp of expiringProducts.slice(0, 6)) {
+    const sev = exp.daysRemaining <= 0 ? "critical" : exp.daysRemaining <= 7 ? "warning" : "upcoming";
+    pushAlert({
+      id: `smart_${businessId}_expiring_stock_${sanitizeEntityKey(exp.productId)}`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: "expiring_stock",
+      severity: sev,
+      priority: exp.daysRemaining <= 7 ? "high" : "medium",
+      relatedEntityType: "product",
+      relatedEntityId: exp.productId,
+      metricValue: exp.daysRemaining,
+      dueDate: exp.expiryDate,
+      fingerprint: `expiry:${exp.productId}:${exp.expiryDate}:${exp.daysRemaining <= 0 ? "exp" : exp.daysRemaining <= 7 ? "w" : "u"}`,
+      title: exp.daysRemaining <= 0 ? tr(lang, {
+        sw: `Bidhaa ya ${exp.name} muda wake umeisha`,
+        en: `Expired product \xB7 ${exp.name}`,
+        fr: `Produit expir\xE9 \xB7 ${exp.name}`
+      }) : tr(lang, {
+        sw: `Bidhaa ya ${exp.name} inakaribia kuisha muda`,
+        en: `Expiring soon \xB7 ${exp.name}`,
+        fr: `Expire bient\xF4t \xB7 ${exp.name}`
+      }),
+      message: exp.daysRemaining <= 0 ? tr(lang, {
+        sw: `${exp.name} (${exp.quantity} ${exp.unit}) ilipita muda wake ${exp.expiryDate}. Ondoa kwenye mauzo.`,
+        en: `${exp.name} (${exp.quantity} ${exp.unit}) expired on ${exp.expiryDate}. Remove from sale.`,
+        fr: `${exp.name} (${exp.quantity} ${exp.unit}) a expir\xE9 le ${exp.expiryDate}. Retirez-le de la vente.`
+      }) : tr(lang, {
+        sw: `${exp.name} (${exp.quantity} ${exp.unit}) inaisha muda baada ya siku ${exp.daysRemaining} (${exp.expiryDate}).`,
+        en: `${exp.name} (${exp.quantity} ${exp.unit}) expires in ${exp.daysRemaining} day(s) (${exp.expiryDate}).`,
+        fr: `${exp.name} (${exp.quantity} ${exp.unit}) expire dans ${exp.daysRemaining} jour(s) (${exp.expiryDate}).`
+      }),
+      recommendedAction: exp.daysRemaining <= 0 ? tr(lang, {
+        sw: "Kagua mzigo huu na usiuze bidhaa zilizopitwa na muda.",
+        en: "Inspect this batch and stop selling expired units.",
+        fr: "V\xE9rifiez ce lot et cessez la vente des unit\xE9s expir\xE9es."
+      }) : tr(lang, {
+        sw: "Uza mzigo huu kwanza au weka ofa kabla ya muda kuisha.",
+        en: "Sell this batch first or offer a clearance discount.",
+        fr: "Vendez ce lot en priorit\xE9 ou proposez une remise."
+      }),
+      route: exp.route
+    });
+  }
+  const recentStart = addDaysIso2(reportDate, -6);
+  const prevEnd = addDaysIso2(reportDate, -7);
+  const prevStart = addDaysIso2(reportDate, -13);
+  const recentSales = input.sales.filter((s) => {
+    const d = (s.saleDate || "").slice(0, 10);
+    return d >= recentStart && d <= reportDate;
+  });
+  const previousSales = input.sales.filter((s) => {
+    const d = (s.saleDate || "").slice(0, 10);
+    return d >= prevStart && d <= prevEnd;
+  });
+  const recentWindowRevenue = round22(
+    recentSales.reduce((sum, s) => sum + (Number(s.totalAmount) || 0), 0)
+  );
+  const previousWindowRevenue = round22(
+    previousSales.reduce((sum, s) => sum + (Number(s.totalAmount) || 0), 0)
+  );
+  const previousActiveSaleDays = new Set(
+    previousSales.map((s) => (s.saleDate || "").slice(0, 10)).filter(Boolean)
+  ).size;
+  const totalActiveSaleDays = new Set(
+    input.sales.map((s) => (s.saleDate || "").slice(0, 10)).filter(Boolean)
+  ).size;
+  const hasSufficientHistory = previousWindowRevenue > 0 && (previousSales.length >= 3 || previousActiveSaleDays >= 3);
+  const salesChangePct = hasSufficientHistory ? round22((recentWindowRevenue - previousWindowRevenue) / previousWindowRevenue * 100) : null;
+  if (hasSufficientHistory && salesChangePct !== null) {
+    if (salesChangePct <= -salesDropThresholdPct) {
+      const dropPctAbs = Math.abs(salesChangePct);
+      const sev = dropPctAbs >= 45 ? "critical" : "warning";
+      pushAlert({
+        id: `smart_${businessId}_sales_performance_drop`,
+        reportId: `smart_${businessId}_${reportDate}`,
+        category: "sales_performance",
+        severity: sev,
+        priority: sev === "critical" ? "high" : "medium",
+        relatedEntityType: "business",
+        relatedEntityId: businessId,
+        metricValue: salesChangePct,
+        fingerprint: `sales_drop:${Math.round(dropPctAbs)}:${recentWindowRevenue}:${previousWindowRevenue}`,
+        title: tr(lang, {
+          sw: `Mauzo yameshuka kwa ${dropPctAbs.toFixed(0)}%`,
+          en: `Sales dropped by ${dropPctAbs.toFixed(0)}%`,
+          fr: `Baisse des ventes de ${dropPctAbs.toFixed(0)}%`
+        }),
+        message: tr(lang, {
+          sw: `Mauzo ya siku 7 (${formatMoney(recentWindowRevenue, currency)}) yameshuka kuliko wiki iliyopita (${formatMoney(previousWindowRevenue, currency)}).`,
+          en: `Sales over the last 7 days (${formatMoney(recentWindowRevenue, currency)}) are lower than the prior week (${formatMoney(previousWindowRevenue, currency)}).`,
+          fr: `Les ventes des 7 derniers jours (${formatMoney(recentWindowRevenue, currency)}) ont baiss\xE9 par rapport \xE0 la semaine pr\xE9c\xE9dente (${formatMoney(previousWindowRevenue, currency)}).`
+        }),
+        recommendedAction: tr(lang, {
+          sw: "Kagua bidhaa zilizouzwa chini na uhakikishe stoo ipo ya kutosha.",
+          en: "Check slow items and make sure fast-moving products are in stock.",
+          fr: "V\xE9rifiez vos produits phares et leur disponibilit\xE9 en stock."
+        }),
+        route: "/sales"
+      });
+    } else if (salesChangePct >= 20 && recentWindowRevenue > 0) {
+      pushAlert({
+        id: `smart_${businessId}_sales_performance_surge`,
+        reportId: `smart_${businessId}_${reportDate}`,
+        category: "sales_performance",
+        severity: "success",
+        priority: "low",
+        relatedEntityType: "business",
+        relatedEntityId: businessId,
+        metricValue: salesChangePct,
+        fingerprint: `sales_up:${Math.round(salesChangePct)}:${recentWindowRevenue}`,
+        title: tr(lang, {
+          sw: `Mauzo yamepanda kwa +${salesChangePct.toFixed(0)}%`,
+          en: `Sales grew by +${salesChangePct.toFixed(0)}%`,
+          fr: `Ventes en hausse de +${salesChangePct.toFixed(0)}%`
+        }),
+        message: tr(lang, {
+          sw: `Mauzo ya siku 7 (${formatMoney(recentWindowRevenue, currency)}) yamepanda ukilinganisha na wiki iliyopita (${formatMoney(previousWindowRevenue, currency)}).`,
+          en: `Last 7 days sales (${formatMoney(recentWindowRevenue, currency)}) increased vs prior week (${formatMoney(previousWindowRevenue, currency)}).`,
+          fr: `Les ventes des 7 derniers jours (${formatMoney(recentWindowRevenue, currency)}) ont augment\xE9 par rapport \xE0 la semaine pr\xE9c\xE9dente (${formatMoney(previousWindowRevenue, currency)}).`
+        }),
+        recommendedAction: tr(lang, {
+          sw: "Endeleza upatikanaji wa stoo kwa bidhaa zinazotoka haraka.",
+          en: "Keep fast-moving products well stocked.",
+          fr: "Maintenez le stock sur vos articles les plus vendus."
+        }),
+        route: "/sales"
+      });
+    }
+  }
+  const monthKey = reportDate.slice(0, 7);
+  const currentMonthExpenses = round22(
+    input.expenses.filter((e) => (e.expenseDate || "").slice(0, 7) === monthKey).reduce((sum, e) => sum + (Number(e.amount) || 0), 0)
+  );
+  const todayExpenses = round22(
+    input.expenses.filter((e) => (e.expenseDate || "").slice(0, 10) === reportDate).reduce((sum, e) => sum + (Number(e.amount) || 0), 0)
+  );
+  const histStart = addDaysIso2(reportDate, -30);
+  const histEnd = addDaysIso2(reportDate, -1);
+  const histExpenses = input.expenses.filter((e) => {
+    const d = (e.expenseDate || "").slice(0, 10);
+    return d >= histStart && d <= histEnd;
+  });
+  const histExpenseDays = new Set(
+    histExpenses.map((e) => (e.expenseDate || "").slice(0, 10)).filter(Boolean)
+  ).size;
+  const histExpenseTotal = round22(
+    histExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0)
+  );
+  const baselineDailyAvg = histExpenseDays >= 3 ? round22(histExpenseTotal / histExpenseDays) : 0;
+  const budgetUtilizationPct = configuredBudget && configuredBudget > 0 ? round22(currentMonthExpenses / configuredBudget * 100) : null;
+  const isBudgetExceeded = budgetUtilizationPct !== null && currentMonthExpenses >= configuredBudget;
+  const isBudgetApproaching = budgetUtilizationPct !== null && !isBudgetExceeded && budgetUtilizationPct >= 80;
+  if (configuredBudget && configuredBudget > 0 && budgetUtilizationPct !== null) {
+    if (isBudgetExceeded) {
+      pushAlert({
+        id: `smart_${businessId}_expense_budget_monthly`,
+        reportId: `smart_${businessId}_${reportDate}`,
+        category: "expense_budget",
+        severity: "critical",
+        priority: "high",
+        relatedEntityType: "business",
+        relatedEntityId: businessId,
+        metricValue: currentMonthExpenses,
+        fingerprint: `budget_over:${monthKey}:${currentMonthExpenses}:${configuredBudget}`,
+        title: tr(lang, {
+          sw: `Matumizi yamezidi bajeti ya mwezi (${budgetUtilizationPct.toFixed(0)}%)`,
+          en: `Monthly expenses exceeded budget (${budgetUtilizationPct.toFixed(0)}%)`,
+          fr: `Budget mensuel d\xE9pass\xE9 (${budgetUtilizationPct.toFixed(0)}%)`
+        }),
+        message: tr(lang, {
+          sw: `Matumizi ya mwezi ${monthKey} (${formatMoney(currentMonthExpenses, currency)}) yamezidi bajeti uliyojiwekea (${formatMoney(configuredBudget, currency)}).`,
+          en: `Expenses in ${monthKey} (${formatMoney(currentMonthExpenses, currency)}) exceeded your ${formatMoney(configuredBudget, currency)} limit.`,
+          fr: `Les d\xE9penses de ${monthKey} (${formatMoney(currentMonthExpenses, currency)}) d\xE9passent le plafond de ${formatMoney(configuredBudget, currency)}.`
+        }),
+        recommendedAction: tr(lang, {
+          sw: "Kagua matumizi makubwa ya mwezi huu na upunguze gharama zisizo za lazima.",
+          en: "Review major expenses this month and pause non-essential spending.",
+          fr: "V\xE9rifiez vos principales d\xE9penses et limitez les co\xFBts non essentiels."
+        }),
+        route: "/expenses"
+      });
+    } else if (isBudgetApproaching) {
+      pushAlert({
+        id: `smart_${businessId}_expense_budget_monthly`,
+        reportId: `smart_${businessId}_${reportDate}`,
+        category: "expense_budget",
+        severity: "warning",
+        priority: "medium",
+        relatedEntityType: "business",
+        relatedEntityId: businessId,
+        metricValue: currentMonthExpenses,
+        fingerprint: `budget_near:${monthKey}:${currentMonthExpenses}:${configuredBudget}`,
+        title: tr(lang, {
+          sw: `Matumizi yanakaribia bajeti ya mwezi (${budgetUtilizationPct.toFixed(0)}%)`,
+          en: `Approaching monthly expense limit (${budgetUtilizationPct.toFixed(0)}%)`,
+          fr: `Budget mensuel presque atteint (${budgetUtilizationPct.toFixed(0)}%)`
+        }),
+        message: tr(lang, {
+          sw: `Matumizi ya mwezi ${monthKey} yamefikia ${formatMoney(currentMonthExpenses, currency)} kati ya ${formatMoney(configuredBudget, currency)}.`,
+          en: `Expenses in ${monthKey} reached ${formatMoney(currentMonthExpenses, currency)} of your ${formatMoney(configuredBudget, currency)} monthly limit.`,
+          fr: `Les d\xE9penses de ${monthKey} atteignent ${formatMoney(currentMonthExpenses, currency)} sur ${formatMoney(configuredBudget, currency)}.`
+        }),
+        recommendedAction: tr(lang, {
+          sw: "Fuatilia matumizi yaliyosalia hadi mwisho wa mwezi.",
+          en: "Keep an eye on remaining expenses through month end.",
+          fr: "Surveillez les d\xE9penses restantes jusqu\u2019\xE0 la fin du mois."
+        }),
+        route: "/expenses"
+      });
+    }
+  } else if (baselineDailyAvg > 0 && todayExpenses >= baselineDailyAvg * 1.5) {
+    const spikePct = round22((todayExpenses - baselineDailyAvg) / baselineDailyAvg * 100);
+    const isExtremeSpike = todayExpenses >= baselineDailyAvg * 2.5;
+    pushAlert({
+      id: `smart_${businessId}_expense_budget_spike`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: "expense_budget",
+      severity: isExtremeSpike ? "critical" : "warning",
+      priority: isExtremeSpike ? "high" : "medium",
+      relatedEntityType: "business",
+      relatedEntityId: businessId,
+      metricValue: todayExpenses,
+      fingerprint: `exp_spike:${reportDate}:${todayExpenses}:${baselineDailyAvg}`,
+      title: tr(lang, {
+        sw: `Matumizi ya leo yamezidi kawaida (+${spikePct.toFixed(0)}%)`,
+        en: `Unusual expense spike today (+${spikePct.toFixed(0)}%)`,
+        fr: `D\xE9penses inhabituelles aujourd'hui (+${spikePct.toFixed(0)}%)`
+      }),
+      message: tr(lang, {
+        sw: `Matumizi ya leo (${formatMoney(todayExpenses, currency)}) yapo juu sana kuliko wastani wako wa kawaida (${formatMoney(baselineDailyAvg, currency)}).`,
+        en: `Today's expenses (${formatMoney(todayExpenses, currency)}) are higher than your usual daily average (${formatMoney(baselineDailyAvg, currency)}).`,
+        fr: `Les d\xE9penses d'aujourd'hui (${formatMoney(todayExpenses, currency)}) d\xE9passent votre moyenne habituelle (${formatMoney(baselineDailyAvg, currency)}).`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Fungua matumizi kuhakiki risiti za leo.",
+        en: "Open Expenses to verify today\u2019s entries.",
+        fr: "Ouvrez les D\xE9penses pour v\xE9rifier les re\xE7us du jour."
+      }),
+      route: "/expenses"
+    });
+  }
+  const todaySalesList = input.sales.filter((s) => (s.saleDate || "").slice(0, 10) === reportDate);
+  const todaySalesTotal = round22(
+    todaySalesList.reduce((sum, s) => sum + (Number(s.totalAmount) || 0), 0)
+  );
+  const hasTodayReport = Boolean(
+    input.latestReport && input.latestReport.reportDate === reportDate
+  );
+  if (input.latestWeeklyReport && input.latestWeeklyReport.status === "closed") {
+    const wr = input.latestWeeklyReport;
+    pushAlert({
+      id: `smart_${businessId}_weekly_report_${wr.weekStartDate}`,
+      reportId: wr.id,
+      category: "business_report",
+      severity: "info",
+      priority: "low",
+      relatedEntityType: "report",
+      relatedEntityId: wr.id,
+      metricValue: wr.totalSales,
+      fingerprint: `weekly:${wr.id}:${wr.txFingerprint || `${wr.totalSales}:${wr.totalExpenses}`}`,
+      title: tr(lang, {
+        sw: `Ripoti ya wiki imekamilika (${wr.weekStartDate} \u2013 ${wr.weekEndDate})`,
+        en: `Weekly report completed (${wr.weekStartDate} \u2013 ${wr.weekEndDate})`,
+        fr: `Rapport hebdomadaire termin\xE9 (${wr.weekStartDate} \u2013 ${wr.weekEndDate})`
+      }),
+      message: tr(lang, {
+        sw: `Mauzo: ${formatMoney(wr.totalSales, currency)} \xB7 Matumizi: ${formatMoney(wr.totalExpenses, currency)} \xB7 Faida halisi: ${formatMoney(wr.netProfit, currency)}.`,
+        en: `Sales: ${formatMoney(wr.totalSales, currency)} \xB7 Expenses: ${formatMoney(wr.totalExpenses, currency)} \xB7 Net profit: ${formatMoney(wr.netProfit, currency)}.`,
+        fr: `Ventes : ${formatMoney(wr.totalSales, currency)} \xB7 D\xE9penses : ${formatMoney(wr.totalExpenses, currency)} \xB7 B\xE9n\xE9fice net : ${formatMoney(wr.netProfit, currency)}.`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Fungua ripoti ya wiki kuona muhtasari kamili wa biashara.",
+        en: "Open weekly report to review full performance.",
+        fr: "Ouvrez le rapport hebdomadaire pour voir les d\xE9tails."
+      }),
+      route: "/reports?section=weekly"
+    });
+  }
+  if (hasTodayReport && input.latestReport) {
+    const r = input.latestReport;
+    const isProfit = r.dailyProfitOrLoss > 0 && r.totalDailySales > 0;
+    pushAlert({
+      id: `smart_${businessId}_business_report_${reportDate}`,
+      reportId: r.id,
+      category: "business_report",
+      severity: isProfit ? "success" : "info",
+      priority: "low",
+      relatedEntityType: "report",
+      relatedEntityId: r.id,
+      metricValue: r.dailyProfitOrLoss,
+      fingerprint: `rep:${r.id}:${r.totalDailySales}:${r.totalDailyExpenses}`,
+      title: isProfit ? tr(lang, {
+        sw: `Faida ya biashara leo (${reportDate})`,
+        en: `Profitable business day (${reportDate})`,
+        fr: `Journ\xE9e rentable (${reportDate})`
+      }) : tr(lang, {
+        sw: `Ripoti ya siku iko tayari (${reportDate})`,
+        en: `Daily report is ready (${reportDate})`,
+        fr: `Rapport du jour pr\xEAt (${reportDate})`
+      }),
+      message: tr(lang, {
+        sw: `Mauzo: ${formatMoney(r.totalDailySales, currency)} \xB7 Matumizi: ${formatMoney(r.totalDailyExpenses, currency)} \xB7 Faida/Hasara: ${formatMoney(r.dailyProfitOrLoss, currency)}.`,
+        en: `Sales: ${formatMoney(r.totalDailySales, currency)} \xB7 Expenses: ${formatMoney(r.totalDailyExpenses, currency)} \xB7 Net: ${formatMoney(r.dailyProfitOrLoss, currency)}.`,
+        fr: `Ventes : ${formatMoney(r.totalDailySales, currency)} \xB7 D\xE9penses : ${formatMoney(r.totalDailyExpenses, currency)} \xB7 Net : ${formatMoney(r.dailyProfitOrLoss, currency)}.`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Fungua ripoti kuona maelezo kamili na ushauri wa AI.",
+        en: "Open the report to see complete figures and insights.",
+        fr: "Ouvrez le rapport pour voir les chiffres complets."
+      }),
+      route: `/notifications?tab=reports&reportDate=${reportDate}`
+    });
+  } else if (todaySalesList.length > 0 || todayExpenses > 0) {
+    pushAlert({
+      id: `smart_${businessId}_business_report_pending_${reportDate}`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: "business_report",
+      severity: "info",
+      priority: "low",
+      relatedEntityType: "business",
+      relatedEntityId: businessId,
+      metricValue: todaySalesTotal,
+      fingerprint: `rep_pending:${reportDate}:${todaySalesList.length}:${todayExpenses}`,
+      title: tr(lang, {
+        sw: "Ripoti ya leo iko tayari kutengenezwa",
+        en: "Today\u2019s report is ready to generate",
+        fr: "Le rapport du jour est pr\xEAt \xE0 \xEAtre g\xE9n\xE9r\xE9"
+      }),
+      message: tr(lang, {
+        sw: `Kuna miamala ${todaySalesList.length} ya mauzo leo (${formatMoney(todaySalesTotal, currency)}). Hifadhi ripoti ya leo.`,
+        en: `${todaySalesList.length} sale(s) (${formatMoney(todaySalesTotal, currency)}) recorded today. Save today\u2019s report.`,
+        fr: `${todaySalesList.length} vente(s) (${formatMoney(todaySalesTotal, currency)}) enregistr\xE9e(s) aujourd'hui.`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Fungua ripoti ya leo kuhifadhi muhtasari.",
+        en: "Open reports to generate today\u2019s summary.",
+        fr: "Ouvrez les rapports pour g\xE9n\xE9rer le r\xE9sum\xE9 du jour."
+      }),
+      route: "/notifications?tab=reports"
+    });
+  }
+  if (todaySalesList.length > 0 && todaySalesTotal > 0) {
+    pushAlert({
+      id: `smart_${businessId}_sales_recorded_${reportDate}`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: "sales_report",
+      severity: "info",
+      priority: "low",
+      relatedEntityType: "sale",
+      relatedEntityId: todaySalesList[0].id,
+      metricValue: todaySalesTotal,
+      fingerprint: `sales_today:${reportDate}:${todaySalesList.length}:${todaySalesTotal}`,
+      title: tr(lang, {
+        sw: `Mauzo yamerekodiwa leo (${formatMoney(todaySalesTotal, currency)})`,
+        en: `Sales recorded today (${formatMoney(todaySalesTotal, currency)})`,
+        fr: `Ventes enregistr\xE9es aujourd'hui (${formatMoney(todaySalesTotal, currency)})`
+      }),
+      message: tr(lang, {
+        sw: `Miamala ${todaySalesList.length} ya mauzo imehifadhiwa leo kwa jumla ya ${formatMoney(todaySalesTotal, currency)}.`,
+        en: `${todaySalesList.length} sale transaction(s) recorded today totaling ${formatMoney(todaySalesTotal, currency)}.`,
+        fr: `${todaySalesList.length} vente(s) enregistr\xE9e(s) aujourd'hui pour ${formatMoney(todaySalesTotal, currency)}.`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Fungua mauzo kuona risiti na rekodi zote.",
+        en: "Open Sales to review today\u2019s invoices.",
+        fr: "Ouvrez les Ventes pour consulter les factures du jour."
+      }),
+      route: "/sales"
+    });
+  }
+  const debtReminders = generateDebtReminders(input.debts || [], {
+    todayIso: reportDate,
+    currency,
+    language: lang,
+    businessId
+  });
+  const unifiedDebtMetrics = computeDebtDashboardMetrics(
+    input.debts || [],
+    input.debtPayments || [],
+    { todayIso: reportDate, businessId }
+  );
+  if (unifiedDebtMetrics.paymentsReceivedTodayAmount > 0) {
+    pushAlert({
+      id: `smart_${businessId}_key_activity_payments_today_${reportDate}`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: "key_activity",
+      severity: "success",
+      priority: "low",
+      relatedEntityType: "business",
+      relatedEntityId: businessId,
+      metricValue: unifiedDebtMetrics.paymentsReceivedTodayAmount,
+      fingerprint: `pay_today:${reportDate}:${unifiedDebtMetrics.paymentsReceivedTodayAmount}:${unifiedDebtMetrics.paymentsReceivedTodayCount}`,
+      title: tr(lang, {
+        sw: `Malipo yamepokelewa leo: ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}`,
+        en: `Payments received today: ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}`,
+        fr: `Paiements re\xE7us aujourd'hui : ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}`
+      }),
+      message: tr(lang, {
+        sw: `Umepokea malipo ${unifiedDebtMetrics.paymentsReceivedTodayCount} ya madeni leo yenye jumla ya ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}.`,
+        en: `Received ${unifiedDebtMetrics.paymentsReceivedTodayCount} debt payment(s) today totaling ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}.`,
+        fr: `${unifiedDebtMetrics.paymentsReceivedTodayCount} paiement(s) de dette re\xE7u(s) aujourd'hui pour ${formatMoney(unifiedDebtMetrics.paymentsReceivedTodayAmount, currency)}.`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Fungua rekodi za madeni kuona risiti zilizohifadhiwa.",
+        en: "Open Debts to view recorded payment receipts.",
+        fr: "Ouvrez les Dettes pour consulter les re\xE7us enregistr\xE9s."
+      }),
+      route: "/debts"
+    });
+  } else if (debtPortfolio.paidDebtsAmount > 0 && debtPortfolio.paidInvoicesCount > 0) {
+    pushAlert({
+      id: `smart_${businessId}_key_activity_paid_debts`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: "key_activity",
+      severity: "success",
+      priority: "low",
+      relatedEntityType: "business",
+      relatedEntityId: businessId,
+      metricValue: debtPortfolio.paidDebtsAmount,
+      fingerprint: `paid_debts:${debtPortfolio.paidDebtsAmount}:${debtPortfolio.paidInvoicesCount}`,
+      title: tr(lang, {
+        sw: `Malipo ya madeni yamepokelewa: ${formatMoney(debtPortfolio.paidDebtsAmount, currency)}`,
+        en: `Debt payments collected: ${formatMoney(debtPortfolio.paidDebtsAmount, currency)}`,
+        fr: `Paiements de dettes encaiss\xE9s : ${formatMoney(debtPortfolio.paidDebtsAmount, currency)}`
+      }),
+      message: tr(lang, {
+        sw: `Wateja wamelipa jumla ya ${formatMoney(debtPortfolio.paidDebtsAmount, currency)} (${debtPortfolio.paidInvoicesCount} ankara zilizokamilika).`,
+        en: `${formatMoney(debtPortfolio.paidDebtsAmount, currency)} collected across ${debtPortfolio.paidInvoicesCount} settled customer invoice(s).`,
+        fr: `${formatMoney(debtPortfolio.paidDebtsAmount, currency)} encaiss\xE9s sur ${debtPortfolio.paidInvoicesCount} facture(s) sold\xE9e(s).`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Fungua daftari la madeni kuangalia historia ya malipo.",
+        en: "Open the debt ledger to review payment history.",
+        fr: "Ouvrez le registre des dettes pour voir l\u2019historique."
+      }),
+      route: "/reports?section=debts"
+    });
+  }
+  const delayedShipments = (input.shipments || []).filter(
+    (sh) => sh.status === "delayed" || sh.status === "delivery_attempt_failed"
+  );
+  if (delayedShipments.length > 0) {
+    const first = delayedShipments[0];
+    pushAlert({
+      id: `smart_${businessId}_key_activity_shipment_delay`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      shipmentId: first.id,
+      category: "key_activity",
+      severity: "warning",
+      priority: "medium",
+      relatedEntityType: "shipment",
+      relatedEntityId: first.id,
+      metricValue: delayedShipments.length,
+      fingerprint: `ship_delay:${delayedShipments.length}:${first.id}:${first.status}`,
+      title: tr(lang, {
+        sw: `Mzigo unahitaji ufuatiliaji (${delayedShipments.length})`,
+        en: `Shipment follow-up needed (${delayedShipments.length})`,
+        fr: `Suivi d'exp\xE9dition requis (${delayedShipments.length})`
+      }),
+      message: tr(lang, {
+        sw: `Mzigo ${first.trackingCode} (${first.origin} \u2192 ${first.destination}) umechelewa na unahitaji ufuatiliaji.`,
+        en: `Shipment ${first.trackingCode} (${first.origin} \u2192 ${first.destination}) is delayed and needs follow-up.`,
+        fr: `L'exp\xE9dition ${first.trackingCode} (${first.origin} \u2192 ${first.destination}) est retard\xE9e.`
+      }),
+      recommendedAction: tr(lang, {
+        sw: "Fungua ufuatiliaji wa mizigo kuwasiliana na dereva au mteja.",
+        en: "Open Tracking to coordinate with the driver or customer.",
+        fr: "Ouvrez le Suivi pour contacter le chauffeur ou le client."
+      }),
+      route: "/logistics"
+    });
+  } else {
+    const recentDelivered = (input.shipments || []).filter(
+      (sh) => sh.status === "delivered" && ((sh.deliveredAt || "").slice(0, 10) === reportDate || (sh.scheduledDate || "").slice(0, 10) === reportDate)
+    );
+    if (recentDelivered.length > 0) {
+      const first = recentDelivered[0];
+      pushAlert({
+        id: `smart_${businessId}_key_activity_shipment_delivered`,
+        reportId: `smart_${businessId}_${reportDate}`,
+        shipmentId: first.id,
+        category: "key_activity",
+        severity: "success",
+        priority: "low",
+        relatedEntityType: "shipment",
+        relatedEntityId: first.id,
+        metricValue: recentDelivered.length,
+        fingerprint: `ship_ok:${reportDate}:${recentDelivered.length}:${first.id}`,
+        title: tr(lang, {
+          sw: `Mizigo ${recentDelivered.length} imefikishwa salama`,
+          en: `${recentDelivered.length} shipment(s) delivered`,
+          fr: `${recentDelivered.length} exp\xE9dition(s) livr\xE9e(s)`
+        }),
+        message: tr(lang, {
+          sw: `Mzigo ${first.trackingCode} (${first.destination}) umethibitishwa kufika salama.`,
+          en: `Shipment ${first.trackingCode} (${first.destination}) confirmed delivered.`,
+          fr: `L'exp\xE9dition ${first.trackingCode} (${first.destination}) a bien \xE9t\xE9 livr\xE9e.`
+        }),
+        recommendedAction: tr(lang, {
+          sw: "Fungua rekodi ya mzigo kuona uthibitisho wa kupokelewa.",
+          en: "Open Tracking to view delivery confirmation.",
+          fr: "Ouvrez le Suivi pour voir la preuve de livraison."
+        }),
+        route: "/logistics"
+      });
+    }
+  }
+  for (const rem of debtReminders.slice(0, 6)) {
+    pushAlert({
+      id: `smart_${businessId}_debt_rem_${sanitizeEntityKey(rem.debtId)}`,
+      reportId: `smart_${businessId}_${reportDate}`,
+      category: rem.debtType === "customer" ? "customer_debt" : "upcoming_payment",
+      severity: rem.severity,
+      priority: rem.severity === "critical" ? "high" : "medium",
+      relatedEntityType: "debt",
+      relatedEntityId: rem.debtId,
+      metricValue: rem.remainingBalance,
+      dueDate: rem.dueDate,
+      fingerprint: `debt_rem:${rem.debtId}:${rem.urgency}:${rem.remainingBalance}:${rem.dueDate}`,
+      title: rem.title,
+      message: rem.message,
+      recommendedAction: rem.detailText,
+      route: rem.route
+    });
+  }
+  const alerts = candidateAlerts.sort(
+    (a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || Math.abs(Number(b.metricValue) || 0) - Math.abs(Number(a.metricValue) || 0)
+  );
+  const countsBySeverity = {
+    critical: 0,
+    warning: 0,
+    upcoming: 0,
+    info: 0,
+    success: 0
+  };
+  const countsBySimpleGroup = {
+    attention: 0,
+    reminder: 0,
+    update: 0,
+    success: 0
+  };
+  for (const al of alerts) {
+    countsBySeverity[al.severity] = (countsBySeverity[al.severity] || 0) + 1;
+    const grp = classifySimpleAlertGroup(al);
+    countsBySimpleGroup[grp] = (countsBySimpleGroup[grp] || 0) + 1;
+  }
+  return {
+    businessId,
+    businessName,
+    currency,
+    timezone,
+    reportDate,
+    alerts,
+    debtPortfolio,
+    obligationsSummary: {
+      totalPayableAmount,
+      overdueCount: overdueObligations.length,
+      overdueAmount: overduePayableAmount,
+      upcomingCount: upcomingObligations.length,
+      upcomingAmount: upcomingPayableAmount,
+      items: obligationItems
+    },
+    expiringProducts,
+    lowStockProducts,
+    budgetStatus: {
+      monthKey,
+      currentMonthExpenses,
+      monthlyBudget: configuredBudget,
+      budgetUtilizationPct,
+      baselineDailyAvg,
+      todayExpenses,
+      isBudgetExceeded,
+      isBudgetApproaching
+    },
+    salesComparison: {
+      hasSufficientHistory,
+      recentWindowRevenue,
+      previousWindowRevenue,
+      changePct: salesChangePct,
+      activeSaleDays: totalActiveSaleDays
+    },
+    countsBySeverity,
+    countsBySimpleGroup,
+    debtReminders,
+    unifiedDebtMetrics,
+    evaluatedAtIso
+  };
+}
+function reconcileSmartAlerts(params) {
+  const nowIso = params.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const smartPrefix = `smart_${params.businessId}_`;
+  const existingMap = new Map(params.existing.map((doc) => [doc.id, doc]));
+  const candidateIds = new Set(params.candidates.map((c) => c.id));
+  const toCreate = [];
+  const toUpdate = [];
+  const toResolve = [];
+  for (const candidate of params.candidates) {
+    const prev = existingMap.get(candidate.id);
+    if (!prev) {
+      toCreate.push({
+        ...candidate,
+        status: "active",
+        isRead: false,
+        pushDelivered: false
+      });
+      continue;
+    }
+    if (prev.status === "dismissed" && prev.fingerprint === candidate.fingerprint) {
+      continue;
+    }
+    const materiallyChanged = prev.status === "resolved" || prev.fingerprint !== candidate.fingerprint || prev.severity !== candidate.severity;
+    if (materiallyChanged || prev.title !== candidate.title || prev.message !== candidate.message || prev.route !== candidate.route) {
+      toUpdate.push({
+        ...candidate,
+        status: "active",
+        isRead: materiallyChanged ? false : Boolean(prev.isRead),
+        pushDelivered: materiallyChanged ? false : Boolean(prev.pushDelivered)
+      });
+    }
+  }
+  for (const doc of params.existing) {
+    if (!doc.id.startsWith(smartPrefix)) continue;
+    if (doc.businessId !== params.businessId) continue;
+    if (doc.status === "resolved" || doc.status === "dismissed") continue;
+    if (!candidateIds.has(doc.id)) {
+      toResolve.push({
+        ...doc,
+        status: "resolved",
+        resolvedAtIso: nowIso,
+        resolvedBy: "system_auto"
+      });
+    }
+  }
+  return { toCreate, toUpdate, toResolve };
+}
+
+// shared/salesAggregation.ts
+var DEFAULT_SALES_TIMEZONE = "Africa/Dar_es_Salaam";
+function extractTimestampValueMs(val) {
+  if (!val) return 0;
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (val instanceof Date) return val.getTime();
+  if (typeof val === "string") {
+    const parsed = Date.parse(val);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (typeof val === "object") {
+    const obj = val;
+    if (typeof obj.toMillis === "function") {
+      const ms = obj.toMillis();
+      return Number.isFinite(ms) ? ms : 0;
+    }
+    if (typeof obj.toDate === "function") {
+      const d = obj.toDate();
+      return d instanceof Date ? d.getTime() : 0;
+    }
+    if (typeof obj.seconds === "number" && Number.isFinite(obj.seconds)) {
+      return obj.seconds * 1e3;
+    }
+    if (typeof obj._seconds === "number" && Number.isFinite(obj._seconds)) {
+      return obj._seconds * 1e3;
+    }
+  }
+  return 0;
+}
+function getTzDateKey(input = /* @__PURE__ */ new Date(), timezone = DEFAULT_SALES_TIMEZONE) {
+  const safeTz = timezone && timezone.trim().length >= 2 ? timezone.trim() : DEFAULT_SALES_TIMEZONE;
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  let dateObj;
+  if (input instanceof Date) {
+    dateObj = input;
+  } else {
+    const ms = extractTimestampValueMs(input);
+    dateObj = ms > 0 ? new Date(ms) : /* @__PURE__ */ new Date();
+  }
+  if (Number.isNaN(dateObj.getTime())) {
+    dateObj = /* @__PURE__ */ new Date();
+  }
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: safeTz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(dateObj);
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) {
+      return `${y}-${m}-${d}`;
+    }
+  } catch {
+  }
+  return dateObj.toISOString().slice(0, 10);
+}
+function getWeekStartDateKey(todayKey) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayKey);
+  if (!match) return todayKey;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month, day));
+  const dow = utc.getUTCDay();
+  const diffToMonday = dow === 0 ? 6 : dow - 1;
+  utc.setUTCDate(utc.getUTCDate() - diffToMonday);
+  return utc.toISOString().slice(0, 10);
+}
+function mergeSalesRecords(subcollectionSales, legacyTopLevelSales) {
+  const byId = /* @__PURE__ */ new Map();
+  for (const sale of legacyTopLevelSales) {
+    if (!sale || !sale.id) continue;
+    byId.set(sale.id, sale);
+  }
+  for (const subSale of subcollectionSales) {
+    if (!subSale || !subSale.id) continue;
+    const existing = byId.get(subSale.id);
+    if (!existing) {
+      byId.set(subSale.id, subSale);
+      continue;
+    }
+    const existingMs = extractTimestampValueMs(existing.updatedAt ?? existing.createdAt);
+    const subMs = extractTimestampValueMs(subSale.updatedAt ?? subSale.createdAt);
+    if (subMs >= existingMs) {
+      byId.set(subSale.id, subSale);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const dateCmp = String(b.saleDate || "").localeCompare(String(a.saleDate || ""));
+    if (dateCmp !== 0) return dateCmp;
+    const bMs = extractTimestampValueMs(b.createdAt ?? b.updatedAt);
+    const aMs = extractTimestampValueMs(a.createdAt ?? a.updatedAt);
+    if (bMs !== aMs) return bMs - aMs;
+    return String(b.invoiceNumber || b.id).localeCompare(String(a.invoiceNumber || a.id));
+  });
+}
+function resolveSaleDateKey(sale, timezone = DEFAULT_SALES_TIMEZONE) {
+  const rawDate = (sale.saleDate || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    return rawDate;
+  }
+  if (rawDate) {
+    return getTzDateKey(rawDate, timezone);
+  }
+  return getTzDateKey(sale.createdAt ?? sale.updatedAt ?? /* @__PURE__ */ new Date(), timezone);
+}
+
+// shared/messagingEngine.ts
+function normalizeMessagingLanguage(lang) {
+  const base = (lang || "").trim().toLowerCase().split("-")[0];
+  if (base === "sw" || base === "en" || base === "fr") return base;
+  return "sw";
+}
+var PRESENCE_ONLINE_WINDOW_MS = 5 * 60 * 1e3;
+var CHAT_ATTACHMENT_LIMITS = {
+  IMAGE_MAX_BYTES: 8 * 1024 * 1024,
+  GROUP_AVATAR_MAX_BYTES: 8 * 1024 * 1024,
+  DOCUMENT_MAX_BYTES: 10 * 1024 * 1024,
+  VOICE_MAX_BYTES: 8 * 1024 * 1024,
+  VOICE_MAX_DURATION_SEC: 300
+};
+function formatMessagePreviewText(input, language) {
+  const lang = normalizeMessagingLanguage(language);
+  if (input.isDeleted) {
+    return lang === "sw" ? "Ujumbe umefutwa" : lang === "fr" ? "Message supprim\xE9" : "Message deleted";
+  }
+  const cleanText = (input.text || "").trim();
+  if (input.messageType === "image") {
+    const label = lang === "sw" ? "Picha" : lang === "fr" ? "Photo" : "Photo";
+    return cleanText ? `\u{1F4F7} ${label}: ${cleanText}`.slice(0, 140) : `\u{1F4F7} ${label}`;
+  }
+  if (input.messageType === "document") {
+    const label = lang === "sw" ? "Nyaraka" : lang === "fr" ? "Document" : "Document";
+    const name = (input.mediaName || "").trim();
+    return name ? `\u{1F4C4} ${name}`.slice(0, 140) : `\u{1F4C4} ${label}`;
+  }
+  if (input.messageType === "voice") {
+    const label = lang === "sw" ? "Ujumbe wa sauti" : lang === "fr" ? "Message vocal" : "Voice message";
+    return `\u{1F3A4} ${label}`;
+  }
+  return cleanText.slice(0, 140);
+}
+function buildMessagingFcmNotification(params) {
+  const lang = normalizeMessagingLanguage(params.language);
+  const title = "NEXORA MAX";
+  if (params.eventType === "group_invite") {
+    const grp = (params.groupName || "Business Group").trim();
+    const body2 = lang === "sw" ? `\u{1F4AC} ${params.senderName} amekualika kujiunga na kikundi "${grp}".` : lang === "fr" ? `\u{1F4AC} ${params.senderName} vous a invit\xE9 \xE0 rejoindre le groupe \xAB ${grp} \xBB.` : `\u{1F4AC} ${params.senderName} invited you to join "${grp}".`;
+    const route2 = `/messages?tab=invites&group=${encodeURIComponent(params.conversationOrGroupId)}`;
+    return {
+      title,
+      body: body2.slice(0, 260),
+      route: route2,
+      tag: `nexora_msg_inv_${params.conversationOrGroupId}`.slice(0, 100),
+      data: {
+        title,
+        body: body2.slice(0, 260),
+        route: route2,
+        category: "messaging_invite",
+        notificationId: `inv_${params.messageId}`,
+        icon: "/pwa-192x192.png"
+      }
+    };
+  }
+  const preview = formatMessagePreviewText(
+    {
+      messageType: params.messageType || "text",
+      text: params.text,
+      mediaName: params.mediaName
+    },
+    lang
+  );
+  if (params.eventType === "group_message") {
+    const grp = (params.groupName || "Group").trim();
+    const body2 = `\u{1F4AC} [${grp}] ${params.senderName}: ${preview}`;
+    const route2 = `/messages?group=${encodeURIComponent(params.conversationOrGroupId)}`;
+    return {
+      title,
+      body: body2.slice(0, 260),
+      route: route2,
+      tag: `nexora_grp_${params.conversationOrGroupId}`.slice(0, 100),
+      data: {
+        title,
+        body: body2.slice(0, 260),
+        route: route2,
+        category: "messaging_group",
+        notificationId: params.messageId,
+        icon: "/pwa-192x192.png"
+      }
+    };
+  }
+  const body = `\u{1F4AC} ${params.senderName}: ${preview}`;
+  const route = `/messages?chat=${encodeURIComponent(params.conversationOrGroupId)}`;
+  return {
+    title,
+    body: body.slice(0, 260),
+    route,
+    tag: `nexora_dm_${params.conversationOrGroupId}`.slice(0, 100),
+    data: {
+      title,
+      body: body.slice(0, 260),
+      route,
+      category: "messaging_direct",
+      notificationId: params.messageId,
+      icon: "/pwa-192x192.png"
+    }
+  };
+}
+
+// shared/weeklyCycleEngine.ts
+var WEEKLY_CYCLE_TIMEZONE = DEFAULT_SALES_TIMEZONE;
+function resolveWeeklyCycleTimezone(timezone) {
+  const trimmed = typeof timezone === "string" ? timezone.trim() : "";
+  if (!trimmed || trimmed.length < 2 || trimmed.toUpperCase() === "UTC") {
+    return WEEKLY_CYCLE_TIMEZONE;
+  }
+  return trimmed;
+}
+function addDaysToIsoDate(dateIso, deltaDays) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateIso || "").trim());
+  if (!match) return dateIso;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month, day));
+  utc.setUTCDate(utc.getUTCDate() + deltaDays);
+  return utc.toISOString().slice(0, 10);
+}
+function buildWeeklyReportDocId(businessId, weekStartDate) {
+  const compact = (weekStartDate || "").replace(/[^0-9]/g, "").slice(0, 8);
+  const safeBiz = (businessId || "biz").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 100);
+  return `wrep_${safeBiz}_${compact}`;
+}
+function getWeeklyCycleBounds(input = /* @__PURE__ */ new Date(), timezone = WEEKLY_CYCLE_TIMEZONE) {
+  const safeTz = resolveWeeklyCycleTimezone(timezone);
+  const referenceDateKey = getTzDateKey(input, safeTz);
+  const weekStartDate = getWeekStartDateKey(referenceDateKey);
+  const weekEndDate = addDaysToIsoDate(weekStartDate, 6);
+  return {
+    timezone: safeTz,
+    referenceDateKey,
+    weekStartDate,
+    weekEndDate,
+    weekStartIso: `${weekStartDate}T00:00:00`,
+    weekEndIso: `${weekEndDate}T23:59:59`,
+    previousWeekStartDate: addDaysToIsoDate(weekStartDate, -7),
+    previousWeekEndDate: addDaysToIsoDate(weekStartDate, -1),
+    nextWeekStartDate: addDaysToIsoDate(weekStartDate, 7)
+  };
+}
+function resolveRecordDateKey(rawDate, fallbackTimestamp, timezone = WEEKLY_CYCLE_TIMEZONE) {
+  const safeTz = resolveWeeklyCycleTimezone(timezone);
+  const trimmed = (rawDate || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed) {
+    return getTzDateKey(trimmed, safeTz);
+  }
+  if (fallbackTimestamp) {
+    return getTzDateKey(fallbackTimestamp, safeTz);
+  }
+  return "";
+}
+function roundPct(value) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(value * 10) / 10;
+}
+function computePctChange(current, previous) {
+  if (previous === 0) {
+    if (current === 0) return 0;
+    return current > 0 ? 100 : -100;
+  }
+  return roundPct((current - previous) / Math.abs(previous) * 100);
+}
+function computeDeterministicFingerprint(parts) {
+  let h1 = 2166136261;
+  let h2 = 16777619;
+  const joined = parts.sort().join("|");
+  for (let i = 0; i < joined.length; i++) {
+    const code = joined.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= code + (i & 255);
+    h2 = Math.imul(h2, 2246822507);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+function computeWeeklyBusinessReport(input) {
+  const timezone = resolveWeeklyCycleTimezone(input.timezone);
+  const bounds = getWeeklyCycleBounds(input.weekStartDate, timezone);
+  const { weekStartDate, weekEndDate } = bounds;
+  const status = input.status || "closed";
+  const generationSource = input.generationSource || "auto_catchup";
+  const stockMovements = input.stockMovements || [];
+  const bizProducts = input.products.filter((p) => p.businessId === input.businessId);
+  const productById = /* @__PURE__ */ new Map();
+  for (const p of bizProducts) {
+    productById.set(p.id, p);
+  }
+  const fingerprintParts = [];
+  const weekSales = input.sales.filter((sale) => {
+    if (sale.businessId !== input.businessId) return false;
+    const key = resolveSaleDateKey(sale, timezone);
+    return key >= weekStartDate && key <= weekEndDate;
+  });
+  const totalSales = safeRoundCurrency(
+    safeSumMoney(weekSales, (s) => Math.max(0, Number(s.totalAmount) || 0))
+  );
+  const salesCount = weekSales.length;
+  let cogsAccumulator = 0;
+  const productSoldMap = /* @__PURE__ */ new Map();
+  const dailySalesMap = /* @__PURE__ */ new Map();
+  for (const sale of weekSales) {
+    const saleKey = resolveSaleDateKey(sale, timezone);
+    const saleTotal = Math.max(0, Number(sale.totalAmount) || 0);
+    dailySalesMap.set(saleKey, safeRoundCurrency((dailySalesMap.get(saleKey) || 0) + saleTotal));
+    fingerprintParts.push(`S:${sale.id}:${saleKey}:${saleTotal}:${Number(sale.amountPaid || 0)}`);
+    let saleItemsCogs = 0;
+    const items = Array.isArray(sale.items) ? sale.items : [];
+    for (const item of items) {
+      const qty = Math.max(0, Number(item.quantity) || 0);
+      const lineTotal = Math.max(
+        0,
+        Number(item.lineTotal || (Number(item.unitPrice) || 0) * qty) || 0
+      );
+      const matchedProduct = item.productId ? productById.get(item.productId) : void 0;
+      const unitCost = Number.isFinite(Number(item.costPrice)) && Number(item.costPrice) > 0 ? Number(item.costPrice) : matchedProduct ? Math.max(0, Number(matchedProduct.costPrice) || 0) : 0;
+      const itemCogs = safeRoundCurrency(unitCost * qty);
+      saleItemsCogs = safeRoundCurrency(saleItemsCogs + itemCogs);
+      const mapKey = item.productId || item.productName || "unknown";
+      const existing = productSoldMap.get(mapKey);
+      if (existing) {
+        existing.unitsSold += qty;
+        existing.revenue = safeRoundCurrency(existing.revenue + lineTotal);
+        existing.cogs = safeRoundCurrency(existing.cogs + itemCogs);
+      } else {
+        productSoldMap.set(mapKey, {
+          productId: item.productId || mapKey,
+          productName: item.productName || matchedProduct?.name || "Item",
+          sku: matchedProduct?.sku || void 0,
+          unit: matchedProduct?.unit || void 0,
+          unitsSold: qty,
+          revenue: safeRoundCurrency(lineTotal),
+          cogs: itemCogs,
+          remainingStock: matchedProduct ? Math.max(0, Number(matchedProduct.quantity) || 0) : 0
+        });
+      }
+    }
+    if (items.length === 0 && Number.isFinite(Number(sale.totalCost))) {
+      saleItemsCogs = Math.max(0, Number(sale.totalCost) || 0);
+    }
+    cogsAccumulator = safeRoundCurrency(cogsAccumulator + saleItemsCogs);
+  }
+  const productsSold = Array.from(productSoldMap.values()).sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue).slice(0, 40);
+  let bestDayDate = null;
+  let bestDaySales = 0;
+  for (const [dayKey, dayTotal] of dailySalesMap.entries()) {
+    if (dayTotal > bestDaySales || dayTotal === bestDaySales && (!bestDayDate || dayKey < bestDayDate)) {
+      bestDayDate = dayKey;
+      bestDaySales = dayTotal;
+    }
+  }
+  const weekExpenses = input.expenses.filter((exp) => {
+    if (exp.businessId !== input.businessId) return false;
+    const key = resolveRecordDateKey(exp.expenseDate, exp.createdAt ?? exp.updatedAt, timezone);
+    return key >= weekStartDate && key <= weekEndDate;
+  });
+  const totalExpenses = safeRoundCurrency(
+    safeSumMoney(weekExpenses, (e) => Math.max(0, Number(e.amount) || 0))
+  );
+  const expensesCount = weekExpenses.length;
+  const expenseByCategory = {};
+  for (const exp of weekExpenses) {
+    const cat = (exp.category || "other").trim() || "other";
+    const amt = Math.max(0, Number(exp.amount) || 0);
+    expenseByCategory[cat] = safeRoundCurrency((expenseByCategory[cat] || 0) + amt);
+    fingerprintParts.push(`E:${exp.id}:${exp.expenseDate || ""}:${amt}`);
+  }
+  const weekIncomes = input.incomes.filter((inc) => {
+    if (inc.businessId !== input.businessId) return false;
+    const key = resolveRecordDateKey(inc.incomeDate, inc.createdAt ?? inc.updatedAt, timezone);
+    return key >= weekStartDate && key <= weekEndDate;
+  });
+  const otherIncome = safeRoundCurrency(
+    safeSumMoney(weekIncomes, (i) => Math.max(0, Number(i.amount) || 0))
+  );
+  for (const inc of weekIncomes) {
+    fingerprintParts.push(`I:${inc.id}:${inc.incomeDate || ""}:${Number(inc.amount || 0)}`);
+  }
+  const cogs = safeRoundCurrency(cogsAccumulator);
+  const grossProfit = safeRoundCurrency(totalSales - cogs);
+  const netProfit = safeRoundCurrency(grossProfit + otherIncome - totalExpenses);
+  const profitMarginPct = totalSales > 0 ? roundPct(netProfit / totalSales * 100) : 0;
+  const bizDebtPayments = input.debtPayments.filter((dp) => dp.businessId === input.businessId);
+  const initPaymentSaleIds = /* @__PURE__ */ new Set();
+  const nonInitPaidBySaleId = /* @__PURE__ */ new Map();
+  for (const dp of bizDebtPayments) {
+    if (dp.debtType !== "customer") continue;
+    if (dp.saleId && dp.id.startsWith("pay_init_")) {
+      initPaymentSaleIds.add(dp.saleId);
+    } else if (dp.saleId && !dp.id.startsWith("pay_init_")) {
+      const prev2 = nonInitPaidBySaleId.get(dp.saleId) || 0;
+      nonInitPaidBySaleId.set(dp.saleId, safeRoundCurrency(prev2 + Math.max(0, Number(dp.amountPaid) || 0)));
+    }
+  }
+  const weekCustomerDebtPayments = bizDebtPayments.filter((dp) => {
+    if (dp.debtType !== "customer") return false;
+    const key = resolveRecordDateKey(dp.paymentDate, dp.createdAt, timezone);
+    return key >= weekStartDate && key <= weekEndDate;
+  });
+  let paymentsReceived = safeRoundCurrency(
+    safeSumMoney(weekCustomerDebtPayments, (dp) => Math.max(0, Number(dp.amountPaid) || 0))
+  );
+  let paymentsReceivedCount = weekCustomerDebtPayments.length;
+  for (const dp of weekCustomerDebtPayments) {
+    fingerprintParts.push(`DP:${dp.id}:${dp.paymentDate || ""}:${Number(dp.amountPaid || 0)}`);
+  }
+  for (const sale of weekSales) {
+    if (initPaymentSaleIds.has(sale.id)) {
+      continue;
+    }
+    const totalSalePaid = Math.max(0, Number(sale.amountPaid) || 0);
+    const subsequentDebtPays = nonInitPaidBySaleId.get(sale.id) || 0;
+    const initialDirectCash = Math.max(0, safeRoundCurrency(totalSalePaid - subsequentDebtPays));
+    if (initialDirectCash > 0) {
+      paymentsReceived = safeRoundCurrency(paymentsReceived + initialDirectCash);
+      paymentsReceivedCount += 1;
+    }
+  }
+  const weekBusinessDebtPayments = bizDebtPayments.filter((dp) => {
+    if (dp.debtType !== "business") return false;
+    const key = resolveRecordDateKey(dp.paymentDate, dp.createdAt, timezone);
+    return key >= weekStartDate && key <= weekEndDate;
+  });
+  const weekPurchases = input.purchases.filter((pur) => {
+    if (pur.businessId !== input.businessId) return false;
+    const key = resolveRecordDateKey(pur.purchaseDate, pur.createdAt ?? pur.updatedAt, timezone);
+    return key >= weekStartDate && key <= weekEndDate;
+  });
+  const bizInitPurchaseDebtIds = new Set(
+    input.debts.filter((d) => d.businessId === input.businessId && d.debtType === "business" && d.saleId).map((d) => String(d.saleId))
+  );
+  let supplierPaymentsMade = safeRoundCurrency(
+    safeSumMoney(weekBusinessDebtPayments, (dp) => Math.max(0, Number(dp.amountPaid) || 0))
+  );
+  for (const dp of weekBusinessDebtPayments) {
+    fingerprintParts.push(`SP:${dp.id}:${dp.paymentDate || ""}:${Number(dp.amountPaid || 0)}`);
+  }
+  for (const pur of weekPurchases) {
+    const purCost = Math.max(0, Number(pur.totalCost) || 0);
+    fingerprintParts.push(`PU:${pur.id}:${pur.purchaseDate || ""}:${purCost}:${pur.paymentStatus || ""}`);
+    if (bizInitPurchaseDebtIds.has(pur.id)) continue;
+    const purPaid = pur.paymentStatus === "paid" ? purCost : 0;
+    if (purPaid > 0) {
+      supplierPaymentsMade = safeRoundCurrency(supplierPaymentsMade + purPaid);
+    }
+  }
+  const bizDebts = input.debts.filter((d) => d.businessId === input.businessId);
+  const linkedSaleDebtSaleIds = /* @__PURE__ */ new Set();
+  const linkedPurchaseIds = /* @__PURE__ */ new Set();
+  const openCustomerDebts = bizDebts.filter((d) => {
+    if (d.debtType === "customer" && d.saleId) {
+      linkedSaleDebtSaleIds.add(d.saleId);
+    }
+    return d.debtType === "customer" && d.status !== "paid" && Number(d.remainingBalance || 0) > 0;
+  });
+  const openBusinessDebts = bizDebts.filter((d) => {
+    if (d.debtType === "business" && d.saleId) {
+      linkedPurchaseIds.add(d.saleId);
+    }
+    return d.debtType === "business" && d.status !== "paid" && Number(d.remainingBalance || 0) > 0;
+  });
+  const unlinkedUnpaidSales = input.sales.filter(
+    (s) => s.businessId === input.businessId && Number(s.balanceDue || 0) > 0 && !linkedSaleDebtSaleIds.has(s.id) && !(s.linkedDebtId && bizDebts.some((d) => d.id === s.linkedDebtId))
+  );
+  const unlinkedUnpaidPurchases = input.purchases.filter(
+    (p) => p.businessId === input.businessId && p.paymentStatus === "unpaid" && Number(p.totalCost || 0) > 0 && !linkedPurchaseIds.has(p.id)
+  );
+  const outstandingCustomerDebts = safeRoundCurrency(
+    safeSumMoney(openCustomerDebts, (d) => Math.max(0, Number(d.remainingBalance) || 0)) + safeSumMoney(unlinkedUnpaidSales, (s) => Math.max(0, Number(s.balanceDue) || 0))
+  );
+  const unpaidCustomerDebtsCount = openCustomerDebts.length + unlinkedUnpaidSales.length;
+  const supplierDebts = safeRoundCurrency(
+    safeSumMoney(openBusinessDebts, (d) => Math.max(0, Number(d.remainingBalance) || 0)) + safeSumMoney(unlinkedUnpaidPurchases, (p) => Math.max(0, Number(p.totalCost) || 0))
+  );
+  const unpaidSupplierDebtsCount = openBusinessDebts.length + unlinkedUnpaidPurchases.length;
+  const weekMovements = stockMovements.filter((m) => {
+    if (m.businessId !== input.businessId) return false;
+    const key = resolveRecordDateKey(void 0, m.createdAt, timezone);
+    return key >= weekStartDate && key <= weekEndDate;
+  });
+  let unitsSoldInWeek = 0;
+  for (const pSold of productsSold) {
+    unitsSoldInWeek += pSold.unitsSold;
+  }
+  if (productSoldMap.size > 40) {
+    unitsSoldInWeek = weekSales.reduce((acc, s) => {
+      const items = Array.isArray(s.items) ? s.items : [];
+      return acc + items.reduce((sub, it) => sub + Math.max(0, Number(it.quantity) || 0), 0);
+    }, 0);
+  }
+  let unitsPurchasedInWeek = weekPurchases.reduce(
+    (acc, pur) => acc + Math.max(0, Number(pur.quantity) || 0),
+    0
+  );
+  let stockAdjustmentsAdded = 0;
+  let stockAdjustmentsRemoved = 0;
+  for (const mv of weekMovements) {
+    const delta = Number(mv.quantityChange || 0);
+    fingerprintParts.push(`MV:${mv.id}:${delta}`);
+    if (mv.reason === "purchase" || mv.movementType === "purchase") {
+      if (unitsPurchasedInWeek === 0 && delta > 0) {
+        unitsPurchasedInWeek += delta;
+      }
+      continue;
+    }
+    if (mv.reason === "sale" || mv.movementType === "sale") {
+      continue;
+    }
+    if (delta > 0) stockAdjustmentsAdded += delta;
+    if (delta < 0) stockAdjustmentsRemoved += Math.abs(delta);
+  }
+  let closingStockUnits = 0;
+  let stockCostValue = 0;
+  let stockRetailValue = 0;
+  let lowStockCount = 0;
+  let outOfStockCount = 0;
+  for (const prod of bizProducts) {
+    const qty = Math.max(0, Number(prod.quantity) || 0);
+    const minLevel = Math.max(0, Number(prod.minStockLevel) || 0);
+    closingStockUnits += qty;
+    stockCostValue = safeRoundCurrency(stockCostValue + qty * Math.max(0, Number(prod.costPrice) || 0));
+    stockRetailValue = safeRoundCurrency(
+      stockRetailValue + qty * Math.max(0, Number(prod.sellingPrice) || 0)
+    );
+    if (qty <= 0) {
+      outOfStockCount += 1;
+    } else if (qty <= minLevel) {
+      lowStockCount += 1;
+    }
+  }
+  const inventoryMovements = {
+    unitsSoldInWeek,
+    unitsPurchasedInWeek,
+    stockAdjustmentsAdded,
+    stockAdjustmentsRemoved,
+    movementsCount: weekMovements.length,
+    closingStockUnits,
+    stockCostValue,
+    stockRetailValue,
+    lowStockCount,
+    outOfStockCount
+  };
+  const averageOrderValue = salesCount > 0 ? safeRoundCurrency(totalSales / salesCount) : 0;
+  const collectionRatePct = totalSales > 0 ? Math.min(100, roundPct(paymentsReceived / totalSales * 100)) : 0;
+  const businessStats = {
+    averageOrderValue,
+    collectionRatePct,
+    topSellingProduct: productsSold[0]?.productName || null,
+    topSellingUnits: productsSold[0]?.unitsSold || 0,
+    bestDayDate,
+    bestDaySales: safeRoundCurrency(bestDaySales),
+    activeSaleDays: dailySalesMap.size
+  };
+  const prev = input.previousWeekReport;
+  const previousWeekComparison = prev ? {
+    previousWeekStartDate: prev.weekStartDate,
+    previousWeekEndDate: prev.weekEndDate,
+    salesDelta: safeRoundCurrency(totalSales - prev.totalSales),
+    salesChangePct: computePctChange(totalSales, prev.totalSales),
+    expensesDelta: safeRoundCurrency(totalExpenses - prev.totalExpenses),
+    expensesChangePct: computePctChange(totalExpenses, prev.totalExpenses),
+    netProfitDelta: safeRoundCurrency(netProfit - prev.netProfit),
+    netProfitChangePct: computePctChange(netProfit, prev.netProfit),
+    salesCountDelta: salesCount - prev.salesCount,
+    paymentsReceivedDelta: safeRoundCurrency(paymentsReceived - prev.paymentsReceived)
+  } : void 0;
+  const txFingerprint = computeDeterministicFingerprint(fingerprintParts);
+  return {
+    id: buildWeeklyReportDocId(input.businessId, weekStartDate),
+    businessId: input.businessId,
+    ownerId: input.ownerId,
+    businessName: input.businessName || "Business",
+    timezone,
+    currency: input.currency || "TZS",
+    weekStartDate,
+    weekEndDate,
+    weekStartIso: bounds.weekStartIso,
+    weekEndIso: bounds.weekEndIso,
+    status,
+    generationSource,
+    totalSales,
+    salesCount,
+    otherIncome,
+    cogs,
+    totalExpenses,
+    expensesCount,
+    expenseByCategory,
+    grossProfit,
+    netProfit,
+    profitMarginPct,
+    productsSold,
+    outstandingCustomerDebts,
+    unpaidCustomerDebtsCount,
+    supplierDebts,
+    unpaidSupplierDebtsCount,
+    paymentsReceived,
+    paymentsReceivedCount,
+    supplierPaymentsMade,
+    inventoryMovements,
+    businessStats,
+    ...previousWeekComparison ? { previousWeekComparison } : {},
+    ...input.existingAiInsights ? { aiInsights: input.existingAiInsights } : {},
+    txFingerprint,
+    syncRevision: input.syncRevision ?? 1,
+    closedAtIso: status === "closed" ? input.closedAtIso || (/* @__PURE__ */ new Date()).toISOString() : void 0
+  };
+}
+function findWeeksNeedingClosureOrSync(input) {
+  const timezone = resolveWeeklyCycleTimezone(input.timezone);
+  const maxCatchupWeeks = Math.min(52, Math.max(1, input.maxCatchupWeeks ?? 16));
+  const currentWeekBounds = getWeeklyCycleBounds(input.referenceDate || /* @__PURE__ */ new Date(), timezone);
+  const closedSet = new Set(input.existingClosedReports.map((r) => r.weekStartDate));
+  const candidateDates = [];
+  if (input.businessCreatedAt) {
+    const createdKey = getTzDateKey(input.businessCreatedAt, timezone);
+    if (createdKey && createdKey < currentWeekBounds.weekStartDate) {
+      candidateDates.push(createdKey);
+    }
+  }
+  for (const s of input.sales) {
+    if (s.businessId !== input.businessId) continue;
+    const key = resolveSaleDateKey(s, timezone);
+    if (key && key < currentWeekBounds.weekStartDate) candidateDates.push(key);
+  }
+  for (const e of input.expenses) {
+    if (e.businessId !== input.businessId) continue;
+    const key = resolveRecordDateKey(e.expenseDate, e.createdAt ?? e.updatedAt, timezone);
+    if (key && key < currentWeekBounds.weekStartDate) candidateDates.push(key);
+  }
+  for (const inc of input.incomes) {
+    if (inc.businessId !== input.businessId) continue;
+    const key = resolveRecordDateKey(inc.incomeDate, inc.createdAt ?? inc.updatedAt, timezone);
+    if (key && key < currentWeekBounds.weekStartDate) candidateDates.push(key);
+  }
+  for (const p of input.purchases) {
+    if (p.businessId !== input.businessId) continue;
+    const key = resolveRecordDateKey(p.purchaseDate, p.createdAt ?? p.updatedAt, timezone);
+    if (key && key < currentWeekBounds.weekStartDate) candidateDates.push(key);
+  }
+  for (const dp of input.debtPayments) {
+    if (dp.businessId !== input.businessId) continue;
+    const key = resolveRecordDateKey(dp.paymentDate, dp.createdAt, timezone);
+    if (key && key < currentWeekBounds.weekStartDate) candidateDates.push(key);
+  }
+  for (const mv of input.stockMovements || []) {
+    if (mv.businessId !== input.businessId) continue;
+    const key = resolveRecordDateKey(void 0, mv.createdAt, timezone);
+    if (key && key < currentWeekBounds.weekStartDate) candidateDates.push(key);
+  }
+  if (candidateDates.length === 0) {
+    return {
+      missingWeekStarts: [],
+      currentWeekBounds,
+      earliestActivityDateKey: null
+    };
+  }
+  candidateDates.sort();
+  const earliestActivityDateKey = candidateDates[0];
+  const earliestWeekStart = getWeekStartDateKey(earliestActivityDateKey);
+  const floorWeekStart = addDaysToIsoDate(
+    currentWeekBounds.previousWeekStartDate,
+    -7 * (maxCatchupWeeks - 1)
+  );
+  const startBoundary = earliestWeekStart > floorWeekStart ? earliestWeekStart : floorWeekStart;
+  const missingWeekStarts = [];
+  let cursor = startBoundary;
+  let guard = 0;
+  while (cursor <= currentWeekBounds.previousWeekStartDate && guard < 60) {
+    if (!closedSet.has(cursor)) {
+      missingWeekStarts.push(cursor);
+    }
+    cursor = addDaysToIsoDate(cursor, 7);
+    guard += 1;
+  }
+  return {
+    missingWeekStarts,
+    currentWeekBounds,
+    earliestActivityDateKey
+  };
+}
+function fmtMoney(amount, currency) {
+  return `${currency} ${Math.round(amount).toLocaleString("en-US")}`;
+}
+function buildFallbackWeeklyAiAnalysis(report, language = "en") {
+  const lang = language === "sw" || language === "fr" ? language : "en";
+  const prev = report.previousWeekComparison;
+  const topProd = report.productsSold[0];
+  const topExpenseEntry = Object.entries(report.expenseByCategory).sort((a, b) => b[1] - a[1])[0];
+  const salesDir = !prev ? "stable" : prev.salesChangePct > 3 ? "rose" : prev.salesChangePct < -3 ? "fell" : "stable";
+  const cur = report.currency;
+  if (lang === "sw") {
+    const trendPhrase2 = !prev ? `Mauzo ya wiki hii (${report.weekStartDate} hadi ${report.weekEndDate}) yamefikia ${fmtMoney(report.totalSales, cur)} kupitia miamala ${report.salesCount}.` : prev.salesDelta >= 0 ? `Mauzo yamepanda kwa ${prev.salesChangePct}% (+${fmtMoney(prev.salesDelta, cur)}) ikilinganishwa na wiki iliyopita (${report.previousWeekComparison?.previousWeekStartDate}).` : `Mauzo yameshuka kwa ${Math.abs(prev.salesChangePct)}% (${fmtMoney(prev.salesDelta, cur)}) ikilinganishwa na wiki iliyopita.`;
+    return {
+      headline: salesDir === "rose" ? `Wiki imefungwa vyema: mauzo yameongezeka hadi ${fmtMoney(report.totalSales, cur)}` : salesDir === "fell" ? `Tahadhari ya mauzo: wiki imefungwa kwa ${fmtMoney(report.totalSales, cur)}` : `Muhtasari wa wiki (${report.weekStartDate} \u2013 ${report.weekEndDate}): ${fmtMoney(report.totalSales, cur)}`,
+      executiveSummary: `${trendPhrase2} Faida halisi baada ya gharama zote ni ${fmtMoney(report.netProfit, cur)} (wastani wa faida ${report.profitMarginPct}%), huku malipo yaliyopokelewa yakiwa ${fmtMoney(report.paymentsReceived, cur)}.`,
+      salesTrendDirection: salesDir,
+      salesComparisonNote: trendPhrase2,
+      topProductsSummary: topProd ? `Bidhaa iliyofanya vizuri zaidi ni ${topProd.productName} (vipande ${topProd.unitsSold}, mapato ${fmtMoney(topProd.revenue, cur)}, baki ya stoo ${topProd.remainingStock}).` : "Hakuna mauzo ya bidhaa yaliyorekodiwa katika wiki hii.",
+      expenseTrendNote: topExpenseEntry ? `Jumla ya matumizi ni ${fmtMoney(report.totalExpenses, cur)} katika rekodi ${report.expensesCount}; kundi kubwa zaidi ni "${topExpenseEntry[0]}" (${fmtMoney(topExpenseEntry[1], cur)}).` : `Jumla ya matumizi ni ${fmtMoney(report.totalExpenses, cur)} (rekodi ${report.expensesCount}).`,
+      debtObservation: `Madeni ya wateja yanayodaiwa ni ${fmtMoney(report.outstandingCustomerDebts, cur)} (rekodi ${report.unpaidCustomerDebtsCount}), na madeni ya wasambazaji ni ${fmtMoney(report.supplierDebts, cur)} (rekodi ${report.unpaidSupplierDebtsCount}).`,
+      recommendations: [
+        report.outstandingCustomerDebts > 0 ? `Fuatilia makusanyo ya madeni ya wateja (${fmtMoney(report.outstandingCustomerDebts, cur)}) mapema wiki mpya ili kuongeza mzunguko wa fedha.` : "Endelea kudumisha malipo ya papo kwa papo au makusanyo ya haraka kwa mauzo ya wiki ijayo.",
+        report.inventoryMovements.outOfStockCount > 0 || report.inventoryMovements.lowStockCount > 0 ? `Jaza stoo kwa bidhaa ${report.inventoryMovements.outOfStockCount} zilizokwisha na ${report.inventoryMovements.lowStockCount} zinazokaribia kuisha.` : "Kagua viwango vya bidhaa zinazouzwa haraka zaidi ili kuzuia upungufu wiki ijayo.",
+        topExpenseEntry ? `Kagua gharama za "${topExpenseEntry[0]}" na uweke ukomo wa matumizi wa wiki mpya kabla ya Jumanne.` : "Rekodi matumizi yote ya kila siku ili kufuatilia faida halisi ya wiki ijayo."
+      ],
+      model: "nexora-grounded-weekly-v1",
+      language: "sw",
+      generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  if (lang === "fr") {
+    const trendPhrase2 = !prev ? `Les ventes de la semaine (${report.weekStartDate} au ${report.weekEndDate}) ont atteint ${fmtMoney(report.totalSales, cur)} sur ${report.salesCount} transactions.` : prev.salesDelta >= 0 ? `Les ventes ont progress\xE9 de ${prev.salesChangePct}% (+${fmtMoney(prev.salesDelta, cur)}) par rapport \xE0 la semaine pr\xE9c\xE9dente.` : `Les ventes ont recul\xE9 de ${Math.abs(prev.salesChangePct)}% (${fmtMoney(prev.salesDelta, cur)}) par rapport \xE0 la semaine pr\xE9c\xE9dente.`;
+    return {
+      headline: salesDir === "rose" ? `Bonne cl\xF4ture hebdomadaire : ventes en hausse \xE0 ${fmtMoney(report.totalSales, cur)}` : salesDir === "fell" ? `Vigilance ventes : semaine cl\xF4tur\xE9e \xE0 ${fmtMoney(report.totalSales, cur)}` : `Bilan hebdomadaire (${report.weekStartDate} \u2013 ${report.weekEndDate}) : ${fmtMoney(report.totalSales, cur)}`,
+      executiveSummary: `${trendPhrase2} Le b\xE9n\xE9fice net enregistr\xE9 est de ${fmtMoney(report.netProfit, cur)} (${report.profitMarginPct}% de marge), avec ${fmtMoney(report.paymentsReceived, cur)} de paiements encaiss\xE9s.`,
+      salesTrendDirection: salesDir,
+      salesComparisonNote: trendPhrase2,
+      topProductsSummary: topProd ? `Produit phare : ${topProd.productName} (${topProd.unitsSold} unit\xE9s vendues, ${fmtMoney(topProd.revenue, cur)}, stock restant : ${topProd.remainingStock}).` : "Aucune vente de produit enregistr\xE9e cette semaine.",
+      expenseTrendNote: topExpenseEntry ? `D\xE9penses totales : ${fmtMoney(report.totalExpenses, cur)} (${report.expensesCount} \xE9critures) ; poste principal : "${topExpenseEntry[0]}" (${fmtMoney(topExpenseEntry[1], cur)}).` : `D\xE9penses totales : ${fmtMoney(report.totalExpenses, cur)} (${report.expensesCount} \xE9critures).`,
+      debtObservation: `Cr\xE9ances clients en cours : ${fmtMoney(report.outstandingCustomerDebts, cur)} (${report.unpaidCustomerDebtsCount}), dettes fournisseurs : ${fmtMoney(report.supplierDebts, cur)} (${report.unpaidSupplierDebtsCount}).`,
+      recommendations: [
+        report.outstandingCustomerDebts > 0 ? `Relancez les clients sur les ${fmtMoney(report.outstandingCustomerDebts, cur)} impay\xE9s d\xE8s le d\xE9but de semaine.` : "Maintenez votre discipline de recouvrement sur les ventes \xE0 cr\xE9dit.",
+        report.inventoryMovements.outOfStockCount > 0 || report.inventoryMovements.lowStockCount > 0 ? `R\xE9approvisionnez ${report.inventoryMovements.outOfStockCount} produits en rupture et ${report.inventoryMovements.lowStockCount} en stock faible.` : "V\xE9rifiez le stock de vos meilleures ventes pour \xE9viter les ruptures cette semaine.",
+        topExpenseEntry ? `Surveillez les d\xE9penses de "${topExpenseEntry[0]}" pour pr\xE9server la marge nette cette semaine.` : "Enregistrez chaque d\xE9pense op\xE9rationnelle quotidiennement."
+      ],
+      model: "nexora-grounded-weekly-v1",
+      language: "fr",
+      generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  const trendPhrase = !prev ? `Sales for ${report.weekStartDate} to ${report.weekEndDate} totaled ${fmtMoney(report.totalSales, cur)} across ${report.salesCount} transactions.` : prev.salesDelta >= 0 ? `Sales rose ${prev.salesChangePct}% (+${fmtMoney(prev.salesDelta, cur)}) compared to the previous week (${prev.previousWeekStartDate}).` : `Sales fell ${Math.abs(prev.salesChangePct)}% (${fmtMoney(prev.salesDelta, cur)}) compared to the previous week (${prev.previousWeekStartDate}).`;
+  return {
+    headline: salesDir === "rose" ? `Strong Weekly Close: Sales Rose to ${fmtMoney(report.totalSales, cur)}` : salesDir === "fell" ? `Weekly Watch: Sales Closed at ${fmtMoney(report.totalSales, cur)}` : `Weekly Close (${report.weekStartDate} \u2013 ${report.weekEndDate}): ${fmtMoney(report.totalSales, cur)}`,
+    executiveSummary: `${trendPhrase} Recorded net profit was ${fmtMoney(report.netProfit, cur)} (${report.profitMarginPct}% margin) with ${fmtMoney(report.paymentsReceived, cur)} in customer payments received.`,
+    salesTrendDirection: salesDir,
+    salesComparisonNote: trendPhrase,
+    topProductsSummary: topProd ? `Top-selling product was ${topProd.productName} (${topProd.unitsSold} units sold, ${fmtMoney(topProd.revenue, cur)}, ${topProd.remainingStock} remaining in stock).` : "No product sales were recorded during this week.",
+    expenseTrendNote: topExpenseEntry ? `Total expenses reached ${fmtMoney(report.totalExpenses, cur)} across ${report.expensesCount} entries; largest category was "${topExpenseEntry[0]}" (${fmtMoney(topExpenseEntry[1], cur)}).` : `Total expenses reached ${fmtMoney(report.totalExpenses, cur)} across ${report.expensesCount} entries.`,
+    debtObservation: `Outstanding customer debts stand at ${fmtMoney(report.outstandingCustomerDebts, cur)} (${report.unpaidCustomerDebtsCount} open), while supplier debts stand at ${fmtMoney(report.supplierDebts, cur)} (${report.unpaidSupplierDebtsCount} open).`,
+    recommendations: [
+      report.outstandingCustomerDebts > 0 ? `Prioritize collecting ${fmtMoney(report.outstandingCustomerDebts, cur)} in open customer receivables early this week to strengthen cash flow.` : "Keep enforcing prompt payment collection on credit sales this coming week.",
+      report.inventoryMovements.outOfStockCount > 0 || report.inventoryMovements.lowStockCount > 0 ? `Restock ${report.inventoryMovements.outOfStockCount} out-of-stock and ${report.inventoryMovements.lowStockCount} low-stock products before peak demand.` : "Confirm reorder buffer levels for your fastest-moving items for the coming week.",
+      topExpenseEntry ? `Review "${topExpenseEntry[0]}" spending (${fmtMoney(topExpenseEntry[1], cur)}) to protect weekly net margin.` : "Continue logging every expense category daily for accurate weekly profitability."
+    ],
+    model: "nexora-grounded-weekly-v1",
+    language: "en",
+    generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+
+// shared/gpsGatewayEngine.ts
+var SUPPORTED_GPS_ADAPTERS = [
+  {
+    key: "teltonika_json",
+    label: "Teltonika (Codec8 JSON / FMB Webhook)",
+    protocolNote: "Teltonika FMB/FMC JSON webhook push with IMEI, coordinates, speed, angle & satellites.",
+    sampleWebhookPath: "/api/gps/ingest/teltonika_json",
+    sampleFields: "imei, lat/latitude, lng/longitude, speed, angle, satellites, accuracy, timestamp, nonce"
+  },
+  {
+    key: "traccar_osmand",
+    label: "Traccar / OsmAnd JSON Gateway",
+    protocolNote: "Traccar server forwarding or OsmAnd JSON webhook payloads (lat, lon, speed, bearing, valid).",
+    sampleWebhookPath: "/api/gps/ingest/traccar_osmand",
+    sampleFields: "deviceId/uniqueId, lat, lon, speed, bearing, accuracy, valid, batt, fixTime"
+  },
+  {
+    key: "queclink_json",
+    label: "Queclink (GV Series JSON Webhook)",
+    protocolNote: "Queclink gateway JSON telemetry push with IMEI, coordinates, azimuth & battery.",
+    sampleWebhookPath: "/api/gps/ingest/queclink_json",
+    sampleFields: "imei, lat, lon, speed, azimuth, gpsAccuracy, batteryPct, sendTime"
+  },
+  {
+    key: "concox_json",
+    label: "Concox / Jimi (GT/VL Series JSON)",
+    protocolNote: "Concox/Jimi gateway JSON payload with IMEI, gpsFixed, coordinates, course & voltage.",
+    sampleWebhookPath: "/api/gps/ingest/concox_json",
+    sampleFields: "imei, latitude, longitude, speed, course, gpsFixed, accuracy, battery, timestamp"
+  },
+  {
+    key: "custom_fleet_webhook",
+    label: "Generic Fleet / REST Webhook",
+    protocolNote: "Standard NEXORA MAX REST JSON telemetry webhook for fleet ERPs and custom GPS servers.",
+    sampleWebhookPath: "/api/gps/ingest/custom_fleet_webhook",
+    sampleFields: "deviceId, lat, lng, speedKmh, headingDeg, accuracyMeters, batteryPct, timestampUtc, nonce"
+  },
+  {
+    key: "satellite_iot_iridium",
+    label: "Satellite IoT \u2014 Iridium SBD / Certus",
+    protocolNote: "Off-grid marine, cross-border & remote corridor satellite burst telemetry (IMEI, MOMSN, GNSS fix).",
+    sampleWebhookPath: "/api/gps/ingest/satellite_iot_iridium",
+    sampleFields: "imei, momsn, lat/iridium_latitude, lng/iridium_longitude, altitude, gnssConstellation, satellites, transmit_time"
+  },
+  {
+    key: "satellite_iot_orbcomm",
+    label: "Satellite IoT \u2014 Orbcomm OGx / IsatData Pro",
+    protocolNote: "Orbcomm satellite M2M/trailer container tracking gateway JSON payloads.",
+    sampleWebhookPath: "/api/gps/ingest/satellite_iot_orbcomm",
+    sampleFields: "mobileId/SIN, lat, lon, speed, heading, alt, gnss, messageUtc"
+  },
+  {
+    key: "satellite_iot_swarm",
+    label: "Satellite IoT \u2014 Swarm / LEO Low-Power",
+    protocolNote: "Swarm Space LEO satellite webhook packet for remote cargo & agricultural asset telemetry.",
+    sampleWebhookPath: "/api/gps/ingest/satellite_iot_swarm",
+    sampleFields: "deviceId, packetId, lat, lng, alt, hdop, satellites, rxTime"
+  }
+];
+var SATELLITE_DATA_PROVIDERS = [
+  {
+    id: "multi_gnss_constellations",
+    name: "Multi-GNSS Positioning (GPS / Galileo / GLONASS / BeiDou)",
+    category: "gnss_positioning",
+    constellationsOrNetwork: "GPS + Galileo + GLONASS + BeiDou",
+    status: "active_builtin",
+    summary: "Automatically records receiver constellation, visible satellite count, HDOP dilution & altitude from hardware/driver receivers.",
+    docsNote: "Included in /api/gps/ingest/* and device registration."
+  },
+  {
+    id: "google_maps_satellite_layer",
+    name: "High-Resolution Satellite & Hybrid Map Layer",
+    category: "satellite_imagery",
+    constellationsOrNetwork: "Google Maps Satellite / Hybrid",
+    status: "active_builtin",
+    summary: "Interactive Roadmap, Satellite, and Hybrid imagery toggle directly inside the live map viewer.",
+    docsNote: "Powered by Google Maps JavaScript API when Maps key is configured."
+  },
+  {
+    id: "iridium_satellite_iot",
+    name: "Iridium SBD / Certus Satellite IoT",
+    category: "satellite_iot",
+    constellationsOrNetwork: "Iridium LEO Mesh",
+    status: "webhook_ready",
+    adapterKey: "satellite_iot_iridium",
+    summary: "Authenticated REST/HMAC ingest endpoint for remote areas without cellular coverage.",
+    docsNote: "Configure Iridium CloudConnect / RockBLOCK webhook to /api/gps/ingest/satellite_iot_iridium."
+  },
+  {
+    id: "orbcomm_satellite_iot",
+    name: "Orbcomm Satellite Cold-Chain & Container IoT",
+    category: "satellite_iot",
+    constellationsOrNetwork: "Orbcomm OGx / IDP",
+    status: "webhook_ready",
+    adapterKey: "satellite_iot_orbcomm",
+    summary: "Authenticated ingest endpoint for refrigerated containers, rail & cross-border trailers.",
+    docsNote: "Forward Orbcomm JSON packets to /api/gps/ingest/satellite_iot_orbcomm."
+  },
+  {
+    id: "swarm_leo_iot",
+    name: "Swarm Space LEO Satellite Webhook",
+    category: "satellite_iot",
+    constellationsOrNetwork: "Swarm LEO VHF Mesh",
+    status: "webhook_ready",
+    adapterKey: "satellite_iot_swarm",
+    summary: "Ultra-low-power satellite webhook gateway for remote logistics and agri-supply chain routes.",
+    docsNote: "Point Swarm Hive webhook to /api/gps/ingest/satellite_iot_swarm."
+  },
+  {
+    id: "copernicus_sentinel_imagery",
+    name: "Copernicus Sentinel-2 / Sentinel Hub Earth Observation",
+    category: "satellite_imagery",
+    constellationsOrNetwork: "ESA Copernicus WMTS/STAC",
+    status: "requires_credentials",
+    summary: "Extensible provider adapter slot for corridor weather, flood & port congestion earth observation tiles.",
+    docsNote: "Requires operator Sentinel Hub OAuth credentials (not simulated)."
+  },
+  {
+    id: "planet_geospatial",
+    name: "Planet Labs / Geospatial Corridor DEM Adapter",
+    category: "satellite_geospatial",
+    constellationsOrNetwork: "PlanetScope & Elevation DEM",
+    status: "requires_credentials",
+    summary: "Extensible satellite geospatial data connector for high-frequency corridor verification.",
+    docsNote: "Requires operator API subscription credentials (never fabricated)."
+  }
+];
+var MAX_PLAUSIBLE_GROUND_SPEED_KMH = 220;
+var MAX_VALID_GPS_ACCURACY_METERS = 250;
+var MAX_TELEMETRY_FUTURE_SKEW_MS = 5 * 60 * 1e3;
+var MAX_TELEMETRY_REPLAY_AGE_MS = 30 * 60 * 1e3;
+function readFiniteNum(val) {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim().length > 0) {
+    const parsed = Number(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return void 0;
+}
+function normalizeGnssConstellation(raw) {
+  if (typeof raw !== "string") return void 0;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return void 0;
+  if (cleaned.includes("multi") || cleaned.includes("+")) return "Multi-GNSS";
+  if (cleaned.includes("galileo")) return "Galileo";
+  if (cleaned.includes("glonass")) return "GLONASS";
+  if (cleaned.includes("beidou") || cleaned.includes("bds")) return "BeiDou";
+  if (cleaned.includes("gps") || cleaned.includes("navstar")) return "GPS";
+  return "Multi-GNSS";
+}
+function parseTelemetryTimestampUtc(raw, fallbackNowMs) {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const ms = raw < 1e10 ? raw * 1e3 : raw;
+    if (ms > 9466848e5 && ms < 41024448e5) {
+      return { timestampUtc: new Date(ms).toISOString(), parsedMs: ms, valid: true };
+    }
+    return { timestampUtc: new Date(fallbackNowMs).toISOString(), parsedMs: fallbackNowMs, valid: false };
+  }
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    const trimmed = raw.trim();
+    if (/^\d{10,13}$/.test(trimmed)) {
+      return parseTelemetryTimestampUtc(Number(trimmed), fallbackNowMs);
+    }
+    const ms = Date.parse(trimmed);
+    if (!Number.isNaN(ms)) {
+      return { timestampUtc: new Date(ms).toISOString(), parsedMs: ms, valid: true };
+    }
+    return { timestampUtc: new Date(fallbackNowMs).toISOString(), parsedMs: fallbackNowMs, valid: false };
+  }
+  return { timestampUtc: new Date(fallbackNowMs).toISOString(), parsedMs: fallbackNowMs, valid: true };
+}
+function isValidGpsCoordinates(lat, lng) {
+  if (typeof lat !== "number" || typeof lng !== "number") return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
+  if (Math.abs(lat) < 1e-4 && Math.abs(lng) < 1e-4) return false;
+  return true;
+}
+function haversineDistanceKm(lat1, lng1, lat2, lng2) {
+  const toRad = (deg) => deg * Math.PI / 180;
+  const r = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  return Math.round(r * c * 1e3) / 1e3;
+}
+function pointToSegmentDistanceMeters(pLat, pLng, aLat, aLng, bLat, bLng) {
+  const meanLatRad = (aLat + bLat) / 2 * Math.PI / 180;
+  const metersPerDegLat = 111320;
+  const metersPerDegLng = 111320 * Math.max(0.1, Math.cos(meanLatRad));
+  const ax = (aLng - pLng) * metersPerDegLng;
+  const ay = (aLat - pLat) * metersPerDegLat;
+  const bx = (bLng - pLng) * metersPerDegLng;
+  const by = (bLat - pLat) * metersPerDegLat;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-4) {
+    return Math.round(Math.hypot(ax, ay));
+  }
+  const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
+  const closestX = ax + t * dx;
+  const closestY = ay + t * dy;
+  return Math.round(Math.hypot(closestX, closestY));
+}
+function evaluateGeofenceAndDeviation(params) {
+  if (!isValidGpsCoordinates(params.lat, params.lng)) {
+    return { insideGeofenceIds: [], alerts: [] };
+  }
+  const ts = params.timestampUtc || (/* @__PURE__ */ new Date()).toISOString();
+  const insideGeofenceIds = [];
+  const alerts = [];
+  for (const fence of params.geofences) {
+    if (!fence.active) continue;
+    const distMeters = Math.round(
+      haversineDistanceKm(params.lat, params.lng, fence.centerLat, fence.centerLng) * 1e3
+    );
+    const inside = distMeters <= Math.max(25, fence.radiusMeters);
+    const wasInside = params.previouslyInsideIds ? params.previouslyInsideIds.has(fence.id) : false;
+    if (inside) {
+      insideGeofenceIds.push(fence.id);
+      if (fence.alertOnEntry && (!params.previouslyInsideIds || !wasInside)) {
+        alerts.push({
+          geofenceId: fence.id,
+          geofenceName: fence.name,
+          entityId: params.entityId,
+          eventType: "geofence_entry",
+          severity: "medium",
+          message: `Entered geofence zone "${fence.name}" (${distMeters} m from center).`,
+          distanceMeters: distMeters,
+          timestampUtc: ts
+        });
+      }
+    } else if (fence.alertOnExit && wasInside) {
+      alerts.push({
+        geofenceId: fence.id,
+        geofenceName: fence.name,
+        entityId: params.entityId,
+        eventType: "geofence_exit",
+        severity: "medium",
+        message: `Exited geofence boundary "${fence.name}" (${(distMeters / 1e3).toFixed(2)} km from center, limit ${(fence.radiusMeters / 1e3).toFixed(2)} km).`,
+        distanceMeters: distMeters,
+        timestampUtc: ts
+      });
+    }
+    if (typeof fence.corridorOriginLat === "number" && typeof fence.corridorOriginLng === "number" && typeof fence.corridorDestLat === "number" && typeof fence.corridorDestLng === "number" && isValidGpsCoordinates(fence.corridorOriginLat, fence.corridorOriginLng) && isValidGpsCoordinates(fence.corridorDestLat, fence.corridorDestLng)) {
+      const devMeters = pointToSegmentDistanceMeters(
+        params.lat,
+        params.lng,
+        fence.corridorOriginLat,
+        fence.corridorOriginLng,
+        fence.corridorDestLat,
+        fence.corridorDestLng
+      );
+      const limitMeters = Math.max(100, fence.maxRouteDeviationMeters ?? fence.radiusMeters ?? 5e3);
+      if (devMeters > limitMeters) {
+        alerts.push({
+          geofenceId: fence.id,
+          geofenceName: fence.name,
+          entityId: params.entityId,
+          eventType: "route_deviation",
+          severity: "high",
+          message: `Off-corridor deviation detected (${(devMeters / 1e3).toFixed(2)} km from "${fence.name}", limit ${(limitMeters / 1e3).toFixed(2)} km).`,
+          distanceMeters: devMeters,
+          timestampUtc: ts
+        });
+      }
+    }
+  }
+  return { insideGeofenceIds, alerts };
+}
+function validateTelemetryTimestampSkew(params) {
+  const parsed = Date.parse(params.timestampUtc);
+  if (Number.isNaN(parsed)) {
+    return { ok: false, reason: "TIMESTAMP_INVALID" };
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  const maxFuture = params.maxFutureSkewMs ?? MAX_TELEMETRY_FUTURE_SKEW_MS;
+  const maxPast = params.maxPastAgeMs ?? MAX_TELEMETRY_REPLAY_AGE_MS;
+  if (parsed - nowMs > maxFuture) {
+    return { ok: false, reason: "TIMESTAMP_FUTURE_SKEW" };
+  }
+  if (nowMs - parsed > maxPast) {
+    return { ok: false, reason: "TIMESTAMP_TOO_OLD" };
+  }
+  return { ok: true };
+}
+function detectGpsSpoofingAnomaly(params) {
+  if (typeof params.reportedSpeedKmh === "number" && Number.isFinite(params.reportedSpeedKmh) && params.reportedSpeedKmh > MAX_PLAUSIBLE_GROUND_SPEED_KMH) {
+    return {
+      anomalous: true,
+      reason: "REPORTED_SPEED_EXCEEDED",
+      impliedSpeedKmh: Math.round(params.reportedSpeedKmh * 10) / 10
+    };
+  }
+  if (typeof params.prevLat === "number" && typeof params.prevLng === "number" && params.prevTimestampUtc && isValidGpsCoordinates(params.prevLat, params.prevLng) && isValidGpsCoordinates(params.nextLat, params.nextLng)) {
+    const prevMs = Date.parse(params.prevTimestampUtc);
+    const nextMs = Date.parse(params.nextTimestampUtc);
+    if (!Number.isNaN(prevMs) && !Number.isNaN(nextMs) && nextMs > prevMs) {
+      const distanceKm = haversineDistanceKm(
+        params.prevLat,
+        params.prevLng,
+        params.nextLat,
+        params.nextLng
+      );
+      const elapsedHours = Math.max((nextMs - prevMs) / 36e5, 1 / 3600);
+      const impliedSpeedKmh = Math.round(distanceKm / elapsedHours * 10) / 10;
+      if (distanceKm > 2 && impliedSpeedKmh > MAX_PLAUSIBLE_GROUND_SPEED_KMH) {
+        return {
+          anomalous: true,
+          reason: "IMPOSSIBLE_SPEED_JUMP",
+          impliedSpeedKmh,
+          distanceJumpKm: distanceKm
+        };
+      }
+      return { anomalous: false, impliedSpeedKmh, distanceJumpKm: distanceKm };
+    }
+  }
+  return { anomalous: false };
+}
+function normalizeHardwareTelemetryPayload(adapter, rawBody, nowMs = Date.now()) {
+  if (!rawBody || typeof rawBody !== "object") {
+    return { ok: false, error: "Invalid telemetry JSON object." };
+  }
+  let deviceExternalId = "";
+  let latNum;
+  let lngNum;
+  let speedKmh;
+  let headingDeg;
+  let accuracyMeters;
+  let batteryPct;
+  let gnssConstellation = normalizeGnssConstellation(
+    rawBody.gnssConstellation ?? rawBody.gnss ?? rawBody.constellation
+  );
+  let satellitesCount = readFiniteNum(
+    rawBody.satellites ?? rawBody.satellitesCount ?? rawBody.sat ?? rawBody.sats
+  );
+  let hdopNum = readFiniteNum(rawBody.hdop);
+  let altitudeMeters = readFiniteNum(
+    rawBody.altitudeMeters ?? rawBody.altitude ?? rawBody.alt
+  );
+  let rawTs;
+  let explicitInvalidFix = false;
+  const nonceRaw = typeof rawBody.nonce === "string" ? rawBody.nonce : typeof rawBody.msgId === "string" ? rawBody.msgId : typeof rawBody.momsn === "string" || typeof rawBody.momsn === "number" ? String(rawBody.momsn) : typeof rawBody.packetId === "string" || typeof rawBody.packetId === "number" ? String(rawBody.packetId) : typeof rawBody.sequence === "string" || typeof rawBody.sequence === "number" ? String(rawBody.sequence) : void 0;
+  switch (adapter) {
+    case "teltonika_json": {
+      deviceExternalId = String(rawBody.imei ?? rawBody.deviceId ?? rawBody.id ?? "").trim();
+      latNum = readFiniteNum(rawBody.lat ?? rawBody.latitude);
+      lngNum = readFiniteNum(rawBody.lng ?? rawBody.lon ?? rawBody.longitude);
+      speedKmh = readFiniteNum(rawBody.speed ?? rawBody.spd ?? rawBody.speedKmh);
+      headingDeg = readFiniteNum(rawBody.angle ?? rawBody.heading ?? rawBody.headingDeg);
+      if (typeof satellitesCount === "number" && satellitesCount <= 0) explicitInvalidFix = true;
+      accuracyMeters = readFiniteNum(rawBody.accuracy ?? rawBody.accuracyMeters);
+      if (accuracyMeters === void 0 && typeof hdopNum === "number") {
+        accuracyMeters = Math.round(hdopNum * 5);
+      }
+      batteryPct = readFiniteNum(rawBody.battery ?? rawBody.batteryPct);
+      gnssConstellation = gnssConstellation || "Multi-GNSS";
+      rawTs = rawBody.timestamp ?? rawBody.timestampUtc ?? rawBody.ts;
+      break;
+    }
+    case "traccar_osmand": {
+      deviceExternalId = String(
+        rawBody.uniqueId ?? rawBody.deviceId ?? rawBody.id ?? rawBody.imei ?? ""
+      ).trim();
+      latNum = readFiniteNum(rawBody.lat ?? rawBody.latitude);
+      lngNum = readFiniteNum(rawBody.lon ?? rawBody.lng ?? rawBody.longitude);
+      const rawSpeed = readFiniteNum(rawBody.speed ?? rawBody.speedKmh);
+      if (typeof rawSpeed === "number") {
+        speedKmh = rawBody.speedUnit === "knots" ? Math.round(rawSpeed * 1.852 * 10) / 10 : rawSpeed;
+      }
+      headingDeg = readFiniteNum(rawBody.bearing ?? rawBody.heading ?? rawBody.course);
+      accuracyMeters = readFiniteNum(rawBody.accuracy ?? rawBody.accuracyMeters);
+      batteryPct = readFiniteNum(rawBody.batt ?? rawBody.battery ?? rawBody.batteryPct);
+      if (rawBody.valid === false || rawBody.valid === "false" || rawBody.valid === 0) {
+        explicitInvalidFix = true;
+      }
+      gnssConstellation = gnssConstellation || "GPS";
+      rawTs = rawBody.fixTime ?? rawBody.timestamp ?? rawBody.deviceTime ?? rawBody.timestampUtc;
+      break;
+    }
+    case "queclink_json": {
+      deviceExternalId = String(rawBody.imei ?? rawBody.uniqueId ?? rawBody.deviceId ?? "").trim();
+      latNum = readFiniteNum(rawBody.lat ?? rawBody.latitude);
+      lngNum = readFiniteNum(rawBody.lon ?? rawBody.lng ?? rawBody.longitude);
+      speedKmh = readFiniteNum(rawBody.speed ?? rawBody.speedKmh);
+      headingDeg = readFiniteNum(rawBody.azimuth ?? rawBody.heading ?? rawBody.course);
+      accuracyMeters = readFiniteNum(rawBody.gpsAccuracy ?? rawBody.accuracy);
+      batteryPct = readFiniteNum(rawBody.batteryPct ?? rawBody.bat ?? rawBody.battery);
+      if (rawBody.gpsValid === false || rawBody.fixStatus === 0) {
+        explicitInvalidFix = true;
+      }
+      gnssConstellation = gnssConstellation || "Multi-GNSS";
+      rawTs = rawBody.sendTime ?? rawBody.utcTime ?? rawBody.timestamp ?? rawBody.timestampUtc;
+      break;
+    }
+    case "concox_json": {
+      deviceExternalId = String(rawBody.imei ?? rawBody.deviceId ?? "").trim();
+      latNum = readFiniteNum(rawBody.latitude ?? rawBody.lat);
+      lngNum = readFiniteNum(rawBody.longitude ?? rawBody.lng ?? rawBody.lon);
+      speedKmh = readFiniteNum(rawBody.speed ?? rawBody.speedKmh);
+      headingDeg = readFiniteNum(rawBody.course ?? rawBody.heading);
+      accuracyMeters = readFiniteNum(rawBody.accuracy ?? rawBody.accuracyMeters);
+      batteryPct = readFiniteNum(rawBody.voltagePct ?? rawBody.battery ?? rawBody.batteryPct);
+      if (rawBody.gpsFixed === false || rawBody.gpsFixed === 0) {
+        explicitInvalidFix = true;
+      }
+      gnssConstellation = gnssConstellation || "BeiDou";
+      rawTs = rawBody.timestamp ?? rawBody.gpsTime ?? rawBody.timestampUtc;
+      break;
+    }
+    case "satellite_iot_iridium": {
+      deviceExternalId = String(rawBody.imei ?? rawBody.deviceId ?? rawBody.serial ?? "").trim();
+      latNum = readFiniteNum(rawBody.lat ?? rawBody.latitude ?? rawBody.iridium_latitude);
+      lngNum = readFiniteNum(rawBody.lng ?? rawBody.lon ?? rawBody.longitude ?? rawBody.iridium_longitude);
+      speedKmh = readFiniteNum(rawBody.speedKmh ?? rawBody.speed);
+      headingDeg = readFiniteNum(rawBody.headingDeg ?? rawBody.heading ?? rawBody.course);
+      const cepKm = readFiniteNum(rawBody.iridium_cep);
+      accuracyMeters = readFiniteNum(rawBody.accuracyMeters ?? rawBody.accuracy) ?? (typeof hdopNum === "number" ? Math.round(hdopNum * 5) : typeof cepKm === "number" ? Math.round(cepKm * 1e3) : void 0);
+      batteryPct = readFiniteNum(rawBody.batteryPct ?? rawBody.battery);
+      gnssConstellation = gnssConstellation || "Multi-GNSS";
+      rawTs = rawBody.transmit_time ?? rawBody.timestampUtc ?? rawBody.timestamp;
+      break;
+    }
+    case "satellite_iot_orbcomm": {
+      deviceExternalId = String(
+        rawBody.mobileId ?? rawBody.SIN ?? rawBody.imei ?? rawBody.deviceId ?? ""
+      ).trim();
+      latNum = readFiniteNum(rawBody.lat ?? rawBody.latitude);
+      lngNum = readFiniteNum(rawBody.lon ?? rawBody.lng ?? rawBody.longitude);
+      speedKmh = readFiniteNum(rawBody.speed ?? rawBody.speedKmh);
+      headingDeg = readFiniteNum(rawBody.heading ?? rawBody.headingDeg);
+      accuracyMeters = readFiniteNum(rawBody.accuracyMeters ?? rawBody.accuracy);
+      batteryPct = readFiniteNum(rawBody.batteryPct ?? rawBody.battery);
+      gnssConstellation = gnssConstellation || "Multi-GNSS";
+      rawTs = rawBody.messageUtc ?? rawBody.timestampUtc ?? rawBody.timestamp;
+      break;
+    }
+    case "satellite_iot_swarm": {
+      deviceExternalId = String(rawBody.deviceId ?? rawBody.deviceName ?? rawBody.imei ?? "").trim();
+      latNum = readFiniteNum(rawBody.lat ?? rawBody.latitude);
+      lngNum = readFiniteNum(rawBody.lng ?? rawBody.lon ?? rawBody.longitude);
+      speedKmh = readFiniteNum(rawBody.speedKmh ?? rawBody.speed);
+      headingDeg = readFiniteNum(rawBody.headingDeg ?? rawBody.course ?? rawBody.heading);
+      accuracyMeters = readFiniteNum(rawBody.accuracyMeters ?? rawBody.accuracy) ?? (typeof hdopNum === "number" ? Math.round(hdopNum * 5) : void 0);
+      batteryPct = readFiniteNum(rawBody.batteryPct ?? rawBody.vbatPct ?? rawBody.battery);
+      gnssConstellation = gnssConstellation || "Multi-GNSS";
+      rawTs = rawBody.rxTime ?? rawBody.timestampUtc ?? rawBody.timestamp;
+      break;
+    }
+    case "custom_fleet_webhook":
+    default: {
+      deviceExternalId = String(
+        rawBody.deviceId ?? rawBody.imei ?? rawBody.hardwareImeiOrSerial ?? rawBody.id ?? ""
+      ).trim();
+      latNum = readFiniteNum(rawBody.lat ?? rawBody.latitude);
+      lngNum = readFiniteNum(rawBody.lng ?? rawBody.lon ?? rawBody.longitude);
+      speedKmh = readFiniteNum(rawBody.speedKmh ?? rawBody.speed);
+      headingDeg = readFiniteNum(rawBody.headingDeg ?? rawBody.heading ?? rawBody.bearing);
+      accuracyMeters = readFiniteNum(rawBody.accuracyMeters ?? rawBody.accuracy);
+      batteryPct = readFiniteNum(rawBody.batteryPct ?? rawBody.battery);
+      if (rawBody.signalLost === true || rawBody.gpsValid === false) {
+        explicitInvalidFix = true;
+      }
+      rawTs = rawBody.timestampUtc ?? rawBody.timestamp;
+      break;
+    }
+  }
+  if (!deviceExternalId || deviceExternalId.length > 80) {
+    return { ok: false, error: "Missing or invalid hardware deviceId / IMEI." };
+  }
+  const tsEval = parseTelemetryTimestampUtc(rawTs, nowMs);
+  if (!tsEval.valid) {
+    return { ok: false, error: "Invalid telemetry timestamp format." };
+  }
+  if (typeof headingDeg === "number") {
+    headingDeg = (headingDeg % 360 + 360) % 360;
+  }
+  if (typeof batteryPct === "number") {
+    batteryPct = Math.max(0, Math.min(100, Math.round(batteryPct)));
+  }
+  if (typeof speedKmh === "number") {
+    if (speedKmh < 0) speedKmh = 0;
+    speedKmh = Math.round(speedKmh * 10) / 10;
+  }
+  if (typeof satellitesCount === "number") {
+    satellitesCount = Math.max(0, Math.min(128, Math.round(satellitesCount)));
+  }
+  if (typeof hdopNum === "number") {
+    hdopNum = Math.max(0, Math.round(hdopNum * 100) / 100);
+  }
+  if (typeof altitudeMeters === "number") {
+    altitudeMeters = Math.round(altitudeMeters * 10) / 10;
+  }
+  const coordsValid = isValidGpsCoordinates(latNum, lngNum);
+  const accuracyPoor = typeof accuracyMeters === "number" && accuracyMeters > MAX_VALID_GPS_ACCURACY_METERS;
+  const hasValidFix = coordsValid && !explicitInvalidFix && !accuracyPoor;
+  const signalHealth = hasValidFix ? "live" : "gps_signal_lost";
+  let operationalStatus = "gps_signal_lost";
+  if (hasValidFix) {
+    operationalStatus = typeof speedKmh === "number" && speedKmh >= 3 ? "moving" : "stopped";
+  }
+  return {
+    ok: true,
+    packet: {
+      deviceExternalId,
+      adapter,
+      lat: coordsValid ? Number(latNum.toFixed(6)) : null,
+      lng: coordsValid ? Number(lngNum.toFixed(6)) : null,
+      hasValidFix,
+      ...speedKmh !== void 0 ? { speedKmh } : {},
+      ...headingDeg !== void 0 ? { headingDeg: Math.round(headingDeg) } : {},
+      ...accuracyMeters !== void 0 ? { accuracyMeters: Math.round(accuracyMeters) } : {},
+      ...batteryPct !== void 0 ? { batteryPct } : {},
+      ...gnssConstellation ? { gnssConstellation } : {},
+      ...satellitesCount !== void 0 ? { satellitesCount } : {},
+      ...hdopNum !== void 0 ? { hdop: hdopNum } : {},
+      ...altitudeMeters !== void 0 ? { altitudeMeters } : {},
+      timestampUtc: tsEval.timestampUtc,
+      ...nonceRaw ? { nonce: nonceRaw.slice(0, 120) } : {},
+      signalHealth,
+      operationalStatus,
+      ...!hasValidFix ? {
+        rejectionReason: explicitInvalidFix ? "DEVICE_REPORTED_NO_FIX" : accuracyPoor ? "POOR_GPS_ACCURACY" : "MISSING_COORDINATES"
+      } : {}
+    }
+  };
+}
+
+// api/_securityMiddleware.ts
+import crypto from "node:crypto";
+import { z } from "zod";
+function timingSafeSecretEqual(provided, expected) {
+  if (typeof provided !== "string" || typeof expected !== "string") return false;
+  if (expected.length === 0) return false;
+  const a = crypto.createHash("sha256").update(provided, "utf8").digest();
+  const b = crypto.createHash("sha256").update(expected, "utf8").digest();
+  return crypto.timingSafeEqual(a, b);
+}
+function securityHeadersMiddleware(req, res, next) {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "geolocation=(self), camera=(self), microphone=(self)");
+  res.setHeader("X-DNS-Prefetch-Control", "off");
+  res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
+  res.removeHeader("X-Powered-By");
+  if (req.path.startsWith("/api/")) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
+  }
+  next();
+}
+function extractClientIp(req) {
+  const xff = req.headers["x-forwarded-for"];
+  if (typeof xff === "string" && xff.trim()) {
+    return xff.split(",")[0].trim().slice(0, 64);
+  }
+  if (Array.isArray(xff) && xff[0]) {
+    return xff[0].split(",")[0].trim().slice(0, 64);
+  }
+  return (req.socket?.remoteAddress || "unknown").slice(0, 64);
+}
+var SlidingWindowRateLimiter = class {
+  constructor(options) {
+    this.buckets = /* @__PURE__ */ new Map();
+    this.lastPruneAt = 0;
+    this.windowMs = options.windowMs;
+    this.maxRequests = options.maxRequests;
+    this.prefix = options.prefix;
+  }
+  check(key, nowMs = Date.now()) {
+    const bucketKey = `${this.prefix}:${key}`;
+    const cutoff = nowMs - this.windowMs;
+    if (nowMs - this.lastPruneAt > Math.max(this.windowMs, 3e4)) {
+      this.prune(cutoff);
+      this.lastPruneAt = nowMs;
+    }
+    const existing = this.buckets.get(bucketKey);
+    const active = existing ? existing.timestamps.filter((ts) => ts > cutoff) : [];
+    if (active.length >= this.maxRequests) {
+      const oldest = active[0] ?? nowMs;
+      const retryAfterMs = Math.max(1e3, this.windowMs - (nowMs - oldest));
+      this.buckets.set(bucketKey, { timestamps: active });
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSec: Math.ceil(retryAfterMs / 1e3),
+        limit: this.maxRequests
+      };
+    }
+    active.push(nowMs);
+    this.buckets.set(bucketKey, { timestamps: active });
+    return {
+      allowed: true,
+      remaining: Math.max(0, this.maxRequests - active.length),
+      retryAfterSec: 0,
+      limit: this.maxRequests
+    };
+  }
+  middleware() {
+    return (req, res, next) => {
+      const ip = extractClientIp(req);
+      const authHeader = req.headers.authorization || "";
+      const tokenHash = authHeader.startsWith("Bearer ") ? crypto.createHash("sha256").update(authHeader.slice(7, 64)).digest("hex").slice(0, 12) : "anon";
+      const result = this.check(`${ip}:${tokenHash}`);
+      res.setHeader("X-RateLimit-Limit", String(result.limit));
+      res.setHeader("X-RateLimit-Remaining", String(result.remaining));
+      if (!result.allowed) {
+        res.setHeader("Retry-After", String(result.retryAfterSec));
+        res.status(429).json({
+          error: "Too many requests. Please wait a moment before trying again.",
+          retryAfterSec: result.retryAfterSec
+        });
+        return;
+      }
+      next();
+    };
+  }
+  reset() {
+    this.buckets.clear();
+  }
+  prune(cutoff) {
+    for (const [k, bucket] of this.buckets.entries()) {
+      const kept = bucket.timestamps.filter((ts) => ts > cutoff);
+      if (kept.length === 0) {
+        this.buckets.delete(k);
+      } else {
+        bucket.timestamps = kept;
+      }
+    }
+  }
+};
+var IdempotencyGuard = class {
+  constructor(ttlMs = 6e4) {
+    this.cache = /* @__PURE__ */ new Map();
+    this.ttlMs = ttlMs;
+  }
+  checkAndMark(scope, key, nowMs = Date.now()) {
+    if (!key || !key.trim()) return true;
+    const normalized = key.trim().slice(0, 160);
+    if (!/^[a-zA-Z0-9_.:-]{4,160}$/.test(normalized)) {
+      return false;
+    }
+    for (const [k, exp] of this.cache.entries()) {
+      if (exp <= nowMs) this.cache.delete(k);
+    }
+    const composite = `${scope}:${normalized}`;
+    const existingExp = this.cache.get(composite);
+    if (existingExp && existingExp > nowMs) {
+      return false;
+    }
+    this.cache.set(composite, nowMs + this.ttlMs);
+    return true;
+  }
+  middleware(scope) {
+    return (req, res, next) => {
+      const rawKey = req.header("x-idempotency-key");
+      if (!rawKey) {
+        next();
+        return;
+      }
+      if (!this.checkAndMark(scope, rawKey)) {
+        res.status(409).json({
+          error: "Duplicate request suppressed. This action was already submitted.",
+          duplicate: true
+        });
+        return;
+      }
+      next();
+    };
+  }
+  reset() {
+    this.cache.clear();
+  }
+};
+var businessSnapshotSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).optional(),
+  businessName: z.string().trim().min(1).max(160),
+  industry: z.string().max(100).optional(),
+  country: z.string().max(100).optional(),
+  currency: z.string().max(12).optional(),
+  timezone: z.string().max(64).optional(),
+  dateRangeLabel: z.string().max(120).optional()
+}).passthrough();
+var analyzeRequestSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).optional(),
+  reportType: z.string().max(64).optional(),
+  language: z.string().max(16).optional(),
+  prompt: z.string().max(1e3).optional(),
+  businessContext: businessSnapshotSchema
+});
+var dailySummaryRequestSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).optional(),
+  language: z.string().max(16).optional(),
+  todayDate: z.string().max(32).optional(),
+  focusArea: z.enum(["all", "cashflow", "inventory", "operations"]).optional(),
+  businessContext: businessSnapshotSchema
+});
+var communityAiRequestSchema = z.object({
+  action: z.enum([
+    "ask",
+    "growth_strategy",
+    "solve_challenge",
+    "business_ideas",
+    "summarize_feed",
+    "draft_post",
+    "partnership_pitch",
+    "qa_advice"
+  ]).optional(),
+  language: z.string().max(16).optional(),
+  category: z.string().max(100).optional(),
+  country: z.string().max(100).optional(),
+  prompt: z.string().max(1500).optional(),
+  contextText: z.string().max(1e4).optional()
+});
+var aiChatRequestSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).optional(),
+  message: z.string().trim().min(1).max(2e3),
+  language: z.string().max(16).optional(),
+  stream: z.boolean().optional(),
+  history: z.array(
+    z.object({
+      role: z.enum(["user", "assistant"]),
+      text: z.string().max(8e3)
+    })
+  ).max(20).optional(),
+  businessContext: z.record(z.string(), z.unknown()).optional()
+});
+var generateDailyRequestSchema = z.object({
+  language: z.string().max(16).optional(),
+  metrics: z.object({
+    businessId: z.string().trim().min(1).max(128),
+    businessName: z.string().trim().min(1).max(160),
+    ownerId: z.string().trim().min(1).max(128)
+  }).passthrough()
+});
+var smartAlertAdviseSchema = z.object({
+  businessId: z.string().trim().min(1).max(128),
+  businessName: z.string().trim().min(1).max(160),
+  ownerId: z.string().trim().min(1).max(128),
+  language: z.string().max(16).optional(),
+  currency: z.string().max(12).optional(),
+  focusAlert: z.object({
+    id: z.string().max(260),
+    category: z.string().max(64),
+    severity: z.enum(["critical", "warning", "upcoming", "info", "success"]),
+    title: z.string().max(220),
+    message: z.string().max(700),
+    metricValue: z.number().finite().optional(),
+    dueDate: z.string().max(32).optional()
+  }).optional(),
+  snapshot: z.record(z.string(), z.unknown())
+});
+var weeklyReportAnalyzeSchema = z.object({
+  businessId: z.string().trim().min(1).max(128),
+  language: z.string().max(16).optional(),
+  report: z.object({
+    weekStartDate: z.string().trim().min(8).max(20),
+    weekEndDate: z.string().trim().min(8).max(20),
+    businessName: z.string().trim().min(1).max(160),
+    currency: z.string().max(12).optional(),
+    totalSales: z.number().finite(),
+    salesCount: z.number().finite(),
+    totalExpenses: z.number().finite(),
+    netProfit: z.number().finite()
+  }).passthrough()
+});
+var pushTokenObjectSchema = z.object({
+  id: z.string().max(160).optional(),
+  token: z.string().trim().min(10).max(512)
+});
+var sendPushRequestSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  body: z.string().trim().min(1).max(1e3),
+  route: z.string().max(300).optional(),
+  category: z.string().max(64).optional(),
+  tokens: z.array(z.union([z.string().trim().min(10).max(512), pushTokenObjectSchema])).min(1).max(100)
+});
+var messagingNotifyRequestSchema = z.object({
+  eventType: z.enum(["direct_message", "group_message", "group_invite"]),
+  targetId: z.string().trim().min(1).max(180),
+  messageId: z.string().trim().min(1).max(180),
+  messageType: z.enum(["text", "image", "document", "voice"]).optional(),
+  text: z.string().max(500).optional(),
+  mediaName: z.string().max(220).optional(),
+  groupName: z.string().max(120).optional(),
+  senderName: z.string().trim().min(1).max(120),
+  recipientUid: z.string().trim().min(1).max(128).optional(),
+  targetUids: z.array(z.string().trim().min(1).max(128)).max(50).optional(),
+  language: z.string().max(16).optional()
+});
+var securityEvaluateRequestSchema = z.object({
+  ownerId: z.string().trim().min(1).max(128).optional(),
+  businessId: z.string().trim().min(1).max(128).optional(),
+  products: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+  sales: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+  stockMovements: z.array(z.record(z.string(), z.unknown())).max(500).optional(),
+  financialTransactions: z.array(z.record(z.string(), z.unknown())).max(500).optional()
+});
+var securityValidateActionRequestSchema = z.object({
+  role: z.enum(["owner", "manager", "cashier", "inventory_clerk", "driver", "auditor"]).optional(),
+  permissions: z.object({
+    adjust_stock: z.boolean().optional(),
+    void_sale: z.boolean().optional(),
+    issue_refund: z.boolean().optional(),
+    edit_price: z.boolean().optional(),
+    resolve_alert: z.boolean().optional(),
+    manage_access: z.boolean().optional(),
+    view_audit_logs: z.boolean().optional(),
+    track_delivery: z.boolean().optional()
+  }).optional(),
+  requireApprovalForHighRisk: z.boolean().optional(),
+  action: z.enum([
+    "adjust_stock",
+    "void_sale",
+    "issue_refund",
+    "edit_price",
+    "resolve_alert",
+    "manage_access",
+    "view_audit_logs",
+    "track_delivery"
+  ]).optional(),
+  reason: z.string().max(400).optional(),
+  amount: z.number().finite().optional(),
+  quantityChange: z.number().finite().optional()
+});
+var adminUserStatusSchema = z.object({
+  accountStatus: z.enum(["active", "suspended"])
+});
+var logisticsRouteRequestSchema = z.object({
+  waypoints: z.array(
+    z.object({
+      lat: z.number().finite().min(-90).max(90),
+      lng: z.number().finite().min(-180).max(180)
+    })
+  ).min(2).max(10)
+});
+var trackingCodeIssueRequestSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/, "Invalid businessId format")
+});
+var gpsAdapterEnum = z.enum([
+  "teltonika_json",
+  "traccar_osmand",
+  "queclink_json",
+  "concox_json",
+  "custom_fleet_webhook",
+  "satellite_iot_iridium",
+  "satellite_iot_orbcomm",
+  "satellite_iot_swarm"
+]);
+var gpsProviderCreateSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  name: z.string().trim().min(2).max(120),
+  adapter: gpsAdapterEnum,
+  authMode: z.enum(["bearer_token", "hmac_sha256"]).default("bearer_token"),
+  apiEndpoint: z.string().trim().max(300).optional()
+});
+var gpsDeviceRegisterSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  providerId: z.string().trim().max(128).optional(),
+  adapter: gpsAdapterEnum,
+  deviceName: z.string().trim().min(2).max(120),
+  hardwareImeiOrSerial: z.string().trim().min(2).max(80).regex(/^[a-zA-Z0-9_.:-]+$/),
+  assignedVehicleId: z.string().trim().max(128).optional(),
+  assignedVehicleReg: z.string().trim().max(40).optional()
+});
+var gpsDeviceAssignSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  vehicleId: z.string().trim().min(1).max(128),
+  vehicleReg: z.string().trim().min(1).max(40)
+});
+var gpsDeviceDisconnectSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  reason: z.string().trim().max(240).optional()
+});
+var geofenceCreateSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  name: z.string().trim().min(2).max(120),
+  centerLat: z.number().finite().min(-90).max(90),
+  centerLng: z.number().finite().min(-180).max(180),
+  radiusMeters: z.number().finite().min(50).max(1e5),
+  alertOnEntry: z.boolean().default(true),
+  alertOnExit: z.boolean().default(true),
+  corridorOriginLat: z.number().finite().min(-90).max(90).optional(),
+  corridorOriginLng: z.number().finite().min(-180).max(180).optional(),
+  corridorDestLat: z.number().finite().min(-90).max(90).optional(),
+  corridorDestLng: z.number().finite().min(-180).max(180).optional(),
+  maxRouteDeviationMeters: z.number().finite().min(100).max(1e5).optional()
+});
+var logisticsAiIntelligenceSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  reportType: z.enum([
+    "route_analysis",
+    "eta_analysis",
+    "unusual_movement",
+    "shipment_status",
+    "vehicle_activity",
+    "delivery_performance"
+  ]),
+  language: z.string().max(16).optional(),
+  trackingCode: z.string().trim().max(64).optional(),
+  vehicleId: z.string().trim().max(128).optional()
+});
+var trackingShareTokenCreateSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  shipmentId: z.string().trim().min(1).max(128),
+  trackingCode: z.string().trim().min(2).max(64),
+  ttlHours: z.number().finite().min(1).max(720).optional(),
+  subjectType: z.enum(["recipient", "share_link"]).default("share_link")
+});
+var trackingAccessCheckSchema = z.object({
+  trackingCode: z.string().trim().min(2).max(64),
+  token: z.string().trim().max(256).optional()
+});
+var trackingRevokeSchema = z.object({
+  businessId: z.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  shipmentId: z.string().trim().min(1).max(128),
+  trackingCode: z.string().trim().min(2).max(64),
+  permissionId: z.string().trim().max(260).optional(),
+  inviteId: z.string().trim().max(260).optional(),
+  revokeDriverConsent: z.boolean().optional(),
+  reason: z.string().trim().max(240).optional()
+});
+var driverHeartbeatSchema = z.object({
+  businessId: z.string().trim().min(1).max(128),
+  shipmentId: z.string().trim().max(128).optional(),
+  vehicleId: z.string().trim().max(128).optional(),
+  tripId: z.string().trim().max(128).optional(),
+  lat: z.number().finite().min(-90).max(90),
+  lng: z.number().finite().min(-180).max(180),
+  speedKmh: z.number().finite().min(0).max(400).optional(),
+  headingDeg: z.number().finite().min(0).max(360).optional(),
+  accuracyMeters: z.number().finite().min(0).max(5e4).optional(),
+  batteryPct: z.number().finite().min(0).max(100).optional(),
+  gpsConsentGranted: z.boolean(),
+  timestampUtc: z.string().trim().max(40).optional()
+});
+function isPrivateOrBlockedHost(hostname) {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (host === "router.project-osrm.org" || host === "metadata.google.internal" || host.endsWith(".internal") || host.endsWith(".local")) {
+    return true;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (a === 0 || a === 10 || a === 127 || a === 169 && b === 254 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 100 && b >= 64 && b <= 127) {
+      return true;
+    }
+  }
+  if (host === "::1" || host === "::" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) {
+    return true;
+  }
+  return false;
+}
+function sanitizeServerRoutingUrl(raw, allowLocalDev = process.env.NODE_ENV !== "production") {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/^["']|["']$/g, "").replace(/\/+$/, "");
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const hostname = parsed.hostname.toLowerCase();
+    if (allowLocalDev && parsed.protocol === "http:" && (hostname === "localhost" || hostname === "127.0.0.1")) {
+      return trimmed;
+    }
+    if (parsed.protocol !== "https:") {
+      return null;
+    }
+    if (hostname === "localhost" || isPrivateOrBlockedHost(hostname)) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+// api/_trackingRoutes.ts
+import crypto2 from "node:crypto";
+
+// shared/personalTrackingEngine.ts
+var DEFAULT_ACCESS_TOKEN_TTL_HOURS = 168;
+function isInviteOrTokenActive(params) {
+  if (params.revokedAtIso || params.status === "revoked") {
+    return { valid: false, reason: "revoked" };
+  }
+  if (params.status === "declined") {
+    return { valid: false, reason: "declined" };
+  }
+  if (params.active === false || params.status === "expired") {
+    return { valid: false, reason: params.status === "expired" ? "expired" : "inactive" };
+  }
+  if (params.expiresAtIso) {
+    const expMs = Date.parse(params.expiresAtIso);
+    const nowMs = params.nowMs ?? Date.now();
+    if (Number.isNaN(expMs) || expMs <= nowMs) {
+      return { valid: false, reason: "expired" };
+    }
+  }
+  return { valid: true, reason: "active" };
+}
+function canExposeLiveGpsToViewer(params) {
+  const nowMs = params.nowMs ?? Date.now();
+  if (params.permission) {
+    const permCheck = isInviteOrTokenActive({
+      active: params.permission.active,
+      expiresAtIso: params.permission.expiresAtIso,
+      revokedAtIso: params.permission.revokedAtIso,
+      nowMs
+    });
+    if (!permCheck.valid) {
+      return {
+        allowed: false,
+        reason: permCheck.reason === "expired" ? "expired_token" : "revoked_permission"
+      };
+    }
+    if (!params.permission.consentGranted) {
+      return { allowed: false, reason: "no_consent" };
+    }
+  }
+  if (params.isOwner) {
+    return params.shipment.gpsConsentGranted ? { allowed: true, reason: "owner" } : { allowed: false, reason: "no_consent" };
+  }
+  if (params.isLogisticsMember) {
+    return params.shipment.gpsConsentGranted ? { allowed: true, reason: "staff" } : { allowed: false, reason: "no_consent" };
+  }
+  if (params.isAssignedDriver) {
+    return params.shipment.gpsConsentGranted ? { allowed: true, reason: "driver" } : { allowed: false, reason: "no_consent" };
+  }
+  if (params.participant) {
+    if (params.participant.status === "revoked" || params.participant.revokedAtIso) {
+      return { allowed: false, reason: "revoked_permission" };
+    }
+    if (params.participant.status === "accepted" && params.participant.canViewLiveGps) {
+      return params.shipment.gpsConsentGranted ? { allowed: true, reason: "participant" } : { allowed: false, reason: "no_consent" };
+    }
+  }
+  if (params.verifiedTokenMatches) {
+    if (params.invite) {
+      const invCheck = isInviteOrTokenActive({
+        status: params.invite.status,
+        expiresAtIso: params.invite.expiresAtIso,
+        nowMs
+      });
+      if (!invCheck.valid) {
+        return {
+          allowed: false,
+          reason: invCheck.reason === "expired" ? "expired_token" : "revoked_permission"
+        };
+      }
+    }
+    if (params.shipment.gpsConsentGranted) {
+      return { allowed: true, reason: "valid_token" };
+    }
+    return { allowed: false, reason: "no_consent" };
+  }
+  return { allowed: false, reason: "unauthorized_bare_code" };
+}
+
+// api/_trackingRoutes.ts
+function sha256Hex(raw) {
+  return crypto2.createHash("sha256").update(raw, "utf8").digest("hex");
+}
+function verifyHmacSha256Signature(params) {
+  const expected = crypto2.createHmac("sha256", params.secret).update(params.payload, "utf8").digest("hex");
+  const cleanProvided = params.providedSignature.replace(/^sha256=/i, "").trim().toLowerCase();
+  return timingSafeSecretEqual(expected, cleanProvided);
+}
+function encodeFsVal(val) {
+  if (val === null || val === void 0) return { nullValue: null };
+  if (typeof val === "boolean") return { booleanValue: val };
+  if (typeof val === "number") {
+    if (Number.isInteger(val)) return { integerValue: String(val) };
+    return { doubleValue: val };
+  }
+  if (typeof val === "string") return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => encodeFsVal(item)) } };
+  }
+  if (typeof val === "object") {
+    const obj = val;
+    if ("__serverTimestamp" in obj) {
+      return { timestampValue: (/* @__PURE__ */ new Date()).toISOString() };
+    }
+    const fields = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (v !== void 0) fields[k] = encodeFsVal(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+function encodeFsFields(obj) {
+  const fields = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== void 0) {
+      fields[k] = encodeFsVal(v);
+    }
+  }
+  return fields;
+}
+function registerGlobalTrackingRoutes(app, ctx) {
+  const gpsIngestLimiter = new SlidingWindowRateLimiter({
+    windowMs: 6e4,
+    maxRequests: 120,
+    prefix: "gps-ingest"
+  });
+  const trackingSensitiveLimiter = new SlidingWindowRateLimiter({
+    windowMs: 6e4,
+    maxRequests: 60,
+    prefix: "track-api"
+  });
+  const replayNonces = /* @__PURE__ */ new Map();
+  const lastTelemetryByDeviceId = /* @__PURE__ */ new Map();
+  const lastGeofencePresenceByEntity = /* @__PURE__ */ new Map();
+  const nowFn = () => ctx.deps?.nowMs ? ctx.deps.nowMs() : Date.now();
+  const fetchImpl = ctx.deps?.fetchFn ?? fetch;
+  const loadBusinessGeofences = async (businessId, authToken) => {
+    if (ctx.deps?.findGeofencesByBusiness) {
+      return ctx.deps.findGeofencesByBusiness(businessId);
+    }
+    if (!authToken) return [];
+    try {
+      const qRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: "geofences" }],
+            where: {
+              compositeFilter: {
+                op: "AND",
+                filters: [
+                  { fieldFilter: { field: { fieldPath: "businessId" }, op: "EQUAL", value: { stringValue: businessId } } },
+                  { fieldFilter: { field: { fieldPath: "active" }, op: "EQUAL", value: { booleanValue: true } } }
+                ]
+              }
+            },
+            limit: 60
+          }
+        })
+      });
+      if (!qRes.ok) return [];
+      const rows = await qRes.json().catch(() => []);
+      if (!Array.isArray(rows)) return [];
+      return rows.filter((r) => r.document?.name).map((r) => {
+        const docId = r.document.name.split("/").pop() || "";
+        const decoded = ctx.decodeFirestoreFields(r.document.fields);
+        return { ...decoded, id: String(decoded.id || docId) };
+      });
+    } catch {
+      return [];
+    }
+  };
+  const pruneReplayNonces = (nowMs) => {
+    for (const [key, exp] of replayNonces.entries()) {
+      if (exp <= nowMs) replayNonces.delete(key);
+    }
+  };
+  const requireVerifiedCaller = async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      res.status(401).json({ error: "Authentication required." });
+      return null;
+    }
+    const token = authHeader.slice(7).trim();
+    const verifyFn = ctx.deps?.verifyToken ?? ctx.verifyFirebaseIdToken;
+    const account = await verifyFn(token);
+    if (!account) {
+      res.status(401).json({ error: "Invalid or expired authentication token." });
+      return null;
+    }
+    if (account.disabled) {
+      res.status(403).json({ error: "Account disabled." });
+      return null;
+    }
+    if (!account.emailVerified) {
+      res.status(403).json({ error: "Verified email required." });
+      return null;
+    }
+    return { token, account };
+  };
+  const writeAuditWithAuth = async (params) => {
+    const nowIso = new Date(nowFn()).toISOString();
+    const logId = `seclog_${Date.now().toString(36)}_${crypto2.randomBytes(4).toString("hex")}`;
+    const docData = {
+      id: logId,
+      businessId: params.businessId,
+      ownerId: params.ownerId,
+      ...params.actorUid ? { actorUid: params.actorUid } : {},
+      eventType: params.eventType,
+      severity: params.severity,
+      ...params.targetId ? { targetId: params.targetId } : {},
+      details: params.details.slice(0, 500),
+      timestampUtc: nowIso,
+      createdAt: { __serverTimestamp: true }
+    };
+    await fetchImpl(
+      `${ctx.firestoreBase}/documents/security_audit_logs/${encodeURIComponent(logId)}`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${params.authToken}`
+        },
+        body: JSON.stringify({ fields: encodeFsFields(docData) })
+      }
+    ).catch(() => void 0);
+  };
+  app.post("/api/gps/providers", trackingSensitiveLimiter.middleware(), async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = gpsProviderCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid GPS provider configuration." });
+        return;
+      }
+      const accessCheck = ctx.deps?.verifyBusinessAccess ? await ctx.deps.verifyBusinessAccess(
+        ctx.firestoreBase,
+        caller.token,
+        caller.account.uid,
+        parsed.data.businessId,
+        "logistics"
+      ) : await ctx.verifyBusinessMemberPermission(
+        ctx.firestoreBase,
+        caller.token,
+        caller.account.uid,
+        parsed.data.businessId,
+        "logistics",
+        fetchImpl
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ error: accessCheck.error });
+        return;
+      }
+      const providerId = `gprov_${Date.now().toString(36)}_${crypto2.randomBytes(4).toString("hex")}`;
+      const rawSecret = `nxp_${crypto2.randomBytes(24).toString("hex")}`;
+      const secretHash = sha256Hex(rawSecret);
+      const secretPreview = `\u2022\u2022\u2022\u2022${rawSecret.slice(-6)}`;
+      const webhookPath = `/api/gps/ingest/${parsed.data.adapter}`;
+      const providerDoc = {
+        id: providerId,
+        businessId: parsed.data.businessId,
+        ownerId: accessCheck.ownerId,
+        name: parsed.data.name,
+        adapter: parsed.data.adapter,
+        webhookPath,
+        ...parsed.data.apiEndpoint ? { apiEndpoint: parsed.data.apiEndpoint } : {},
+        authMode: parsed.data.authMode,
+        secretHash,
+        secretPreview,
+        status: "active",
+        createdBy: caller.account.uid,
+        createdAt: { __serverTimestamp: true },
+        updatedAt: { __serverTimestamp: true }
+      };
+      const fsRes = await fetchImpl(
+        `${ctx.firestoreBase}/documents/gps_providers/${encodeURIComponent(providerId)}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${caller.token}`
+          },
+          body: JSON.stringify({ fields: encodeFsFields(providerDoc) })
+        }
+      );
+      if (!fsRes.ok) {
+        res.status(502).json({ error: "Unable to save GPS provider configuration." });
+        return;
+      }
+      res.json({
+        provider: {
+          ...providerDoc,
+          createdAt: new Date(nowFn()).toISOString(),
+          updatedAt: new Date(nowFn()).toISOString()
+        },
+        webhookUrl: webhookPath,
+        oneTimeSecret: rawSecret
+      });
+    } catch (err) {
+      console.error("GPS provider create error:", err);
+      res.status(500).json({ error: "Unable to register GPS provider." });
+    }
+  });
+  app.post("/api/gps/devices", trackingSensitiveLimiter.middleware(), async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = gpsDeviceRegisterSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid GPS device registration data." });
+        return;
+      }
+      const accessCheck = ctx.deps?.verifyBusinessAccess ? await ctx.deps.verifyBusinessAccess(
+        ctx.firestoreBase,
+        caller.token,
+        caller.account.uid,
+        parsed.data.businessId,
+        "logistics"
+      ) : await ctx.verifyBusinessMemberPermission(
+        ctx.firestoreBase,
+        caller.token,
+        caller.account.uid,
+        parsed.data.businessId,
+        "logistics",
+        fetchImpl
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ error: accessCheck.error });
+        return;
+      }
+      const deviceId = `gdev_${Date.now().toString(36)}_${crypto2.randomBytes(4).toString("hex")}`;
+      const rawIngestToken = `nxdev_${crypto2.randomBytes(24).toString("hex")}`;
+      const ingestTokenHash = sha256Hex(rawIngestToken);
+      const tokenPreview = `\u2022\u2022\u2022\u2022${rawIngestToken.slice(-6)}`;
+      const deviceDoc = {
+        id: deviceId,
+        businessId: parsed.data.businessId,
+        ownerId: accessCheck.ownerId,
+        ...parsed.data.providerId ? { providerId: parsed.data.providerId } : {},
+        adapter: parsed.data.adapter,
+        deviceName: parsed.data.deviceName,
+        hardwareImeiOrSerial: parsed.data.hardwareImeiOrSerial,
+        ...parsed.data.assignedVehicleId ? { assignedVehicleId: parsed.data.assignedVehicleId } : {},
+        ...parsed.data.assignedVehicleReg ? { assignedVehicleReg: parsed.data.assignedVehicleReg } : {},
+        ingestTokenHash,
+        tokenPreview,
+        connectionStatus: "offline",
+        createdBy: caller.account.uid,
+        createdAt: { __serverTimestamp: true },
+        updatedAt: { __serverTimestamp: true }
+      };
+      const fsRes = await fetchImpl(
+        `${ctx.firestoreBase}/documents/gps_devices/${encodeURIComponent(deviceId)}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${caller.token}`
+          },
+          body: JSON.stringify({ fields: encodeFsFields(deviceDoc) })
+        }
+      );
+      if (!fsRes.ok) {
+        res.status(502).json({ error: "Unable to save GPS device." });
+        return;
+      }
+      await writeAuditWithAuth({
+        authToken: caller.token,
+        businessId: parsed.data.businessId,
+        ownerId: accessCheck.ownerId,
+        actorUid: caller.account.uid,
+        eventType: "device_registered",
+        severity: "low",
+        targetId: deviceId,
+        details: `Registered GPS device ${parsed.data.deviceName} (${parsed.data.hardwareImeiOrSerial})`
+      });
+      res.json({
+        device: {
+          ...deviceDoc,
+          createdAt: new Date(nowFn()).toISOString(),
+          updatedAt: new Date(nowFn()).toISOString()
+        },
+        webhookUrl: `/api/gps/ingest/${parsed.data.adapter}`,
+        oneTimeIngestToken: rawIngestToken
+      });
+    } catch (err) {
+      console.error("GPS device register error:", err);
+      res.status(500).json({ error: "Unable to register GPS device." });
+    }
+  });
+  app.post(
+    "/api/gps/devices/:deviceId/assign",
+    trackingSensitiveLimiter.middleware(),
+    async (req, res) => {
+      try {
+        const caller = await requireVerifiedCaller(req, res);
+        if (!caller) return;
+        const deviceId = String(req.params.deviceId || "").trim();
+        const parsed = gpsDeviceAssignSchema.safeParse(req.body);
+        if (!parsed.success || !deviceId) {
+          res.status(400).json({ error: "Valid deviceId, businessId, vehicleId, and vehicleReg are required." });
+          return;
+        }
+        const accessCheck = ctx.deps?.verifyBusinessAccess ? await ctx.deps.verifyBusinessAccess(
+          ctx.firestoreBase,
+          caller.token,
+          caller.account.uid,
+          parsed.data.businessId,
+          "logistics"
+        ) : await ctx.verifyBusinessMemberPermission(
+          ctx.firestoreBase,
+          caller.token,
+          caller.account.uid,
+          parsed.data.businessId,
+          "logistics",
+          fetchImpl
+        );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({ error: accessCheck.error });
+          return;
+        }
+        const devRes = await fetchImpl(
+          `${ctx.firestoreBase}/documents/gps_devices/${encodeURIComponent(deviceId)}`,
+          {
+            method: "GET",
+            headers: { Authorization: `Bearer ${caller.token}` }
+          }
+        );
+        if (!devRes.ok) {
+          res.status(404).json({ error: "GPS device not found." });
+          return;
+        }
+        const devJson = await devRes.json();
+        const devData = ctx.decodeFirestoreFields(devJson.fields);
+        if (devData.businessId !== parsed.data.businessId) {
+          res.status(403).json({ error: "Forbidden: Device belongs to another workspace." });
+          return;
+        }
+        await fetchImpl(
+          `${ctx.firestoreBase}/documents/gps_devices/${encodeURIComponent(deviceId)}?updateMask.fieldPaths=assignedVehicleId&updateMask.fieldPaths=assignedVehicleReg&updateMask.fieldPaths=updatedAt`,
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${caller.token}`
+            },
+            body: JSON.stringify({
+              fields: encodeFsFields({
+                assignedVehicleId: parsed.data.vehicleId,
+                assignedVehicleReg: parsed.data.vehicleReg,
+                updatedAt: { __serverTimestamp: true }
+              })
+            })
+          }
+        );
+        await fetchImpl(
+          `${ctx.firestoreBase}/documents/vehicles/${encodeURIComponent(parsed.data.vehicleId)}?updateMask.fieldPaths=gpsDeviceId&updateMask.fieldPaths=gpsDeviceName&updateMask.fieldPaths=gpsAdapter&updateMask.fieldPaths=gpsSourceType&updateMask.fieldPaths=updatedAt`,
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${caller.token}`
+            },
+            body: JSON.stringify({
+              fields: encodeFsFields({
+                gpsDeviceId: deviceId,
+                gpsDeviceName: String(devData.deviceName || ""),
+                gpsAdapter: String(devData.adapter || "custom_fleet_webhook"),
+                gpsSourceType: "gps_hardware",
+                updatedAt: { __serverTimestamp: true }
+              })
+            })
+          }
+        );
+        res.json({ ok: true, deviceId, vehicleId: parsed.data.vehicleId });
+      } catch (err) {
+        console.error("GPS device assign error:", err);
+        res.status(500).json({ error: "Unable to assign GPS device." });
+      }
+    }
+  );
+  app.post(
+    "/api/gps/devices/:deviceId/disconnect",
+    trackingSensitiveLimiter.middleware(),
+    async (req, res) => {
+      try {
+        const caller = await requireVerifiedCaller(req, res);
+        if (!caller) return;
+        const deviceId = String(req.params.deviceId || "").trim();
+        const parsed = gpsDeviceDisconnectSchema.safeParse(req.body);
+        if (!parsed.success || !deviceId) {
+          res.status(400).json({ error: "Valid deviceId and businessId required." });
+          return;
+        }
+        const accessCheck = ctx.deps?.verifyBusinessAccess ? await ctx.deps.verifyBusinessAccess(
+          ctx.firestoreBase,
+          caller.token,
+          caller.account.uid,
+          parsed.data.businessId,
+          "logistics"
+        ) : await ctx.verifyBusinessMemberPermission(
+          ctx.firestoreBase,
+          caller.token,
+          caller.account.uid,
+          parsed.data.businessId,
+          "logistics",
+          fetchImpl
+        );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({ error: accessCheck.error });
+          return;
+        }
+        await fetchImpl(
+          `${ctx.firestoreBase}/documents/gps_devices/${encodeURIComponent(deviceId)}?updateMask.fieldPaths=connectionStatus&updateMask.fieldPaths=lastAnomalyReason&updateMask.fieldPaths=updatedAt`,
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${caller.token}`
+            },
+            body: JSON.stringify({
+              fields: encodeFsFields({
+                connectionStatus: "disconnected",
+                lastAnomalyReason: parsed.data.reason || "Disconnected by operator",
+                updatedAt: { __serverTimestamp: true }
+              })
+            })
+          }
+        );
+        await writeAuditWithAuth({
+          authToken: caller.token,
+          businessId: parsed.data.businessId,
+          ownerId: accessCheck.ownerId,
+          actorUid: caller.account.uid,
+          eventType: "device_disconnected",
+          severity: "medium",
+          targetId: deviceId,
+          details: `GPS device ${deviceId} disconnected: ${parsed.data.reason || "Operator action"}`
+        });
+        res.json({ ok: true, deviceId, connectionStatus: "disconnected" });
+      } catch (err) {
+        console.error("GPS device disconnect error:", err);
+        res.status(500).json({ error: "Unable to disconnect GPS device." });
+      }
+    }
+  );
+  const handleHardwareIngest = async (req, res) => {
+    try {
+      const adapterParam = String(
+        req.params.adapter || req.body?.adapter || "custom_fleet_webhook"
+      );
+      const allowedAdapters = [
+        "teltonika_json",
+        "traccar_osmand",
+        "queclink_json",
+        "concox_json",
+        "custom_fleet_webhook",
+        "satellite_iot_iridium",
+        "satellite_iot_orbcomm",
+        "satellite_iot_swarm"
+      ];
+      if (!allowedAdapters.includes(adapterParam)) {
+        res.status(400).json({ errorCode: "UNSUPPORTED_ADAPTER", error: "Unsupported GPS adapter." });
+        return;
+      }
+      const nowMs = nowFn();
+      const norm = normalizeHardwareTelemetryPayload(
+        adapterParam,
+        req.body || {},
+        nowMs
+      );
+      if (norm.ok === false) {
+        res.status(400).json({ errorCode: "MALFORMED_TELEMETRY", error: norm.error });
+        return;
+      }
+      const packet = norm.packet;
+      let adminToken = null;
+      let device = null;
+      if (ctx.deps?.findDeviceByExternalId) {
+        device = await ctx.deps.findDeviceByExternalId(packet.deviceExternalId);
+      } else {
+        adminToken = ctx.deps?.getServiceAccessToken ? await ctx.deps.getServiceAccessToken() : await ctx.mintAdminAccessToken();
+        if (!adminToken) {
+          res.status(503).json({
+            errorCode: "GATEWAY_SERVICE_UNAVAILABLE",
+            error: "Hardware ingest requires server service credentials."
+          });
+          return;
+        }
+        const qRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${adminToken}`
+          },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: "gps_devices" }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: "hardwareImeiOrSerial" },
+                  op: "EQUAL",
+                  value: { stringValue: packet.deviceExternalId }
+                }
+              },
+              limit: 1
+            }
+          })
+        });
+        if (qRes.ok) {
+          const rows = await qRes.json().catch(() => []);
+          const hit = rows.find((r) => r.document?.name);
+          if (hit?.document?.fields) {
+            const docId = hit.document.name.split("/").pop() || "";
+            const decoded = ctx.decodeFirestoreFields(hit.document.fields);
+            device = { ...decoded, id: String(decoded.id || docId) };
+          }
+        }
+      }
+      if (!device) {
+        res.status(401).json({
+          errorCode: "INVALID_DEVICE_AUTH",
+          error: "Unrecognized GPS hardware device or missing authentication."
+        });
+        return;
+      }
+      if (device.connectionStatus === "disconnected") {
+        res.status(403).json({
+          errorCode: "DEVICE_DISCONNECTED",
+          error: "This GPS hardware unit has been disconnected."
+        });
+        return;
+      }
+      const authHeader = req.headers.authorization || "";
+      const deviceTokenHeader = String(req.headers["x-nexora-device-token"] || "");
+      const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : deviceTokenHeader.trim();
+      const hmacSig = String(req.headers["x-nexora-signature"] || "").trim();
+      let authenticated = false;
+      if (bearerToken && timingSafeSecretEqual(sha256Hex(bearerToken), device.ingestTokenHash)) {
+        authenticated = true;
+      } else if (hmacSig) {
+        const tsHeader = String(req.headers["x-nexora-timestamp"] || "");
+        const signedPayload = tsHeader ? `${tsHeader}.${JSON.stringify(req.body || {})}` : JSON.stringify(req.body || {});
+        if (verifyHmacSha256Signature({
+          secret: device.ingestTokenHash,
+          payload: signedPayload,
+          providedSignature: hmacSig
+        })) {
+          authenticated = true;
+        }
+      }
+      if (!authenticated) {
+        if (ctx.deps?.persistDeviceTelemetryUpdate) {
+          await ctx.deps.persistDeviceTelemetryUpdate({
+            device,
+            deviceUpdates: {},
+            auditEvent: {
+              eventType: "invalid_device_auth",
+              severity: "high",
+              details: `Rejected unauthenticated telemetry push for device ${device.id} (${packet.deviceExternalId}).`
+            }
+          });
+        } else if (adminToken) {
+          await writeAuditWithAuth({
+            authToken: adminToken,
+            businessId: device.businessId,
+            ownerId: device.ownerId,
+            eventType: "invalid_device_auth",
+            severity: "high",
+            targetId: device.id,
+            details: `Rejected unauthenticated telemetry push for device ${device.id}.`
+          });
+        }
+        res.status(401).json({
+          errorCode: "INVALID_DEVICE_AUTH",
+          error: "Device authentication failed."
+        });
+        return;
+      }
+      const skewCheck = validateTelemetryTimestampSkew({
+        timestampUtc: packet.timestampUtc,
+        nowMs
+      });
+      if (!skewCheck.ok) {
+        res.status(400).json({
+          errorCode: skewCheck.reason,
+          error: "Telemetry timestamp outside acceptable window."
+        });
+        return;
+      }
+      pruneReplayNonces(nowMs);
+      const replayKey = packet.nonce ? `${device.id}:nonce:${packet.nonce}` : `${device.id}:ts:${packet.timestampUtc}:${packet.lat ?? "x"}:${packet.lng ?? "y"}`;
+      if (replayNonces.has(replayKey)) {
+        if (ctx.deps?.persistDeviceTelemetryUpdate) {
+          await ctx.deps.persistDeviceTelemetryUpdate({
+            device,
+            deviceUpdates: {},
+            auditEvent: {
+              eventType: "replay_blocked",
+              severity: "high",
+              details: `Blocked replayed telemetry packet (${replayKey}) for device ${device.id}.`
+            }
+          });
+        }
+        res.status(409).json({
+          errorCode: "REPLAY_BLOCKED",
+          error: "Duplicate or replayed telemetry packet rejected."
+        });
+        return;
+      }
+      replayNonces.set(replayKey, nowMs + 30 * 60 * 1e3);
+      if (!packet.hasValidFix || packet.lat === null || packet.lng === null) {
+        const commIso2 = new Date(nowMs).toISOString();
+        const deviceUpdates2 = {
+          connectionStatus: "gps_signal_lost",
+          lastCommunicationAtIso: commIso2,
+          ...packet.batteryPct !== void 0 ? { batteryPct: packet.batteryPct } : {},
+          lastAnomalyReason: packet.rejectionReason || "GPS_SIGNAL_LOST"
+        };
+        if (ctx.deps?.persistDeviceTelemetryUpdate) {
+          await ctx.deps.persistDeviceTelemetryUpdate({
+            device,
+            deviceUpdates: deviceUpdates2,
+            liveLocation: null
+          });
+        } else if (adminToken) {
+          await fetchImpl(
+            `${ctx.firestoreBase}/documents/gps_devices/${encodeURIComponent(device.id)}?updateMask.fieldPaths=connectionStatus&updateMask.fieldPaths=lastCommunicationAtIso&updateMask.fieldPaths=lastAnomalyReason&updateMask.fieldPaths=updatedAt`,
+            {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${adminToken}`
+              },
+              body: JSON.stringify({
+                fields: encodeFsFields({
+                  ...deviceUpdates2,
+                  updatedAt: { __serverTimestamp: true }
+                })
+              })
+            }
+          );
+          if (device.assignedVehicleId) {
+            await fetchImpl(
+              `${ctx.firestoreBase}/documents/vehicles/${encodeURIComponent(device.assignedVehicleId)}?updateMask.fieldPaths=operationalStatus&updateMask.fieldPaths=gpsSignalHealth&updateMask.fieldPaths=updatedAt`,
+              {
+                method: "PATCH",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${adminToken}`
+                },
+                body: JSON.stringify({
+                  fields: encodeFsFields({
+                    operationalStatus: "gps_signal_lost",
+                    gpsSignalHealth: "gps_signal_lost",
+                    updatedAt: { __serverTimestamp: true }
+                  })
+                })
+              }
+            );
+          }
+        }
+        res.json({
+          ok: true,
+          deviceId: device.id,
+          signalHealth: "gps_signal_lost",
+          operationalStatus: "gps_signal_lost",
+          storedCoordinates: false
+        });
+        return;
+      }
+      const prevPoint = lastTelemetryByDeviceId.get(device.id) || (typeof device.lastLat === "number" && typeof device.lastLng === "number" && device.lastValidFixAtIso ? {
+        lat: device.lastLat,
+        lng: device.lastLng,
+        timestampUtc: device.lastValidFixAtIso
+      } : void 0);
+      const spoofCheck = detectGpsSpoofingAnomaly({
+        prevLat: prevPoint?.lat,
+        prevLng: prevPoint?.lng,
+        prevTimestampUtc: prevPoint?.timestampUtc,
+        nextLat: packet.lat,
+        nextLng: packet.lng,
+        nextTimestampUtc: packet.timestampUtc,
+        reportedSpeedKmh: packet.speedKmh
+      });
+      if (spoofCheck.anomalous) {
+        const anomalyMsg = `Flagged impossible GPS velocity (${spoofCheck.impliedSpeedKmh ?? "N/A"} km/h, ${spoofCheck.reason})`;
+        if (ctx.deps?.persistDeviceTelemetryUpdate) {
+          await ctx.deps.persistDeviceTelemetryUpdate({
+            device,
+            deviceUpdates: {
+              lastCommunicationAtIso: new Date(nowMs).toISOString(),
+              lastAnomalyReason: anomalyMsg
+            },
+            auditEvent: {
+              eventType: "gps_spoofing_flagged",
+              severity: "critical",
+              details: anomalyMsg
+            }
+          });
+        } else if (adminToken) {
+          await writeAuditWithAuth({
+            authToken: adminToken,
+            businessId: device.businessId,
+            ownerId: device.ownerId,
+            eventType: "gps_spoofing_flagged",
+            severity: "critical",
+            targetId: device.id,
+            details: anomalyMsg
+          });
+        }
+        res.status(422).json({
+          errorCode: "GPS_SPOOFING_FLAGGED",
+          error: "Anomalous GPS jump or implausible speed detected and quarantined.",
+          impliedSpeedKmh: spoofCheck.impliedSpeedKmh
+        });
+        return;
+      }
+      lastTelemetryByDeviceId.set(device.id, {
+        lat: packet.lat,
+        lng: packet.lng,
+        timestampUtc: packet.timestampUtc
+      });
+      const commIso = new Date(nowMs).toISOString();
+      const liveLocationId = device.assignedVehicleId || device.id;
+      const liveLoc = {
+        id: liveLocationId,
+        entityType: "vehicle",
+        ...device.assignedVehicleId ? { vehicleId: device.assignedVehicleId } : {},
+        deviceId: device.id,
+        businessId: device.businessId,
+        ownerId: device.ownerId,
+        lat: packet.lat,
+        lng: packet.lng,
+        ...packet.speedKmh !== void 0 ? { speedKmh: packet.speedKmh } : {},
+        ...packet.headingDeg !== void 0 ? { headingDeg: packet.headingDeg } : {},
+        ...packet.accuracyMeters !== void 0 ? { accuracyMeters: packet.accuracyMeters } : {},
+        ...packet.batteryPct !== void 0 ? { batteryPct: packet.batteryPct } : {},
+        ...packet.gnssConstellation ? { gnssConstellation: packet.gnssConstellation } : {},
+        ...packet.satellitesCount !== void 0 ? { satellitesCount: packet.satellitesCount } : {},
+        ...packet.hdop !== void 0 ? { hdop: packet.hdop } : {},
+        ...packet.altitudeMeters !== void 0 ? { altitudeMeters: packet.altitudeMeters } : {},
+        sourceType: "gps_hardware",
+        signalHealth: "live",
+        operationalStatus: packet.operationalStatus,
+        consentGranted: true,
+        timestampUtc: packet.timestampUtc
+      };
+      const deviceUpdates = {
+        connectionStatus: "online",
+        lastCommunicationAtIso: commIso,
+        lastValidFixAtIso: packet.timestampUtc,
+        lastLat: packet.lat,
+        lastLng: packet.lng,
+        ...packet.speedKmh !== void 0 ? { lastSpeedKmh: packet.speedKmh } : {},
+        ...packet.headingDeg !== void 0 ? { lastHeadingDeg: packet.headingDeg } : {},
+        ...packet.accuracyMeters !== void 0 ? { lastAccuracyMeters: packet.accuracyMeters } : {},
+        ...packet.batteryPct !== void 0 ? { batteryPct: packet.batteryPct } : {},
+        ...packet.gnssConstellation ? { gnssConstellation: packet.gnssConstellation } : {},
+        ...packet.satellitesCount !== void 0 ? { satellitesCount: packet.satellitesCount } : {},
+        ...packet.hdop !== void 0 ? { hdop: packet.hdop } : {},
+        ...packet.altitudeMeters !== void 0 ? { altitudeMeters: packet.altitudeMeters } : {},
+        lastAnomalyReason: ""
+      };
+      const businessGeofences = await loadBusinessGeofences(device.businessId, adminToken);
+      const prevInsideSet = lastGeofencePresenceByEntity.get(liveLocationId);
+      const geoEval = evaluateGeofenceAndDeviation({
+        entityId: liveLocationId,
+        lat: packet.lat,
+        lng: packet.lng,
+        geofences: businessGeofences,
+        previouslyInsideIds: prevInsideSet,
+        timestampUtc: packet.timestampUtc
+      });
+      lastGeofencePresenceByEntity.set(liveLocationId, new Set(geoEval.insideGeofenceIds));
+      if (ctx.deps?.persistDeviceTelemetryUpdate) {
+        await ctx.deps.persistDeviceTelemetryUpdate({
+          device,
+          deviceUpdates,
+          liveLocation: liveLoc,
+          ...geoEval.alerts.length > 0 ? {
+            auditEvent: {
+              eventType: geoEval.alerts[0].eventType === "route_deviation" ? "route_deviation" : "geofence_breach",
+              severity: geoEval.alerts[0].severity,
+              details: geoEval.alerts[0].message
+            }
+          } : {}
+        });
+      } else if (adminToken) {
+        const deviceUpdateMasks = [
+          "connectionStatus",
+          "lastCommunicationAtIso",
+          "lastValidFixAtIso",
+          "lastLat",
+          "lastLng",
+          "lastAnomalyReason",
+          "updatedAt",
+          ...packet.speedKmh !== void 0 ? ["lastSpeedKmh"] : [],
+          ...packet.headingDeg !== void 0 ? ["lastHeadingDeg"] : [],
+          ...packet.accuracyMeters !== void 0 ? ["lastAccuracyMeters"] : [],
+          ...packet.batteryPct !== void 0 ? ["batteryPct"] : [],
+          ...packet.gnssConstellation ? ["gnssConstellation"] : [],
+          ...packet.satellitesCount !== void 0 ? ["satellitesCount"] : [],
+          ...packet.hdop !== void 0 ? ["hdop"] : [],
+          ...packet.altitudeMeters !== void 0 ? ["altitudeMeters"] : []
+        ].map((fp) => `updateMask.fieldPaths=${encodeURIComponent(fp)}`).join("&");
+        await fetchImpl(
+          `${ctx.firestoreBase}/documents/gps_devices/${encodeURIComponent(device.id)}?${deviceUpdateMasks}`,
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${adminToken}`
+            },
+            body: JSON.stringify({
+              fields: encodeFsFields({
+                ...deviceUpdates,
+                updatedAt: { __serverTimestamp: true }
+              })
+            })
+          }
+        );
+        await fetchImpl(
+          `${ctx.firestoreBase}/documents/live_locations/${encodeURIComponent(liveLocationId)}`,
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${adminToken}`
+            },
+            body: JSON.stringify({
+              fields: encodeFsFields({
+                ...liveLoc,
+                updatedAt: { __serverTimestamp: true }
+              })
+            })
+          }
+        );
+        if (device.assignedVehicleId) {
+          await fetchImpl(
+            `${ctx.firestoreBase}/documents/vehicles/${encodeURIComponent(device.assignedVehicleId)}?updateMask.fieldPaths=currentLat&updateMask.fieldPaths=currentLng&updateMask.fieldPaths=lastGpsUpdateAt&updateMask.fieldPaths=lastSpeedKmh&updateMask.fieldPaths=gpsAccuracyMeters&updateMask.fieldPaths=operationalStatus&updateMask.fieldPaths=gpsSignalHealth&updateMask.fieldPaths=gpsSourceType&updateMask.fieldPaths=updatedAt`,
+            {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${adminToken}`
+              },
+              body: JSON.stringify({
+                fields: encodeFsFields({
+                  currentLat: packet.lat,
+                  currentLng: packet.lng,
+                  lastGpsUpdateAt: packet.timestampUtc,
+                  ...packet.speedKmh !== void 0 ? { lastSpeedKmh: packet.speedKmh } : {},
+                  ...packet.accuracyMeters !== void 0 ? { gpsAccuracyMeters: packet.accuracyMeters } : {},
+                  operationalStatus: packet.operationalStatus,
+                  gpsSignalHealth: "live",
+                  gpsSourceType: "gps_hardware",
+                  updatedAt: { __serverTimestamp: true }
+                })
+              })
+            }
+          );
+        }
+        const chunkId = `tel_${device.id}_${nowMs.toString(36)}`;
+        await fetchImpl(
+          `${ctx.firestoreBase}/documents/telemetry_chunks/${encodeURIComponent(chunkId)}`,
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${adminToken}`
+            },
+            body: JSON.stringify({
+              fields: encodeFsFields({
+                id: chunkId,
+                entityId: liveLocationId,
+                entityType: "vehicle",
+                businessId: device.businessId,
+                ownerId: device.ownerId,
+                lat: packet.lat,
+                lng: packet.lng,
+                ...packet.speedKmh !== void 0 ? { speedKmh: packet.speedKmh } : {},
+                ...packet.headingDeg !== void 0 ? { headingDeg: packet.headingDeg } : {},
+                ...packet.accuracyMeters !== void 0 ? { accuracyMeters: packet.accuracyMeters } : {},
+                ...packet.batteryPct !== void 0 ? { batteryPct: packet.batteryPct } : {},
+                ...packet.gnssConstellation ? { gnssConstellation: packet.gnssConstellation } : {},
+                ...packet.satellitesCount !== void 0 ? { satellitesCount: packet.satellitesCount } : {},
+                ...packet.hdop !== void 0 ? { hdop: packet.hdop } : {},
+                ...packet.altitudeMeters !== void 0 ? { altitudeMeters: packet.altitudeMeters } : {},
+                sourceType: "gps_hardware",
+                timestampUtc: packet.timestampUtc,
+                createdAt: { __serverTimestamp: true }
+              })
+            })
+          }
+        );
+        for (const geoAlert of geoEval.alerts) {
+          await writeAuditWithAuth({
+            authToken: adminToken,
+            businessId: device.businessId,
+            ownerId: device.ownerId,
+            eventType: geoAlert.eventType === "route_deviation" ? "route_deviation" : "geofence_breach",
+            severity: geoAlert.severity,
+            targetId: liveLocationId,
+            details: geoAlert.message
+          });
+        }
+      }
+      res.json({
+        ok: true,
+        deviceId: device.id,
+        adapter: packet.adapter,
+        signalHealth: "live",
+        operationalStatus: packet.operationalStatus,
+        timestampUtc: packet.timestampUtc,
+        storedCoordinates: true,
+        ...packet.gnssConstellation ? { gnssConstellation: packet.gnssConstellation } : {},
+        ...packet.satellitesCount !== void 0 ? { satellitesCount: packet.satellitesCount } : {},
+        ...geoEval.alerts.length > 0 ? { geofenceAlerts: geoEval.alerts } : {}
+      });
+    } catch (err) {
+      console.error("GPS ingest error:", err);
+      res.status(500).json({ error: "Unable to process GPS telemetry." });
+    }
+  };
+  app.post("/api/gps/ingest/:adapter", gpsIngestLimiter.middleware(), handleHardwareIngest);
+  app.post("/api/gps/webhook", gpsIngestLimiter.middleware(), handleHardwareIngest);
+  app.post("/api/track/share-token", trackingSensitiveLimiter.middleware(), async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = trackingShareTokenCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Valid businessId, shipmentId, and trackingCode required." });
+        return;
+      }
+      const accessCheck = ctx.deps?.verifyBusinessAccess ? await ctx.deps.verifyBusinessAccess(
+        ctx.firestoreBase,
+        caller.token,
+        caller.account.uid,
+        parsed.data.businessId,
+        "logistics"
+      ) : await ctx.verifyBusinessMemberPermission(
+        ctx.firestoreBase,
+        caller.token,
+        caller.account.uid,
+        parsed.data.businessId,
+        "logistics",
+        fetchImpl
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ error: accessCheck.error });
+        return;
+      }
+      const rawToken = `nxtk_${crypto2.randomBytes(24).toString("hex")}`;
+      const tokenHash = sha256Hex(rawToken);
+      const ttlHours = parsed.data.ttlHours ?? DEFAULT_ACCESS_TOKEN_TTL_HOURS;
+      const nowMs = nowFn();
+      const expiresAtIso = new Date(nowMs + ttlHours * 3600 * 1e3).toISOString();
+      const permId = `tperm_${parsed.data.shipmentId}_${tokenHash.slice(0, 16)}`;
+      const permDoc = {
+        id: permId,
+        shipmentId: parsed.data.shipmentId,
+        trackingCode: parsed.data.trackingCode.trim().toUpperCase(),
+        businessId: parsed.data.businessId,
+        ownerId: accessCheck.ownerId,
+        subjectType: parsed.data.subjectType,
+        tokenHash,
+        consentGranted: true,
+        active: true,
+        expiresAtIso,
+        updatedByUid: caller.account.uid,
+        createdAt: { __serverTimestamp: true },
+        updatedAt: { __serverTimestamp: true }
+      };
+      const fsRes = await fetchImpl(
+        `${ctx.firestoreBase}/documents/tracking_permissions/${encodeURIComponent(permId)}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${caller.token}`
+          },
+          body: JSON.stringify({ fields: encodeFsFields(permDoc) })
+        }
+      );
+      if (!fsRes.ok) {
+        res.status(502).json({ error: "Unable to persist time-limited tracking permission." });
+        return;
+      }
+      res.json({
+        permissionId: permId,
+        shareToken: rawToken,
+        shareUrl: `/track/${encodeURIComponent(parsed.data.trackingCode.trim().toUpperCase())}?token=${encodeURIComponent(rawToken)}`,
+        expiresAtIso
+      });
+    } catch (err) {
+      console.error("Tracking share token create error:", err);
+      res.status(500).json({ error: "Unable to issue tracking share token." });
+    }
+  });
+  app.post("/api/track/access", trackingSensitiveLimiter.middleware(), async (req, res) => {
+    try {
+      const parsed = trackingAccessCheckSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Valid trackingCode is required." });
+        return;
+      }
+      const trackingCode = parsed.data.trackingCode.trim().toUpperCase();
+      const rawToken = parsed.data.token?.trim() || "";
+      const tokenHash = rawToken ? sha256Hex(rawToken) : void 0;
+      let viewer = null;
+      const authHeader = req.headers.authorization;
+      if (authHeader && authHeader.startsWith("Bearer ")) {
+        const idToken = authHeader.slice(7).trim();
+        const verifyFn = ctx.deps?.verifyToken ?? ctx.verifyFirebaseIdToken;
+        viewer = await verifyFn(idToken);
+      }
+      let shipment = null;
+      let participant = null;
+      let invite = null;
+      let permission = null;
+      let tokenMatched = false;
+      let liveLocation = null;
+      let isLogisticsMember = false;
+      if (ctx.deps?.resolveTrackingAccessContext) {
+        const resolved = await ctx.deps.resolveTrackingAccessContext({
+          trackingCode,
+          tokenHash,
+          viewerUid: viewer?.uid,
+          viewerEmail: viewer?.email
+        });
+        shipment = resolved.shipment;
+        participant = resolved.participant ?? null;
+        invite = resolved.invite ?? null;
+        permission = resolved.permission ?? null;
+        tokenMatched = Boolean(resolved.tokenMatched);
+        liveLocation = resolved.liveLocation ?? null;
+        isLogisticsMember = Boolean(resolved.isLogisticsMember);
+      } else {
+        const pubRes = await fetchImpl(
+          `${ctx.firestoreBase}/documents/public_shipments/${encodeURIComponent(trackingCode)}`,
+          { method: "GET" }
+        );
+        if (!pubRes.ok) {
+          res.status(404).json({ error: "Shipment tracking code not found." });
+          return;
+        }
+        const pubJson = await pubRes.json();
+        const pubData = ctx.decodeFirestoreFields(pubJson.fields);
+        const shipmentId = String(pubData.shipmentId || "");
+        const adminToken = ctx.deps?.getServiceAccessToken ? await ctx.deps.getServiceAccessToken() : await ctx.mintAdminAccessToken();
+        const queryToken = adminToken || (req.headers.authorization?.slice(7).trim() || "");
+        if (queryToken && shipmentId) {
+          const shpRes = await fetchImpl(
+            `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(shipmentId)}`,
+            {
+              method: "GET",
+              headers: { Authorization: `Bearer ${queryToken}` }
+            }
+          );
+          if (shpRes.ok) {
+            const shpJson = await shpRes.json();
+            shipment = ctx.decodeFirestoreFields(shpJson.fields);
+          }
+          if (viewer?.uid) {
+            const partRes = await fetchImpl(
+              `${ctx.firestoreBase}/documents/shipment_participants/${encodeURIComponent(`${shipmentId}_${viewer.uid}`)}`,
+              {
+                method: "GET",
+                headers: { Authorization: `Bearer ${queryToken}` }
+              }
+            );
+            if (partRes.ok) {
+              const partJson = await partRes.json();
+              participant = ctx.decodeFirestoreFields(
+                partJson.fields
+              );
+            }
+          }
+          if (tokenHash) {
+            const permId = `tperm_${shipmentId}_${tokenHash.slice(0, 16)}`;
+            const permRes = await fetchImpl(
+              `${ctx.firestoreBase}/documents/tracking_permissions/${encodeURIComponent(permId)}`,
+              {
+                method: "GET",
+                headers: { Authorization: `Bearer ${queryToken}` }
+              }
+            );
+            if (permRes.ok) {
+              const permJson = await permRes.json();
+              permission = ctx.decodeFirestoreFields(
+                permJson.fields
+              );
+              if (permission.tokenHash && timingSafeSecretEqual(permission.tokenHash, tokenHash)) {
+                tokenMatched = true;
+              }
+            }
+          }
+        }
+      }
+      if (!shipment) {
+        res.status(rawToken ? 403 : 200).json({
+          trackingCode,
+          liveGpsAuthorized: false,
+          reason: rawToken ? "unauthorized_bare_code" : "unauthorized_bare_code",
+          privacyProtected: true
+        });
+        return;
+      }
+      const isOwner = Boolean(viewer?.uid && shipment.ownerId === viewer.uid);
+      const isAssignedDriver = Boolean(
+        viewer?.uid && (shipment.assignedDriverUid === viewer.uid || viewer.email && shipment.assignedDriverEmail && shipment.assignedDriverEmail.toLowerCase() === viewer.email.toLowerCase())
+      );
+      const decision = canExposeLiveGpsToViewer({
+        shipment,
+        isOwner,
+        isLogisticsMember,
+        isAssignedDriver,
+        participant,
+        invite,
+        permission,
+        verifiedTokenMatches: tokenMatched,
+        nowMs: nowFn()
+      });
+      if (!decision.allowed) {
+        const statusCode = decision.reason === "expired_token" || decision.reason === "revoked_permission" ? 403 : rawToken ? 403 : 200;
+        res.status(statusCode).json({
+          trackingCode,
+          liveGpsAuthorized: false,
+          reason: decision.reason,
+          privacyProtected: true
+        });
+        return;
+      }
+      res.json({
+        trackingCode,
+        liveGpsAuthorized: true,
+        reason: decision.reason,
+        privacyProtected: false,
+        liveLocation: liveLocation || (typeof shipment.currentLat === "number" && typeof shipment.currentLng === "number" ? {
+          id: shipment.id,
+          entityType: "shipment",
+          shipmentId: shipment.id,
+          businessId: shipment.businessId,
+          ownerId: shipment.ownerId,
+          lat: shipment.currentLat,
+          lng: shipment.currentLng,
+          speedKmh: shipment.gpsSpeedKmh,
+          accuracyMeters: shipment.gpsAccuracyMeters,
+          sourceType: shipment.gpsSourceType || "smartphone",
+          signalHealth: shipment.liveGpsEnabled ? "live" : "offline",
+          operationalStatus: shipment.liveGpsEnabled ? "moving" : "offline",
+          consentGranted: Boolean(shipment.gpsConsentGranted),
+          timestampUtc: shipment.lastGpsUpdateAt || new Date(nowFn()).toISOString()
+        } : null)
+      });
+    } catch (err) {
+      console.error("Tracking access verify error:", err);
+      res.status(500).json({ error: "Unable to verify tracking authorization." });
+    }
+  });
+  app.post(
+    "/api/track/permissions/revoke",
+    trackingSensitiveLimiter.middleware(),
+    async (req, res) => {
+      try {
+        const caller = await requireVerifiedCaller(req, res);
+        if (!caller) return;
+        const parsed = trackingRevokeSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: "Valid revocation parameters required." });
+          return;
+        }
+        const nowIso = new Date(nowFn()).toISOString();
+        const { businessId, shipmentId, permissionId, inviteId, revokeDriverConsent, reason } = parsed.data;
+        if (permissionId) {
+          await fetchImpl(
+            `${ctx.firestoreBase}/documents/tracking_permissions/${encodeURIComponent(permissionId)}?updateMask.fieldPaths=active&updateMask.fieldPaths=consentGranted&updateMask.fieldPaths=revokedAtIso&updateMask.fieldPaths=revokedByUid&updateMask.fieldPaths=reason&updateMask.fieldPaths=updatedByUid&updateMask.fieldPaths=updatedAt`,
+            {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${caller.token}`
+              },
+              body: JSON.stringify({
+                fields: encodeFsFields({
+                  active: false,
+                  consentGranted: false,
+                  revokedAtIso: nowIso,
+                  revokedByUid: caller.account.uid,
+                  reason: reason || "Revoked by authorized user",
+                  updatedByUid: caller.account.uid,
+                  updatedAt: { __serverTimestamp: true }
+                })
+              })
+            }
+          );
+        }
+        if (inviteId) {
+          await fetchImpl(
+            `${ctx.firestoreBase}/documents/tracking_invites/${encodeURIComponent(inviteId)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`,
+            {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${caller.token}`
+              },
+              body: JSON.stringify({
+                fields: encodeFsFields({
+                  status: "revoked",
+                  updatedAt: { __serverTimestamp: true }
+                })
+              })
+            }
+          );
+        }
+        if (revokeDriverConsent) {
+          await fetchImpl(
+            `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(shipmentId)}?updateMask.fieldPaths=liveGpsEnabled&updateMask.fieldPaths=gpsConsentGranted&updateMask.fieldPaths=updatedAt`,
+            {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${caller.token}`
+              },
+              body: JSON.stringify({
+                fields: encodeFsFields({
+                  liveGpsEnabled: false,
+                  gpsConsentGranted: false,
+                  updatedAt: { __serverTimestamp: true }
+                })
+              })
+            }
+          );
+        }
+        await writeAuditWithAuth({
+          authToken: caller.token,
+          businessId,
+          ownerId: caller.account.uid,
+          actorUid: caller.account.uid,
+          eventType: "gps_consent_revoked",
+          severity: "medium",
+          targetId: shipmentId,
+          details: `Tracking consent/permission revoked for ${shipmentId}: ${reason || "User revoked"}`
+        });
+        res.json({ ok: true, revokedAtIso: nowIso });
+      } catch (err) {
+        console.error("Tracking revoke error:", err);
+        res.status(500).json({ error: "Unable to revoke tracking permission." });
+      }
+    }
+  );
+  app.post(
+    "/api/track/driver-heartbeat",
+    gpsIngestLimiter.middleware(),
+    async (req, res) => {
+      try {
+        const caller = await requireVerifiedCaller(req, res);
+        if (!caller) return;
+        const parsed = driverHeartbeatSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: "Valid GPS coordinates and metadata required." });
+          return;
+        }
+        const body = parsed.data;
+        if (!body.gpsConsentGranted) {
+          res.status(403).json({
+            errorCode: "GPS_CONSENT_REQUIRED",
+            error: "Explicit driver GPS location consent is required."
+          });
+          return;
+        }
+        const nowMs = nowFn();
+        const timestampUtc = body.timestampUtc || new Date(nowMs).toISOString();
+        const entityKey = `drv_${caller.account.uid}_${body.shipmentId || body.vehicleId || "active"}`;
+        const prev = lastTelemetryByDeviceId.get(entityKey);
+        const spoofCheck = detectGpsSpoofingAnomaly({
+          prevLat: prev?.lat,
+          prevLng: prev?.lng,
+          prevTimestampUtc: prev?.timestampUtc,
+          nextLat: body.lat,
+          nextLng: body.lng,
+          nextTimestampUtc: timestampUtc,
+          reportedSpeedKmh: body.speedKmh
+        });
+        if (spoofCheck.anomalous) {
+          await writeAuditWithAuth({
+            authToken: caller.token,
+            businessId: body.businessId,
+            ownerId: caller.account.uid,
+            actorUid: caller.account.uid,
+            eventType: "gps_spoofing_flagged",
+            severity: "critical",
+            targetId: body.shipmentId || body.vehicleId,
+            details: `Driver heartbeat flagged for impossible speed (${spoofCheck.impliedSpeedKmh} km/h)`
+          });
+          res.status(422).json({
+            errorCode: "GPS_SPOOFING_FLAGGED",
+            error: "Implausible GPS movement rejected."
+          });
+          return;
+        }
+        lastTelemetryByDeviceId.set(entityKey, {
+          lat: body.lat,
+          lng: body.lng,
+          timestampUtc
+        });
+        const accuracyLost = typeof body.accuracyMeters === "number" && body.accuracyMeters > 250;
+        const signalHealth = accuracyLost ? "gps_signal_lost" : "live";
+        const operationalStatus = accuracyLost ? "gps_signal_lost" : typeof body.speedKmh === "number" && body.speedKmh >= 3 ? "moving" : "stopped";
+        const drvEntityId = body.shipmentId || body.vehicleId || entityKey;
+        let drvGeoAlerts = [];
+        if (!accuracyLost) {
+          const businessGeofences = await loadBusinessGeofences(body.businessId, caller.token);
+          if (businessGeofences.length > 0) {
+            const prevInside = lastGeofencePresenceByEntity.get(drvEntityId);
+            const evalRes = evaluateGeofenceAndDeviation({
+              entityId: drvEntityId,
+              lat: body.lat,
+              lng: body.lng,
+              geofences: businessGeofences,
+              previouslyInsideIds: prevInside,
+              timestampUtc
+            });
+            lastGeofencePresenceByEntity.set(drvEntityId, new Set(evalRes.insideGeofenceIds));
+            drvGeoAlerts = evalRes.alerts;
+            for (const alertItem of drvGeoAlerts) {
+              await writeAuditWithAuth({
+                authToken: caller.token,
+                businessId: body.businessId,
+                ownerId: caller.account.uid,
+                actorUid: caller.account.uid,
+                eventType: alertItem.eventType === "route_deviation" ? "route_deviation" : "geofence_breach",
+                severity: alertItem.severity,
+                targetId: drvEntityId,
+                details: alertItem.message
+              });
+            }
+          }
+        }
+        res.json({
+          ok: true,
+          signalHealth,
+          operationalStatus,
+          timestampUtc,
+          ...drvGeoAlerts.length > 0 ? { geofenceAlerts: drvGeoAlerts } : {}
+        });
+      } catch (err) {
+        console.error("Driver heartbeat error:", err);
+        res.status(500).json({ error: "Unable to record driver GPS heartbeat." });
+      }
+    }
+  );
+  app.get("/api/gps/history/:entityId", trackingSensitiveLimiter.middleware(), async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const entityId = String(req.params.entityId || "").trim();
+      const businessId = String(req.query.businessId || "").trim();
+      const limitNum = Math.max(10, Math.min(250, Number(req.query.limit || 150) || 150));
+      if (!entityId || entityId.length > 160) {
+        res.status(400).json({ error: "Valid entityId is required." });
+        return;
+      }
+      if (businessId) {
+        const accessCheck = ctx.deps?.verifyBusinessAccess ? await ctx.deps.verifyBusinessAccess(
+          ctx.firestoreBase,
+          caller.token,
+          caller.account.uid,
+          businessId,
+          "logistics"
+        ) : await ctx.verifyBusinessMemberPermission(
+          ctx.firestoreBase,
+          caller.token,
+          caller.account.uid,
+          businessId,
+          "logistics",
+          fetchImpl
+        );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({ error: accessCheck.error });
+          return;
+        }
+      } else {
+        res.status(403).json({ error: "Authorized business workspace context required for route history." });
+        return;
+      }
+      if (ctx.deps?.fetchRouteHistory) {
+        const mocked = await ctx.deps.fetchRouteHistory({ entityId, businessId, limit: limitNum });
+        res.json({ entityId, points: mocked.slice(0, limitNum) });
+        return;
+      }
+      const filters = [
+        { fieldFilter: { field: { fieldPath: "entityId" }, op: "EQUAL", value: { stringValue: entityId } } },
+        { fieldFilter: { field: { fieldPath: "businessId" }, op: "EQUAL", value: { stringValue: businessId } } }
+      ];
+      const qRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${caller.token}`
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: "telemetry_chunks" }],
+            where: { compositeFilter: { op: "AND", filters } },
+            limit: limitNum
+          }
+        })
+      });
+      if (!qRes.ok) {
+        res.status(502).json({ error: "Unable to load route telemetry history." });
+        return;
+      }
+      const rows = await qRes.json().catch(() => []);
+      const points = rows.filter((r) => r.document?.fields).map((r) => {
+        const decoded = ctx.decodeFirestoreFields(r.document.fields);
+        return {
+          lat: Number(decoded.lat),
+          lng: Number(decoded.lng),
+          speedKmh: decoded.speedKmh !== void 0 ? Number(decoded.speedKmh) : void 0,
+          headingDeg: decoded.headingDeg !== void 0 ? Number(decoded.headingDeg) : void 0,
+          gnssConstellation: decoded.gnssConstellation ? String(decoded.gnssConstellation) : void 0,
+          satellitesCount: decoded.satellitesCount !== void 0 ? Number(decoded.satellitesCount) : void 0,
+          sourceType: String(decoded.sourceType || "gps_hardware"),
+          timestampUtc: String(decoded.timestampUtc || "")
+        };
+      }).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Boolean(p.timestampUtc)).sort((a, b) => a.timestampUtc.localeCompare(b.timestampUtc));
+      res.json({ entityId, points });
+    } catch (err) {
+      console.error("GPS history fetch error:", err);
+      res.status(500).json({ error: "Unable to fetch route telemetry history." });
+    }
+  });
+  app.post("/api/gps/geofences", trackingSensitiveLimiter.middleware(), async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = geofenceCreateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Valid geofence parameters required." });
+        return;
+      }
+      const data = parsed.data;
+      const accessCheck = ctx.deps?.verifyBusinessAccess ? await ctx.deps.verifyBusinessAccess(
+        ctx.firestoreBase,
+        caller.token,
+        caller.account.uid,
+        data.businessId,
+        "logistics"
+      ) : await ctx.verifyBusinessMemberPermission(
+        ctx.firestoreBase,
+        caller.token,
+        caller.account.uid,
+        data.businessId,
+        "logistics",
+        fetchImpl
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ error: accessCheck.error });
+        return;
+      }
+      const geofenceId = `gf_${data.businessId.slice(0, 12)}_${Date.now().toString(36)}_${crypto2.randomBytes(3).toString("hex")}`;
+      const docFieldsPayload = {
+        id: geofenceId,
+        businessId: data.businessId,
+        ownerId: accessCheck.ownerId,
+        name: data.name,
+        centerLat: data.centerLat,
+        centerLng: data.centerLng,
+        radiusMeters: data.radiusMeters,
+        alertOnEntry: data.alertOnEntry,
+        alertOnExit: data.alertOnExit,
+        active: true,
+        ...data.corridorOriginLat !== void 0 ? { corridorOriginLat: data.corridorOriginLat } : {},
+        ...data.corridorOriginLng !== void 0 ? { corridorOriginLng: data.corridorOriginLng } : {},
+        ...data.corridorDestLat !== void 0 ? { corridorDestLat: data.corridorDestLat } : {},
+        ...data.corridorDestLng !== void 0 ? { corridorDestLng: data.corridorDestLng } : {},
+        ...data.maxRouteDeviationMeters !== void 0 ? { maxRouteDeviationMeters: data.maxRouteDeviationMeters } : {}
+      };
+      const docPath = `projects/${ctx.projectId}/databases/${ctx.databaseId}/documents/geofences/${encodeURIComponent(geofenceId)}`;
+      const fsRes = await fetchImpl(`${ctx.firestoreBase}/documents:commit`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${caller.token}`
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: docPath,
+                fields: encodeFsFields(docFieldsPayload)
+              },
+              updateTransforms: [
+                { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+                { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }
+              ]
+            }
+          ]
+        })
+      });
+      if (!fsRes.ok) {
+        res.status(502).json({ error: "Unable to save geofence rule." });
+        return;
+      }
+      const nowIso = new Date(nowFn()).toISOString();
+      res.status(201).json({
+        geofence: {
+          ...docFieldsPayload,
+          id: geofenceId,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      });
+    } catch (err) {
+      console.error("Geofence create error:", err);
+      res.status(500).json({ error: "Unable to create geofence." });
+    }
+  });
+  app.delete(
+    "/api/gps/geofences/:geofenceId",
+    trackingSensitiveLimiter.middleware(),
+    async (req, res) => {
+      try {
+        const caller = await requireVerifiedCaller(req, res);
+        if (!caller) return;
+        const geofenceId = String(req.params.geofenceId || "").trim();
+        const businessId = String(req.query.businessId || req.body?.businessId || "").trim();
+        if (!geofenceId || !businessId) {
+          res.status(400).json({ error: "geofenceId and businessId are required." });
+          return;
+        }
+        const accessCheck = ctx.deps?.verifyBusinessAccess ? await ctx.deps.verifyBusinessAccess(
+          ctx.firestoreBase,
+          caller.token,
+          caller.account.uid,
+          businessId,
+          "logistics"
+        ) : await ctx.verifyBusinessMemberPermission(
+          ctx.firestoreBase,
+          caller.token,
+          caller.account.uid,
+          businessId,
+          "logistics",
+          fetchImpl
+        );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({ error: accessCheck.error });
+          return;
+        }
+        const delRes = await fetchImpl(
+          `${ctx.firestoreBase}/documents/geofences/${encodeURIComponent(geofenceId)}`,
+          {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${caller.token}` }
+          }
+        );
+        if (!delRes.ok && delRes.status !== 404) {
+          res.status(502).json({ error: "Unable to delete geofence." });
+          return;
+        }
+        res.json({ ok: true, geofenceId });
+      } catch (err) {
+        console.error("Geofence delete error:", err);
+        res.status(500).json({ error: "Unable to delete geofence." });
+      }
+    }
+  );
+}
+
+// api/_app.ts
+var DEFAULT_FIREBASE_CONFIG = {
+  projectId: "nexora-max",
+  apiKey: "AIzaSyBys3ZDl3l4dYpzhF0bBLAtsNn3S2hsPTE",
+  firestoreDatabaseId: "ai-studio-68bedab8-3aba-4d9e-9578-e9742d015323"
+};
+function loadFirebaseConfig() {
+  const candidates = [
+    path.resolve(process.cwd(), "firebase-applet-config.json"),
+    path.resolve(process.cwd(), "..", "firebase-applet-config.json")
+  ];
+  try {
+    if (typeof import.meta !== "undefined" && import.meta.url) {
+      const currentDir = path.dirname(fileURLToPath(import.meta.url));
+      candidates.unshift(
+        path.resolve(currentDir, "..", "firebase-applet-config.json"),
+        path.resolve(currentDir, "firebase-applet-config.json")
+      );
+    }
+  } catch {
+  }
+  for (const candidate of candidates) {
+    try {
+      if (existsSync(candidate)) {
+        const parsed = JSON.parse(readFileSync(candidate, "utf8"));
+        if (parsed.projectId && parsed.apiKey) {
+          return {
+            projectId: parsed.projectId,
+            apiKey: parsed.apiKey,
+            firestoreDatabaseId: parsed.firestoreDatabaseId || DEFAULT_FIREBASE_CONFIG.firestoreDatabaseId
+          };
+        }
+      }
+    } catch {
+    }
+  }
+  return {
+    projectId: process.env.FIREBASE_PROJECT_ID?.trim() || DEFAULT_FIREBASE_CONFIG.projectId,
+    apiKey: process.env.FIREBASE_API_KEY?.trim() || DEFAULT_FIREBASE_CONFIG.apiKey,
+    firestoreDatabaseId: process.env.FIREBASE_FIRESTORE_DATABASE_ID?.trim() || DEFAULT_FIREBASE_CONFIG.firestoreDatabaseId
+  };
+}
+var firebaseConfig = loadFirebaseConfig();
+var OWNER_ADMIN_EMAIL = "nexora.apphp@gmail.com";
+var LANGUAGE_NAMES = {
+  en: "English",
+  sw: "Kiswahili (Swahili)",
+  fr: "French (Fran\xE7ais)",
+  ar: "Arabic (\u0627\u0644\u0639\u0631\u0628\u064A\u0629)",
+  es: "Spanish (Espa\xF1ol)",
+  pt: "Portuguese (Portugu\xEAs)",
+  de: "German (Deutsch)",
+  zh: "Simplified Chinese (\u4E2D\u6587)",
+  ja: "Japanese (\u65E5\u672C\u8A9E)",
+  hi: "Hindi (\u0939\u093F\u0928\u094D\u0926\u0940)",
+  it: "Italian (Italiano)",
+  ru: "Russian (\u0420\u0443\u0441\u0441\u043A\u0438\u0439)",
+  tr: "Turkish (T\xFCrk\xE7e)",
+  id: "Indonesian (Bahasa Indonesia)",
+  ko: "Korean (\uD55C\uAD6D\uC5B4)"
+};
+var PLACEHOLDER_GEMINI_KEYS = /* @__PURE__ */ new Set([
+  "MY_GEMINI_API_KEY",
+  "MY_VITE_GEMINI_API_KEY",
+  "YOUR_GEMINI_API_KEY",
+  "<GEMINI_API_KEY>",
+  "GEMINI_API_KEY"
+]);
+function getResolvedGeminiApiKeys() {
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.GOOGLE_GEMINI_API_KEY,
+    process.env.GEMINI_KEY,
+    process.env.GOOGLE_AI_API_KEY
+  ];
+  const uniqueKeys = [];
+  for (const candidate of candidates) {
+    const cleaned = (candidate || "").trim().replace(/^['"]|['"]$/g, "");
+    if (!cleaned || PLACEHOLDER_GEMINI_KEYS.has(cleaned) || uniqueKeys.includes(cleaned)) {
+      continue;
+    }
+    uniqueKeys.push(cleaned);
+  }
+  return uniqueKeys;
+}
+function getResolvedGeminiApiKey() {
+  return getResolvedGeminiApiKeys()[0] || null;
+}
+function resolveVertexOverrideFlag() {
+  const raw = process.env.GOOGLE_GENAI_USE_VERTEXAI?.trim().toLowerCase();
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  return null;
+}
+function buildGeminiClientForKey(apiKey, mode = "developer") {
+  const useVertex = mode === "vertex";
+  return new GoogleGenAI({
+    apiKey,
+    vertexai: useVertex,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build"
+      }
+    }
+  });
+}
+function parseGeminiUpstreamError(error, fallbackMessage) {
+  const errObj = error;
+  const errName = typeof errObj?.name === "string" ? errObj.name : "";
+  const causeMsg = typeof errObj?.cause?.message === "string" ? errObj.cause.message : "";
+  const causeCode = typeof errObj?.cause?.code === "string" ? errObj.cause.code : "";
+  const rawMessage = [
+    typeof errObj?.message === "string" ? errObj.message : fallbackMessage,
+    causeMsg,
+    causeCode
+  ].filter(Boolean).join(" ");
+  let parsedBody = null;
+  const jsonStart = rawMessage.indexOf("{");
+  if (jsonStart !== -1) {
+    try {
+      parsedBody = JSON.parse(rawMessage.slice(jsonStart));
+    } catch {
+      parsedBody = null;
+    }
+  }
+  const inner = parsedBody?.error;
+  const details = Array.isArray(inner?.details) ? inner.details : Array.isArray(errObj?.errorDetails) ? errObj.errorDetails : [];
+  const errorInfo = details.find(
+    (d) => d && typeof d === "object" && ("reason" in d || String(d["@type"] || "").includes("ErrorInfo"))
+  );
+  const errorCode = typeof inner?.code === "number" ? inner.code : typeof errObj?.status === "number" ? errObj.status : typeof errObj?.statusCode === "number" ? errObj.statusCode : null;
+  const errorStatus = typeof inner?.status === "string" ? inner.status : "";
+  const reason = typeof errorInfo?.reason === "string" ? errorInfo.reason : "";
+  const service = typeof errorInfo?.metadata?.service === "string" ? errorInfo.metadata.service : "";
+  const method = typeof errorInfo?.metadata?.method === "string" ? errorInfo.metadata.method : "";
+  const cleanMessage = (typeof inner?.message === "string" ? inner.message : rawMessage).replace(/(AIza|AQ\.)[A-Za-z0-9._-]+/g, "[REDACTED_KEY]").slice(0, 320);
+  let httpStatus = typeof errObj?.status === "number" && errObj.status >= 400 && errObj.status < 600 ? errObj.status : typeof errObj?.statusCode === "number" && errObj.statusCode >= 400 && errObj.statusCode < 600 ? errObj.statusCode : typeof errorCode === "number" && errorCode >= 400 && errorCode < 600 ? errorCode : 500;
+  const isUpstreamInternal = errorStatus === "INTERNAL" || errorStatus === "UNKNOWN" || inner?.code === 500 || /internal error encountered|bad gateway/i.test(rawMessage);
+  if (httpStatus === 500) {
+    if (errorStatus === "UNAUTHENTICATED" || reason === "ACCESS_TOKEN_TYPE_UNSUPPORTED") {
+      httpStatus = 401;
+    } else if (errorStatus === "PERMISSION_DENIED" || reason === "SERVICE_DISABLED") {
+      httpStatus = 403;
+    } else if (errorStatus === "RESOURCE_EXHAUSTED" || rawMessage.includes("RESOURCE_EXHAUSTED")) {
+      httpStatus = 429;
+    } else if (errName === "AbortError" || errorStatus === "DEADLINE_EXCEEDED" || /timeout|timed out|abort|deadline|und_err_connect_timeout|etimedout/i.test(rawMessage)) {
+      httpStatus = 504;
+    } else if (errorStatus === "UNAVAILABLE" || isUpstreamInternal || rawMessage.includes("UNAVAILABLE") || /high demand|service unavailable|overloaded|fetch failed|econnreset|econnrefused|enotfound|socket hang up|other side closed|empty response/i.test(
+      rawMessage
+    )) {
+      httpStatus = 503;
+    } else if (errorStatus === "NOT_FOUND" || rawMessage.includes("NOT_FOUND")) {
+      httpStatus = 404;
+    } else if (errorStatus === "INVALID_ARGUMENT" || reason === "API_KEY_INVALID" || rawMessage.includes("API_KEY_INVALID")) {
+      httpStatus = 400;
+    }
+  }
+  return {
+    httpStatus,
+    errorCode,
+    errorStatus,
+    reason,
+    service,
+    method,
+    cleanMessage
+  };
+}
+function isRetryableGeminiError(parsed) {
+  return parsed.httpStatus === 503 || parsed.httpStatus === 502 || parsed.httpStatus === 504 || parsed.httpStatus === 408 || parsed.httpStatus === 429 || parsed.errorStatus === "UNAVAILABLE" || parsed.errorStatus === "INTERNAL" || parsed.errorStatus === "DEADLINE_EXCEEDED" || parsed.errorStatus === "RESOURCE_EXHAUSTED" || /high demand|internal error|temporarily|try again|econnreset|socket hang up|etimedout|fetch failed|timeout|timed out|aborted|empty response/i.test(
+    parsed.cleanMessage
+  );
+}
+function extractGeminiResponseText(response) {
+  const direct = (response.text || "").trim();
+  if (direct) return direct;
+  const parts = response.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return "";
+  return parts.filter((p) => p && !p.thought && typeof p.text === "string").map((p) => p.text).join("").trim();
+}
+function stripMarkdownForChat(raw) {
+  if (!raw) return "";
+  let text = String(raw).replace(/\r\n/g, "\n");
+  text = text.replace(
+    /```[a-zA-Z0-9_-]*\n([\s\S]*?)```/g,
+    (_m, inner) => inner.trim()
+  );
+  text = text.replace(/```/g, "");
+  text = text.replace(/`([^`\n]+)`/g, "$1");
+  text = text.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    (_m, label, url) => label.includes(url) ? label : `${label} (${url})`
+  );
+  text = text.replace(/\*\*([^*\n]+?)\*\*/g, "$1");
+  text = text.replace(/__([^_\n]+?)__/g, "$1");
+  text = text.replace(/~~([^~\n]+?)~~/g, "$1");
+  text = text.replace(/(^|[\s(>])\*([^*\n]+?)\*(?=[\s.,!?;:)<]|$)/gm, "$1$2");
+  text = text.replace(/(^|[\s(>])_([^_\n]+?)_(?=[\s.,!?;:)<]|$)/gm, "$1$2");
+  text = text.replace(
+    /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu,
+    ""
+  );
+  const cleanedLines = [];
+  for (const rawLine of text.split("\n")) {
+    let line = rawLine;
+    if (/^\s*([-*_]\s*){3,}$/.test(line)) continue;
+    if (/^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line)) continue;
+    line = line.replace(/^\s{0,3}#{1,6}\s+/, "");
+    line = line.replace(/^\s*>\s?/, "");
+    line = line.replace(/^\s*(?:[-*•●▪▸►]|\u2022)\s+/, "");
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      const cells = line.split("|").map((c) => c.trim()).filter((c) => c.length > 0);
+      if (cells.length === 0) continue;
+      line = cells.join(": ").replace(/: ([^:]+): /g, ", $1: ");
+      if (cells.length > 2) {
+        line = cells.join(" \u2014 ");
+      }
+    }
+    line = line.replace(/[ \t]{2,}/g, " ").trimEnd();
+    cleanedLines.push(line);
+  }
+  return cleanedLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+async function generateWithTimeout(client, params, timeoutMs) {
+  const controller = new AbortController();
+  const existingSignal = params.config?.abortSignal;
+  const onParentAbort = () => controller.abort();
+  if (existingSignal) {
+    if (existingSignal.aborted) controller.abort();
+    else existingSignal.addEventListener("abort", onParentAbort, { once: true });
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`Gemini request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  try {
+    return await client.models.generateContent({
+      ...params,
+      config: {
+        ...params.config || {},
+        abortSignal: controller.signal
+      }
+    });
+  } catch (err) {
+    if (timedOut) {
+      const timeoutErr = new Error(`Gemini request timed out after ${timeoutMs}ms`);
+      timeoutErr.name = "AbortError";
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (existingSignal) {
+      existingSignal.removeEventListener("abort", onParentAbort);
+    }
+  }
+}
+async function runGeminiGenerateContent(params, opts) {
+  const keys = getResolvedGeminiApiKeys();
+  if (keys.length === 0) {
+    throw new Error("No Gemini API key configured.");
+  }
+  const defaultAttemptTimeout = params.model === "gemini-4-hydrogen" ? 12e3 : 10500;
+  const perAttemptTimeoutMs = Math.max(3500, opts?.timeoutMs ?? defaultAttemptTimeout);
+  const totalBudgetMs = Math.max(perAttemptTimeoutMs, opts?.totalBudgetMs ?? 23e3);
+  const maxAttempts = Math.max(1, Math.min(2, opts?.maxAttempts ?? 2));
+  const clientFactory = opts?.clientFactory ?? buildGeminiClientForKey;
+  const startedAt = Date.now();
+  const vertexOverride = resolveVertexOverrideFlag();
+  const primaryMode = vertexOverride === true ? "vertex" : "developer";
+  const fallbackMode = primaryMode === "vertex" ? "developer" : "vertex";
+  let firstAuthOrConfigError = null;
+  let lastError = null;
+  const tryFastLiteFallback = async (client, remainingMs) => {
+    if (params.model !== "gemini-4-hydrogen" || remainingMs < 3500) {
+      return null;
+    }
+    const fallbackConfig = params.config ? { ...params.config } : void 0;
+    if (fallbackConfig && "thinkingConfig" in fallbackConfig) {
+      delete fallbackConfig.thinkingConfig;
+    }
+    try {
+      const fbResponse = await generateWithTimeout(
+        client,
+        {
+          ...params,
+          model: "gemini-3.5-flash-lite",
+          ...fallbackConfig ? { config: fallbackConfig } : {}
+        },
+        Math.min(11500, remainingMs)
+      );
+      const fbExtracted = extractGeminiResponseText(
+        fbResponse
+      );
+      if (fbExtracted) {
+        return {
+          ...fbResponse,
+          text: fbExtracted,
+          modelVersion: "gemini-3.5-flash-lite"
+        };
+      }
+      lastError = new Error("Gemini fallback model returned an empty response.");
+    } catch (fbErr) {
+      lastError = fbErr;
+    }
+    return null;
+  };
+  for (const apiKey of keys) {
+    const primaryClient = clientFactory(apiKey, primaryMode);
+    let triedFastModelFallback = false;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+      if (remainingMs < 3e3) break;
+      const attemptTimeout = Math.min(perAttemptTimeoutMs, remainingMs);
+      try {
+        const response = await generateWithTimeout(primaryClient, params, attemptTimeout);
+        const extracted = extractGeminiResponseText(
+          response
+        );
+        if (extracted) {
+          return {
+            ...response,
+            text: extracted,
+            modelVersion: params.model
+          };
+        }
+        lastError = new Error("Gemini returned an empty response.");
+        const remainingAfterEmpty = totalBudgetMs - (Date.now() - startedAt);
+        if (!triedFastModelFallback) {
+          triedFastModelFallback = true;
+          const fb = await tryFastLiteFallback(primaryClient, remainingAfterEmpty);
+          if (fb) return fb;
+        }
+        const remainingAfterFb = totalBudgetMs - (Date.now() - startedAt);
+        if (attempt < maxAttempts && remainingAfterFb >= 4e3) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          continue;
+        }
+        break;
+      } catch (err) {
+        lastError = err;
+        const parsed = parseGeminiUpstreamError(err, "Gemini generation failed");
+        const shouldTryFallbackEndpoint = attempt === 1 && vertexOverride === null && (parsed.reason === "ACCESS_TOKEN_TYPE_UNSUPPORTED" || parsed.reason === "SERVICE_DISABLED" || parsed.httpStatus === 401 || parsed.httpStatus === 403);
+        if (shouldTryFallbackEndpoint) {
+          try {
+            const alternateClient = clientFactory(apiKey, fallbackMode);
+            const altResponse = await generateWithTimeout(alternateClient, params, attemptTimeout);
+            const altExtracted = extractGeminiResponseText(
+              altResponse
+            );
+            if (altExtracted) {
+              return {
+                ...altResponse,
+                text: altExtracted,
+                modelVersion: params.model
+              };
+            }
+          } catch (altErr) {
+            const altParsed = parseGeminiUpstreamError(altErr, "");
+            if (altParsed.reason !== "SERVICE_DISABLED") {
+              lastError = altErr;
+            }
+          }
+          break;
+        }
+        const shouldTriggerFastFallback = params.model === "gemini-4-hydrogen" && !triedFastModelFallback && (isRetryableGeminiError(parsed) || parsed.httpStatus === 404);
+        if (shouldTriggerFastFallback) {
+          triedFastModelFallback = true;
+          const remainingAfterErr = totalBudgetMs - (Date.now() - startedAt);
+          const fb = await tryFastLiteFallback(primaryClient, remainingAfterErr);
+          if (fb) {
+            return fb;
+          }
+        }
+        const remainingAfterFallback = totalBudgetMs - (Date.now() - startedAt);
+        if (attempt < maxAttempts && remainingAfterFallback >= 4e3 && isRetryableGeminiError(parsed)) {
+          const baseDelay = parsed.httpStatus === 504 || parsed.httpStatus === 408 ? 200 : 400;
+          const delayMs = baseDelay * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 150);
+          if (remainingAfterFallback - delayMs >= 3500) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            continue;
+          }
+        }
+        if (!firstAuthOrConfigError) {
+          firstAuthOrConfigError = lastError;
+        }
+        break;
+      }
+    }
+  }
+  const finalError = firstAuthOrConfigError || lastError;
+  throw finalError instanceof Error ? finalError : new Error("Unable to complete AI generation.");
+}
+async function runGeminiGenerateContentStream(params, opts) {
+  const keys = getResolvedGeminiApiKeys();
+  if (keys.length === 0) {
+    throw new Error("No Gemini API key configured.");
+  }
+  const totalBudgetMs = Math.max(5e3, opts?.totalBudgetMs ?? 23e3);
+  const firstChunkTimeoutMs = Math.max(4e3, Math.min(13e3, opts?.firstChunkTimeoutMs ?? 12e3));
+  const clientFactory = opts?.clientFactory ?? buildGeminiClientForKey;
+  const startedAt = Date.now();
+  const vertexOverride = resolveVertexOverrideFlag();
+  const primaryMode = vertexOverride === true ? "vertex" : "developer";
+  const fallbackMode = primaryMode === "vertex" ? "developer" : "vertex";
+  const streamSingleAttempt = async (client, reqParams, timeoutMs) => {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    if (opts?.abortSignal) {
+      if (opts.abortSignal.aborted) {
+        const abortErr = new Error("Client disconnected.");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      opts.abortSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
+    let timedOut = false;
+    const deadlineTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error(`Gemini stream timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    let firstChunkTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error(`Gemini first token timed out after ${firstChunkTimeoutMs}ms`));
+    }, Math.min(firstChunkTimeoutMs, timeoutMs));
+    let accumulated = "";
+    try {
+      const streamResult = await client.models.generateContentStream({
+        ...reqParams,
+        config: {
+          ...reqParams.config || {},
+          abortSignal: controller.signal
+        }
+      });
+      for await (const chunk of streamResult) {
+        if (firstChunkTimer) {
+          clearTimeout(firstChunkTimer);
+          firstChunkTimer = null;
+        }
+        const chunkText = extractGeminiResponseText(
+          chunk
+        );
+        if (chunkText) {
+          accumulated += chunkText;
+          opts?.onChunk(chunkText);
+        }
+      }
+      return {
+        text: accumulated.trim(),
+        modelVersion: reqParams.model
+      };
+    } catch (err) {
+      if (accumulated.trim().length > 0 && !opts?.abortSignal?.aborted) {
+        return {
+          text: accumulated.trim(),
+          modelVersion: reqParams.model
+        };
+      }
+      if (timedOut) {
+        const timeoutErr = new Error(`Gemini request timed out after ${timeoutMs}ms`);
+        timeoutErr.name = "AbortError";
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      clearTimeout(deadlineTimer);
+      if (firstChunkTimer) clearTimeout(firstChunkTimer);
+      if (opts?.abortSignal) {
+        opts.abortSignal.removeEventListener("abort", onParentAbort);
+      }
+    }
+  };
+  let lastError = null;
+  for (const apiKey of keys) {
+    const primaryClient = clientFactory(apiKey, primaryMode);
+    const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+    if (remainingMs < 3500) break;
+    try {
+      const res = await streamSingleAttempt(primaryClient, params, remainingMs);
+      if (res.text) return res;
+      lastError = new Error("Gemini returned an empty response.");
+    } catch (err) {
+      if (opts?.abortSignal?.aborted) throw err;
+      lastError = err;
+      const parsed = parseGeminiUpstreamError(err, "Gemini streaming failed");
+      const shouldTryAltEndpoint = vertexOverride === null && (parsed.reason === "ACCESS_TOKEN_TYPE_UNSUPPORTED" || parsed.reason === "SERVICE_DISABLED" || parsed.httpStatus === 401 || parsed.httpStatus === 403);
+      if (shouldTryAltEndpoint) {
+        const altRemaining = totalBudgetMs - (Date.now() - startedAt);
+        if (altRemaining >= 4e3) {
+          try {
+            const altClient = clientFactory(apiKey, fallbackMode);
+            const altRes = await streamSingleAttempt(altClient, params, altRemaining);
+            if (altRes.text) return altRes;
+          } catch (altErr) {
+            const altParsed = parseGeminiUpstreamError(altErr, "");
+            if (altParsed.reason !== "SERVICE_DISABLED") {
+              lastError = altErr;
+            }
+          }
+        }
+        break;
+      }
+      if (params.model === "gemini-4-hydrogen" && (isRetryableGeminiError(parsed) || parsed.httpStatus === 404)) {
+        const fbRemaining = totalBudgetMs - (Date.now() - startedAt);
+        if (fbRemaining >= 3500) {
+          const fallbackConfig = params.config ? { ...params.config } : void 0;
+          if (fallbackConfig && "thinkingConfig" in fallbackConfig) {
+            delete fallbackConfig.thinkingConfig;
+          }
+          try {
+            const fbRes = await streamSingleAttempt(
+              primaryClient,
+              {
+                ...params,
+                model: "gemini-3.5-flash-lite",
+                ...fallbackConfig ? { config: fallbackConfig } : {}
+              },
+              fbRemaining
+            );
+            if (fbRes.text) return fbRes;
+          } catch (fbErr) {
+            lastError = fbErr;
+          }
+        }
+      }
+      break;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Unable to complete AI streaming generation.");
+}
+function parseGeminiJsonPayload(rawText) {
+  const trimmed = rawText.trim();
+  const withoutFences = trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  try {
+    return JSON.parse(withoutFences);
+  } catch {
+    const firstBrace = withoutFences.indexOf("{");
+    const lastBrace = withoutFences.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(withoutFences.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error("Gemini returned malformed JSON.");
+  }
+}
+function formatGeminiErrorResponse(error, fallbackMessage) {
+  const parsed = parseGeminiUpstreamError(error, fallbackMessage);
+  let statusCode = parsed.httpStatus;
+  let errorCode = "AI_SERVER_ERROR";
+  let message = fallbackMessage;
+  if (/no gemini api key configured/i.test(parsed.cleanMessage)) {
+    statusCode = 503;
+    errorCode = "AI_NOT_CONFIGURED";
+    message = "AI service is not configured on the server.";
+  } else if (statusCode === 429 || parsed.errorStatus === "RESOURCE_EXHAUSTED") {
+    statusCode = 429;
+    errorCode = "AI_RATE_LIMIT";
+    message = "AI quota or rate limit reached (429 RESOURCE_EXHAUSTED). Please retry shortly.";
+  } else if (statusCode === 408 || statusCode === 504 || /timeout|timed out|abort|deadline/i.test(parsed.cleanMessage)) {
+    statusCode = 504;
+    errorCode = "AI_TIMEOUT";
+    message = "Request timed out while contacting the AI service. Please retry.";
+  } else if (statusCode === 503 || parsed.errorStatus === "UNAVAILABLE") {
+    statusCode = 503;
+    errorCode = "AI_UNAVAILABLE";
+    message = "The AI model is temporarily experiencing high demand. Please try again shortly.";
+  } else if (statusCode === 400 && (parsed.reason === "API_KEY_INVALID" || parsed.cleanMessage.includes("API key"))) {
+    errorCode = "AI_AUTH_INVALID";
+    message = "Invalid Gemini API key rejected by provider (400 API_KEY_INVALID).";
+  } else if (statusCode === 400) {
+    errorCode = "AI_INVALID_REQUEST";
+    message = "Invalid request sent to the AI service.";
+  } else if (statusCode === 401 || parsed.errorStatus === "UNAUTHENTICATED") {
+    statusCode = 401;
+    errorCode = "AI_AUTH_INVALID";
+    message = "AI provider authentication failed (401 UNAUTHENTICATED).";
+  } else if (statusCode === 403 || parsed.errorStatus === "PERMISSION_DENIED") {
+    statusCode = 403;
+    errorCode = "AI_PERMISSION_DENIED";
+    message = parsed.reason === "SERVICE_DISABLED" ? `AI provider permission denied (403 SERVICE_DISABLED on ${parsed.service || "Google AI service"}).` : "AI provider permission denied (403 PERMISSION_DENIED).";
+  } else if (statusCode === 404 || parsed.errorStatus === "NOT_FOUND") {
+    statusCode = 404;
+    errorCode = "AI_MODEL_NOT_FOUND";
+    message = "Configured AI model or endpoint was not found (404 NOT_FOUND).";
+  } else if (statusCode === 502) {
+    errorCode = "AI_UNAVAILABLE";
+    message = "AI provider returned an incomplete response. Please try again.";
+  }
+  console.error(
+    `Gemini API failure (${statusCode}/${errorCode}${parsed.errorStatus ? ` ${parsed.errorStatus}` : ""}${parsed.reason ? `/${parsed.reason}` : ""}${parsed.service ? ` @ ${parsed.service}` : ""}):`,
+    parsed.cleanMessage
+  );
+  return {
+    statusCode,
+    errorCode,
+    message,
+    ...parsed.errorStatus ? { errorStatus: parsed.errorStatus } : {},
+    ...parsed.reason ? { errorReason: parsed.reason } : {},
+    ...parsed.service ? { errorService: parsed.service } : {}
+  };
+}
+function decodeJwtClaims(token) {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const payload = Buffer.from(parts[1], "base64url").toString("utf8");
+    return JSON.parse(payload);
+  } catch {
+    return null;
+  }
+}
+var VERIFY_TOKEN_CACHE_TTL_MS = 15e3;
+var VERIFY_TOKEN_CACHE_MAX = 200;
+var verifiedTokenCache = /* @__PURE__ */ new Map();
+async function verifyFirebaseIdToken(token) {
+  const claims = decodeJwtClaims(token);
+  if (!claims?.sub || claims.aud !== firebaseConfig.projectId) {
+    return null;
+  }
+  const nowMs = Date.now();
+  const claimExpMs = typeof claims.exp === "number" ? claims.exp * 1e3 : nowMs + VERIFY_TOKEN_CACHE_TTL_MS;
+  if (claimExpMs <= nowMs) {
+    return null;
+  }
+  const cacheKey = crypto3.createHash("sha256").update(token).digest("hex").slice(0, 32);
+  const cached = verifiedTokenCache.get(cacheKey);
+  if (cached && cached.expiresAtMs > nowMs) {
+    return cached.account;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken: token }),
+        signal: controller.signal
+      }
+    );
+    if (!res.ok) {
+      console.warn(`[NEXORA Auth] Identity lookup returned HTTP ${res.status}`);
+      return null;
+    }
+    const data = await res.json();
+    const account = data.users?.[0];
+    if (!account?.localId) return null;
+    const normalized = {
+      uid: account.localId,
+      email: (account.email || "").trim().toLowerCase(),
+      emailVerified: Boolean(account.emailVerified),
+      disabled: Boolean(account.disabled),
+      lastLoginAt: account.lastLoginAt,
+      createdAt: account.createdAt
+    };
+    if (normalized.emailVerified && !normalized.disabled) {
+      if (verifiedTokenCache.size >= VERIFY_TOKEN_CACHE_MAX) {
+        const oldestKey = verifiedTokenCache.keys().next().value;
+        if (oldestKey) verifiedTokenCache.delete(oldestKey);
+      }
+      verifiedTokenCache.set(cacheKey, {
+        expiresAtMs: Math.min(nowMs + VERIFY_TOKEN_CACHE_TTL_MS, claimExpMs - 1e3),
+        account: normalized
+      });
+    }
+    return normalized;
+  } catch (err) {
+    console.warn("[NEXORA Auth] Identity lookup failed:", err instanceof Error ? err.message : "unknown error");
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function verifyAdminAccount(authHeader) {
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return { ok: false, status: 401, error: "Authentication required to access admin endpoints." };
+  }
+  const token = authHeader.slice(7).trim();
+  const account = await verifyFirebaseIdToken(token);
+  if (!account) {
+    return { ok: false, status: 401, error: "Invalid or expired authentication token." };
+  }
+  if (account.disabled) {
+    return { ok: false, status: 403, error: "Account has been disabled." };
+  }
+  if (!account.emailVerified) {
+    return { ok: false, status: 403, error: "Verified email address required for administrator access." };
+  }
+  if (account.email === OWNER_ADMIN_EMAIL) {
+    return { ok: true, token, account };
+  }
+  try {
+    const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+    const adminDocUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${dbId}/documents/admins/${encodeURIComponent(account.uid)}`;
+    const adminRes = await fetch(adminDocUrl, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (adminRes.ok) {
+      return { ok: true, token, account };
+    }
+  } catch {
+  }
+  return { ok: false, status: 403, error: "Forbidden: Authorized NEXORA MAX administrator access only." };
+}
+async function verifyBusinessMemberPermission(firestoreBase, token, uid, businessId, requiredPerm, fetchImpl = fetch) {
+  if (requiredPerm === "logistics" && businessId === `transporter_${uid}`) {
+    return { ok: true, ownerId: uid, isOwner: true };
+  }
+  const fetchWithAuthTimeout = async (url, init) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    try {
+      return await fetchImpl(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  let bizRes;
+  try {
+    bizRes = await fetchWithAuthTimeout(
+      `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` }
+      }
+    );
+  } catch (err) {
+    console.warn(
+      `[NEXORA Access] Business doc check failed for ${businessId}:`,
+      err instanceof Error ? err.message : "network error"
+    );
+    return { ok: false, status: 503, error: "Unable to verify business access in Firebase right now." };
+  }
+  if (bizRes.status === 404) {
+    return { ok: false, status: 404, error: "Business workspace not found." };
+  }
+  if (bizRes.status === 401 || bizRes.status === 403) {
+    return { ok: false, status: 403, error: "Forbidden: Business access denied." };
+  }
+  if (!bizRes.ok) {
+    return { ok: false, status: 503, error: "Unable to verify business access in Firebase right now." };
+  }
+  const bizDocJson = await bizRes.json().catch(() => ({}));
+  const ownerId = bizDocJson.fields?.ownerId?.stringValue;
+  if (!ownerId) {
+    return { ok: false, status: 403, error: "Forbidden: Business ownership record incomplete." };
+  }
+  const rawBizFields = bizDocJson.fields || null;
+  if (ownerId === uid) {
+    return { ok: true, ownerId, isOwner: true, rawBizFields };
+  }
+  const memberId = `${businessId}_${uid}`;
+  let memberRes;
+  try {
+    memberRes = await fetchWithAuthTimeout(
+      `${firestoreBase}/documents/business_members/${encodeURIComponent(memberId)}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` }
+      }
+    );
+  } catch (err) {
+    console.warn(
+      `[NEXORA Access] Member doc check failed for ${memberId}:`,
+      err instanceof Error ? err.message : "network error"
+    );
+    return { ok: false, status: 503, error: "Unable to verify business membership in Firebase right now." };
+  }
+  if (!memberRes.ok) {
+    return { ok: false, status: 403, error: "Forbidden: Business access denied." };
+  }
+  const memberDoc = await memberRes.json().catch(() => ({}));
+  const fields = memberDoc.fields;
+  const status = fields?.status?.stringValue;
+  const memberBusinessId = fields?.businessId?.stringValue;
+  const memberUid = fields?.memberUid?.stringValue;
+  if (status !== "active" || memberBusinessId && memberBusinessId !== businessId || memberUid && memberUid !== uid) {
+    return { ok: false, status: 403, error: "Forbidden: Active business membership required." };
+  }
+  if (requiredPerm) {
+    const permFields = fields?.permissions?.mapValue?.fields || {};
+    if (permFields[requiredPerm]?.booleanValue !== true) {
+      return { ok: false, status: 403, error: `Forbidden: Missing ${requiredPerm} permission.` };
+    }
+  }
+  return { ok: true, ownerId, isOwner: false, rawBizFields };
+}
+var SERVER_TRACKING_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+function generateServerTrackingCandidate(year, length = 6) {
+  let suffix = "";
+  for (let i = 0; i < length; i += 1) {
+    suffix += SERVER_TRACKING_ALPHABET[crypto3.randomInt(0, SERVER_TRACKING_ALPHABET.length)];
+  }
+  return `NXR-${year}-${suffix}`;
+}
+function createApiApp(options) {
+  const app = express();
+  app.disable("x-powered-by");
+  app.use(securityHeadersMiddleware);
+  app.use(express.json({ limit: "2mb" }));
+  const generalApiLimiter = new SlidingWindowRateLimiter({
+    windowMs: 6e4,
+    maxRequests: options?.rateLimits?.generalMaxPerMin ?? 240,
+    prefix: "api-general"
+  });
+  const aiRateLimiter = new SlidingWindowRateLimiter({
+    windowMs: 6e4,
+    maxRequests: options?.rateLimits?.aiMaxPerMin ?? 30,
+    prefix: "api-ai"
+  });
+  const sensitiveRateLimiter = new SlidingWindowRateLimiter({
+    windowMs: 6e4,
+    maxRequests: options?.rateLimits?.sensitiveMaxPerMin ?? 40,
+    prefix: "api-sensitive"
+  });
+  const idempotencyGuard = new IdempotencyGuard(6e4);
+  const recentIssuedTrackingCodes = /* @__PURE__ */ new Map();
+  app.use("/api", generalApiLimiter.middleware());
+  app.use("/api/ai", aiRateLimiter.middleware());
+  app.use("/api/admin", sensitiveRateLimiter.middleware());
+  app.use("/api/security", sensitiveRateLimiter.middleware());
+  app.use("/api/notifications", sensitiveRateLimiter.middleware());
+  app.use("/api/alerts/advise", aiRateLimiter.middleware());
+  app.use("/api/weekly-reports/analyze", aiRateLimiter.middleware());
+  app.use("/api/alerts/cron", sensitiveRateLimiter.middleware());
+  app.use("/api/logistics", sensitiveRateLimiter.middleware());
+  app.use("/api/messaging", sensitiveRateLimiter.middleware());
+  const resolveServerRoutingConfig = () => {
+    const rawType = (process.env.ROUTING_PROVIDER_TYPE || process.env.VITE_ROUTING_PROVIDER_TYPE || "").trim().replace(/^["']|["']$/g, "").toLowerCase();
+    const baseUrl = sanitizeServerRoutingUrl(
+      process.env.ROUTING_PROVIDER_URL || process.env.VITE_ROUTING_PROVIDER_URL
+    );
+    const apiKey = process.env.ROUTING_API_KEY?.trim().replace(/^["']|["']$/g, "") || void 0;
+    if (!baseUrl) {
+      return { enabled: false, providerType: "none", baseUrl: "" };
+    }
+    const providerType = rawType === "osrm" || rawType === "openrouteservice" || rawType === "custom_geojson" ? rawType : "osrm";
+    if (providerType === "openrouteservice" && !apiKey) {
+      return { enabled: false, providerType: "none", baseUrl: "" };
+    }
+    return {
+      enabled: true,
+      providerType,
+      baseUrl,
+      ...apiKey ? { apiKey } : {}
+    };
+  };
+  const operationalMetrics = {
+    startedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
+    totalRequests: 0,
+    totalErrors: 0,
+    aiRequests: 0,
+    aiErrors: 0,
+    dbQueryFailures: 0,
+    latencySumMs: 0,
+    recentEvents: [],
+    record(pathStr, status, elapsedMs) {
+      this.totalRequests += 1;
+      this.latencySumMs += Math.max(0, elapsedMs);
+      const isAi = pathStr.startsWith("/api/ai") || pathStr.startsWith("/api/alerts/advise");
+      if (isAi) this.aiRequests += 1;
+      if (status >= 400) {
+        this.totalErrors += 1;
+        if (isAi) this.aiErrors += 1;
+        this.recentEvents.push({ stage: pathStr.slice(0, 64), status, atIso: (/* @__PURE__ */ new Date()).toISOString() });
+        if (this.recentEvents.length > 10) this.recentEvents.shift();
+      }
+    }
+  };
+  app.use("/api", (req, res, next) => {
+    const startMs = Date.now();
+    res.on("finish", () => {
+      operationalMetrics.record(req.originalUrl || req.path, res.statusCode, Date.now() - startMs);
+    });
+    next();
+  });
+  app.get("/api/health", (_req, res) => {
+    const resolvedKey = getResolvedGeminiApiKey();
+    const routingCfg = resolveServerRoutingConfig();
+    const hasGeminiKeyEnv = Boolean(process.env.GEMINI_API_KEY?.trim());
+    const hasGoogleApiKeyEnv = Boolean(process.env.GOOGLE_API_KEY?.trim());
+    const hasEncryptionKey = Boolean(
+      process.env.NEXORA_DATA_ENCRYPTION_KEY && process.env.NEXORA_DATA_ENCRYPTION_KEY.trim().length >= 16
+    );
+    const hostingEnvironment = process.env.VERCEL_ENV ? `vercel-${process.env.VERCEL_ENV}` : process.env.CLOUD_RUN_TIMEOUT_SECONDS ? "cloud-run-aistudio" : process.env.NODE_ENV || "development";
+    res.json({
+      status: "ok",
+      service: "nexora-max-api",
+      firebaseProjectId: firebaseConfig.projectId,
+      firestoreDatabaseId: firebaseConfig.firestoreDatabaseId || "(default)",
+      aiConfigured: Boolean(resolvedKey),
+      aiKeyEnvVar: hasGeminiKeyEnv ? "GEMINI_API_KEY" : hasGoogleApiKeyEnv ? "GOOGLE_API_KEY" : resolvedKey ? "SECONDARY_SERVER_ENV" : "none",
+      aiEndpointMode: resolveVertexOverrideFlag() === true ? "vertex" : "developer",
+      aiModels: {
+        primary: "gemini-4-hydrogen",
+        fallback: "gemini-3.5-flash-lite"
+      },
+      aiPrimaryEnvSet: hasGeminiKeyEnv,
+      aiKeyConflict: hasGeminiKeyEnv && hasGoogleApiKeyEnv,
+      encryptionConfigured: hasEncryptionKey,
+      trackingAdaptersCount: SUPPORTED_GPS_ADAPTERS.length,
+      satelliteProvidersCount: SATELLITE_DATA_PROVIDERS.length,
+      hostingEnvironment,
+      routingConfigured: routingCfg.enabled,
+      supportedLanguages: Object.keys(LANGUAGE_NAMES),
+      operationalTelemetry: {
+        startedAtIso: operationalMetrics.startedAtIso,
+        totalRequests: operationalMetrics.totalRequests,
+        totalErrors: operationalMetrics.totalErrors,
+        aiRequests: operationalMetrics.aiRequests,
+        aiErrors: operationalMetrics.aiErrors,
+        dbQueryFailures: operationalMetrics.dbQueryFailures,
+        avgLatencyMs: operationalMetrics.totalRequests > 0 ? Math.round(operationalMetrics.latencySumMs / operationalMetrics.totalRequests) : 0
+      },
+      timestamp: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  });
+  app.post("/api/logistics/route", async (req, res) => {
+    const parsed = logisticsRouteRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Provide between 2 and 10 valid GPS waypoints." });
+      return;
+    }
+    const config = resolveServerRoutingConfig();
+    if (!config.enabled) {
+      res.json({ configured: false, route: null });
+      return;
+    }
+    const extractGeoJsonLineCoordinates = (rawCoords) => {
+      if (!Array.isArray(rawCoords)) return [];
+      const points = [];
+      for (const item of rawCoords) {
+        if (!Array.isArray(item) || item.length < 2) continue;
+        const lng = Number(item[0]);
+        const lat = Number(item[1]);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+          points.push({ lat, lng });
+        }
+      }
+      return points;
+    };
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8e3);
+    const cleanPoints = parsed.data.waypoints;
+    try {
+      let route = null;
+      if (config.providerType === "openrouteservice") {
+        const endpoint = `${config.baseUrl}/v2/directions/driving-car/geojson`;
+        const upstreamRes = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...config.apiKey ? { Authorization: config.apiKey } : {}
+          },
+          body: JSON.stringify({
+            coordinates: cleanPoints.map((p) => [p.lng, p.lat])
+          }),
+          signal: controller.signal
+        });
+        if (upstreamRes.ok) {
+          const json = await upstreamRes.json();
+          const feat = json.features?.[0];
+          const coords = extractGeoJsonLineCoordinates(feat?.geometry?.coordinates);
+          const meters = Number(feat?.properties?.summary?.distance || 0);
+          const seconds = Number(feat?.properties?.summary?.duration || 0);
+          if (coords.length >= 2 && meters > 0) {
+            route = {
+              coordinates: coords,
+              distanceKm: Math.round(meters / 1e3 * 10) / 10,
+              durationMinutes: Math.max(1, Math.round(seconds / 60)),
+              providerLabel: "Road Routing"
+            };
+          }
+        }
+      } else {
+        const coordsPath = cleanPoints.map((p) => `${p.lng},${p.lat}`).join(";");
+        const query = new URLSearchParams({
+          overview: "full",
+          geometries: "geojson"
+        });
+        const upstreamUrl = `${config.baseUrl}/route/v1/driving/${coordsPath}?${query.toString()}`;
+        const upstreamRes = await fetch(upstreamUrl, {
+          method: "GET",
+          headers: config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : void 0,
+          signal: controller.signal
+        });
+        if (upstreamRes.ok) {
+          const json = await upstreamRes.json();
+          const firstRoute = json.routes?.[0];
+          const coords = extractGeoJsonLineCoordinates(firstRoute?.geometry?.coordinates);
+          const meters = Number(firstRoute?.distance || 0);
+          const seconds = Number(firstRoute?.duration || 0);
+          if (coords.length >= 2 && meters > 0) {
+            route = {
+              coordinates: coords,
+              distanceKm: Math.round(meters / 1e3 * 10) / 10,
+              durationMinutes: Math.max(1, Math.round(seconds / 60)),
+              providerLabel: "Road Routing"
+            };
+          }
+        }
+      }
+      res.json({ configured: true, route });
+    } catch {
+      res.json({ configured: true, route: null });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  });
+  app.post("/api/logistics/tracking-code", async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ error: "Authentication required to issue tracking codes." });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verifyFn = options?.trackingCodeDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const fetchFn = options?.trackingCodeDeps?.fetchFn ?? fetch;
+      const account = await verifyFn(token);
+      if (!account) {
+        res.status(401).json({ error: "Invalid or expired authentication token." });
+        return;
+      }
+      if (account.disabled) {
+        res.status(403).json({ error: "Account has been disabled." });
+        return;
+      }
+      if (!account.emailVerified) {
+        res.status(403).json({ error: "Verified email address required before creating shipments." });
+        return;
+      }
+      const parsed = trackingCodeIssueRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Valid businessId is required to generate a tracking code." });
+        return;
+      }
+      const { businessId } = parsed.data;
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+      const accessCheck = await verifyBusinessMemberPermission(
+        firestoreBase,
+        token,
+        account.uid,
+        businessId,
+        "logistics",
+        fetchFn
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ error: accessCheck.error });
+        return;
+      }
+      const nowMs = Date.now();
+      for (const [codeKey, expiresAt] of recentIssuedTrackingCodes.entries()) {
+        if (expiresAt <= nowMs) {
+          recentIssuedTrackingCodes.delete(codeKey);
+        }
+      }
+      const year = options?.trackingCodeDeps?.yearProvider ? options.trackingCodeDeps.yearProvider() : (/* @__PURE__ */ new Date()).getFullYear();
+      let issuedCode = null;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const suffixLen = attempt >= 8 ? 8 : 6;
+        const candidate = generateServerTrackingCandidate(year, suffixLen);
+        if (recentIssuedTrackingCodes.has(candidate)) {
+          continue;
+        }
+        const pubCheck = await fetchFn(
+          `${firestoreBase}/documents/public_shipments/${encodeURIComponent(candidate)}`,
+          { method: "GET" }
+        );
+        if (pubCheck.ok) {
+          continue;
+        }
+        if (pubCheck.status !== 404) {
+          res.status(503).json({ error: "Unable to verify tracking code uniqueness right now." });
+          return;
+        }
+        const privCheck = await fetchFn(`${firestoreBase}/documents:runQuery`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: "shipments" }],
+              where: {
+                compositeFilter: {
+                  op: "AND",
+                  filters: [
+                    accessCheck.isOwner ? {
+                      fieldFilter: {
+                        field: { fieldPath: "ownerId" },
+                        op: "EQUAL",
+                        value: { stringValue: account.uid }
+                      }
+                    } : {
+                      fieldFilter: {
+                        field: { fieldPath: "businessId" },
+                        op: "EQUAL",
+                        value: { stringValue: businessId }
+                      }
+                    },
+                    {
+                      fieldFilter: {
+                        field: { fieldPath: "trackingCode" },
+                        op: "EQUAL",
+                        value: { stringValue: candidate }
+                      }
+                    }
+                  ]
+                }
+              },
+              limit: 1
+            }
+          })
+        });
+        if (!privCheck.ok) {
+          res.status(503).json({ error: "Unable to verify private shipment uniqueness right now." });
+          return;
+        }
+        const queryRows = await privCheck.json();
+        const existsPrivate = Array.isArray(queryRows) && queryRows.some((row) => Boolean(row && row.document));
+        if (existsPrivate) {
+          continue;
+        }
+        recentIssuedTrackingCodes.set(candidate, nowMs + 5 * 6e4);
+        issuedCode = candidate;
+        break;
+      }
+      if (!issuedCode) {
+        res.status(503).json({ error: "Unable to allocate a unique tracking code. Please retry." });
+        return;
+      }
+      res.json({
+        trackingCode: issuedCode,
+        generatedBy: "server",
+        verifiedUnique: true,
+        issuedAtIso: new Date(nowMs).toISOString()
+      });
+    } catch (err) {
+      console.error("Tracking code generation error:", err);
+      res.status(500).json({ error: "Failed to generate unique tracking code." });
+    }
+  });
+  const computeRemainingAiBudget = (reqStartMs) => Math.max(8e3, Math.min(23e3, 24500 - (Date.now() - reqStartMs)));
+  app.post("/api/ai/analyze", async (req, res) => {
+    const reqStart = Date.now();
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+      const fetchBizContext = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ errorCode: "AUTH_REQUIRED", error: "Authentication required to access NEXORA AI." });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verifiedAccount = await verifyAiToken(token);
+      if (!verifiedAccount) {
+        res.status(401).json({ errorCode: "AUTH_INVALID", error: "Invalid or expired authentication token." });
+        return;
+      }
+      if (verifiedAccount.disabled) {
+        res.status(403).json({ errorCode: "ACCOUNT_DISABLED", error: "Account has been disabled." });
+        return;
+      }
+      if (!verifiedAccount.emailVerified) {
+        res.status(403).json({
+          errorCode: "EMAIL_NOT_VERIFIED",
+          error: "Please verify your email address before running NEXORA AI reports."
+        });
+        return;
+      }
+      const parsedBody = analyzeRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ errorCode: "AI_INVALID_REQUEST", error: "Invalid request payload for AI analysis." });
+        return;
+      }
+      const body = parsedBody.data;
+      const reportType = body.reportType || "daily_brief";
+      const rawAnalyzeLang = (body.language || "").trim().toLowerCase().split(/[-_]/)[0];
+      const langCode = rawAnalyzeLang && LANGUAGE_NAMES[rawAnalyzeLang] ? rawAnalyzeLang : "en";
+      const targetLanguage = LANGUAGE_NAMES[langCode];
+      const userPrompt = (body.prompt || "").trim().slice(0, 500);
+      let businessContext = body.businessContext;
+      if (!businessContext || !businessContext.businessName) {
+        res.status(400).json({ errorCode: "AI_INVALID_REQUEST", error: "Missing authorized business context." });
+        return;
+      }
+      const requestedBusinessId = String(body.businessId || businessContext.businessId || "").trim();
+      if (requestedBusinessId) {
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+        const accessCheck = await verifyAiBusiness(
+          firestoreBase,
+          token,
+          verifiedAccount.uid,
+          requestedBusinessId,
+          "ai"
+        );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({
+            errorCode: accessCheck.status === 503 ? "FIREBASE_ERROR" : "BUSINESS_ACCESS_DENIED",
+            error: accessCheck.error
+          });
+          return;
+        }
+        const prefetchedBizDoc = "rawBizFields" in accessCheck && accessCheck.rawBizFields ? { ...decodeFirestoreFields(accessCheck.rawBizFields), id: requestedBusinessId } : null;
+        if (!options?.aiDeps?.verifyBusinessAccess || options?.aiDeps?.fetchBusinessContext) {
+          try {
+            businessContext = await fetchBizContext({
+              firestoreBase,
+              token,
+              uid: verifiedAccount.uid,
+              ownerId: accessCheck.ownerId,
+              businessId: requestedBusinessId,
+              clientContext: businessContext,
+              ...userPrompt ? { userMessage: userPrompt } : {},
+              prefetchedBizDoc
+            });
+          } catch {
+          }
+        }
+      }
+      if (!options?.aiDeps?.generateContent && getResolvedGeminiApiKeys().length === 0) {
+        res.status(503).json({
+          aiConfigured: false,
+          errorCode: "AI_NOT_CONFIGURED",
+          error: "AI analysis requires a configured Gemini API key."
+        });
+        return;
+      }
+      const systemInstruction = [
+        "You are NEXORA AI, the international multilingual enterprise intelligence advisor inside NEXORA MAX.",
+        `LANGUAGE REQUIREMENT: Understand user questions in any supported language and write your ENTIRE response in natural, executive ${targetLanguage} using accurate regional accounting and business terminology.`,
+        "STRICT GROUNDING RULE: You must ONLY cite numbers, product names, categories, farms, shipments, and metrics explicitly present in the provided JSON businessContext.",
+        "NEVER fabricate, invent, or guess financial numbers, dates, or transactions that are not in the data.",
+        'EARLY-STAGE / ZERO-SALES RULE: Even if salesCount is 0, revenue is 0, or expenses/products are 0, NEVER say that analysis is unavailable or refuse. Acknowledge clearly that the business is at an early/starting stage (e.g. in Kiswahili: "Biashara yako iko mwanzoni, hivi ndivyo vya kufanya...") and give practical, step-by-step actions tailored to their industry, country, and currency.',
+        "For predictive reports (sales predictions or stock predictions), explicitly show the formula/reasoning derived from the recorded window (e.g., current stock vs units sold in the period) and state clearly when historical volume is too small for statistical forecasting.",
+        "Format your response cleanly with concise markdown headings and bullet points."
+      ].join(" ");
+      const taskInstructions = {
+        daily_brief: "Act as AI Business Advisor: deliver an Executive Business Brief covering total revenue, other income, cost of goods sold, operating expenses, net profit, receivables, agriculture/logistics/marketplace activity, and top 3 priorities.",
+        financial_analysis: "Perform a comprehensive Financial Analysis covering gross margin, operating expense ratio, cash collection efficiency, debt exposure, and profitability recommendations.",
+        sales_predictions: "Generate Sales Predictions & Demand Trends based strictly on recorded sales velocity, top-performing SKUs, average order value, and period duration\u2014without inventing figures.",
+        stock_predictions: "Generate Stock Predictions & Reorder Priorities by comparing current stock levels against units sold and minimum stock thresholds, quantifying stock cost vs retail value.",
+        expense_audit: "Audit operating expense categories and purchase volume relative to revenue and gross profit, highlighting key cost drivers and savings levers.",
+        custom_query: `Answer or translate insights for the user's question directly in ${targetLanguage} using the authorized metrics: "${userPrompt}"`
+      };
+      const selectedTask = taskInstructions[reportType] || taskInstructions.daily_brief;
+      const fullPrompt = [
+        `Target Output Language: ${targetLanguage} (${langCode})`,
+        `Task: ${selectedTask}`,
+        userPrompt && reportType !== "custom_query" ? `Additional user focus: ${userPrompt}` : "",
+        "",
+        "Authorized Business Data Snapshot (Real Firestore Aggregations):",
+        JSON.stringify(businessContext, null, 2)
+      ].filter(Boolean).join("\n");
+      const buildAnalyzeFallback = () => {
+        const ctx = businessContext;
+        const fin = ctx.financials || {};
+        const biz = ctx.business || {};
+        const rev = Number(fin.revenue || 0);
+        const exp = Number(fin.expensesTotal || 0);
+        const profit = Number(fin.netProfit || 0);
+        const cur = String(biz.currency || "");
+        const bizName = String(biz.name || "NEXORA MAX");
+        if (langCode === "sw") {
+          return rev === 0 ? `Muhtasari wa ${bizName} (${reportType}):
+\u2022 Mapato ya mauzo: 0 ${cur}
+\u2022 Matumizi yaliyorekodiwa: ${exp.toLocaleString()} ${cur}
+\u2022 Hatua inayofuata: Biashara yako iko mwanzoni \u2014 anza kurekodi mauzo ya kila siku na viwango vya stoo ili kupata uchambuzi wa kina zaidi. Hakuna takwimu zilizobuniwa.` : `Muhtasari wa ${bizName} (${reportType}):
+\u2022 Mapato ya mauzo (Halisi): ${rev.toLocaleString()} ${cur}
+\u2022 Matumizi (Halisi): ${exp.toLocaleString()} ${cur}
+\u2022 Faida halisi (Halisi): ${profit.toLocaleString()} ${cur}
+\u2022 Pendekezo: Kagua bidhaa zenye stoo ndogo na uwiano wa matumizi kabla ya kufanya mabadiliko yoyote ya kifedha.`;
+        }
+        return rev === 0 ? `${bizName} Summary (${reportType}):
+\u2022 Recorded sales revenue: 0 ${cur}
+\u2022 Recorded expenses: ${exp.toLocaleString()} ${cur}
+\u2022 Next step: Start logging daily sales and inventory quantities to unlock deeper trend analysis. No figures were invented.` : `${bizName} Summary (${reportType}):
+\u2022 Sales revenue (Actual): ${rev.toLocaleString()} ${cur}
+\u2022 Expenses (Actual): ${exp.toLocaleString()} ${cur}
+\u2022 Net profit (Actual): ${profit.toLocaleString()} ${cur}
+\u2022 Recommendation: Review low-stock products and expense ratios before approving any financial or stock changes.`;
+      };
+      const response = await generateAiContent(
+        {
+          model: "gemini-4-hydrogen",
+          contents: fullPrompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW
+            }
+          }
+        },
+        { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+      );
+      const summaryText = (response.text || "").trim();
+      if (!summaryText) {
+        res.status(502).json({
+          errorCode: "AI_UNAVAILABLE",
+          error: "AI service returned an empty analysis response. Please try again."
+        });
+        return;
+      }
+      const resolvedModel = response.modelVersion || "gemini-4-hydrogen";
+      res.json({
+        summary: summaryText,
+        model: resolvedModel,
+        language: langCode,
+        generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    } catch (error) {
+      const formatted = formatGeminiErrorResponse(
+        error,
+        "Unexpected server error while generating AI analysis."
+      );
+      res.status(formatted.statusCode).json({
+        errorCode: formatted.errorCode,
+        error: formatted.message,
+        ...formatted.errorStatus ? { errorStatus: formatted.errorStatus } : {},
+        ...formatted.errorReason ? { errorReason: formatted.errorReason } : {}
+      });
+    }
+  });
+  app.post("/api/ai/daily-summary", async (req, res) => {
+    const reqStart = Date.now();
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const fetchBizContext = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ error: "Authentication required to generate the Daily AI Summary." });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verifiedAccount = await verifyAiToken(token);
+      if (!verifiedAccount) {
+        res.status(401).json({ error: "Invalid or expired authentication token." });
+        return;
+      }
+      if (verifiedAccount.disabled) {
+        res.status(403).json({ error: "Account has been disabled." });
+        return;
+      }
+      if (!verifiedAccount.emailVerified) {
+        res.status(403).json({ error: "Please verify your email address before generating AI summaries." });
+        return;
+      }
+      const parsedBody = dailySummaryRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: "Invalid request payload for daily business summary." });
+        return;
+      }
+      const body = parsedBody.data;
+      const rawSummaryLang = (body.language || "").trim().toLowerCase().split(/[-_]/)[0];
+      const langCode = rawSummaryLang && LANGUAGE_NAMES[rawSummaryLang] ? rawSummaryLang : "en";
+      const targetLanguage = LANGUAGE_NAMES[langCode];
+      const todayDate = (body.todayDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)).slice(0, 20);
+      const focusArea = body.focusArea === "cashflow" || body.focusArea === "inventory" || body.focusArea === "operations" ? body.focusArea : "all";
+      let businessContext = body.businessContext;
+      if (!businessContext || !businessContext.businessName) {
+        res.status(400).json({ error: "Missing authorized business context." });
+        return;
+      }
+      const requestedBusinessId = String(body.businessId || businessContext.businessId || "").trim();
+      if (requestedBusinessId) {
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+        const accessCheck = await verifyAiBusiness(
+          firestoreBase,
+          token,
+          verifiedAccount.uid,
+          requestedBusinessId,
+          "ai"
+        );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({
+            errorCode: accessCheck.status === 503 ? "FIREBASE_ERROR" : "BUSINESS_ACCESS_DENIED",
+            error: accessCheck.error
+          });
+          return;
+        }
+        const prefetchedBizDoc = "rawBizFields" in accessCheck && accessCheck.rawBizFields ? { ...decodeFirestoreFields(accessCheck.rawBizFields), id: requestedBusinessId } : null;
+        if (!options?.aiDeps?.verifyBusinessAccess || options?.aiDeps?.fetchBusinessContext) {
+          try {
+            const enriched = await fetchBizContext({
+              firestoreBase,
+              token,
+              uid: verifiedAccount.uid,
+              ownerId: accessCheck.ownerId,
+              businessId: requestedBusinessId,
+              clientContext: businessContext,
+              prefetchedBizDoc
+            });
+            businessContext = enriched;
+          } catch {
+          }
+        }
+      }
+      const fallbackBrief = buildGroundedDailySummaryBrief(
+        businessContext,
+        langCode,
+        todayDate,
+        focusArea
+      );
+      if (getResolvedGeminiApiKeys().length === 0) {
+        res.json(fallbackBrief);
+        return;
+      }
+      const focusGuidance = {
+        all: "Provide a balanced daily executive brief spanning revenue & net profit trajectory, cash collection/debts, stock health, expenses, and active operations (agriculture/logistics/marketplace if non-zero).",
+        cashflow: "Emphasize revenue vs cash collected, outstanding customer debts, unpaid invoices, net profit margin, and cost control.",
+        inventory: "Emphasize best-selling SKUs, low-stock and out-of-stock products, stock cost vs retail potential, and immediate reorder priorities.",
+        operations: "Emphasize daily execution across sales cadence, expense efficiency, inventory readiness, shipments/fleet, farms/crops, and marketplace orders."
+      };
+      const systemInstruction = [
+        "You are the NEXORA MAX Daily Business Briefing Analyst.",
+        `LANGUAGE REQUIREMENT: Write every human-readable text field (headline, executiveOverview, trend title/metricSummary/insight, suggestion action/expectedImpact, watchouts) in natural, concise executive ${targetLanguage}. Keep enum identifiers (direction, priority, area) in exact lowercase English enum strings.`,
+        "STRICT GROUNDING RULE: Cite ONLY numbers, currency codes, product names, SKUs, categories, dates, farms, and shipments present in the provided JSON businessContext. Never invent, extrapolate ungrounded percentages, or fabricate transactions.",
+        "ZERO-SALES / EMPTY DATA RULE: Even when salesCount is 0, revenue is 0, expenses are 0, or productCount is 0, ALWAYS generate a warm, encouraging, actionable startup summary in the target language rather than saying unavailable or declining.",
+        `For example, when writing in Kiswahili for a business with 0 sales, use helpful guidance such as "Biashara yako iko mwanzoni, hivi ndivyo vya kufanya..." tailored to ${businessContext.industry} in ${businessContext.country}. Populate all financialTrends and operationalSuggestions cleanly using real 0 baselines and concrete first-step actions.`
+      ].join(" ");
+      const prompt = [
+        `Target Language: ${targetLanguage} (${langCode})`,
+        `Business Local Date: ${todayDate}`,
+        `Focus Area: ${focusArea} \u2014 ${focusGuidance[focusArea]}`,
+        "",
+        "Generate today\u2019s structured daily briefing with:",
+        "- 1 crisp headline and 2-3 sentence executiveOverview (helpful starter action plan if 0 sales recorded yet)",
+        "- 3 to 4 financialTrends grounded directly in totals, recentTrend, and expenseByCategory (use 0 baselines when no activity yet)",
+        "- 3 to 4 operationalSuggestions prioritized by urgency and linked to real operational areas",
+        "- 1 to 3 concise watchouts highlighting risks, overdue receivables, stockouts, or early-stage setup next steps",
+        "",
+        "Authorized Business Data Snapshot:",
+        JSON.stringify(businessContext, null, 2)
+      ].join("\n");
+      try {
+        const response = await runGeminiGenerateContent(
+          {
+            model: "gemini-4-hydrogen",
+            contents: prompt,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  headline: {
+                    type: Type.STRING,
+                    description: "Concise 1-line executive headline for today (max 110 characters)."
+                  },
+                  executiveOverview: {
+                    type: Type.STRING,
+                    description: "2-3 sentence grounded summary of financial position and day-to-day operational health (or helpful starting plan when 0 sales)."
+                  },
+                  financialTrends: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        title: { type: Type.STRING, description: "Short trend name (e.g., Revenue & Margin, Starting Baseline, Stock Readiness)." },
+                        metricSummary: { type: Type.STRING, description: "Compact grounded numbers with currency/units (e.g., TZS 0 \xB7 0 sales)." },
+                        direction: {
+                          type: Type.STRING,
+                          enum: ["up", "down", "stable", "attention"],
+                          description: "Trend state: up, down, stable, or attention."
+                        },
+                        insight: { type: Type.STRING, description: "1-2 sentence explanation based strictly on the recorded figures or early-stage status." }
+                      },
+                      required: ["title", "metricSummary", "direction", "insight"]
+                    }
+                  },
+                  operationalSuggestions: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        priority: {
+                          type: Type.STRING,
+                          enum: ["high", "medium", "low"],
+                          description: "Urgency level: high, medium, or low."
+                        },
+                        area: {
+                          type: Type.STRING,
+                          enum: ["inventory", "sales", "cashflow", "expenses", "logistics", "agriculture"],
+                          description: "Operational domain."
+                        },
+                        action: { type: Type.STRING, description: "Specific, actionable recommendation for today." },
+                        expectedImpact: { type: Type.STRING, description: "Short practical business outcome." }
+                      },
+                      required: ["priority", "area", "action", "expectedImpact"]
+                    }
+                  },
+                  watchouts: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: "1 to 3 short risk flags or starting steps to watch today."
+                  }
+                },
+                required: ["headline", "executiveOverview", "financialTrends", "operationalSuggestions", "watchouts"]
+              }
+            }
+          },
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+        );
+        const rawText = (response.text || "").trim();
+        const parsed = parseGeminiJsonPayload(rawText);
+        const validDirections = /* @__PURE__ */ new Set(["up", "down", "stable", "attention"]);
+        const validPriorities = /* @__PURE__ */ new Set(["high", "medium", "low"]);
+        const validAreas = /* @__PURE__ */ new Set(["inventory", "sales", "cashflow", "expenses", "logistics", "agriculture"]);
+        res.json({
+          headline: String(parsed.headline || fallbackBrief.headline).slice(0, 160),
+          executiveOverview: String(parsed.executiveOverview || fallbackBrief.executiveOverview).slice(0, 1e3),
+          financialTrends: Array.isArray(parsed.financialTrends) && parsed.financialTrends.length > 0 ? parsed.financialTrends.slice(0, 5).map((item) => ({
+            title: String(item.title || "Financial Metric").slice(0, 100),
+            metricSummary: String(item.metricSummary || "").slice(0, 120),
+            direction: validDirections.has(String(item.direction)) ? item.direction : "stable",
+            insight: String(item.insight || "").slice(0, 320)
+          })) : fallbackBrief.financialTrends,
+          operationalSuggestions: Array.isArray(parsed.operationalSuggestions) && parsed.operationalSuggestions.length > 0 ? parsed.operationalSuggestions.slice(0, 5).map((item) => ({
+            priority: validPriorities.has(String(item.priority)) ? item.priority : "medium",
+            area: validAreas.has(String(item.area)) ? item.area : "sales",
+            action: String(item.action || "").slice(0, 260),
+            expectedImpact: String(item.expectedImpact || "").slice(0, 180)
+          })) : fallbackBrief.operationalSuggestions,
+          watchouts: Array.isArray(parsed.watchouts) && parsed.watchouts.length > 0 ? parsed.watchouts.slice(0, 4).map((w) => String(w).slice(0, 220)).filter(Boolean) : fallbackBrief.watchouts,
+          model: "gemini-4-hydrogen",
+          language: langCode,
+          todayDate,
+          focusArea,
+          generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+      } catch (aiErr) {
+        const formatted = formatGeminiErrorResponse(aiErr, "Fallback activated");
+        console.warn(
+          `[NEXORA Daily Summary] Using grounded fallback (${formatted.statusCode}/${formatted.errorCode}): ${formatted.message}`
+        );
+        res.json(fallbackBrief);
+      }
+    } catch (error) {
+      console.error("Daily AI Summary Error:", error);
+      res.status(500).json({ error: "Unable to prepare business briefing right now." });
+    }
+  });
+  app.post("/api/ai/community", async (req, res) => {
+    const reqStart = Date.now();
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ error: "Authentication required to access Community AI." });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verifiedAccount = await verifyFirebaseIdToken(token);
+      if (!verifiedAccount) {
+        res.status(401).json({ error: "Invalid or expired authentication token." });
+        return;
+      }
+      if (verifiedAccount.disabled) {
+        res.status(403).json({ error: "Account has been disabled." });
+        return;
+      }
+      if (!verifiedAccount.emailVerified) {
+        res.status(403).json({ error: "Please verify your email address before using Community AI." });
+        return;
+      }
+      const parsedBody = communityAiRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: "Invalid request payload for Community AI." });
+        return;
+      }
+      const body = parsedBody.data;
+      const action = body.action || "ask";
+      const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : "en";
+      const targetLanguage = LANGUAGE_NAMES[langCode];
+      const category = (body.category || "Entrepreneurship").slice(0, 80);
+      const country = (body.country || "Global").slice(0, 80);
+      const userPrompt = (body.prompt || "").trim().slice(0, 800);
+      const contextText = (body.contextText || "").trim().slice(0, 6e3);
+      if (getResolvedGeminiApiKeys().length === 0) {
+        res.status(503).json({
+          aiConfigured: false,
+          error: "Community AI requires a configured Gemini API key."
+        });
+        return;
+      }
+      const isDraftAction = action === "draft_post" || action === "partnership_pitch";
+      const systemInstruction = [
+        "You are the NEXORA MAX Community AI Business Assistant serving African and international entrepreneurs, traders, farmers, and logistics operators.",
+        `LANGUAGE REQUIREMENT: Write your ENTIRE response in natural, clear ${targetLanguage}.`,
+        "Focus on practical B2B trade, retail & shops, wholesale & distribution, agriculture, transport, logistics, technology, finance, mobile-money cash flow, and entrepreneurship growth strategies.",
+        "Give structured, actionable bullet points tailored to real market conditions. When summarizing discussions, reference only topics present in the provided community context and avoid inventing fake statistics."
+      ].join(" ");
+      if (isDraftAction) {
+        const draftInstruction = action === "partnership_pitch" ? `Draft a clear B2B partnership proposal post for the ${category} sector in ${country}. User notes: "${userPrompt || "Seeking verified regional distribution and supply partners."}"` : `Draft an engaging business discussion or Q&A post for the ${category} sector in ${country}. User notes: "${userPrompt || "Share practical operational insights or questions."}"`;
+        const response2 = await runGeminiGenerateContent(
+          {
+            model: "gemini-4-hydrogen",
+            contents: `${draftInstruction}
+Target language: ${targetLanguage}`,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING, description: "Concise post headline under 140 characters." },
+                  content: { type: Type.STRING, description: "Well-structured post body under 1500 characters." }
+                },
+                required: ["title", "content"]
+              }
+            }
+          },
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+        );
+        const raw = (response2.text || "").trim();
+        let parsed = {};
+        try {
+          parsed = parseGeminiJsonPayload(raw);
+        } catch {
+          parsed = { title: "", content: raw };
+        }
+        res.json({
+          reply: parsed.content || raw,
+          suggestedTitle: (parsed.title || "").slice(0, 180),
+          suggestedContent: (parsed.content || raw).slice(0, 4e3),
+          model: "gemini-4-hydrogen",
+          language: langCode,
+          generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+        return;
+      }
+      const taskPrompts = {
+        ask: `Answer this entrepreneur's business question clearly in ${targetLanguage} (${category}, ${country}): "${userPrompt || "How can I expand my retail and wholesale distribution network reliably?"}"
+
+Recent community context:
+${contextText || "None"}`,
+        growth_strategy: `Suggest concrete, step-by-step business growth strategies in ${targetLanguage} for an entrepreneur in the ${category} sector in ${country}. Cover customer acquisition, supplier terms, pricing/margins, and regional partnerships.
+User context: "${userPrompt || "Scaling a growing SME sustainably"}"`,
+        solve_challenge: `Help diagnose and solve this business challenge in ${targetLanguage} for the ${category} sector in ${country}. Provide immediate tactical steps, risk mitigation, and operational fixes.
+Challenge: "${userPrompt || "Managing working capital, stockouts, and supplier delays"}"`,
+        business_ideas: `Generate 5 practical, profitable business ideas or product/service expansions in ${targetLanguage} suited for ${country} in the ${category} sector, including target customers, startup steps, and revenue model.
+Focus notes: "${userPrompt || "High-demand everyday trade and B2B opportunities"}"`,
+        summarize_feed: `Summarize the key themes, opportunities, and unanswered questions from these NEXORA MAX Community discussions in ${targetLanguage}:
+
+${contextText || "No recent posts provided."}`,
+        qa_advice: `Provide structured expert advice on this business question in ${category} (${country}): "${userPrompt}"
+
+Related community context:
+${contextText || "None"}`
+      };
+      const response = await runGeminiGenerateContent(
+        {
+          model: "gemini-4-hydrogen",
+          contents: taskPrompts[action] || taskPrompts.ask,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+          }
+        },
+        { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+      );
+      const replyText = (response.text || "").trim();
+      if (!replyText) {
+        res.status(502).json({ error: "Community AI returned an empty response." });
+        return;
+      }
+      res.json({
+        reply: replyText,
+        model: "gemini-4-hydrogen",
+        language: langCode,
+        generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    } catch (error) {
+      console.error("Community AI Error:", error);
+      const formatted = formatGeminiErrorResponse(
+        error,
+        "Unexpected server error in Community AI."
+      );
+      res.status(formatted.statusCode).json({
+        errorCode: formatted.errorCode,
+        error: formatted.message
+      });
+    }
+  });
+  app.get("/api/admin/session", async (req, res) => {
+    const check = await verifyAdminAccount(req.headers.authorization);
+    if (!check.ok) {
+      res.status(check.status).json({ authorized: false, error: check.error });
+      return;
+    }
+    res.json({
+      authorized: true,
+      uid: check.account.uid,
+      email: check.account.email,
+      lastLoginAt: check.account.lastLoginAt || null,
+      checkedAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  });
+  app.post("/api/admin/users/:uid/status", async (req, res) => {
+    const check = await verifyAdminAccount(req.headers.authorization);
+    if (!check.ok) {
+      res.status(check.status).json({ error: check.error });
+      return;
+    }
+    const targetUid = typeof req.params.uid === "string" ? req.params.uid.trim() : "";
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+      res.status(400).json({ error: "Invalid target user ID." });
+      return;
+    }
+    const parsedStatus = adminUserStatusSchema.safeParse(req.body);
+    if (!parsedStatus.success) {
+      res.status(400).json({ error: 'accountStatus must be "active" or "suspended".' });
+      return;
+    }
+    const body = parsedStatus.data;
+    if (targetUid === check.account.uid) {
+      res.status(400).json({ error: "Administrators cannot suspend or modify their own active status." });
+      return;
+    }
+    try {
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const baseDocPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId || "(default)"}/documents`;
+      const privateRes = await fetch(
+        `https://firestore.googleapis.com/v1/${baseDocPath}/users/${encodeURIComponent(targetUid)}/private/info`,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${check.token}` }
+        }
+      );
+      if (privateRes.ok) {
+        const privateJson = await privateRes.json();
+        const targetEmail = (privateJson.fields?.email?.stringValue || "").trim().toLowerCase();
+        if (targetEmail === OWNER_ADMIN_EMAIL && body.accountStatus === "suspended") {
+          res.status(400).json({ error: "The authorized owner account cannot be suspended." });
+          return;
+        }
+      }
+      const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId
+      )}/databases/${dbId}/documents:commit`;
+      const commitRes = await fetch(commitUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${check.token}`
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: `${baseDocPath}/users/${targetUid}`,
+                fields: {
+                  accountStatus: { stringValue: body.accountStatus }
+                }
+              },
+              updateMask: { fieldPaths: ["accountStatus"] },
+              updateTransforms: [
+                {
+                  fieldPath: "updatedAt",
+                  setToServerValue: "REQUEST_TIME"
+                }
+              ]
+            }
+          ]
+        })
+      });
+      if (!commitRes.ok) {
+        res.status(commitRes.status === 403 ? 403 : 502).json({
+          error: "Failed to update user account status."
+        });
+        return;
+      }
+      res.json({
+        uid: targetUid,
+        accountStatus: body.accountStatus,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    } catch (error) {
+      console.error("Admin user status update error:", error);
+      res.status(500).json({ error: "Unexpected server error updating user status." });
+    }
+  });
+  async function generateGroundedDailyInsights(metrics, langCode, totalBudgetMs = 23e3) {
+    const targetLanguage = LANGUAGE_NAMES[langCode] || "English";
+    if (getResolvedGeminiApiKeys().length === 0) {
+      return {
+        aiInsights: buildFallbackDailyAiInsights(metrics, langCode),
+        model: "deterministic-ledger-engine"
+      };
+    }
+    try {
+      const systemInstruction = [
+        "You are the NEXORA MAX AI Business Assistant generating a Daily Business Report.",
+        `LANGUAGE REQUIREMENT: Write every field in clear, natural ${targetLanguage}.`,
+        "CRITICAL GROUNDING RULE: ONLY cite numbers, currency amounts, SKU names, customer names, due dates, and percentages present in the provided JSON businessMetrics.",
+        "NEVER invent, fabricate, or guess any transaction, customer, debt, inventory item, or stock forecast figure not explicitly present in the input.",
+        'If a stock item has dataSufficiency === "insufficient_history", explicitly state that historical sales data is insufficient rather than inventing days remaining or restock quantities.',
+        "When verified data exists, incorporate: (1) today vs previousDaySummary performance changes, (2) urgent follow-up for debtSummary overdue or due-today customers, (3) restock quantities from stockForecasts and slowMovingProducts review, and (4) rising expenses when expenseChangePct is elevated.",
+        'If totalDailySales and totalDailyExpenses are 0, NEVER say unavailable; warmly explain that the business is at an early stage (e.g. "Biashara yako iko mwanzoni, hivi ndivyo vya kufanya..." in Swahili) and offer practical steps to record starter stock, first sales, and expenses.',
+        "Keep every recommendation practical, specific to the recorded data, and easy to act on today."
+      ].join(" ");
+      const compactMetrics = {
+        ...metrics,
+        productsSold: Array.isArray(metrics.productsSold) ? metrics.productsSold.slice(0, 10) : [],
+        lowStockProducts: Array.isArray(metrics.lowStockProducts) ? metrics.lowStockProducts.slice(0, 10) : [],
+        stockForecasts: Array.isArray(metrics.stockForecasts) ? metrics.stockForecasts.slice(0, 10) : [],
+        slowMovingProducts: Array.isArray(metrics.slowMovingProducts) ? metrics.slowMovingProducts.slice(0, 8) : [],
+        importantChanges: Array.isArray(metrics.importantChanges) ? metrics.importantChanges.slice(0, 6) : [],
+        expenseCategoriesToday: Array.isArray(metrics.expenseCategoriesToday) ? metrics.expenseCategoriesToday.slice(0, 8) : []
+      };
+      const response = await runGeminiGenerateContent(
+        {
+          model: "gemini-4-hydrogen",
+          contents: `Daily business metrics JSON for ${metrics.businessName} on ${metrics.reportDate}:
+${JSON.stringify(compactMetrics)}
+Respond in ${targetLanguage}.`,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                headline: { type: Type.STRING },
+                dailyInsight: { type: Type.STRING },
+                salesAnalysis: { type: Type.STRING },
+                expenseAnalysis: { type: Type.STRING },
+                stockRecommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
+                suggestions: { type: Type.ARRAY, items: { type: Type.STRING } }
+              },
+              required: [
+                "headline",
+                "dailyInsight",
+                "salesAnalysis",
+                "expenseAnalysis",
+                "stockRecommendations",
+                "suggestions"
+              ]
+            }
+          }
+        },
+        { timeoutMs: 12e3, totalBudgetMs: Math.max(4e3, totalBudgetMs) }
+      );
+      const rawText = (response.text || "").trim();
+      const parsed = parseGeminiJsonPayload(rawText);
+      const fallback = buildFallbackDailyAiInsights(metrics, langCode);
+      const usedModel = response.modelVersion || "gemini-4-hydrogen";
+      return {
+        aiInsights: {
+          headline: String(parsed.headline || fallback.headline).slice(0, 200),
+          dailyInsight: String(parsed.dailyInsight || fallback.dailyInsight).slice(0, 1500),
+          salesAnalysis: String(parsed.salesAnalysis || fallback.salesAnalysis).slice(0, 1500),
+          expenseAnalysis: String(parsed.expenseAnalysis || fallback.expenseAnalysis).slice(0, 1500),
+          stockRecommendations: Array.isArray(parsed.stockRecommendations) && parsed.stockRecommendations.length > 0 ? parsed.stockRecommendations.slice(0, 10).map((s) => String(s).slice(0, 300)) : fallback.stockRecommendations,
+          suggestions: Array.isArray(parsed.suggestions) && parsed.suggestions.length > 0 ? parsed.suggestions.slice(0, 10).map((s) => String(s).slice(0, 300)) : fallback.suggestions
+        },
+        model: usedModel
+      };
+    } catch (err) {
+      const formatted = formatGeminiErrorResponse(err, "Fallback activated");
+      console.info(
+        `[NEXORA Daily Insights] Using deterministic ledger engine (${formatted.statusCode}/${formatted.errorCode}): ${formatted.message}`
+      );
+      return {
+        aiInsights: buildFallbackDailyAiInsights(metrics, langCode),
+        model: "deterministic-ledger-engine"
+      };
+    }
+  }
+  async function mintGoogleServiceAccessToken(serviceAccountJson) {
+    try {
+      const sa = JSON.parse(serviceAccountJson);
+      if (!sa.client_email || !sa.private_key) return null;
+      const nowSec = Math.floor(Date.now() / 1e3);
+      const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+      const payload = Buffer.from(
+        JSON.stringify({
+          iss: sa.client_email,
+          sub: sa.client_email,
+          aud: sa.token_uri || "https://oauth2.googleapis.com/token",
+          scope: "https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging",
+          iat: nowSec,
+          exp: nowSec + 3600
+        })
+      ).toString("base64url");
+      const signer = crypto3.createSign("RSA-SHA256");
+      signer.update(`${header}.${payload}`);
+      const signature = signer.sign(sa.private_key, "base64url");
+      const assertion = `${header}.${payload}.${signature}`;
+      const tokenRes = await fetch(sa.token_uri || "https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+          assertion
+        })
+      });
+      if (!tokenRes.ok) return null;
+      const json = await tokenRes.json();
+      return json.access_token || null;
+    } catch {
+      return null;
+    }
+  }
+  function fromFirestoreValue(val) {
+    if (!val) return void 0;
+    if ("stringValue" in val) return val.stringValue;
+    if ("integerValue" in val) return Number(val.integerValue);
+    if ("doubleValue" in val) return Number(val.doubleValue);
+    if ("booleanValue" in val) return val.booleanValue;
+    if ("nullValue" in val) return null;
+    if ("timestampValue" in val) return val.timestampValue;
+    if ("geoPointValue" in val) return val.geoPointValue;
+    if ("mapValue" in val) {
+      const fields = val.mapValue?.fields || {};
+      const out = {};
+      for (const [k, v] of Object.entries(fields)) {
+        out[k] = fromFirestoreValue(v);
+      }
+      return out;
+    }
+    if ("arrayValue" in val) {
+      const values = val.arrayValue?.values || [];
+      return values.map((v) => fromFirestoreValue(v));
+    }
+    return void 0;
+  }
+  function toFirestoreValue(val) {
+    if (val === null || val === void 0) return { nullValue: null };
+    if (typeof val === "boolean") return { booleanValue: val };
+    if (typeof val === "number") {
+      return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+    }
+    if (typeof val === "string") return { stringValue: val };
+    if (Array.isArray(val)) {
+      return { arrayValue: { values: val.map((item) => toFirestoreValue(item)) } };
+    }
+    if (typeof val === "object") {
+      const fields = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (v !== void 0) {
+          fields[k] = toFirestoreValue(v);
+        }
+      }
+      return { mapValue: { fields } };
+    }
+    return { stringValue: String(val) };
+  }
+  function decodeFirestoreFields(fields) {
+    if (!fields) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
+  async function fetchAuthorizedBusinessAiContext(params) {
+    const {
+      firestoreBase,
+      token,
+      ownerId,
+      businessId,
+      clientContext,
+      userMessage = "",
+      prefetchedBizDoc = null
+    } = params;
+    const round2Local = (n) => Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+    const lowerMsg = userMessage.toLowerCase();
+    const isSimpleGreeting = lowerMsg.trim().length > 0 && lowerMsg.trim().length <= 28 && /^(hi|hello|hey|habari|mambo|sasa|salama|shikamoo|asante|thanks|thank you|bonjour|salut|merci|hola|ok|okay|sawa|poa|bye|kwaheri)[\s!.?,]*$/i.test(
+      lowerMsg.trim()
+    );
+    const hasClientTotals = Boolean(clientContext.totals) && typeof clientContext.totals === "object";
+    if (isSimpleGreeting && hasClientTotals) {
+      return clientContext;
+    }
+    const wantsLogistics = /mzigo|mizigo|shipment|cargo|delivery|gari|magari|truck|bus|fleet|vehicle|trip|safari|gps|location|mahali|tracking|track|geofence|dereva|driver|transit|route|satellite/i.test(
+      lowerMsg
+    );
+    const wantsSecurity = /security|usalama|fraud|udanganyifu|audit|alert|tahadhari|wizi|anomaly|ukaguzi|suspicious/i.test(
+      lowerMsg
+    );
+    const wantsWeeklyHistory = /week|wiki|jumapili|jumatatu|trend|mwenendo|compare|linganisha|past|zamani|history|historia|month|mwezi|report|ripoti/i.test(
+      lowerMsg
+    );
+    const wantsCustomers = /customer|mteja|wateja|client|buyer|credit|mkopo|deni|madeni|debt|owe|payable|receivable|supplier|msambazaji/i.test(
+      lowerMsg
+    );
+    const isBroadQuestion = !lowerMsg.trim() || /summary|muhtasari|overview|status|hali|performance|utendaji|analysis|uchambuzi|advise|advice|ushauri|recommend|pendekeza|biashara|business|everything|yote/i.test(
+      lowerMsg
+    );
+    const timedFetch = async (url, init) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      try {
+        return await fetch(url, { ...init, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const queryStatusMap = /* @__PURE__ */ new Map();
+    const recordQueryStatus = (key, status) => {
+      const prev = queryStatusMap.get(key);
+      if (prev === "ok") return;
+      if (status === "ok" || !prev) {
+        queryStatusMap.set(key, status);
+      } else if (prev === "unavailable" && status === "permission_denied") {
+        queryStatusMap.set(key, status);
+      }
+    };
+    const queryCollection = async (collectionId, whereClause, parentSubpath = "", rowLimit = 250) => {
+      const cleanParent = parentSubpath ? `/${parentSubpath.replace(/^\/+/, "")}` : "";
+      const url = `${firestoreBase}/documents${cleanParent}:runQuery`;
+      try {
+        const res = await timedFetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId }],
+              ...whereClause ? { where: whereClause } : {},
+              limit: rowLimit
+            }
+          })
+        });
+        if (!res.ok) {
+          const errSnippet = (await res.text().catch(() => "")).slice(0, 180);
+          recordQueryStatus(collectionId, res.status === 403 ? "permission_denied" : "unavailable");
+          console.warn(
+            `[NEXORA AI Context] queryCollection failed collection=${collectionId} business=${businessId} status=${res.status}: ${errSnippet}`
+          );
+          return [];
+        }
+        const rows = await res.json().catch(() => []);
+        recordQueryStatus(collectionId, "ok");
+        if (!Array.isArray(rows)) return [];
+        return rows.filter((row) => row.document?.name).map((row) => {
+          const docId = row.document.name.split("/").pop() || "";
+          const decoded = decodeFirestoreFields(row.document.fields);
+          return { ...decoded, id: String(decoded.id || docId) };
+        });
+      } catch (err) {
+        recordQueryStatus(collectionId, "unavailable");
+        console.warn(
+          `[NEXORA AI Context] queryCollection error collection=${collectionId} business=${businessId}:`,
+          err instanceof Error ? err.message : "unknown error"
+        );
+        return [];
+      }
+    };
+    const getBizDoc = async () => {
+      if (prefetchedBizDoc) return prefetchedBizDoc;
+      try {
+        const res = await timedFetch(
+          `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
+          {
+            method: "GET",
+            headers: { Authorization: `Bearer ${token}` }
+          }
+        );
+        if (!res.ok) return null;
+        const json = await res.json().catch(() => null);
+        if (!json?.fields) return null;
+        return { ...decodeFirestoreFields(json.fields), id: businessId };
+      } catch (err) {
+        console.warn(
+          `[NEXORA AI Context] getBizDoc error business=${businessId}:`,
+          err instanceof Error ? err.message : "unknown error"
+        );
+        return null;
+      }
+    };
+    const bizOwnerFilter = {
+      compositeFilter: {
+        op: "AND",
+        filters: [
+          { fieldFilter: { field: { fieldPath: "ownerId" }, op: "EQUAL", value: { stringValue: ownerId } } },
+          { fieldFilter: { field: { fieldPath: "businessId" }, op: "EQUAL", value: { stringValue: businessId } } }
+        ]
+      }
+    };
+    const emptyArr = Promise.resolve([]);
+    const includeLogistics = wantsLogistics || isBroadQuestion;
+    const includeSecurity = wantsSecurity;
+    const includeWeekly = wantsWeeklyHistory || isBroadQuestion;
+    const includeCustomers = wantsCustomers || isBroadQuestion;
+    const queryBatch = Promise.allSettled([
+      getBizDoc(),
+      queryCollection("products", bizOwnerFilter, "", 250),
+      queryCollection("sales", void 0, `businesses/${encodeURIComponent(businessId)}`, 250),
+      queryCollection("sales", bizOwnerFilter, "", 250),
+      queryCollection("expenses", bizOwnerFilter, "", 250),
+      queryCollection("incomes", bizOwnerFilter, "", 150),
+      queryCollection("purchases", bizOwnerFilter, "", 150),
+      queryCollection("debts", bizOwnerFilter, "", 200),
+      includeCustomers ? queryCollection("debt_payments", bizOwnerFilter, "", 200) : emptyArr,
+      includeWeekly ? queryCollection("weekly_business_reports", bizOwnerFilter, "", 12) : emptyArr,
+      includeCustomers ? queryCollection("customers", bizOwnerFilter, "", 200) : emptyArr,
+      includeLogistics ? queryCollection("shipments", bizOwnerFilter, "", 100) : emptyArr,
+      includeLogistics ? queryCollection("vehicles", bizOwnerFilter, "", 80) : emptyArr,
+      includeLogistics ? queryCollection("vehicle_trips", bizOwnerFilter, "", 60) : emptyArr,
+      includeLogistics ? queryCollection("gps_devices", bizOwnerFilter, "", 60) : emptyArr,
+      includeLogistics ? queryCollection("live_locations", bizOwnerFilter, "", 60) : emptyArr,
+      includeLogistics ? queryCollection("geofences", bizOwnerFilter, "", 50) : emptyArr,
+      includeSecurity ? queryCollection("security_audit_logs", bizOwnerFilter, "", 40) : emptyArr
+    ]);
+    const settled = await Promise.race([
+      queryBatch,
+      new Promise((resolve) => setTimeout(() => resolve(null), 3200))
+    ]);
+    if (!settled) {
+      console.warn(
+        `[NEXORA AI Context] Overall context budget (3200ms) reached for business=${businessId}; using client snapshot.`
+      );
+      return {
+        ...clientContext,
+        serverVerifiedSource: "client_snapshot",
+        dataAccessMeta: {
+          source: "client_snapshot",
+          unavailableSections: [{ section: "firestore_live", reason: "unavailable" }]
+        }
+      };
+    }
+    const readArr = (idx) => {
+      const entry = settled[idx];
+      return entry && entry.status === "fulfilled" && Array.isArray(entry.value) ? entry.value : [];
+    };
+    const bizDoc = settled[0]?.status === "fulfilled" ? settled[0].value : null;
+    const products = readArr(1).filter((p) => p.status !== "archived");
+    const mergedSales = mergeSalesRecords(readArr(2), readArr(3)).filter(
+      (s) => !s.businessId || s.businessId === businessId
+    );
+    const expenses = readArr(4);
+    const incomes = readArr(5);
+    const purchases = readArr(6);
+    const debts = readArr(7);
+    const debtPayments = readArr(8);
+    const weeklyReports = readArr(9).sort(
+      (a, b) => String(b.weekStartDate || "").localeCompare(String(a.weekStartDate || ""))
+    );
+    const customers = readArr(10);
+    const shipments = readArr(11);
+    const vehicles = readArr(12);
+    const vehicleTrips = readArr(13);
+    const gpsDevices = readArr(14);
+    const liveLocations = readArr(15);
+    const geofences = readArr(16);
+    const securityAuditLogs = readArr(17);
+    const hasServerData = Boolean(bizDoc) || products.length > 0 || mergedSales.length > 0 || expenses.length > 0 || debts.length > 0 || weeklyReports.length > 0 || customers.length > 0 || shipments.length > 0 || vehicles.length > 0 || geofences.length > 0;
+    const unavailableSections = [];
+    for (const [section, status] of queryStatusMap.entries()) {
+      if (status !== "ok") {
+        unavailableSections.push({ section, reason: status });
+      }
+    }
+    if (!hasServerData) {
+      return {
+        ...clientContext,
+        serverVerifiedSource: "client_snapshot",
+        dataAccessMeta: {
+          source: "client_snapshot",
+          unavailableSections
+        }
+      };
+    }
+    const effectiveTz = resolveWeeklyCycleTimezone(
+      String(bizDoc?.timezone || clientContext.timezone || WEEKLY_CYCLE_TIMEZONE)
+    );
+    const currentBounds = getWeeklyCycleBounds(/* @__PURE__ */ new Date(), effectiveTz);
+    const todayIso = currentBounds.referenceDateKey;
+    const rolling7dStart = addDaysToIsoDate(todayIso, -6);
+    const productById = new Map(products.map((p) => [p.id, p]));
+    const closedWeeklyReports = weeklyReports.filter((w) => w.status === "closed");
+    const todaySales = mergedSales.filter((s) => resolveSaleDateKey(s, effectiveTz) === todayIso);
+    const todayExpensesList = expenses.filter(
+      (e) => String(e.expenseDate || e.createdAt || "").slice(0, 10) === todayIso
+    );
+    const todayIncomesList = incomes.filter(
+      (i) => String(i.incomeDate || i.createdAt || "").slice(0, 10) === todayIso
+    );
+    const todaySalesRevenue = round2Local(todaySales.reduce((a, s) => a + Number(s.totalAmount || 0), 0));
+    const todayOtherIncome = round2Local(todayIncomesList.reduce((a, i) => a + Number(i.amount || 0), 0));
+    const todayRevenue = round2Local(todaySalesRevenue + todayOtherIncome);
+    const todayCashCollected = round2Local(
+      todaySales.reduce((a, s) => a + Number(s.amountPaid || 0), 0) + todayOtherIncome
+    );
+    const todayCogs = round2Local(todaySales.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const todayExpenses = round2Local(todayExpensesList.reduce((a, e) => a + Number(e.amount || 0), 0));
+    const todayNetProfit = round2Local(todayRevenue - todayCogs - todayExpenses);
+    const todayProdMap = /* @__PURE__ */ new Map();
+    for (const sale of todaySales) {
+      const items = Array.isArray(sale.items) ? sale.items : [];
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const key = item.productId || item.productName || "item";
+        const prev = todayProdMap.get(key);
+        if (prev) {
+          prev.unitsSold = round2Local(prev.unitsSold + Number(item.quantity || 0));
+          prev.revenue = round2Local(prev.revenue + Number(item.lineTotal || 0));
+        } else {
+          todayProdMap.set(key, {
+            name: item.productName || productById.get(key)?.name || "Item",
+            unitsSold: round2Local(Number(item.quantity || 0)),
+            revenue: round2Local(Number(item.lineTotal || 0))
+          });
+        }
+      }
+    }
+    const bizCurrency = String(bizDoc?.currency || clientContext.currency || "TZS");
+    const bizName = String(bizDoc?.name || clientContext.businessName || "Business");
+    const currentWeekLive = computeWeeklyBusinessReport({
+      businessId,
+      ownerId,
+      businessName: bizName,
+      currency: bizCurrency,
+      timezone: effectiveTz,
+      weekStartDate: currentBounds.weekStartDate,
+      status: "open",
+      generationSource: "manual",
+      sales: mergedSales,
+      expenses,
+      incomes,
+      purchases,
+      products,
+      debts,
+      debtPayments,
+      previousWeekReport: closedWeeklyReports[0] || null
+    });
+    const sales7d = mergedSales.filter((s) => {
+      const d = resolveSaleDateKey(s, effectiveTz);
+      return d >= rolling7dStart && d <= todayIso;
+    });
+    const expenses7d = expenses.filter((e) => {
+      const d = String(e.expenseDate || e.createdAt || "").slice(0, 10);
+      return d >= rolling7dStart && d <= todayIso;
+    });
+    const incomes7d = incomes.filter((i) => {
+      const d = String(i.incomeDate || i.createdAt || "").slice(0, 10);
+      return d >= rolling7dStart && d <= todayIso;
+    });
+    const salesRev7d = round2Local(sales7d.reduce((a, s) => a + Number(s.totalAmount || 0), 0));
+    const otherInc7d = round2Local(incomes7d.reduce((a, i) => a + Number(i.amount || 0), 0));
+    const rev7d = round2Local(salesRev7d + otherInc7d);
+    const cogs7d = round2Local(sales7d.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const exp7d = round2Local(expenses7d.reduce((a, e) => a + Number(e.amount || 0), 0));
+    const gross7d = round2Local(rev7d - cogs7d);
+    const net7d = round2Local(gross7d - exp7d);
+    const prod7dMap = /* @__PURE__ */ new Map();
+    for (const s of sales7d) {
+      const items = Array.isArray(s.items) ? s.items : [];
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const key = item.productId || item.productName || "item";
+        const prod = productById.get(key);
+        const prev = prod7dMap.get(key);
+        if (prev) {
+          prev.unitsSold = round2Local(prev.unitsSold + Number(item.quantity || 0));
+          prev.revenue = round2Local(prev.revenue + Number(item.lineTotal || 0));
+        } else {
+          prod7dMap.set(key, {
+            name: item.productName || prod?.name || "Item",
+            unitsSold: round2Local(Number(item.quantity || 0)),
+            revenue: round2Local(Number(item.lineTotal || 0)),
+            currentStock: prod ? Number(prod.quantity || 0) : 0
+          });
+        }
+      }
+    }
+    const allTopMap = /* @__PURE__ */ new Map();
+    for (const s of mergedSales) {
+      const items = Array.isArray(s.items) ? s.items : [];
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const key = item.productId || item.productName || "item";
+        const prod = productById.get(key);
+        const prev = allTopMap.get(key);
+        if (prev) {
+          prev.unitsSold = round2Local(prev.unitsSold + Number(item.quantity || 0));
+          prev.revenue = round2Local(prev.revenue + Number(item.lineTotal || 0));
+        } else {
+          allTopMap.set(key, {
+            name: item.productName || prod?.name || "Item",
+            unitsSold: round2Local(Number(item.quantity || 0)),
+            revenue: round2Local(Number(item.lineTotal || 0)),
+            currentStock: prod ? Number(prod.quantity || 0) : 0
+          });
+        }
+      }
+    }
+    const lowStockProducts = products.filter((p) => Number(p.quantity || 0) <= Number(p.minStockLevel || 0)).sort((a, b) => Number(a.quantity || 0) - Number(b.quantity || 0)).slice(0, 10).map((p) => ({
+      name: p.name,
+      sku: p.sku,
+      quantity: Number(p.quantity || 0),
+      minStockLevel: Number(p.minStockLevel || 0),
+      unit: p.unit || "pcs"
+    }));
+    const openCustomerDebts = debts.filter(
+      (d) => d.debtType === "customer" && d.status !== "paid" && Number(d.remainingBalance || 0) > 0
+    );
+    const openBusinessDebts = debts.filter(
+      (d) => d.debtType === "business" && d.status !== "paid" && Number(d.remainingBalance || 0) > 0
+    );
+    const creditSalesOutstanding = round2Local(
+      mergedSales.reduce((a, s) => a + Math.max(0, Number(s.balanceDue || 0)), 0)
+    );
+    const overdueCustomerDebts = openCustomerDebts.filter(
+      (d) => d.status === "overdue" || d.dueDate && String(d.dueDate).slice(0, 10) < todayIso
+    );
+    const overdueBusinessDebts = openBusinessDebts.filter(
+      (d) => d.status === "overdue" || d.dueDate && String(d.dueDate).slice(0, 10) < todayIso
+    );
+    const allSalesRev = round2Local(mergedSales.reduce((a, s) => a + Number(s.totalAmount || 0), 0));
+    const allOtherInc = round2Local(incomes.reduce((a, i) => a + Number(i.amount || 0), 0));
+    const allRev = round2Local(allSalesRev + allOtherInc);
+    const allCash = round2Local(
+      mergedSales.reduce((a, s) => a + Number(s.amountPaid || 0), 0) + allOtherInc
+    );
+    const allCogs = round2Local(mergedSales.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const allExp = round2Local(expenses.reduce((a, e) => a + Number(e.amount || 0), 0));
+    const allPurchases = round2Local(purchases.reduce((a, p) => a + Number(p.totalCost || 0), 0));
+    const allGross = round2Local(allRev - allCogs);
+    const allNet = round2Local(allGross - allExp);
+    const stockCostValue = round2Local(
+      products.reduce((a, p) => a + Math.max(0, Number(p.quantity || 0)) * Math.max(0, Number(p.costPrice || 0)), 0)
+    );
+    const stockRetailValue = round2Local(
+      products.reduce((a, p) => a + Math.max(0, Number(p.quantity || 0)) * Math.max(0, Number(p.sellingPrice || 0)), 0)
+    );
+    const allExpenseCats = /* @__PURE__ */ new Map();
+    for (const e of expenses) {
+      const cat = String(e.category || "other");
+      allExpenseCats.set(cat, round2Local((allExpenseCats.get(cat) || 0) + Number(e.amount || 0)));
+    }
+    const clientTotals = clientContext.totals || {};
+    const verifiedAllTimeTotals = {
+      salesRevenue: allSalesRev,
+      otherIncome: allOtherInc,
+      revenue: allRev,
+      cashCollected: allCash,
+      cogs: allCogs,
+      grossProfit: allGross,
+      expenses: allExp,
+      purchasesTotal: allPurchases,
+      netProfit: allNet,
+      profitMarginPct: allRev > 0 ? round2Local(allNet / allRev * 100) : 0,
+      outstandingDebts: creditSalesOutstanding,
+      unpaidInvoicesCount: mergedSales.filter((s) => Number(s.balanceDue || 0) > 0).length,
+      stockCostValue,
+      stockRetailValue,
+      salesCount: mergedSales.length,
+      productCount: products.length,
+      lowStockCount: lowStockProducts.length
+    };
+    return {
+      ...clientContext,
+      businessId,
+      businessName: bizName,
+      industry: String(bizDoc?.industry || clientContext.industry || ""),
+      country: String(bizDoc?.country || clientContext.country || ""),
+      currency: bizCurrency,
+      timezone: effectiveTz,
+      todayDate: todayIso,
+      serverVerifiedSource: unavailableSections.length > 0 ? "firestore_partial" : "firestore_live",
+      dataAccessMeta: {
+        source: unavailableSections.length > 0 ? "firestore_partial" : "firestore_live",
+        unavailableSections
+      },
+      todayMetrics: {
+        date: todayIso,
+        salesCount: todaySales.length,
+        salesRevenue: todaySalesRevenue,
+        otherIncome: todayOtherIncome,
+        revenue: todayRevenue,
+        cashCollected: todayCashCollected,
+        cogs: todayCogs,
+        expenses: todayExpenses,
+        netProfit: todayNetProfit,
+        topProductsToday: Array.from(todayProdMap.values()).sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue).slice(0, 5)
+      },
+      weeklyMetrics: {
+        periodLabel: "Last 7 days",
+        salesCount: sales7d.length,
+        salesRevenue: salesRev7d,
+        otherIncome: otherInc7d,
+        revenue: rev7d,
+        cogs: cogs7d,
+        grossProfit: gross7d,
+        expenses: exp7d,
+        netProfit: net7d,
+        profitMarginPct: rev7d > 0 ? round2Local(net7d / rev7d * 100) : 0,
+        topProductsByUnits: Array.from(prod7dMap.values()).sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue).slice(0, 5)
+      },
+      weeklyCycle: {
+        timezone: WEEKLY_CYCLE_TIMEZONE,
+        currentWeek: {
+          weekStartDate: currentWeekLive.weekStartDate,
+          weekEndDate: currentWeekLive.weekEndDate,
+          totalSales: currentWeekLive.totalSales,
+          salesCount: currentWeekLive.salesCount,
+          otherIncome: currentWeekLive.otherIncome,
+          cogs: currentWeekLive.cogs,
+          totalExpenses: currentWeekLive.totalExpenses,
+          grossProfit: currentWeekLive.grossProfit,
+          netProfit: currentWeekLive.netProfit,
+          profitMarginPct: currentWeekLive.profitMarginPct,
+          paymentsReceived: currentWeekLive.paymentsReceived,
+          outstandingCustomerDebts: currentWeekLive.outstandingCustomerDebts,
+          supplierDebts: currentWeekLive.supplierDebts,
+          topProducts: currentWeekLive.productsSold.slice(0, 8),
+          previousWeekComparison: currentWeekLive.previousWeekComparison ?? null
+        },
+        recentClosedWeeks: closedWeeklyReports.slice(0, 4).map((w) => ({
+          weekStartDate: w.weekStartDate,
+          weekEndDate: w.weekEndDate,
+          totalSales: w.totalSales,
+          salesCount: w.salesCount,
+          totalExpenses: w.totalExpenses,
+          netProfit: w.netProfit,
+          paymentsReceived: w.paymentsReceived,
+          outstandingCustomerDebts: w.outstandingCustomerDebts,
+          supplierDebts: w.supplierDebts,
+          topSellingProduct: w.businessStats?.topSellingProduct || null
+        }))
+      },
+      totals: Object.keys(clientTotals).length > 0 && Number(clientTotals.salesCount || 0) > 0 ? clientTotals : verifiedAllTimeTotals,
+      verifiedAllTimeTotals,
+      debtSummary: {
+        customerDebts: {
+          label: "MADENI YA WATEJA",
+          totalAmount: currentWeekLive.outstandingCustomerDebts,
+          openCount: currentWeekLive.unpaidCustomerDebtsCount,
+          overdueAmount: round2Local(
+            overdueCustomerDebts.reduce((a, d) => a + Number(d.remainingBalance || 0), 0)
+          ),
+          overdueCount: overdueCustomerDebts.length,
+          topOpenDebts: openCustomerDebts.slice().sort((a, b) => Number(b.remainingBalance || 0) - Number(a.remainingBalance || 0)).slice(0, 5).map((d) => ({
+            counterpartyName: d.counterpartyName,
+            remainingBalance: Number(d.remainingBalance || 0),
+            dueDate: d.dueDate,
+            status: d.status
+          }))
+        },
+        businessDebts: {
+          label: "MADENI YA BIASHARA",
+          totalAmount: currentWeekLive.supplierDebts,
+          openCount: currentWeekLive.unpaidSupplierDebtsCount,
+          overdueAmount: round2Local(
+            overdueBusinessDebts.reduce((a, d) => a + Number(d.remainingBalance || 0), 0)
+          ),
+          topOpenDebts: openBusinessDebts.slice().sort((a, b) => Number(b.remainingBalance || 0) - Number(a.remainingBalance || 0)).slice(0, 5).map((d) => ({
+            counterpartyName: d.counterpartyName,
+            remainingBalance: Number(d.remainingBalance || 0),
+            dueDate: d.dueDate,
+            status: d.status
+          }))
+        },
+        totalCreditSalesReceivables: creditSalesOutstanding,
+        combinedDebtsTotal: round2Local(
+          currentWeekLive.outstandingCustomerDebts + currentWeekLive.supplierDebts
+        )
+      },
+      topProducts: Array.from(allTopMap.values()).sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue).slice(0, 8),
+      lowStockProducts,
+      expenseByCategory: Array.from(allExpenseCats.entries()).map(([category, amount]) => ({
+        category,
+        amount,
+        percentage: allExp > 0 ? round2Local(amount / allExp * 100) : 0
+      })).sort((a, b) => b.amount - a.amount).slice(0, 8),
+      customersSummary: (() => {
+        const spentByCustName = /* @__PURE__ */ new Map();
+        for (const s of mergedSales) {
+          const key = (s.customerName || "").trim().toLowerCase();
+          if (key) spentByCustName.set(key, round2Local((spentByCustName.get(key) || 0) + Number(s.totalAmount || 0)));
+        }
+        const debtByCustName = /* @__PURE__ */ new Map();
+        for (const d of openCustomerDebts) {
+          const key = (d.counterpartyName || "").trim().toLowerCase();
+          if (key) debtByCustName.set(key, round2Local((debtByCustName.get(key) || 0) + Number(d.remainingBalance || 0)));
+        }
+        const enriched = customers.map((c) => {
+          const key = c.name.trim().toLowerCase();
+          return {
+            name: c.name,
+            phone: c.phone || "",
+            creditLimit: Number(c.creditLimit || 0),
+            totalSpent: spentByCustName.get(key) || 0,
+            outstandingBalance: debtByCustName.get(key) || 0
+          };
+        });
+        return {
+          totalCount: customers.length,
+          withOutstandingBalanceCount: enriched.filter((c) => c.outstandingBalance > 0).length,
+          topCustomers: enriched.slice().sort((a, b) => b.totalSpent - a.totalSpent || b.outstandingBalance - a.outstandingBalance).slice(0, 8)
+        };
+      })(),
+      logisticsSummary: {
+        shipmentsTotal: shipments.length,
+        shipmentsInTransit: shipments.filter((s) => s.status === "in_transit" || s.status === "out_for_delivery").length,
+        shipmentsDelayed: shipments.filter((s) => s.status === "delayed").length,
+        shipmentsDelivered: shipments.filter((s) => s.status === "delivered").length,
+        activeShipments: shipments.filter((s) => s.status !== "delivered" && s.status !== "cancelled").slice(0, 8).map((s) => ({
+          trackingCode: s.trackingCode,
+          status: s.status,
+          origin: s.origin,
+          destination: s.destination,
+          etaDate: s.estimatedDeliveryDate || s.scheduledDate || null,
+          liveGpsEnabled: Boolean(s.liveGpsEnabled),
+          lastGpsUpdateAt: s.lastGpsUpdateAt || null
+        })),
+        vehiclesTotal: vehicles.length,
+        vehiclesOnlineOrMoving: vehicles.filter(
+          (v) => v.operationalStatus === "moving" || v.gpsSignalHealth === "live"
+        ).length,
+        vehiclesSample: vehicles.slice(0, 8).map((v) => ({
+          registrationNumber: v.registration,
+          vehicleType: v.vehicleType,
+          operationalStatus: v.operationalStatus || v.status,
+          gpsSignalHealth: v.gpsSignalHealth || "offline",
+          lastSpeedKmh: v.lastSpeedKmh ?? null,
+          lastGpsUpdateAt: v.lastGpsUpdateAt || null
+        })),
+        activeTripsCount: vehicleTrips.filter((t) => t.status === "active").length,
+        gpsDevicesCount: gpsDevices.length,
+        gpsDevicesOnlineCount: gpsDevices.filter((d) => d.connectionStatus === "online").length,
+        liveLocationsCount: liveLocations.length,
+        activeGeofencesCount: geofences.filter((g) => g.active !== false).length,
+        geofencesSample: geofences.filter((g) => g.active !== false).slice(0, 6).map((g) => ({ name: g.name, radiusMeters: g.radiusMeters })),
+        recentSecurityAlertsCount: securityAuditLogs.filter(
+          (l) => l.severity === "high" || l.severity === "critical"
+        ).length
+      }
+    };
+  }
+  app.post("/api/notifications/generate-daily", async (req, res) => {
+    const reqStart = Date.now();
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ error: "Authentication required to generate daily business reports." });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verifiedAccount = await verifyFirebaseIdToken(token);
+      if (!verifiedAccount) {
+        res.status(401).json({ error: "Invalid or expired authentication token." });
+        return;
+      }
+      if (verifiedAccount.disabled) {
+        res.status(403).json({ error: "Account has been disabled." });
+        return;
+      }
+      if (!verifiedAccount.emailVerified) {
+        res.status(403).json({ error: "Please verify your email address before generating daily reports." });
+        return;
+      }
+      const parsedBody = generateDailyRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: "Invalid or missing business metrics payload." });
+        return;
+      }
+      const body = parsedBody.data;
+      const metrics = body.metrics;
+      if (!metrics || !metrics.businessId || !metrics.businessName) {
+        res.status(400).json({ error: "Missing grounded business metrics." });
+        return;
+      }
+      if (metrics.ownerId !== verifiedAccount.uid) {
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+        const memberAccess = await verifyBusinessMemberPermission(
+          firestoreBase,
+          token,
+          verifiedAccount.uid,
+          metrics.businessId,
+          "reports"
+        );
+        if (memberAccess.ok === false || memberAccess.ownerId !== metrics.ownerId) {
+          const isUnavailable = memberAccess.ok === false && memberAccess.status === 503;
+          res.status(isUnavailable ? 503 : 403).json({
+            errorCode: isUnavailable ? "FIREBASE_ERROR" : "BUSINESS_ACCESS_DENIED",
+            error: isUnavailable ? memberAccess.error : "Forbidden: Reports can only be generated for an authorized business."
+          });
+          return;
+        }
+      }
+      const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : "en";
+      const result = await generateGroundedDailyInsights(
+        metrics,
+        langCode,
+        computeRemainingAiBudget(reqStart)
+      );
+      res.json({
+        aiInsights: result.aiInsights,
+        model: result.model,
+        language: langCode,
+        generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    } catch (error) {
+      console.error("Daily Notification Report Error:", error);
+      const { statusCode, message } = formatGeminiErrorResponse(
+        error,
+        "Unable to generate daily business report right now."
+      );
+      res.status(statusCode).json({ error: message });
+    }
+  });
+  app.post("/api/alerts/advise", async (req, res) => {
+    const reqStart = Date.now();
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ error: "Authentication required for Smart Alert advice." });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verifiedAccount = await verifyFirebaseIdToken(token);
+      if (!verifiedAccount) {
+        res.status(401).json({ error: "Invalid or expired authentication token." });
+        return;
+      }
+      if (verifiedAccount.disabled || !verifiedAccount.emailVerified) {
+        res.status(403).json({ error: "Verified active account required." });
+        return;
+      }
+      const parsedBody = smartAlertAdviseSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: "Invalid Smart Alert analysis payload." });
+        return;
+      }
+      const body = parsedBody.data;
+      if (body.ownerId !== verifiedAccount.uid) {
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+        const memberAccess = await verifyBusinessMemberPermission(
+          firestoreBase,
+          token,
+          verifiedAccount.uid,
+          body.businessId
+        );
+        if (memberAccess.ok === false || memberAccess.ownerId !== body.ownerId) {
+          const isUnavailable = memberAccess.ok === false && memberAccess.status === 503;
+          res.status(isUnavailable ? 503 : 403).json({
+            errorCode: isUnavailable ? "FIREBASE_ERROR" : "BUSINESS_ACCESS_DENIED",
+            error: isUnavailable ? memberAccess.error : "Forbidden: Alert advisor can only analyze an authorized business."
+          });
+          return;
+        }
+      }
+      const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : "en";
+      const isSw = langCode === "sw";
+      const currency = (body.currency || "TZS").trim().slice(0, 8);
+      const snapshot = body.snapshot;
+      const counts = snapshot.countsBySeverity || {};
+      const debtPortfolio = snapshot.debtPortfolio || {};
+      const unifiedDebtMetrics = snapshot.unifiedDebtMetrics || {};
+      const debtReminders = Array.isArray(snapshot.debtReminders) ? snapshot.debtReminders : [];
+      const obligations = snapshot.obligationsSummary || {};
+      const lowStockCount = Number(snapshot.lowStockCount || 0);
+      const expiringCount = Number(snapshot.expiringCount || 0);
+      const overdueDebtAmt = Number(unifiedDebtMetrics.overdueAmount ?? debtPortfolio.overdueAmount ?? 0);
+      const totalDebtAmt = Number(unifiedDebtMetrics.totalCustomerDebts ?? debtPortfolio.totalCustomerDebts ?? 0);
+      const totalBusinessDebtAmt = Number(unifiedDebtMetrics.totalBusinessDebts || 0);
+      const overdueObligAmt = Number(obligations.overdueAmount || 0);
+      const deterministicFallback = () => {
+        const criticalCount = Number(counts.critical || 0);
+        const warningCount = Number(counts.warning || 0);
+        const riskLevel = criticalCount > 0 || overdueDebtAmt > 0 || overdueObligAmt > 0 ? "high" : warningCount > 0 || lowStockCount > 0 || expiringCount > 0 || totalBusinessDebtAmt > 0 ? "medium" : "low";
+        const actions = [];
+        for (const rem of debtReminders.slice(0, 2)) {
+          const msg = typeof rem.message === "string" ? rem.message.trim() : "";
+          if (msg) actions.push(msg);
+        }
+        if (overdueDebtAmt > 0 && actions.length === 0) {
+          actions.push(
+            isSw ? `Fuatilia madeni yaliyochelewa ya wateja (${overdueDebtAmt.toLocaleString()} ${currency}) leo.` : `Follow up overdue customer receivables (${overdueDebtAmt.toLocaleString()} ${currency}) today.`
+          );
+        }
+        if (overdueObligAmt > 0 || totalBusinessDebtAmt > 0) {
+          const payAmt = overdueObligAmt > 0 ? overdueObligAmt : totalBusinessDebtAmt;
+          actions.push(
+            isSw ? `Kagua madeni ya biashara yanayopaswa kulipwa (${payAmt.toLocaleString()} ${currency}) kuepuka faini.` : `Review business debt obligations (${payAmt.toLocaleString()} ${currency}) to avoid late penalties.`
+          );
+        }
+        if (expiringCount > 0) {
+          actions.push(
+            isSw ? `Panga ofa au mauzo ya haraka kwa bidhaa ${expiringCount} zinazokaribia kuisha muda.` : `Run targeted discounts or bundle offers for ${expiringCount} expiring product(s).`
+          );
+        }
+        if (lowStockCount > 0) {
+          actions.push(
+            isSw ? `Agiza stoo mpya kwa bidhaa ${lowStockCount} zenye akiba ndogo.` : `Create replenishment purchase orders for ${lowStockCount} low-stock item(s).`
+          );
+        }
+        if (actions.length === 0) {
+          actions.push(
+            isSw ? "Endelea kufuatilia mauzo ya kila siku, stoo, na makusanyo ya wateja." : "Continue logging daily sales, inventory checks, and customer collections consistently."
+          );
+        }
+        const summary = body.focusAlert ? isSw ? `${body.focusAlert.title}: ${body.focusAlert.message} Kagua kumbukumbu za ${body.businessName} na utekeleze hatua za kipaumbele hapa chini.` : `${body.focusAlert.title}: ${body.focusAlert.message} Review ${body.businessName} records and execute the prioritized actions below.` : isSw ? `Kwa ${body.businessName}: Kuna tahadhari ${criticalCount} za dharura, madeni ya wateja ya ${totalDebtAmt.toLocaleString()} ${currency}, na madeni ya biashara ya ${totalBusinessDebtAmt.toLocaleString()} ${currency}. Zingatia vipaumbele vifuatavyo.` : `For ${body.businessName}: There are ${criticalCount} critical alert(s), ${totalDebtAmt.toLocaleString()} ${currency} in customer receivables, and ${totalBusinessDebtAmt.toLocaleString()} ${currency} in business debts.`;
+        return {
+          summary,
+          immediateActions: actions.slice(0, 4),
+          riskLevel,
+          model: "deterministic-smart-alerts-engine"
+        };
+      };
+      if (getResolvedGeminiApiKeys().length === 0) {
+        res.json(deterministicFallback());
+        return;
+      }
+      const targetLangName = LANGUAGE_NAMES[langCode] || "English";
+      const systemInstruction = [
+        "You are NEXORA AI Smart Business Alerts Advisor.",
+        `Respond strictly in ${targetLangName}.`,
+        "RULES:",
+        "1. Use ONLY exact numbers, product names, customer names, and dates present in the provided JSON snapshot.",
+        "2. NEVER invent missing values, fake bills, or unverified metrics.",
+        "3. Provide clear, practical, executive actions prioritized by cashflow and operational urgency.",
+        "4. Output strictly valid JSON matching the requested schema."
+      ].join("\n");
+      const prompt = [
+        `Business: ${body.businessName} (${currency})`,
+        body.focusAlert ? `Focused Alert:
+${JSON.stringify(body.focusAlert)}` : "",
+        `Verified Snapshot:
+${JSON.stringify(snapshot).slice(0, 9e3)}`
+      ].filter(Boolean).join("\n\n");
+      try {
+        const aiRes = await runGeminiGenerateContent(
+          {
+            model: "gemini-4-hydrogen",
+            contents: prompt,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  summary: { type: Type.STRING },
+                  immediateActions: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING }
+                  },
+                  riskLevel: { type: Type.STRING, enum: ["high", "medium", "low"] }
+                },
+                required: ["summary", "immediateActions", "riskLevel"]
+              }
+            }
+          },
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+        );
+        const parsed = parseGeminiJsonPayload((aiRes.text || "").trim());
+        if (!parsed.summary || !Array.isArray(parsed.immediateActions) || parsed.immediateActions.length === 0) {
+          res.json(deterministicFallback());
+          return;
+        }
+        const riskLevel = parsed.riskLevel === "high" || parsed.riskLevel === "low" ? parsed.riskLevel : "medium";
+        res.json({
+          summary: String(parsed.summary).slice(0, 1200),
+          immediateActions: parsed.immediateActions.map((s) => String(s).slice(0, 300)).slice(0, 5),
+          riskLevel,
+          model: "gemini-4-hydrogen"
+        });
+      } catch (aiErr) {
+        const formatted = formatGeminiErrorResponse(aiErr, "Fallback activated");
+        console.warn(
+          `[NEXORA Smart Alerts AI] Using deterministic fallback (${formatted.statusCode}/${formatted.errorCode}): ${formatted.message}`
+        );
+        res.json(deterministicFallback());
+      }
+    } catch (error) {
+      console.error("Smart Alert AI Advisor Error:", error);
+      res.status(500).json({ error: "Unable to analyze smart alert right now." });
+    }
+  });
+  const handleCronRun = async (req, res) => {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const authHeader = req.headers.authorization || "";
+    const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    let authorized = false;
+    if (cronSecret && bearer && timingSafeSecretEqual(bearer, cronSecret)) {
+      authorized = true;
+    } else if (!cronSecret) {
+      const adminCheck = await verifyAdminAccount(authHeader);
+      if (adminCheck.ok) {
+        authorized = true;
+      }
+    }
+    if (!authorized) {
+      res.status(401).json({ error: "Unauthorized: Valid CRON_SECRET or admin Bearer token required." });
+      return;
+    }
+    const saJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+    if (!saJson) {
+      res.json({
+        ok: true,
+        mode: "cloud_functions_primary",
+        processed: 0,
+        message: "FIREBASE_SERVICE_ACCOUNT_JSON is not set on this Node host; scheduled automation runs via Firebase Cloud Functions.",
+        checkedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+      return;
+    }
+    const accessToken = await mintGoogleServiceAccessToken(saJson);
+    if (!accessToken) {
+      res.status(500).json({ error: "Failed to authenticate Firebase Admin service account." });
+      return;
+    }
+    try {
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const baseDocPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId || "(default)"}/documents`;
+      const runStructuredQuery = async (structuredQuery, parentSubpath = "") => {
+        const cleanParent = parentSubpath ? `/${parentSubpath.replace(/^\/+/, "")}` : "";
+        const targetQueryUrl = `https://firestore.googleapis.com/v1/${baseDocPath}${cleanParent}:runQuery`;
+        const r = await fetch(targetQueryUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`
+          },
+          body: JSON.stringify({ structuredQuery })
+        });
+        if (!r.ok) return [];
+        const rows = await r.json();
+        return rows.filter((row) => row.document?.name).map((row) => ({
+          id: row.document.name.split("/").pop() || "",
+          data: decodeFirestoreFields(row.document.fields)
+        }));
+      };
+      const getSingleDoc = async (collectionId, docId) => {
+        const r = await fetch(
+          `https://firestore.googleapis.com/v1/${baseDocPath}/${encodeURIComponent(collectionId)}/${encodeURIComponent(docId)}`,
+          {
+            method: "GET",
+            headers: {
+              Authorization: `Bearer ${accessToken}`
+            }
+          }
+        );
+        if (!r.ok) return null;
+        const docJson = await r.json();
+        return decodeFirestoreFields(docJson.fields);
+      };
+      const commitWritesChunked = async (allWrites) => {
+        if (allWrites.length === 0) return true;
+        for (let i = 0; i < allWrites.length; i += 450) {
+          const chunk = allWrites.slice(i, i + 450);
+          const commitRes = await fetch(
+            `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents:commit`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${accessToken}`
+              },
+              body: JSON.stringify({ writes: chunk })
+            }
+          );
+          if (!commitRes.ok) return false;
+        }
+        return true;
+      };
+      const prefsDocs = await runStructuredQuery({
+        from: [{ collectionId: "notification_preferences" }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: "enabled" },
+            op: "EQUAL",
+            value: { booleanValue: true }
+          }
+        }
+      });
+      const now = /* @__PURE__ */ new Date();
+      let processed = 0;
+      let pushesSent = 0;
+      for (const prefItem of prefsDocs) {
+        const pref = prefItem.data;
+        const ownerId = String(pref.ownerId || "");
+        const businessId = String(pref.businessId || "");
+        const timezone = String(pref.timezone || DEFAULT_TIMEZONE);
+        const preferredTime = String(pref.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME);
+        const lastSentDate = typeof pref.lastSentDate === "string" ? pref.lastSentDate : void 0;
+        if (!ownerId || !businessId || !isScheduleDue(preferredTime, timezone, lastSentDate, now)) {
+          continue;
+        }
+        const [ownerDoc, bizDoc] = await Promise.all([
+          getSingleDoc("users", ownerId),
+          getSingleDoc("businesses", businessId)
+        ]);
+        if (ownerDoc && ownerDoc.accountStatus === "suspended") {
+          continue;
+        }
+        if (!bizDoc || String(bizDoc.ownerId || "") !== ownerId) {
+          continue;
+        }
+        const effectiveTimezone = String(bizDoc.timezone || timezone || DEFAULT_TIMEZONE);
+        const effectiveCurrency = String(bizDoc.currency || pref.currency || "USD");
+        const effectiveLang = normalizePushLanguage(bizDoc.language || pref.language);
+        const effectiveBizName = String(bizDoc.name || pref.businessName || "NEXORA Business");
+        const ownerFilter = {
+          compositeFilter: {
+            op: "AND",
+            filters: [
+              { fieldFilter: { field: { fieldPath: "ownerId" }, op: "EQUAL", value: { stringValue: ownerId } } },
+              { fieldFilter: { field: { fieldPath: "businessId" }, op: "EQUAL", value: { stringValue: businessId } } }
+            ]
+          }
+        };
+        const [
+          productsDocs,
+          subSalesDocs,
+          topSalesDocs,
+          expensesDocs,
+          incomesDocs,
+          purchasesDocs,
+          shipmentsDocs,
+          cropsDocs,
+          customersDocs,
+          debtsDocs,
+          debtPaymentsDocs,
+          existingNotifDocs,
+          stockMovementDocs,
+          existingWeeklyDocs
+        ] = await Promise.all([
+          runStructuredQuery({ from: [{ collectionId: "products" }], where: ownerFilter }),
+          runStructuredQuery(
+            { from: [{ collectionId: "sales" }] },
+            `businesses/${encodeURIComponent(businessId)}`
+          ),
+          runStructuredQuery({ from: [{ collectionId: "sales" }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: "expenses" }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: "incomes" }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: "purchases" }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: "shipments" }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: "crops" }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: "customers" }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: "debts" }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: "debt_payments" }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: "business_notifications" }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: "stock_movements" }], where: ownerFilter }),
+          runStructuredQuery({ from: [{ collectionId: "weekly_business_reports" }], where: ownerFilter })
+        ]);
+        const mergedSales = mergeSalesRecords(
+          subSalesDocs.map((d) => ({ ...d.data, id: String(d.data.id || d.id) })),
+          topSalesDocs.map((d) => ({ ...d.data, id: String(d.data.id || d.id) }))
+        );
+        const metrics = computeDailyBusinessMetrics({
+          businessId,
+          businessName: effectiveBizName,
+          ownerId,
+          currency: effectiveCurrency,
+          timezone: effectiveTimezone,
+          products: productsDocs.map((d) => d.data),
+          sales: mergedSales,
+          expenses: expensesDocs.map((d) => d.data),
+          incomes: incomesDocs.map((d) => d.data),
+          purchases: purchasesDocs.map((d) => d.data),
+          shipments: shipmentsDocs.map((d) => d.data),
+          crops: cropsDocs.map((d) => d.data)
+        });
+        const { aiInsights, model } = await generateGroundedDailyInsights(metrics, effectiveLang);
+        const dateCompact = metrics.reportDate.replace(/-/g, "");
+        const reportId = `rep_${businessId}_${dateCompact}`;
+        const latestReportObj = {
+          id: reportId,
+          businessId,
+          ownerId,
+          reportDate: metrics.reportDate,
+          reportPeriod: metrics.reportPeriod,
+          timezone: metrics.timezone,
+          currency: effectiveCurrency,
+          totalDailySales: metrics.totalDailySales,
+          salesCount: metrics.salesCount,
+          otherDailyIncome: metrics.otherDailyIncome,
+          dailyCogs: metrics.dailyCogs,
+          totalDailyExpenses: metrics.totalDailyExpenses,
+          expensesCount: metrics.expensesCount,
+          dailyProfitOrLoss: metrics.dailyProfitOrLoss,
+          previousDaySummary: metrics.previousDaySummary,
+          productsSold: metrics.productsSold.slice(0, 50),
+          lowStockProducts: metrics.lowStockProducts.slice(0, 50),
+          totalRemainingStockUnits: metrics.totalRemainingStockUnits,
+          availableStockValue: metrics.availableStockValue,
+          productsWithCostCount: metrics.productsWithCostCount,
+          hasReliableStockCostData: metrics.hasReliableStockCostData,
+          activeProductCount: metrics.activeProductCount,
+          outOfStockCount: metrics.outOfStockCount,
+          baselineDailyExpenseAvg: metrics.baselineDailyExpenseAvg,
+          expenseChangePct: metrics.expenseChangePct,
+          outstandingDebts: metrics.outstandingDebts,
+          unpaidSalesCount: metrics.unpaidSalesCount,
+          stockForecastSummary: metrics.stockForecastSummary,
+          importantChanges: metrics.importantChanges.slice(0, 15),
+          aiInsights,
+          model,
+          generationSource: "scheduled_cron"
+        };
+        const smartEval = evaluateSmartBusinessAlerts({
+          business: {
+            ...bizDoc,
+            id: businessId,
+            ownerId,
+            name: effectiveBizName,
+            currency: effectiveCurrency,
+            timezone: effectiveTimezone
+          },
+          ownerId,
+          products: productsDocs.map((d) => d.data),
+          sales: mergedSales,
+          debts: debtsDocs.map((d) => d.data),
+          debtPayments: debtPaymentsDocs.map((d) => d.data),
+          purchases: purchasesDocs.map((d) => d.data),
+          expenses: expensesDocs.map((d) => d.data),
+          incomes: incomesDocs.map((d) => d.data),
+          shipments: shipmentsDocs.map((d) => d.data),
+          customers: customersDocs.map((d) => d.data),
+          latestReport: latestReportObj,
+          preferences: pref,
+          language: effectiveLang,
+          now
+        });
+        const existingNotifs = existingNotifDocs.map((d) => ({
+          ...d.data,
+          id: String(d.data.id || d.id)
+        }));
+        const reconcilePlan = reconcileSmartAlerts({
+          businessId,
+          candidates: smartEval.alerts,
+          existing: existingNotifs,
+          nowIso: now.toISOString()
+        });
+        const existingNotifMap = new Map(existingNotifs.map((n) => [n.id, n]));
+        const writes = [
+          {
+            update: {
+              name: `${baseDocPath}/daily_business_reports/${reportId}`,
+              fields: toFirestoreValue({
+                id: reportId,
+                businessId,
+                ownerId,
+                reportDate: metrics.reportDate,
+                reportPeriod: metrics.reportPeriod,
+                timezone: metrics.timezone,
+                currency: metrics.currency,
+                totalDailySales: metrics.totalDailySales,
+                salesCount: metrics.salesCount,
+                otherDailyIncome: metrics.otherDailyIncome,
+                dailyCogs: metrics.dailyCogs,
+                totalDailyExpenses: metrics.totalDailyExpenses,
+                expensesCount: metrics.expensesCount,
+                dailyProfitOrLoss: metrics.dailyProfitOrLoss,
+                previousDaySummary: metrics.previousDaySummary,
+                productsSold: metrics.productsSold.slice(0, 50),
+                lowStockProducts: metrics.lowStockProducts.slice(0, 50),
+                totalRemainingStockUnits: metrics.totalRemainingStockUnits,
+                availableStockValue: metrics.availableStockValue,
+                productsWithCostCount: metrics.productsWithCostCount,
+                hasReliableStockCostData: metrics.hasReliableStockCostData,
+                activeProductCount: metrics.activeProductCount,
+                outOfStockCount: metrics.outOfStockCount,
+                baselineDailyExpenseAvg: metrics.baselineDailyExpenseAvg,
+                expenseChangePct: metrics.expenseChangePct,
+                outstandingDebts: metrics.outstandingDebts,
+                unpaidSalesCount: metrics.unpaidSalesCount,
+                debtSummary: {
+                  ...metrics.debtSummary,
+                  alerts: metrics.debtSummary.alerts.slice(0, 30)
+                },
+                stockForecasts: metrics.stockForecasts.slice(0, 50),
+                slowMovingProducts: metrics.slowMovingProducts.slice(0, 30),
+                stockForecastSummary: metrics.stockForecastSummary,
+                importantChanges: metrics.importantChanges.slice(0, 15),
+                aiInsights,
+                model,
+                generationSource: "scheduled_cron"
+              }).mapValue.fields
+            },
+            updateTransforms: [
+              { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+              { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }
+            ]
+          },
+          {
+            update: {
+              name: `${baseDocPath}/notification_preferences/${prefItem.id}`,
+              fields: {
+                lastSentDate: { stringValue: metrics.reportDate }
+              }
+            },
+            updateMask: { fieldPaths: ["lastSentDate"] },
+            updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }]
+          }
+        ];
+        const appendSmartNotifWrite = (item, isNew) => {
+          const payload = {
+            id: item.id,
+            ownerId,
+            businessId,
+            reportId: item.reportId,
+            reportDate: item.reportDate,
+            category: item.category,
+            severity: item.severity,
+            priority: item.priority,
+            status: item.status || "active",
+            title: item.title.slice(0, 180),
+            message: item.message.slice(0, 600),
+            route: item.route,
+            isRead: Boolean(item.isRead),
+            pushDelivered: Boolean(item.pushDelivered)
+          };
+          if (item.shipmentId) payload.shipmentId = item.shipmentId;
+          if (item.reportPeriod) payload.reportPeriod = item.reportPeriod;
+          if (item.relatedEntityType) payload.relatedEntityType = item.relatedEntityType;
+          if (item.relatedEntityId) payload.relatedEntityId = item.relatedEntityId;
+          if (item.businessName) payload.businessName = item.businessName;
+          if (item.recommendedAction) payload.recommendedAction = item.recommendedAction.slice(0, 400);
+          if (item.fingerprint) payload.fingerprint = item.fingerprint.slice(0, 200);
+          if (typeof item.metricValue === "number" && Number.isFinite(item.metricValue)) {
+            payload.metricValue = item.metricValue;
+          }
+          if (item.currency) payload.currency = item.currency;
+          if (item.dueDate && item.dueDate.length >= 8) payload.dueDate = item.dueDate;
+          writes.push({
+            update: {
+              name: `${baseDocPath}/business_notifications/${item.id}`,
+              fields: toFirestoreValue(payload).mapValue.fields
+            },
+            updateTransforms: [
+              ...isNew ? [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }] : [],
+              { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }
+            ]
+          });
+        };
+        for (const item of reconcilePlan.toCreate) {
+          appendSmartNotifWrite(item, true);
+        }
+        for (const item of reconcilePlan.toUpdate) {
+          appendSmartNotifWrite(item, false);
+        }
+        for (const item of reconcilePlan.toResolve) {
+          writes.push({
+            update: {
+              name: `${baseDocPath}/business_notifications/${item.id}`,
+              fields: toFirestoreValue({
+                status: "resolved",
+                resolvedAtIso: (item.resolvedAtIso || now.toISOString()).slice(0, 40),
+                resolvedBy: "system_auto"
+              }).mapValue.fields
+            },
+            updateMask: { fieldPaths: ["status", "resolvedAtIso", "resolvedBy"] },
+            updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }]
+          });
+        }
+        const categories = pref.categories || {
+          dailySummary: true,
+          salesReports: true,
+          lowStock: true,
+          expenseAlerts: true,
+          payments: true
+        };
+        const dailyNotifs = buildNotificationPayloadsFromReport(
+          metrics,
+          reportId,
+          categories,
+          effectiveLang,
+          now
+        ).filter((n) => n.category === "daily_summary");
+        for (const notif of dailyNotifs) {
+          const prev = existingNotifMap.get(notif.id);
+          writes.push({
+            update: {
+              name: `${baseDocPath}/business_notifications/${notif.id}`,
+              fields: toFirestoreValue({
+                id: notif.id,
+                ownerId,
+                businessId,
+                reportId,
+                reportDate: metrics.reportDate,
+                reportPeriod: notif.reportPeriod,
+                category: notif.category,
+                severity: notif.severity,
+                priority: notif.priority,
+                status: prev?.status || "active",
+                title: notif.title.slice(0, 180),
+                message: notif.message.slice(0, 600),
+                route: notif.route,
+                isRead: Boolean(prev?.isRead),
+                pushDelivered: Boolean(prev?.pushDelivered)
+              }).mapValue.fields
+            },
+            updateTransforms: [
+              ...!prev ? [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }] : [],
+              { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }
+            ]
+          });
+        }
+        const weeklyTimezone = resolveWeeklyCycleTimezone(effectiveTimezone);
+        const bizProductsList = productsDocs.map((d) => ({
+          ...d.data,
+          id: String(d.data.id || d.id)
+        }));
+        const bizExpensesList = expensesDocs.map((d) => ({
+          ...d.data,
+          id: String(d.data.id || d.id)
+        }));
+        const bizIncomesList = incomesDocs.map((d) => ({
+          ...d.data,
+          id: String(d.data.id || d.id)
+        }));
+        const bizPurchasesList = purchasesDocs.map((d) => ({
+          ...d.data,
+          id: String(d.data.id || d.id)
+        }));
+        const bizDebtsList = debtsDocs.map((d) => ({
+          ...d.data,
+          id: String(d.data.id || d.id)
+        }));
+        const bizDebtPaymentsList = debtPaymentsDocs.map((d) => ({
+          ...d.data,
+          id: String(d.data.id || d.id)
+        }));
+        const bizStockMovementsList = stockMovementDocs.map((d) => ({
+          ...d.data,
+          id: String(d.data.id || d.id)
+        }));
+        const existingClosedWeekly = existingWeeklyDocs.map((d) => ({
+          ...d.data,
+          id: String(d.data.id || d.id)
+        })).filter((r) => r.status === "closed");
+        const weeklyDiscovery = findWeeksNeedingClosureOrSync({
+          businessId,
+          businessCreatedAt: bizDoc.createdAt,
+          sales: mergedSales,
+          expenses: bizExpensesList,
+          incomes: bizIncomesList,
+          purchases: bizPurchasesList,
+          debtPayments: bizDebtPaymentsList,
+          stockMovements: bizStockMovementsList,
+          existingClosedReports: existingClosedWeekly,
+          referenceDate: now,
+          timezone: weeklyTimezone,
+          maxCatchupWeeks: 8
+        });
+        const weeklyByStart = new Map(existingClosedWeekly.map((r) => [r.weekStartDate, r]));
+        for (const weekStartDate of [...weeklyDiscovery.missingWeekStarts].sort((a, b) => a.localeCompare(b))) {
+          const prevWeekStart = addDaysToIsoDate(weekStartDate, -7);
+          const prevWeekly = weeklyByStart.get(prevWeekStart) || null;
+          const computedWeekly = computeWeeklyBusinessReport({
+            businessId,
+            ownerId,
+            businessName: effectiveBizName,
+            currency: effectiveCurrency,
+            timezone: weeklyTimezone,
+            weekStartDate,
+            status: "closed",
+            generationSource: "scheduled_cron",
+            sales: mergedSales,
+            expenses: bizExpensesList,
+            incomes: bizIncomesList,
+            purchases: bizPurchasesList,
+            products: bizProductsList,
+            debts: bizDebtsList,
+            debtPayments: bizDebtPaymentsList,
+            stockMovements: bizStockMovementsList,
+            previousWeekReport: prevWeekly,
+            closedAtIso: now.toISOString(),
+            syncRevision: 1
+          });
+          computedWeekly.aiInsights = buildFallbackWeeklyAiAnalysis(
+            computedWeekly,
+            effectiveLang === "sw" || effectiveLang === "fr" ? effectiveLang : "en"
+          );
+          weeklyByStart.set(weekStartDate, computedWeekly);
+          const wDocId = buildWeeklyReportDocId(businessId, weekStartDate);
+          writes.push({
+            update: {
+              name: `${baseDocPath}/weekly_business_reports/${wDocId}`,
+              fields: toFirestoreValue(computedWeekly).mapValue.fields
+            },
+            updateTransforms: [
+              { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+              { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }
+            ]
+          });
+          const weekNotifId = `notif_${businessId}_weekly_${weekStartDate.replace(/-/g, "")}`;
+          if (!existingNotifMap.has(weekNotifId)) {
+            const wTitle = effectiveLang === "sw" ? `Ripoti ya Wiki Imefungwa (${computedWeekly.weekStartDate} \u2013 ${computedWeekly.weekEndDate})` : effectiveLang === "fr" ? `Rapport hebdomadaire cl\xF4tur\xE9 (${computedWeekly.weekStartDate} \u2013 ${computedWeekly.weekEndDate})` : `Weekly Report Closed (${computedWeekly.weekStartDate} \u2013 ${computedWeekly.weekEndDate})`;
+            const fmtWeeklyMoney = (amt, cur) => `${cur} ${Math.round(Number(amt) || 0).toLocaleString("en-US")}`;
+            const wMsg = effectiveLang === "sw" ? `${effectiveBizName}: Mauzo ${fmtWeeklyMoney(computedWeekly.totalSales, effectiveCurrency)}, Matumizi ${fmtWeeklyMoney(computedWeekly.totalExpenses, effectiveCurrency)}, Faida ${fmtWeeklyMoney(computedWeekly.netProfit, effectiveCurrency)}.` : effectiveLang === "fr" ? `${effectiveBizName} : Ventes ${fmtWeeklyMoney(computedWeekly.totalSales, effectiveCurrency)}, D\xE9penses ${fmtWeeklyMoney(computedWeekly.totalExpenses, effectiveCurrency)}, B\xE9n\xE9fice net ${fmtWeeklyMoney(computedWeekly.netProfit, effectiveCurrency)}.` : `${effectiveBizName}: Sales ${fmtWeeklyMoney(computedWeekly.totalSales, effectiveCurrency)}, Expenses ${fmtWeeklyMoney(computedWeekly.totalExpenses, effectiveCurrency)}, Net Profit ${fmtWeeklyMoney(computedWeekly.netProfit, effectiveCurrency)}.`;
+            writes.push({
+              update: {
+                name: `${baseDocPath}/business_notifications/${weekNotifId}`,
+                fields: toFirestoreValue({
+                  id: weekNotifId,
+                  ownerId,
+                  businessId,
+                  businessName: effectiveBizName,
+                  reportId: wDocId,
+                  reportDate: metrics.reportDate,
+                  reportPeriod: `${computedWeekly.weekStartDate} \u2013 ${computedWeekly.weekEndDate}`,
+                  category: "business_report",
+                  severity: computedWeekly.netProfit < 0 ? "warning" : "info",
+                  priority: computedWeekly.netProfit < 0 ? "medium" : "low",
+                  status: "active",
+                  title: wTitle.slice(0, 180),
+                  message: wMsg.slice(0, 600),
+                  route: "/reports?section=weekly",
+                  isRead: false,
+                  pushDelivered: false
+                }).mapValue.fields
+              },
+              updateTransforms: [
+                { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+                { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }
+              ]
+            });
+          }
+        }
+        const commitOk = await commitWritesChunked(writes);
+        if (commitOk) {
+          processed += 1;
+          const prefCats = pref.categories || {};
+          const pushCandidates = [...reconcilePlan.toCreate, ...reconcilePlan.toUpdate].filter(
+            (n) => !n.isRead && !n.pushDelivered && isNotificationCategoryEnabled(n.category, prefCats) && (n.severity === "critical" || n.severity === "warning" || n.severity === "upcoming")
+          ).slice(0, 5);
+          if (pushCandidates.length === 0 && dailyNotifs[0]) {
+            const prevDaily = existingNotifMap.get(dailyNotifs[0].id);
+            if (!prevDaily?.pushDelivered && !prevDaily?.isRead && isNotificationCategoryEnabled(dailyNotifs[0].category, prefCats)) {
+              pushCandidates.push({
+                id: dailyNotifs[0].id,
+                ownerId,
+                businessId,
+                businessName: effectiveBizName,
+                reportId,
+                reportDate: metrics.reportDate,
+                category: dailyNotifs[0].category,
+                severity: dailyNotifs[0].severity,
+                priority: dailyNotifs[0].priority,
+                title: dailyNotifs[0].title,
+                message: dailyNotifs[0].message,
+                route: dailyNotifs[0].route,
+                isRead: false,
+                pushDelivered: false
+              });
+            }
+          }
+          if (pref.pushEnabled && pushCandidates.length > 0) {
+            const tokenDocs = await runStructuredQuery({
+              from: [{ collectionId: "fcm_tokens" }],
+              where: {
+                compositeFilter: {
+                  op: "AND",
+                  filters: [
+                    { fieldFilter: { field: { fieldPath: "ownerId" }, op: "EQUAL", value: { stringValue: ownerId } } },
+                    { fieldFilter: { field: { fieldPath: "enabled" }, op: "EQUAL", value: { booleanValue: true } } }
+                  ]
+                }
+              }
+            });
+            const activeTokens = tokenDocs.map((tokDoc) => ({
+              id: tokDoc.id,
+              token: String(tokDoc.data.token || "")
+            })).filter((t) => t.token.length >= 10);
+            if (activeTokens.length > 0) {
+              const debtRemindersByDebtId = new Map(
+                (smartEval.debtReminders || []).map((r) => [r.debtId, r])
+              );
+              const prunedTokenIds = /* @__PURE__ */ new Set();
+              const postCommitWrites = [];
+              for (const cand of pushCandidates) {
+                const matchingRem = cand.relatedEntityType === "debt" && cand.relatedEntityId ? debtRemindersByDebtId.get(cand.relatedEntityId) : void 0;
+                const branded = buildBrandedFcmPayload({
+                  notification: {
+                    ...cand,
+                    businessName: cand.businessName || effectiveBizName
+                  },
+                  pushBodyOverride: matchingRem?.pushBody,
+                  language: effectiveLang
+                });
+                let candSent = 0;
+                let candFailed = 0;
+                for (const tokDoc of activeTokens) {
+                  if (prunedTokenIds.has(tokDoc.id)) continue;
+                  const sendOnce = async () => fetch(
+                    `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+                    {
+                      method: "POST",
+                      headers: {
+                        "Content-Type": "application/json",
+                        Authorization: `Bearer ${accessToken}`
+                      },
+                      body: JSON.stringify({
+                        message: {
+                          token: tokDoc.token,
+                          notification: {
+                            title: branded.title,
+                            body: branded.body
+                          },
+                          data: branded.data,
+                          webpush: {
+                            notification: {
+                              title: branded.title,
+                              body: branded.body,
+                              icon: branded.icon,
+                              tag: branded.tag
+                            },
+                            fcm_options: {
+                              link: branded.route
+                            }
+                          }
+                        }
+                      })
+                    }
+                  );
+                  let fcmRes = await sendOnce();
+                  if (!fcmRes.ok) {
+                    const errText1 = await fcmRes.text().catch(() => "");
+                    const disp1 = classifyFcmErrorDisposal(fcmRes.status, errText1);
+                    if (disp1.disposition === "retryable") {
+                      await new Promise((r) => setTimeout(r, 500));
+                      fcmRes = await sendOnce();
+                    }
+                    if (!fcmRes.ok) {
+                      const errText2 = await fcmRes.text().catch(() => errText1);
+                      const disp2 = classifyFcmErrorDisposal(fcmRes.status, errText2);
+                      if (disp2.disposition === "prune_token") {
+                        prunedTokenIds.add(tokDoc.id);
+                      }
+                      candFailed += 1;
+                      continue;
+                    }
+                  }
+                  if (fcmRes.ok) {
+                    pushesSent += 1;
+                    candSent += 1;
+                  }
+                }
+                if (candSent > 0) {
+                  postCommitWrites.push({
+                    update: {
+                      name: `${baseDocPath}/business_notifications/${cand.id}`,
+                      fields: {
+                        pushDelivered: { booleanValue: true }
+                      }
+                    },
+                    updateMask: { fieldPaths: ["pushDelivered"] },
+                    updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }]
+                  });
+                }
+                const logId = `dlog_${cand.id.slice(0, 64)}_${Date.now()}`;
+                postCommitWrites.push({
+                  update: {
+                    name: `${baseDocPath}/notification_delivery_logs/${logId}`,
+                    fields: toFirestoreValue({
+                      id: logId,
+                      ownerId,
+                      businessId,
+                      notificationId: cand.id,
+                      category: cand.category,
+                      title: branded.title,
+                      body: branded.body.slice(0, 500),
+                      route: branded.route,
+                      totalTargets: activeTokens.length,
+                      successCount: candSent,
+                      prunedCount: prunedTokenIds.size,
+                      failedCount: candFailed,
+                      status: candSent > 0 ? candFailed > 0 ? "partial" : "sent" : "failed"
+                    }).mapValue.fields
+                  },
+                  updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }]
+                });
+              }
+              for (const tokId of prunedTokenIds) {
+                postCommitWrites.push({
+                  delete: `${baseDocPath}/fcm_tokens/${tokId}`
+                });
+              }
+              if (postCommitWrites.length > 0) {
+                await commitWritesChunked(postCommitWrites);
+              }
+            }
+          }
+        }
+      }
+      res.json({
+        ok: true,
+        processed,
+        pushesSent,
+        checkedAt: now.toISOString()
+      });
+    } catch (error) {
+      console.error("Notification Cron Error:", error);
+      res.status(500).json({ error: "Scheduled notification cron execution failed." });
+    }
+  };
+  app.get("/api/notifications/cron", handleCronRun);
+  app.post("/api/notifications/cron", handleCronRun);
+  app.get("/api/alerts/cron", handleCronRun);
+  app.post("/api/alerts/cron", handleCronRun);
+  app.get("/api/notifications/push-status", async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ error: "Authentication required." });
+        return;
+      }
+      const verified = await verifyFirebaseIdToken(authHeader.slice(7).trim());
+      if (!verified) {
+        res.status(401).json({ error: "Invalid or expired Firebase ID token." });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: "Verified active account required." });
+        return;
+      }
+      const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
+      const configured = Boolean(rawSa.trim());
+      res.json({
+        configured,
+        projectId: firebaseConfig.projectId,
+        mode: configured ? "fcm_v1_ready" : "missing_service_account"
+      });
+    } catch {
+      res.status(500).json({ error: "Failed to inspect push delivery status." });
+    }
+  });
+  const handleSendPush = async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ error: "Authentication required for push delivery." });
+        return;
+      }
+      const verified = await verifyFirebaseIdToken(authHeader.slice(7).trim());
+      if (!verified) {
+        res.status(401).json({ error: "Invalid or expired Firebase ID token." });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: "Verified active account required for push delivery." });
+        return;
+      }
+      const parsedBody = sendPushRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: "Invalid push notification payload." });
+        return;
+      }
+      const body = parsedBody.data;
+      const title = body.title.trim().slice(0, 140);
+      const messageBody = body.body.trim().slice(0, 500);
+      const category = ["business", "inventory", "customers", "marketplace", "system", "shipment_update"].includes(
+        String(body.category || "")
+      ) ? String(body.category) : "business";
+      const route = typeof body.route === "string" && body.route.startsWith("/") ? body.route.slice(0, 140) : "/notifications";
+      const tokens = body.tokens.map(
+        (entry, idx) => typeof entry === "string" ? { id: `tok_${idx}`, token: entry.trim() } : { id: (entry.id || `tok_${idx}`).trim(), token: entry.token.trim() }
+      ).filter((t) => t.token.length >= 10).slice(0, 20);
+      if (!title || !messageBody) {
+        res.status(400).json({ error: "Notification title and body are required." });
+        return;
+      }
+      if (tokens.length === 0) {
+        res.status(400).json({ error: "No active FCM device tokens provided for delivery." });
+        return;
+      }
+      const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
+      if (!rawSa.trim()) {
+        res.status(503).json({
+          sentCount: 0,
+          successCount: 0,
+          failedCount: tokens.length,
+          invalidTokenIds: [],
+          error: "Server-side FCM delivery is not configured yet. Set FIREBASE_SERVICE_ACCOUNT_JSON in server environment variables."
+        });
+        return;
+      }
+      const sa = JSON.parse(rawSa);
+      if (!sa.client_email || !sa.private_key) {
+        res.status(503).json({
+          sentCount: 0,
+          successCount: 0,
+          failedCount: tokens.length,
+          invalidTokenIds: [],
+          error: "FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key."
+        });
+        return;
+      }
+      const nowSec = Math.floor(Date.now() / 1e3);
+      const jwtHeader = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+      const jwtClaim = Buffer.from(
+        JSON.stringify({
+          iss: sa.client_email,
+          scope: "https://www.googleapis.com/auth/firebase.messaging",
+          aud: sa.token_uri || "https://oauth2.googleapis.com/token",
+          iat: nowSec,
+          exp: nowSec + 3600
+        })
+      ).toString("base64url");
+      const signer = crypto3.createSign("RSA-SHA256");
+      signer.update(`${jwtHeader}.${jwtClaim}`);
+      const jwtSig = signer.sign(sa.private_key).toString("base64url");
+      const tokenRes = await fetch(sa.token_uri || "https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+          assertion: `${jwtHeader}.${jwtClaim}.${jwtSig}`
+        })
+      });
+      const tokenData = await tokenRes.json().catch(() => ({}));
+      if (!tokenRes.ok || !tokenData.access_token) {
+        res.status(502).json({
+          sentCount: 0,
+          successCount: 0,
+          failedCount: tokens.length,
+          invalidTokenIds: [],
+          error: "Could not obtain Google OAuth access token for FCM v1."
+        });
+        return;
+      }
+      let sentCount = 0;
+      let failedCount = 0;
+      const invalidTokenIds = [];
+      for (const entry of tokens) {
+        const fcmRes = await fetch(
+          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${tokenData.access_token}`
+            },
+            body: JSON.stringify({
+              message: {
+                token: entry.token,
+                data: {
+                  title,
+                  body: messageBody,
+                  category,
+                  route,
+                  notificationId: `push_${Date.now()}_${entry.id.slice(-6)}`
+                },
+                webpush: {
+                  fcm_options: {
+                    link: route
+                  }
+                }
+              }
+            })
+          }
+        );
+        if (fcmRes.ok) {
+          sentCount += 1;
+        } else {
+          failedCount += 1;
+          const errText = await fcmRes.text().catch(() => "");
+          if (classifyFcmErrorDisposal(fcmRes.status, errText).disposition === "prune_token") {
+            invalidTokenIds.push(entry.id);
+          }
+        }
+      }
+      res.json({
+        ok: sentCount > 0,
+        sentCount,
+        successCount: sentCount,
+        failedCount,
+        invalidTokenIds,
+        deliveredAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    } catch (error) {
+      console.error("Send Push Error:", error);
+      res.status(500).json({ error: "Failed to process FCM push delivery." });
+    }
+  };
+  app.post("/api/notifications/send-push", idempotencyGuard.middleware("push"), handleSendPush);
+  app.post("/api/notifications/send", idempotencyGuard.middleware("push"), handleSendPush);
+  app.post("/api/security/evaluate", idempotencyGuard.middleware("security-evaluate"), async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ error: "Authentication required for security evaluation." });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified) {
+        res.status(401).json({ error: "Invalid or expired authentication token." });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: "Verified active account required." });
+        return;
+      }
+      const parsedBody = securityEvaluateRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: "Invalid security evaluation payload." });
+        return;
+      }
+      const body = parsedBody.data;
+      if (body.ownerId && body.ownerId !== verified.uid) {
+        if (!body.businessId) {
+          res.status(403).json({ error: "Forbidden: Business-level isolation enforced." });
+          return;
+        }
+        const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+        const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+        const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+        const memberAccess = await verifyBusinessMemberPermission(
+          firestoreBase,
+          token,
+          verified.uid,
+          body.businessId,
+          "reports"
+        );
+        if (memberAccess.ok === false || memberAccess.ownerId !== body.ownerId) {
+          res.status(403).json({ error: "Forbidden: Business-level isolation enforced." });
+          return;
+        }
+      }
+      const alerts = evaluateSecurityAnomalies({
+        products: Array.isArray(body.products) ? body.products.slice(0, 500) : [],
+        sales: Array.isArray(body.sales) ? body.sales.slice(0, 500) : [],
+        stockMovements: Array.isArray(body.stockMovements) ? body.stockMovements.slice(0, 500) : [],
+        financialTransactions: Array.isArray(body.financialTransactions) ? body.financialTransactions.slice(0, 500) : []
+      });
+      res.json({
+        alerts,
+        evaluatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        disclaimer: "Security alerts highlight objective anomalies for authorized human review and never automatically label any person as fraudulent."
+      });
+    } catch (err) {
+      console.error("Security evaluation error:", err);
+      res.status(500).json({ error: "Unable to evaluate security records right now." });
+    }
+  });
+  app.post("/api/security/validate-action", async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ error: "Authentication required." });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified) {
+        res.status(401).json({ error: "Invalid or expired authentication token." });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: "Verified active account required." });
+        return;
+      }
+      const parsedBody = securityValidateActionRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: "Invalid operation validation request." });
+        return;
+      }
+      const body = parsedBody.data;
+      const role = body.role && body.role in DEFAULT_ROLE_PERMISSIONS ? body.role : "owner";
+      const permissions = body.permissions || DEFAULT_ROLE_PERMISSIONS[role];
+      const action = body.action || "adjust_stock";
+      const result = validateSensitiveOperation({
+        role,
+        permissions,
+        requireApprovalForHighRisk: body.requireApprovalForHighRisk !== false,
+        action,
+        reason: body.reason,
+        amount: body.amount,
+        quantityChange: body.quantityChange
+      });
+      res.status(result.allowed ? 200 : 403).json(result);
+    } catch (err) {
+      console.error("Security action validation error:", err);
+      res.status(500).json({ error: "Unable to validate operation right now." });
+    }
+  });
+  const inFlightAiChatRequests = /* @__PURE__ */ new Map();
+  app.post("/api/ai/chat", async (req, res) => {
+    const reqStart = Date.now();
+    let stage = "init";
+    let traceBusinessId = "";
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+      const fetchBizContext = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
+      stage = "auth_header";
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({
+          errorCode: "AUTH_REQUIRED",
+          error: "Authentication required to access NEXORA AI Chat.",
+          stage
+        });
+        return;
+      }
+      stage = "auth_token";
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyAiToken(token);
+      if (!verified) {
+        res.status(401).json({
+          errorCode: "AUTH_INVALID",
+          error: "Invalid or expired authentication token.",
+          stage
+        });
+        return;
+      }
+      if (verified.disabled) {
+        res.status(403).json({
+          errorCode: "ACCOUNT_DISABLED",
+          error: "Account has been disabled.",
+          stage
+        });
+        return;
+      }
+      if (!verified.emailVerified) {
+        res.status(403).json({
+          errorCode: "EMAIL_NOT_VERIFIED",
+          error: "Verified email address required to use NEXORA AI.",
+          stage
+        });
+        return;
+      }
+      stage = "request_validation";
+      const parsedBody = aiChatRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({
+          errorCode: "AI_INVALID_REQUEST",
+          error: "Message is required and must be valid.",
+          stage
+        });
+        return;
+      }
+      const body = parsedBody.data;
+      const wantsStream = body.stream === true || String(req.headers.accept || "").toLowerCase().includes("text/event-stream");
+      const message = String(body.message || "").trim().slice(0, 1800);
+      if (!message) {
+        res.status(400).json({
+          errorCode: "AI_INVALID_REQUEST",
+          error: "Message is required.",
+          stage
+        });
+        return;
+      }
+      const rawChatLang = String(body.language || "").trim().toLowerCase().split(/[-_]/)[0];
+      const langCode = rawChatLang && LANGUAGE_NAMES[rawChatLang] ? rawChatLang : "en";
+      const targetLanguage = LANGUAGE_NAMES[langCode] || "English";
+      const clientBusinessContext = body.businessContext || {};
+      const nestedBiz = clientBusinessContext.business || {};
+      const requestedBusinessId = String(
+        body.businessId || clientBusinessContext.businessId || nestedBiz.id || ""
+      ).trim();
+      traceBusinessId = requestedBusinessId;
+      if (!requestedBusinessId && Object.keys(clientBusinessContext).length > 0) {
+        res.status(400).json({
+          errorCode: "AI_INVALID_REQUEST",
+          error: "Missing active business identifier for NEXORA AI query.",
+          stage
+        });
+        return;
+      }
+      let authorizedOwnerId = verified.uid;
+      let prefetchedBizDoc = null;
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+      if (requestedBusinessId) {
+        stage = "business_access";
+        const accessCheck = await verifyAiBusiness(
+          firestoreBase,
+          token,
+          verified.uid,
+          requestedBusinessId,
+          "ai"
+        );
+        if (accessCheck.ok === false) {
+          console.warn(
+            `[NEXORA AI Chat] stage=${stage} business=${requestedBusinessId} status=${accessCheck.status}: ${accessCheck.error}`
+          );
+          res.status(accessCheck.status).json({
+            errorCode: accessCheck.status === 503 ? "FIREBASE_ERROR" : "BUSINESS_ACCESS_DENIED",
+            error: accessCheck.error,
+            stage
+          });
+          return;
+        }
+        authorizedOwnerId = accessCheck.ownerId;
+        prefetchedBizDoc = "rawBizFields" in accessCheck && accessCheck.rawBizFields ? { ...decodeFirestoreFields(accessCheck.rawBizFields), id: requestedBusinessId } : null;
+      }
+      const generateAiContentStream = options?.aiDeps?.generateContentStream ?? runGeminiGenerateContentStream;
+      if (!options?.aiDeps?.generateContent && !options?.aiDeps?.generateContentStream && getResolvedGeminiApiKeys().length === 0) {
+        res.status(503).json({
+          aiConfigured: false,
+          errorCode: "AI_NOT_CONFIGURED",
+          error: "NEXORA AI is not configured on the server right now.",
+          stage: "ai_config"
+        });
+        return;
+      }
+      const buildContextAndTurns = async () => {
+        let contextMs = 0;
+        let businessContext = clientBusinessContext;
+        if (requestedBusinessId) {
+          const ctxStart = Date.now();
+          try {
+            businessContext = await fetchBizContext({
+              firestoreBase,
+              token,
+              uid: verified.uid,
+              ownerId: authorizedOwnerId,
+              businessId: requestedBusinessId,
+              clientContext: clientBusinessContext,
+              userMessage: message,
+              prefetchedBizDoc
+            });
+          } catch (ctxErr) {
+            console.warn(
+              `[NEXORA AI Chat] firestore_context fallback to client snapshot for business=${requestedBusinessId}:`,
+              ctxErr instanceof Error ? ctxErr.message : "context error"
+            );
+            businessContext = clientBusinessContext;
+          }
+          contextMs = Date.now() - ctxStart;
+        }
+        const serializedContext = (() => {
+          const raw = JSON.stringify(businessContext);
+          if (raw.length <= 16e3) return raw;
+          const compact = { ...businessContext };
+          delete compact.recentTrend;
+          const secondPass = JSON.stringify(compact);
+          if (secondPass.length <= 16e3) return secondPass;
+          const smartSnap = businessContext.smartAlertsSnapshot;
+          return JSON.stringify({
+            businessId: businessContext.businessId,
+            businessName: businessContext.businessName,
+            currency: businessContext.currency,
+            timezone: businessContext.timezone,
+            todayDate: businessContext.todayDate,
+            dateRangeLabel: businessContext.dateRangeLabel,
+            todayMetrics: businessContext.todayMetrics,
+            weeklyMetrics: businessContext.weeklyMetrics,
+            weeklyCycle: businessContext.weeklyCycle,
+            totals: businessContext.totals,
+            verifiedAllTimeTotals: businessContext.verifiedAllTimeTotals,
+            debtSummary: businessContext.debtSummary,
+            topProducts: Array.isArray(businessContext.topProducts) ? businessContext.topProducts.slice(0, 6) : [],
+            lowStockProducts: Array.isArray(businessContext.lowStockProducts) ? businessContext.lowStockProducts.slice(0, 8) : [],
+            expenseByCategory: Array.isArray(businessContext.expenseByCategory) ? businessContext.expenseByCategory.slice(0, 6) : [],
+            ...smartSnap ? {
+              smartAlertsSnapshot: {
+                countsBySeverity: smartSnap.countsBySeverity,
+                salesComparison: smartSnap.salesComparison,
+                unifiedDebtMetrics: smartSnap.unifiedDebtMetrics
+              }
+            } : {},
+            ...businessContext.customersSummary ? { customersSummary: businessContext.customersSummary } : {},
+            ...businessContext.logisticsSummary ? { logisticsSummary: businessContext.logisticsSummary } : {}
+          });
+        })();
+        const conversationalRules = [
+          "RESPONSE STYLE (CRITICAL \u2014 FOLLOW EVERY RULE):",
+          `1. LANGUAGE DETECTION: Automatically detect the language the user wrote in (Swahili, English, French, Arabic, Spanish, Chinese, or any global language) and reply naturally in that exact language. If the message is ambiguous or very short, default to ${targetLanguage}.`,
+          "2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.",
+          "3. PLAIN TEXT ONLY \u2014 NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.",
+          '4. NO FILLER OR REPETITION: Answer straight away without robotic openers ("Sure!", "Great question!", "As an AI...") and never repeat points already stated.',
+          "5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request is ambiguous instead of guessing.",
+          "6. HONESTY: Never invent facts or pretend to have carried out actions you did not actually execute."
+        ];
+        const systemInstruction = requestedBusinessId ? [
+          "You are NEXORA AI, an intelligent global AI assistant and Business Intelligence advisor inside NEXORA MAX (similar in clarity and natural warmth to ChatGPT).",
+          ...conversationalRules,
+          "GLOBAL & BUSINESS CAPABILITIES:",
+          "You can discuss any topic worldwide \u2014 business, technology, education, science, agriculture, finance, logistics \u2014 while also analyzing the selected business using strictly verified Firebase records.",
+          "STRICT BUSINESS DATA GROUNDING (WHEN ANSWERING ABOUT THIS BUSINESS):",
+          `Fallback language setting is ${targetLanguage}. Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
+          "Never fabricate missing sales, profits, expenses, stock, debts, ETAs, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step. If `dataAccessMeta.unavailableSections` lists any section, clearly state you could not read that section (permission or temporary load) instead of claiming its value is 0.",
+          "Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday\u2013Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.",
+          "For debt questions, clearly separate customer receivables (`MADENI YA WATEJA` in `debtSummary.customerDebts`) from business/supplier payables (`MADENI YA BIASHARA` in `debtSummary.businessDebts`), citing exact amounts and overdue counts.",
+          "Distinguish actual recorded figures from directional forecasts, never accuse employees of fraud (note objective anomalies neutrally for review), and mention concisely when a financial or stock action requires owner confirmation.",
+          "",
+          `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):
+${serializedContext}`
+        ].join("\n") : [
+          "You are NEXORA AI, an intelligent global AI assistant inside NEXORA MAX (similar in warmth, speed, and natural clarity to ChatGPT).",
+          ...conversationalRules,
+          "GLOBAL KNOWLEDGE & SCOPE:",
+          `Default language preference is ${targetLanguage} when the user language is unclear.`,
+          "You help global users across business strategy, commerce, technology, education, science, agriculture, personal and corporate finance, logistics, and daily work.",
+          "If a user asks for their personal business sales, profit, stock, or debts when no business workspace is selected yet, explain briefly that no business workspace is linked to this chat yet and offer general guidance or invite them to open or create their business in BIASHARA YANGU."
+        ].join("\n");
+        const rawHistory = Array.isArray(body.history) ? body.history.slice(-10) : [];
+        const turns = [];
+        for (const item of rawHistory) {
+          const cleanText = String(item.text || "").trim().slice(0, 3e3);
+          if (!cleanText) continue;
+          const role = item.role === "assistant" ? "model" : "user";
+          if (turns.length === 0 && role !== "user") continue;
+          const prev = turns[turns.length - 1];
+          if (prev && prev.role === role) {
+            prev.parts[0].text = `${prev.parts[0].text}
+
+${cleanText}`;
+          } else {
+            turns.push({ role, parts: [{ text: cleanText }] });
+          }
+        }
+        const lastTurn = turns[turns.length - 1];
+        if (!lastTurn || lastTurn.role !== "user" || lastTurn.parts[0].text !== message) {
+          if (lastTurn && lastTurn.role === "user") {
+            lastTurn.parts[0].text = message;
+          } else {
+            turns.push({ role: "user", parts: [{ text: message }] });
+          }
+        }
+        const isEstimateNote = requestedBusinessId ? langCode === "sw" ? "Takwimu halisi zinatoka kwenye rekodi zako za Firebase; mapendekezo ya AI yanahitaji idhini yako." : langCode === "fr" ? "Les chiffres r\xE9els proviennent de vos \xE9critures Firebase ; les estimations IA restent indicatives et exigent votre validation." : "Actual figures come from your Firebase records; AI estimates are directional and require human approval." : void 0;
+        return { contextMs, systemInstruction, turns, isEstimateNote };
+      };
+      if (wantsStream) {
+        const writeSse = (event, data) => {
+          if (res.writableEnded || res.destroyed) return;
+          res.write(`event: ${event}
+data: ${JSON.stringify(data)}
+
+`);
+        };
+        res.status(200);
+        res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache, no-transform");
+        res.setHeader("Connection", "keep-alive");
+        res.setHeader("X-Accel-Buffering", "no");
+        if (typeof res.flushHeaders === "function") {
+          res.flushHeaders();
+        }
+        const clientAbort = new AbortController();
+        const onClose = () => {
+          if (!res.writableEnded) clientAbort.abort();
+        };
+        req.on("close", onClose);
+        let streamStage = "firestore_context";
+        try {
+          writeSse("status", { stage: requestedBusinessId ? "reading_data" : "generating" });
+          const { contextMs, systemInstruction, turns, isEstimateNote } = await buildContextAndTurns();
+          if (clientAbort.signal.aborted) return;
+          streamStage = "gemini_stream";
+          writeSse("status", { stage: "generating" });
+          const aiStart = Date.now();
+          let streamedReply = "";
+          let usedModel = "gemini-4-hydrogen";
+          if (options?.aiDeps?.generateContent && !options?.aiDeps?.generateContentStream) {
+            const single = await options.aiDeps.generateContent(
+              {
+                model: "gemini-4-hydrogen",
+                contents: turns,
+                config: {
+                  systemInstruction,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+                }
+              },
+              { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+            );
+            const rawSingle = extractGeminiResponseText(
+              single
+            );
+            streamedReply = stripMarkdownForChat(rawSingle) || rawSingle;
+            usedModel = single.modelVersion || "gemini-4-hydrogen";
+            if (streamedReply) writeSse("delta", { text: streamedReply });
+          } else {
+            const streamResult = await generateAiContentStream(
+              {
+                model: "gemini-4-hydrogen",
+                contents: turns,
+                config: {
+                  systemInstruction,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+                }
+              },
+              {
+                totalBudgetMs: computeRemainingAiBudget(reqStart),
+                abortSignal: clientAbort.signal,
+                onChunk: (chunkText) => {
+                  writeSse("delta", { text: chunkText });
+                }
+              }
+            );
+            streamedReply = stripMarkdownForChat(streamResult.text) || streamResult.text;
+            usedModel = streamResult.modelVersion || "gemini-4-hydrogen";
+          }
+          const aiMs = Date.now() - aiStart;
+          if (!streamedReply) {
+            writeSse("error", {
+              status: 502,
+              errorCode: "AI_UNAVAILABLE",
+              error: "AI returned an empty response. Please try again.",
+              stage: "response_format"
+            });
+            return;
+          }
+          console.info(
+            `[NEXORA AI Chat] stream_ok business=${requestedBusinessId || "none"} lang=${langCode} model=${usedModel} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`
+          );
+          writeSse("done", {
+            reply: streamedReply,
+            model: usedModel,
+            language: langCode,
+            ...requestedBusinessId ? { businessId: requestedBusinessId } : {},
+            ...isEstimateNote ? { isEstimateNote } : {}
+          });
+        } catch (err) {
+          if (clientAbort.signal.aborted) return;
+          const formatted = formatGeminiErrorResponse(err, "Unable to process AI chat right now.");
+          console.error(
+            `[NEXORA AI Chat] stream_failed stage=${streamStage} business=${requestedBusinessId || "none"} status=${formatted.statusCode} code=${formatted.errorCode} totalMs=${Date.now() - reqStart}: ${formatted.message}`
+          );
+          writeSse("error", {
+            status: formatted.statusCode,
+            errorCode: formatted.errorCode,
+            error: formatted.message,
+            stage: streamStage
+          });
+        } finally {
+          req.off("close", onClose);
+          if (!res.writableEnded) res.end();
+        }
+        return;
+      }
+      const dedupKey = `${verified.uid}:${requestedBusinessId || "none"}:${langCode}:${crypto3.createHash("sha256").update(`${message}::${JSON.stringify(body.history || []).slice(-600)}`).digest("hex").slice(0, 24)}`;
+      const existingInFlight = inFlightAiChatRequests.get(dedupKey);
+      if (existingInFlight) {
+        const outcome2 = await existingInFlight;
+        res.status(outcome2.status).json(outcome2.body);
+        return;
+      }
+      const workPromise = (async () => {
+        let innerStage = "firestore_context";
+        let contextMs = 0;
+        let aiMs = 0;
+        try {
+          const built = await buildContextAndTurns();
+          contextMs = built.contextMs;
+          const { systemInstruction, turns, isEstimateNote } = built;
+          innerStage = "gemini_generate";
+          const aiStart = Date.now();
+          const response = await generateAiContent(
+            {
+              model: "gemini-4-hydrogen",
+              contents: turns,
+              config: {
+                systemInstruction,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+              }
+            },
+            { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+          );
+          aiMs = Date.now() - aiStart;
+          const usedModel = response.modelVersion || "gemini-4-hydrogen";
+          innerStage = "response_format";
+          const rawReply = extractGeminiResponseText(
+            response
+          );
+          const reply = stripMarkdownForChat(rawReply) || rawReply;
+          if (!reply) {
+            console.warn(
+              `[NEXORA AI Chat] empty_reply stage=${innerStage} business=${requestedBusinessId || "none"} model=${usedModel} totalMs=${Date.now() - reqStart}`
+            );
+            return {
+              status: 502,
+              body: {
+                errorCode: "AI_UNAVAILABLE",
+                error: "AI returned an empty response. Please try again.",
+                stage: innerStage
+              }
+            };
+          }
+          console.info(
+            `[NEXORA AI Chat] ok business=${requestedBusinessId || "none"} lang=${langCode} model=${usedModel} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`
+          );
+          return {
+            status: 200,
+            body: {
+              reply,
+              model: usedModel,
+              language: langCode,
+              businessId: requestedBusinessId || void 0,
+              ...isEstimateNote ? { isEstimateNote } : {}
+            }
+          };
+        } catch (err) {
+          const formatted = formatGeminiErrorResponse(err, "Unable to process AI chat right now.");
+          console.error(
+            `[NEXORA AI Chat] failed stage=${innerStage} business=${requestedBusinessId || "none"} status=${formatted.statusCode} code=${formatted.errorCode} errorStatus=${formatted.errorStatus || "none"} totalMs=${Date.now() - reqStart}: ${formatted.message}`
+          );
+          return {
+            status: formatted.statusCode,
+            body: {
+              errorCode: formatted.errorCode,
+              error: formatted.message,
+              stage: innerStage,
+              ...formatted.errorStatus ? { errorStatus: formatted.errorStatus } : {},
+              ...formatted.errorReason ? { errorReason: formatted.errorReason } : {}
+            }
+          };
+        } finally {
+          inFlightAiChatRequests.delete(dedupKey);
+        }
+      })();
+      inFlightAiChatRequests.set(dedupKey, workPromise);
+      const outcome = await workPromise;
+      res.status(outcome.status).json(outcome.body);
+    } catch (err) {
+      const formatted = formatGeminiErrorResponse(err, "Unable to process AI chat right now.");
+      console.error(
+        `[NEXORA AI Chat] outer_failed stage=${stage} business=${traceBusinessId || "none"} status=${formatted.statusCode} code=${formatted.errorCode} totalMs=${Date.now() - reqStart}: ${formatted.message}`
+      );
+      res.status(formatted.statusCode).json({
+        errorCode: formatted.errorCode,
+        error: formatted.message,
+        stage,
+        ...formatted.errorStatus ? { errorStatus: formatted.errorStatus } : {},
+        ...formatted.errorReason ? { errorReason: formatted.errorReason } : {}
+      });
+    }
+  });
+  app.post("/api/weekly-reports/analyze", async (req, res) => {
+    const reqStart = Date.now();
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({
+          errorCode: "AUTH_REQUIRED",
+          error: "Authentication required to analyze weekly business reports."
+        });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyAiToken(token);
+      if (!verified) {
+        res.status(401).json({
+          errorCode: "AUTH_INVALID",
+          error: "Invalid or expired authentication token."
+        });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({
+          errorCode: "EMAIL_NOT_VERIFIED",
+          error: "Verified active account required."
+        });
+        return;
+      }
+      const parsedBody = weeklyReportAnalyzeSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({
+          errorCode: "AI_INVALID_REQUEST",
+          error: "Invalid weekly report analysis payload."
+        });
+        return;
+      }
+      const body = parsedBody.data;
+      const langCode = body.language === "sw" ? "sw" : body.language === "fr" ? "fr" : "en";
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+      const accessCheck = await verifyAiBusiness(
+        firestoreBase,
+        token,
+        verified.uid,
+        body.businessId,
+        "reports"
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({
+          errorCode: accessCheck.status === 503 ? "FIREBASE_ERROR" : "BUSINESS_ACCESS_DENIED",
+          error: accessCheck.error
+        });
+        return;
+      }
+      const rpt = body.report;
+      const fullReport = {
+        id: buildWeeklyReportDocId(body.businessId, String(body.report.weekStartDate)),
+        businessId: body.businessId,
+        ownerId: accessCheck.ownerId,
+        businessName: String(body.report.businessName || "Business"),
+        timezone: WEEKLY_CYCLE_TIMEZONE,
+        currency: String(body.report.currency || "TZS"),
+        weekStartDate: String(body.report.weekStartDate),
+        weekEndDate: String(body.report.weekEndDate),
+        weekStartIso: `${String(body.report.weekStartDate)}T00:00:00`,
+        weekEndIso: `${String(body.report.weekEndDate)}T23:59:59`,
+        status: "closed",
+        generationSource: "manual",
+        totalSales: Number(body.report.totalSales || 0),
+        salesCount: Number(body.report.salesCount || 0),
+        otherIncome: Number(body.report.otherIncome || 0),
+        cogs: Number(body.report.cogs || 0),
+        totalExpenses: Number(body.report.totalExpenses || 0),
+        expensesCount: Number(body.report.expensesCount || 0),
+        expenseByCategory: body.report.expenseByCategory || {},
+        grossProfit: Number(body.report.grossProfit || 0),
+        netProfit: Number(body.report.netProfit || 0),
+        profitMarginPct: Number(body.report.profitMarginPct || 0),
+        productsSold: Array.isArray(body.report.productsSold) ? body.report.productsSold : [],
+        outstandingCustomerDebts: Number(body.report.outstandingCustomerDebts || 0),
+        unpaidCustomerDebtsCount: Number(body.report.unpaidCustomerDebtsCount || 0),
+        supplierDebts: Number(body.report.supplierDebts || 0),
+        unpaidSupplierDebtsCount: Number(body.report.unpaidSupplierDebtsCount || 0),
+        paymentsReceived: Number(body.report.paymentsReceived || 0),
+        paymentsReceivedCount: Number(body.report.paymentsReceivedCount || 0),
+        supplierPaymentsMade: Number(body.report.supplierPaymentsMade || 0),
+        inventoryMovements: rpt.inventoryMovements || {
+          unitsSoldInWeek: 0,
+          unitsPurchasedInWeek: 0,
+          stockAdjustmentsAdded: 0,
+          stockAdjustmentsRemoved: 0,
+          movementsCount: 0,
+          closingStockUnits: 0,
+          stockCostValue: 0,
+          stockRetailValue: 0,
+          lowStockCount: 0,
+          outOfStockCount: 0
+        },
+        businessStats: rpt.businessStats || {
+          averageOrderValue: 0,
+          collectionRatePct: 0,
+          topSellingProduct: null,
+          topSellingUnits: 0,
+          bestDayDate: null,
+          bestDaySales: 0,
+          activeSaleDays: 0
+        },
+        previousWeekComparison: rpt.previousWeekComparison ?? void 0,
+        txFingerprint: "api-analyze",
+        syncRevision: 1
+      };
+      const fallbackInsights = buildFallbackWeeklyAiAnalysis(fullReport, langCode);
+      if (!options?.aiDeps?.generateContent && getResolvedGeminiApiKeys().length === 0) {
+        res.json({ insights: fallbackInsights, source: "deterministic" });
+        return;
+      }
+      const targetLangName = LANGUAGE_NAMES[langCode] || "English";
+      try {
+        const aiRes = await generateAiContent(
+          {
+            model: "gemini-4-hydrogen",
+            contents: `Analyze this verified weekly business performance report JSON (Monday 00:00 \u2013 Sunday 23:59 Africa/Dar_es_Salaam) and return grounded executive insights strictly in ${targetLangName}:
+${JSON.stringify(body.report)}`,
+            config: {
+              systemInstruction: [
+                "You are NEXORA AI Weekly Business Analyst.",
+                `Write strictly in natural ${targetLangName}.`,
+                "Cite ONLY exact figures, product names, categories, and dates present in the JSON report.",
+                "NEVER invent or estimate missing financial records.",
+                "Compare with previousWeekComparison when present to determine if sales rose, fell, or remained stable."
+              ].join(" "),
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  headline: { type: Type.STRING },
+                  executiveSummary: { type: Type.STRING },
+                  salesTrendDirection: { type: Type.STRING, enum: ["rose", "fell", "stable"] },
+                  salesComparisonNote: { type: Type.STRING },
+                  topProductsSummary: { type: Type.STRING },
+                  expenseTrendNote: { type: Type.STRING },
+                  debtObservation: { type: Type.STRING },
+                  recommendations: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING }
+                  }
+                },
+                required: [
+                  "headline",
+                  "executiveSummary",
+                  "salesTrendDirection",
+                  "salesComparisonNote",
+                  "topProductsSummary",
+                  "expenseTrendNote",
+                  "debtObservation",
+                  "recommendations"
+                ]
+              }
+            }
+          },
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+        );
+        const parsedJson = parseGeminiJsonPayload(
+          extractGeminiResponseText(aiRes)
+        );
+        if (!parsedJson.headline || !parsedJson.executiveSummary || !Array.isArray(parsedJson.recommendations)) {
+          res.json({ insights: fallbackInsights, source: "deterministic_fallback" });
+          return;
+        }
+        const trendDir = parsedJson.salesTrendDirection === "rose" || parsedJson.salesTrendDirection === "fell" ? parsedJson.salesTrendDirection : "stable";
+        const insights = {
+          headline: String(parsedJson.headline).slice(0, 220),
+          executiveSummary: String(parsedJson.executiveSummary).slice(0, 1200),
+          salesTrendDirection: trendDir,
+          salesComparisonNote: String(parsedJson.salesComparisonNote || fallbackInsights.salesComparisonNote).slice(0, 600),
+          topProductsSummary: String(parsedJson.topProductsSummary || fallbackInsights.topProductsSummary).slice(0, 600),
+          expenseTrendNote: String(parsedJson.expenseTrendNote || fallbackInsights.expenseTrendNote).slice(0, 600),
+          debtObservation: String(parsedJson.debtObservation || fallbackInsights.debtObservation).slice(0, 600),
+          recommendations: parsedJson.recommendations.map((r) => String(r).slice(0, 320)).filter(Boolean).slice(0, 5),
+          model: "gemini-4-hydrogen",
+          language: langCode,
+          generatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        res.json({ insights, source: "ai" });
+      } catch (aiErr) {
+        const formatted = formatGeminiErrorResponse(aiErr, "Fallback activated");
+        console.warn(
+          `[NEXORA Weekly Report AI] Using deterministic fallback (${formatted.statusCode}/${formatted.errorCode}): ${formatted.message}`
+        );
+        res.json({ insights: fallbackInsights, source: "deterministic_fallback" });
+      }
+    } catch (err) {
+      console.error("Weekly Report AI Error:", err);
+      res.status(500).json({
+        errorCode: "AI_SERVER_ERROR",
+        error: "Unable to analyze weekly business report right now."
+      });
+    }
+  });
+  app.post("/api/messaging/notify", idempotencyGuard.middleware("messaging-notify"), async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ error: "Authentication required for messaging notification." });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyFirebaseIdToken(token);
+      if (!verified) {
+        res.status(401).json({ error: "Invalid or expired authentication token." });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ error: "Verified active account required." });
+        return;
+      }
+      const parsedBody = messagingNotifyRequestSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        res.status(400).json({ error: "Invalid messaging notification payload." });
+        return;
+      }
+      const body = parsedBody.data;
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+      let authorizedTargets = [];
+      if (body.eventType === "direct_message") {
+        const convRes = await fetch(
+          `${firestoreBase}/documents/direct_conversations/${encodeURIComponent(body.targetId)}`,
+          { method: "GET", headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (!convRes.ok) {
+          res.status(403).json({ error: "Forbidden: Conversation access denied." });
+          return;
+        }
+        const convDoc = await convRes.json();
+        const participants = (convDoc.fields?.participantUids?.arrayValue?.values || []).map((v) => v.stringValue || "").filter(Boolean);
+        if (!participants.includes(verified.uid)) {
+          res.status(403).json({ error: "Forbidden: Caller is not a conversation participant." });
+          return;
+        }
+        authorizedTargets = participants.filter((u) => u !== verified.uid);
+      } else {
+        const membershipId = `${body.targetId}_${verified.uid}`;
+        const memRes = await fetch(
+          `${firestoreBase}/documents/group_memberships/${encodeURIComponent(membershipId)}`,
+          { method: "GET", headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (!memRes.ok) {
+          res.status(403).json({ error: "Forbidden: Active group membership required." });
+          return;
+        }
+        const memDoc = await memRes.json();
+        if (memDoc.fields?.status?.stringValue !== "active") {
+          res.status(403).json({ error: "Forbidden: Active group membership required." });
+          return;
+        }
+        const candidateTargets = body.recipientUid ? [body.recipientUid] : Array.isArray(body.targetUids) ? body.targetUids : [];
+        authorizedTargets = Array.from(
+          new Set(candidateTargets.filter((u) => typeof u === "string" && u.trim() && u !== verified.uid))
+        ).slice(0, 50);
+      }
+      if (authorizedTargets.length === 0) {
+        res.json({ ok: true, relayed: false, sentCount: 0, reason: "no_recipients" });
+        return;
+      }
+      const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
+      if (!rawSa.trim()) {
+        res.json({
+          ok: true,
+          relayed: false,
+          sentCount: 0,
+          reason: "no_service_account"
+        });
+        return;
+      }
+      const sa = JSON.parse(rawSa);
+      if (!sa.client_email || !sa.private_key) {
+        res.json({
+          ok: true,
+          relayed: false,
+          sentCount: 0,
+          reason: "incomplete_service_account"
+        });
+        return;
+      }
+      const nowSec = Math.floor(Date.now() / 1e3);
+      const jwtHeader = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+      const jwtClaim = Buffer.from(
+        JSON.stringify({
+          iss: sa.client_email,
+          scope: "https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/datastore",
+          aud: sa.token_uri || "https://oauth2.googleapis.com/token",
+          iat: nowSec,
+          exp: nowSec + 3600
+        })
+      ).toString("base64url");
+      const signer = crypto3.createSign("RSA-SHA256");
+      signer.update(`${jwtHeader}.${jwtClaim}`);
+      const jwtSig = signer.sign(sa.private_key).toString("base64url");
+      const tokenRes = await fetch(sa.token_uri || "https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+          assertion: `${jwtHeader}.${jwtClaim}.${jwtSig}`
+        })
+      });
+      const tokenData = await tokenRes.json().catch(() => ({}));
+      if (!tokenRes.ok || !tokenData.access_token) {
+        res.json({ ok: true, relayed: false, sentCount: 0, reason: "oauth_unavailable" });
+        return;
+      }
+      const fcmTokens = [];
+      for (let i = 0; i < authorizedTargets.length; i += 10) {
+        const chunk = authorizedTargets.slice(i, i + 10);
+        const queryRes = await fetch(`${firestoreBase}/documents:runQuery`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${tokenData.access_token}`
+          },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: "fcm_tokens" }],
+              where: {
+                compositeFilter: {
+                  op: "AND",
+                  filters: [
+                    {
+                      fieldFilter: {
+                        field: { fieldPath: "ownerId" },
+                        op: "IN",
+                        value: { arrayValue: { values: chunk.map((uid) => ({ stringValue: uid })) } }
+                      }
+                    },
+                    {
+                      fieldFilter: {
+                        field: { fieldPath: "enabled" },
+                        op: "EQUAL",
+                        value: { booleanValue: true }
+                      }
+                    }
+                  ]
+                }
+              },
+              limit: 50
+            }
+          })
+        });
+        if (queryRes.ok) {
+          const rows = await queryRes.json().catch(() => []);
+          for (const row of rows) {
+            const tok = row.document?.fields?.token?.stringValue;
+            if (tok && tok.length >= 10 && !fcmTokens.includes(tok)) {
+              fcmTokens.push(tok);
+            }
+          }
+        }
+      }
+      if (fcmTokens.length === 0) {
+        res.json({ ok: true, relayed: false, sentCount: 0, reason: "no_recipient_tokens" });
+        return;
+      }
+      const payload = buildMessagingFcmNotification({
+        eventType: body.eventType,
+        senderName: body.senderName,
+        conversationOrGroupId: body.targetId,
+        messageId: body.messageId,
+        messageType: body.messageType,
+        text: body.text,
+        mediaName: body.mediaName,
+        groupName: body.groupName,
+        language: body.language || "sw"
+      });
+      let sentCount = 0;
+      let failedCount = 0;
+      for (const fcmToken of fcmTokens.slice(0, 50)) {
+        const fcmRes = await fetch(
+          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${tokenData.access_token}`
+            },
+            body: JSON.stringify({
+              message: {
+                token: fcmToken,
+                notification: {
+                  title: payload.title,
+                  body: payload.body
+                },
+                data: payload.data,
+                webpush: {
+                  notification: {
+                    title: payload.title,
+                    body: payload.body,
+                    icon: "/pwa-192x192.png",
+                    tag: payload.tag
+                  },
+                  fcm_options: { link: payload.route }
+                }
+              }
+            })
+          }
+        );
+        if (fcmRes.ok) sentCount += 1;
+        else failedCount += 1;
+      }
+      res.json({
+        ok: true,
+        relayed: sentCount > 0,
+        sentCount,
+        failedCount
+      });
+    } catch (err) {
+      console.error("Messaging Notify Error:", err);
+      res.status(500).json({ error: "Unable to relay messaging notification right now." });
+    }
+  });
+  app.post("/api/ai/logistics-intelligence", async (req, res) => {
+    const reqStart = Date.now();
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ errorCode: "AUTH_REQUIRED", error: "Authentication required." });
+        return;
+      }
+      const token = authHeader.slice(7).trim();
+      const verified = await verifyAiToken(token);
+      if (!verified) {
+        res.status(401).json({ errorCode: "AUTH_INVALID", error: "Invalid or expired authentication token." });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ errorCode: "AUTH_FORBIDDEN", error: "Verified active account required." });
+        return;
+      }
+      const parsed = logisticsAiIntelligenceSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ errorCode: "AI_INVALID_REQUEST", error: "Valid logistics analysis payload required." });
+        return;
+      }
+      const { businessId, reportType, trackingCode, vehicleId } = parsed.data;
+      const rawLang = (parsed.data.language || "").trim().toLowerCase().slice(0, 2);
+      const langCode = rawLang === "sw" || rawLang === "fr" ? rawLang : "en";
+      const targetLanguage = LANGUAGE_NAMES[langCode] || "English";
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId
+      )}/databases/${dbId}`;
+      const accessCheck = await verifyAiBusiness(firestoreBase, token, verified.uid, businessId, "logistics");
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({
+          errorCode: accessCheck.status === 503 ? "FIREBASE_ERROR" : "ACCESS_DENIED",
+          error: accessCheck.error
+        });
+        return;
+      }
+      const prefetchedBizDoc = "rawBizFields" in accessCheck && accessCheck.rawBizFields ? { ...decodeFirestoreFields(accessCheck.rawBizFields), id: businessId } : null;
+      const fetchBizCtx = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
+      const bizCtx = await fetchBizCtx({
+        firestoreBase,
+        token,
+        uid: verified.uid,
+        ownerId: accessCheck.ownerId,
+        businessId,
+        clientContext: { businessId, businessName: "Logistics Workspace" },
+        userMessage: "logistics shipment vehicle gps geofence security",
+        prefetchedBizDoc
+      });
+      const logSummary = bizCtx.logisticsSummary || {};
+      const groundedMetrics = {
+        shipmentsTotal: Number(logSummary.shipmentsTotal || 0),
+        shipmentsInTransit: Number(logSummary.shipmentsInTransit || 0),
+        shipmentsDelayed: Number(logSummary.shipmentsDelayed || 0),
+        shipmentsDelivered: Number(logSummary.shipmentsDelivered || 0),
+        vehiclesTotal: Number(logSummary.vehiclesTotal || 0),
+        vehiclesOnlineOrMoving: Number(logSummary.vehiclesOnlineOrMoving || 0),
+        activeTripsCount: Number(logSummary.activeTripsCount || 0),
+        gpsDevicesOnlineCount: Number(logSummary.gpsDevicesOnlineCount || 0),
+        activeGeofencesCount: Number(logSummary.activeGeofencesCount || 0),
+        recentSecurityAlertsCount: Number(logSummary.recentSecurityAlertsCount || 0)
+      };
+      const buildFallbackLogisticsAnalysis = () => {
+        const delayed = groundedMetrics.shipmentsDelayed;
+        const inTransit = groundedMetrics.shipmentsInTransit;
+        const alerts = groundedMetrics.recentSecurityAlertsCount;
+        const summary = langCode === "sw" ? `Mizigo ${groundedMetrics.shipmentsTotal} imesajiliwa (${inTransit} iko safarini, ${delayed} imechelewa, ${groundedMetrics.shipmentsDelivered} imewasilishwa). Magari ${groundedMetrics.vehiclesOnlineOrMoving}/${groundedMetrics.vehiclesTotal} yana mawimbi hai na kuna arifa ${alerts} za kiusalama.` : langCode === "fr" ? `${groundedMetrics.shipmentsTotal} exp\xE9ditions enregistr\xE9es (${inTransit} en transit, ${delayed} retard\xE9es, ${groundedMetrics.shipmentsDelivered} livr\xE9es). ${groundedMetrics.vehiclesOnlineOrMoving}/${groundedMetrics.vehiclesTotal} v\xE9hicules en ligne et ${alerts} alertes de s\xE9curit\xE9 r\xE9centes.` : `${groundedMetrics.shipmentsTotal} shipments recorded (${inTransit} in transit, ${delayed} delayed, ${groundedMetrics.shipmentsDelivered} delivered). ${groundedMetrics.vehiclesOnlineOrMoving}/${groundedMetrics.vehiclesTotal} vehicles active/online with ${alerts} recent security or movement alerts.`;
+        return {
+          reportType,
+          language: langCode,
+          generatedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
+          summary,
+          highlights: [
+            `Active trips: ${groundedMetrics.activeTripsCount}`,
+            `Online GPS devices: ${groundedMetrics.gpsDevicesOnlineCount}`,
+            `Active geofences: ${groundedMetrics.activeGeofencesCount}`
+          ],
+          warnings: delayed > 0 || alerts > 0 ? [
+            ...delayed > 0 ? [`${delayed} shipment(s) currently marked delayed.`] : [],
+            ...alerts > 0 ? [`${alerts} high/critical security or geofence alert(s) logged.`] : []
+          ] : [],
+          recommendations: groundedMetrics.shipmentsTotal === 0 && groundedMetrics.vehiclesTotal === 0 ? ["Register vehicles, GPS units, or shipments first to unlock route and ETA optimization."] : ["Review delayed shipments and verify GPS signal health on active vehicles."],
+          groundedMetrics,
+          source: "deterministic_fallback"
+        };
+      };
+      if (!options?.aiDeps?.generateContent && getResolvedGeminiApiKeys().length === 0) {
+        res.json(buildFallbackLogisticsAnalysis());
+        return;
+      }
+      try {
+        const aiRes = await generateAiContent(
+          {
+            model: "gemini-4-hydrogen",
+            contents: [
+              `Report Focus: ${reportType}`,
+              ...trackingCode ? [`Target Tracking Code: ${trackingCode}`] : [],
+              ...vehicleId ? [`Target Vehicle ID: ${vehicleId}`] : [],
+              `Authorized Logistics Snapshot (JSON): ${JSON.stringify(logSummary)}`
+            ].join("\n"),
+            config: {
+              systemInstruction: `You are NEXORA AI Logistics Analyst. Write in ${targetLanguage}. Use ONLY verified numbers and identifiers from the JSON snapshot. Never fabricate coordinates, ETAs, or vehicles. Return clean JSON matching schema.`,
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  summary: { type: Type.STRING },
+                  highlights: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  recommendations: { type: Type.ARRAY, items: { type: Type.STRING } }
+                },
+                required: ["summary", "highlights", "warnings", "recommendations"]
+              },
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+            }
+          },
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+        );
+        const parsedAi = parseGeminiJsonPayload(extractGeminiResponseText(aiRes) || "{}");
+        if (!parsedAi.summary) {
+          res.json(buildFallbackLogisticsAnalysis());
+          return;
+        }
+        const payload = {
+          reportType,
+          language: langCode,
+          generatedAtIso: (/* @__PURE__ */ new Date()).toISOString(),
+          summary: stripMarkdownForChat(parsedAi.summary) || parsedAi.summary,
+          highlights: Array.isArray(parsedAi.highlights) ? parsedAi.highlights.slice(0, 6) : [],
+          warnings: Array.isArray(parsedAi.warnings) ? parsedAi.warnings.slice(0, 6) : [],
+          recommendations: Array.isArray(parsedAi.recommendations) ? parsedAi.recommendations.slice(0, 6) : [],
+          groundedMetrics,
+          source: "ai"
+        };
+        res.json(payload);
+      } catch (aiErr) {
+        console.warn(
+          "[NEXORA AI Logistics Intelligence] deterministic fallback:",
+          aiErr instanceof Error ? aiErr.message : "unknown error"
+        );
+        res.json(buildFallbackLogisticsAnalysis());
+      }
+    } catch (err) {
+      console.error("Logistics AI Intelligence Error:", err);
+      res.status(500).json({ errorCode: "AI_SERVER_ERROR", error: "Unable to analyze logistics right now." });
+    }
+  });
+  {
+    const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+    const projectEnc = encodeURIComponent(firebaseConfig.projectId);
+    const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
+    registerGlobalTrackingRoutes(app, {
+      firestoreBase,
+      projectId: firebaseConfig.projectId,
+      databaseId: firebaseConfig.firestoreDatabaseId || "(default)",
+      verifyFirebaseIdToken,
+      verifyBusinessMemberPermission,
+      decodeFirestoreFields,
+      mintAdminAccessToken: async () => {
+        const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
+        return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
+      },
+      deps: options?.trackingGatewayDeps
+    });
+  }
+  app.use((err, _req, res, _next) => {
+    const bodyErr = err;
+    if (bodyErr?.status === 413 || bodyErr?.statusCode === 413 || bodyErr?.type === "entity.too.large") {
+      res.status(413).json({
+        errorCode: "AI_INVALID_REQUEST",
+        error: "Request payload exceeded the maximum allowed size."
+      });
+      return;
+    }
+    if (err instanceof SyntaxError && "body" in err) {
+      res.status(400).json({
+        errorCode: "AI_INVALID_REQUEST",
+        error: "Malformed JSON request body."
+      });
+      return;
+    }
+    console.error("Unhandled API Error:", err);
+    res.status(500).json({
+      errorCode: "AI_SERVER_ERROR",
+      error: "Unexpected internal server error."
+    });
+  });
+  return app;
+}
+
+// api/_entry.ts
+var appInstance = null;
+var initError = null;
+try {
+  appInstance = createApiApp();
+} catch (err) {
+  initError = err;
+  console.error("[NEXORA API] Failed to initialize Express app:", err);
+}
+function handler(req, res) {
+  if (!appInstance) {
+    const message = initError instanceof Error ? initError.message : "Server initialization failed.";
+    console.error("[NEXORA API] Serving 500 due to init failure:", message);
+    res.statusCode = 500;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.end(
+      JSON.stringify({
+        errorCode: "VERCEL_SERVER_ERROR",
+        error: "NEXORA API failed to initialize on the server."
+      })
+    );
+    return;
+  }
+  return appInstance(req, res);
+}
+export {
+  handler as default
+};

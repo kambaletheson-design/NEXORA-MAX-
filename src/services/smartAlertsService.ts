@@ -283,83 +283,105 @@ export async function requestSmartAlertAiAdvice(params: {
   evaluation: BusinessSmartAlertEvaluation;
   focusAlert?: BusinessNotification | null;
 }): Promise<SmartAlertAiAdviceResult> {
-  const res = await fetch('/api/alerts/advise', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${params.idToken}`,
-    },
-    body: JSON.stringify({
-      businessId: params.businessId,
-      businessName: params.businessName,
-      ownerId: params.ownerId,
-      language: params.language,
-      currency: params.currency,
-      focusAlert: params.focusAlert
-        ? {
-            id: params.focusAlert.id,
-            category: params.focusAlert.category,
-            severity: params.focusAlert.severity,
-            title: params.focusAlert.title,
-            message: params.focusAlert.message,
-            metricValue: params.focusAlert.metricValue,
-            dueDate: params.focusAlert.dueDate,
-          }
-        : undefined,
-      snapshot: {
-        reportDate: params.evaluation.reportDate,
-        debtPortfolio: {
-          totalCustomerDebts: params.evaluation.debtPortfolio.totalCustomerDebts,
-          openDebtsCount: params.evaluation.debtPortfolio.openDebtsCount,
-          overdueAmount: params.evaluation.debtPortfolio.overdueAmount,
-          overdueCount: params.evaluation.debtPortfolio.overdueCount,
-          dueTodayAmount: params.evaluation.debtPortfolio.dueTodayAmount,
-          approachingAmount: params.evaluation.debtPortfolio.approachingAmount,
-          paidDebtsAmount: params.evaluation.debtPortfolio.paidDebtsAmount,
-          topDebtors: params.evaluation.debtPortfolio.debtors.slice(0, 6).map((d) => ({
-            customerName: d.customerName,
-            totalBalance: d.totalBalance,
-            overdueBalance: d.overdueBalance,
-            nextDueDate: d.nextDueDate,
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 28_000);
+  let res: Response;
+  try {
+    res = await fetch('/api/alerts/advise', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.idToken}`,
+      },
+      body: JSON.stringify({
+        businessId: params.businessId,
+        businessName: params.businessName,
+        ownerId: params.ownerId,
+        language: params.language,
+        currency: params.currency,
+        focusAlert: params.focusAlert
+          ? {
+              id: params.focusAlert.id,
+              category: params.focusAlert.category,
+              severity: params.focusAlert.severity,
+              title: params.focusAlert.title,
+              message: params.focusAlert.message,
+              metricValue: params.focusAlert.metricValue,
+              dueDate: params.focusAlert.dueDate,
+            }
+          : undefined,
+        snapshot: {
+          reportDate: params.evaluation.reportDate,
+          debtPortfolio: {
+            totalCustomerDebts: params.evaluation.debtPortfolio.totalCustomerDebts,
+            openDebtsCount: params.evaluation.debtPortfolio.openDebtsCount,
+            overdueAmount: params.evaluation.debtPortfolio.overdueAmount,
+            overdueCount: params.evaluation.debtPortfolio.overdueCount,
+            dueTodayAmount: params.evaluation.debtPortfolio.dueTodayAmount,
+            approachingAmount: params.evaluation.debtPortfolio.approachingAmount,
+            paidDebtsAmount: params.evaluation.debtPortfolio.paidDebtsAmount,
+            topDebtors: params.evaluation.debtPortfolio.debtors.slice(0, 6).map((d) => ({
+              customerName: d.customerName,
+              totalBalance: d.totalBalance,
+              overdueBalance: d.overdueBalance,
+              nextDueDate: d.nextDueDate,
+            })),
+          },
+          obligationsSummary: {
+            totalPayableAmount: params.evaluation.obligationsSummary.totalPayableAmount,
+            overdueCount: params.evaluation.obligationsSummary.overdueCount,
+            overdueAmount: params.evaluation.obligationsSummary.overdueAmount,
+            upcomingCount: params.evaluation.obligationsSummary.upcomingCount,
+            upcomingAmount: params.evaluation.obligationsSummary.upcomingAmount,
+          },
+          lowStockCount: params.evaluation.lowStockProducts.length,
+          lowStockNames: params.evaluation.lowStockProducts.slice(0, 6).map((p) => `${p.name} (${p.quantity}/${p.minStockLevel} ${p.unit})`),
+          expiringCount: params.evaluation.expiringProducts.length,
+          expiringNames: params.evaluation.expiringProducts.slice(0, 6).map((e) => `${e.name} (${e.expiryDate})`),
+          budgetStatus: params.evaluation.budgetStatus,
+          salesComparison: params.evaluation.salesComparison,
+          countsBySeverity: params.evaluation.countsBySeverity,
+          unifiedDebtMetrics: params.evaluation.unifiedDebtMetrics,
+          debtReminders: (params.evaluation.debtReminders || []).slice(0, 8).map((r) => ({
+            debtType: r.debtType,
+            counterpartyName: r.counterpartyName,
+            remainingBalance: r.remainingBalance,
+            dueDate: r.dueDate,
+            urgency: r.urgency,
+            message: r.message,
+          })),
+          topAlerts: params.evaluation.alerts.slice(0, 8).map((a) => ({
+            category: a.category,
+            severity: a.severity,
+            title: a.title,
+            message: a.message,
           })),
         },
-        obligationsSummary: {
-          totalPayableAmount: params.evaluation.obligationsSummary.totalPayableAmount,
-          overdueCount: params.evaluation.obligationsSummary.overdueCount,
-          overdueAmount: params.evaluation.obligationsSummary.overdueAmount,
-          upcomingCount: params.evaluation.obligationsSummary.upcomingCount,
-          upcomingAmount: params.evaluation.obligationsSummary.upcomingAmount,
-        },
-        lowStockCount: params.evaluation.lowStockProducts.length,
-        lowStockNames: params.evaluation.lowStockProducts.slice(0, 6).map((p) => `${p.name} (${p.quantity}/${p.minStockLevel} ${p.unit})`),
-        expiringCount: params.evaluation.expiringProducts.length,
-        expiringNames: params.evaluation.expiringProducts.slice(0, 6).map((e) => `${e.name} (${e.expiryDate})`),
-        budgetStatus: params.evaluation.budgetStatus,
-        salesComparison: params.evaluation.salesComparison,
-        countsBySeverity: params.evaluation.countsBySeverity,
-        unifiedDebtMetrics: params.evaluation.unifiedDebtMetrics,
-        debtReminders: (params.evaluation.debtReminders || []).slice(0, 8).map((r) => ({
-          debtType: r.debtType,
-          counterpartyName: r.counterpartyName,
-          remainingBalance: r.remainingBalance,
-          dueDate: r.dueDate,
-          urgency: r.urgency,
-          message: r.message,
-        })),
-        topAlerts: params.evaluation.alerts.slice(0, 8).map((a) => ({
-          category: a.category,
-          severity: a.severity,
-          title: a.title,
-          message: a.message,
-        })),
-      },
-    }),
-  });
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Smart Alert AI request timed out. Please try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
-  const json = (await res.json().catch(() => ({}))) as Partial<SmartAlertAiAdviceResult> & {
-    error?: string;
-  };
+  const rawText = await res.text().catch(() => '');
+  let json: (Partial<SmartAlertAiAdviceResult> & { error?: string }) = {};
+  if (rawText) {
+    try {
+      json = JSON.parse(rawText) as typeof json;
+    } catch {
+      json = {};
+    }
+  }
   if (!res.ok || !json.summary) {
+    if (res.headers.get('x-vercel-error') || rawText.includes('FUNCTION_INVOCATION_FAILED')) {
+      throw new Error('AI server encountered a deployment error. Please try again shortly.');
+    }
     throw new Error(json.error || 'Failed to get AI alert advice.');
   }
   return {

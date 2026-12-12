@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Boxes,
+  MapPin,
   PackagePlus,
   Plus,
   ShoppingCart,
@@ -12,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { FEATURE_FLAGS } from '../../config/featureFlags';
 
 import { getModuleTheme, type ModuleKey } from '../../lib/moduleTheme';
 
@@ -112,9 +114,11 @@ export function QuickActionsFab() {
     },
     {
       id: 'create-shipment',
-      label: t('homeFeed.quickActionsMenu.createShipment'),
-      icon: Truck,
-      to: '/logistics?new=1',
+      label: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
+        ? t('homeFeed.quickActionsMenu.createShipment')
+        : t('liveTracking.navLabel'),
+      icon: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? Truck : MapPin,
+      to: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? '/logistics?new=1' : '/track',
       module: 'tracking',
     },
   ];

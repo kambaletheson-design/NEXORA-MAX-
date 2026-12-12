@@ -23,6 +23,7 @@ import {
   Globe,
   Lock,
   Mail,
+  MapPin,
   Moon,
   Sun,
   Truck,
@@ -35,6 +36,7 @@ import {
 } from '../lib/firebase';
 import { getFriendlyAuthErrorMessage } from '../lib/friendlyError';
 import { useAuth } from '../contexts/AuthContext';
+import { FEATURE_FLAGS, VISIBLE_SIGNUP_ROLES } from '../config/featureFlags';
 import { upsertUserProfile } from '../services/firestoreService';
 import { validatePasswordStrength } from '../../shared/securityHardening';
 import {
@@ -442,7 +444,9 @@ export function AuthPage() {
               </div>
               <div>
                 <div className="font-semibold text-white">{t('sections.agriculture')}</div>
-                <div className="mt-0.5 text-slate-300">{t('sections.logistics')}</div>
+                <div className="mt-0.5 text-slate-300">
+                  {FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? t('sections.logistics') : t('liveTracking.navLabel')}
+                </div>
               </div>
               <div>
                 <div className="font-semibold text-white">{t('nav.ai')}</div>
@@ -465,8 +469,14 @@ export function AuthPage() {
               to="/track"
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
             >
-              <Truck className="w-3.5 h-3.5" />
-              <span>{t('trackPublic.trackBtn')}</span>
+              {FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? (
+                <Truck className="w-3.5 h-3.5" />
+              ) : (
+                <MapPin className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? t('trackPublic.trackBtn') : t('liveTracking.navLabel')}
+              </span>
             </Link>
             <div className="relative inline-flex items-center">
               <Globe className="w-3.5 h-3.5 text-slate-500 absolute start-2.5 pointer-events-none" />
@@ -839,7 +849,7 @@ export function AuthPage() {
                     {...signUpForm.register('role')}
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                   >
-                    {USER_ROLES.map((r) => (
+                    {VISIBLE_SIGNUP_ROLES.map((r) => (
                       <option key={r} value={r}>
                         {t(`roles.${r}`)}
                       </option>

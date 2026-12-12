@@ -36,6 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import { computeBusinessAnalytics } from '../lib/analytics';
 import { computeOnboardingChecklist } from '../../shared/securityHardening';
 import { computeSalesAggregation } from '../../shared/salesAggregation';
@@ -411,11 +412,13 @@ export function DashboardPage() {
     },
     {
       id: 'create_shipment',
-      label: t('homeFeed.quickActions.createShipment'),
-      icon: Truck,
-      to: '/logistics?new=1',
+      label: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
+        ? t('homeFeed.quickActions.createShipment')
+        : t('liveTracking.quickAction'),
+      icon: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? Truck : MapPin,
+      to: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? '/logistics?new=1' : '/track?register=1',
       module: 'tracking',
-      perm: 'logistics',
+      perm: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? 'logistics' : 'sales',
     },
     {
       id: 'nexora_social',
@@ -1314,7 +1317,13 @@ export function DashboardPage() {
                       ['customer', t('homeFeed.filters.customers'), 'customers'],
                       ['order', t('homeFeed.filters.orders'), 'marketplace'],
                       ['inventory', t('homeFeed.filters.inventory'), 'inventory'],
-                      ['shipment', t('homeFeed.filters.shipments'), 'tracking'],
+                      [
+                        'shipment',
+                        FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
+                          ? t('homeFeed.filters.shipments')
+                          : t('liveTracking.filterLabel'),
+                        'tracking',
+                      ],
                     ] as Array<[FeedFilter, string, ModuleKey]>
                   ).map(([key, label, modKey]) => {
                     const modTheme = getModuleTheme(modKey);

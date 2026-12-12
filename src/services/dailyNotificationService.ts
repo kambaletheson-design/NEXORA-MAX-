@@ -419,23 +419,31 @@ export async function generateAndPersistDailyReport(params: {
   let model = 'deterministic-ledger-engine';
 
   try {
-    const res = await fetch('/api/notifications/generate-daily', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${params.idToken}`,
-      },
-      body: JSON.stringify({
-        language: params.language,
-        metrics,
-      }),
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 28_000);
+    let res: Response;
+    try {
+      res = await fetch('/api/notifications/generate-daily', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${params.idToken}`,
+        },
+        body: JSON.stringify({
+          language: params.language,
+          metrics,
+        }),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
     if (res.ok) {
-      const json = (await res.json()) as {
+      const json = (await res.json().catch(() => null)) as {
         aiInsights?: DailyBusinessAiInsights;
         model?: string;
-      };
-      if (json.aiInsights && json.aiInsights.headline) {
+      } | null;
+      if (json && json.aiInsights && json.aiInsights.headline) {
         aiInsights = {
           headline: clampStr(json.aiInsights.headline, 200) || fallbackInsights.headline,
           dailyInsight: clampStr(json.aiInsights.dailyInsight, 1500) || fallbackInsights.dailyInsight,
@@ -459,7 +467,7 @@ export async function generateAndPersistDailyReport(params: {
             .filter((s) => s.length > 0),
         };
       }
-      if (json.model) {
+      if (json?.model) {
         model = clampStr(json.model, 80) || 'deterministic-ledger-engine';
       }
     }

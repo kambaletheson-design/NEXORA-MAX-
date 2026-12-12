@@ -640,12 +640,12 @@ export async function runGeminiGenerateContent(
     throw new Error('No Gemini API key configured.');
   }
 
-  // Keep total generation budget comfortably below Vercel/Cloud Run's 30s function cap (~25.5s max)
+  // Keep total generation budget comfortably below Vercel/Cloud Run's 30s function cap (~23s max)
   // while leaving sufficient time for the fast fallback model if the primary model stalls or returns 503.
-  const defaultAttemptTimeout = params.model === 'gemini-4-hydrogen' ? 13_500 : 12_500;
+  const defaultAttemptTimeout = params.model === 'gemini-4-hydrogen' ? 12_000 : 10_500;
   const perAttemptTimeoutMs = Math.max(3_500, opts?.timeoutMs ?? defaultAttemptTimeout);
-  const totalBudgetMs = Math.max(perAttemptTimeoutMs, opts?.totalBudgetMs ?? 25_500);
-  const maxAttempts = Math.max(1, Math.min(3, opts?.maxAttempts ?? 2));
+  const totalBudgetMs = Math.max(perAttemptTimeoutMs, opts?.totalBudgetMs ?? 23_000);
+  const maxAttempts = Math.max(1, Math.min(2, opts?.maxAttempts ?? 2));
   const clientFactory = opts?.clientFactory ?? buildGeminiClientForKey;
   const startedAt = Date.now();
   const vertexOverride = resolveVertexOverrideFlag();
@@ -800,6 +800,174 @@ export async function runGeminiGenerateContent(
   throw finalError instanceof Error ? finalError : new Error('Unable to complete AI generation.');
 }
 
+export async function runGeminiGenerateContentStream(
+  params: Parameters<GoogleGenAI['models']['generateContentStream']>[0],
+  opts?: {
+    totalBudgetMs?: number;
+    firstChunkTimeoutMs?: number;
+    onChunk: (chunkText: string) => void;
+    abortSignal?: AbortSignal;
+    clientFactory?: (apiKey: string, mode: 'developer' | 'vertex') => GoogleGenAI;
+  },
+): Promise<{ text: string; modelVersion: string }> {
+  const keys = getResolvedGeminiApiKeys();
+  if (keys.length === 0) {
+    throw new Error('No Gemini API key configured.');
+  }
+
+  const totalBudgetMs = Math.max(5_000, opts?.totalBudgetMs ?? 23_000);
+  const firstChunkTimeoutMs = Math.max(4_000, Math.min(13_000, opts?.firstChunkTimeoutMs ?? 12_000));
+  const clientFactory = opts?.clientFactory ?? buildGeminiClientForKey;
+  const startedAt = Date.now();
+  const vertexOverride = resolveVertexOverrideFlag();
+  const primaryMode: 'developer' | 'vertex' = vertexOverride === true ? 'vertex' : 'developer';
+  const fallbackMode: 'developer' | 'vertex' = primaryMode === 'vertex' ? 'developer' : 'vertex';
+
+  const streamSingleAttempt = async (
+    client: GoogleGenAI,
+    reqParams: Parameters<GoogleGenAI['models']['generateContentStream']>[0],
+    timeoutMs: number,
+  ): Promise<{ text: string; modelVersion: string }> => {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    if (opts?.abortSignal) {
+      if (opts.abortSignal.aborted) {
+        const abortErr = new Error('Client disconnected.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      opts.abortSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    let timedOut = false;
+    const deadlineTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error(`Gemini stream timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    let firstChunkTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error(`Gemini first token timed out after ${firstChunkTimeoutMs}ms`));
+    }, Math.min(firstChunkTimeoutMs, timeoutMs));
+
+    let accumulated = '';
+    try {
+      const streamResult = await client.models.generateContentStream({
+        ...reqParams,
+        config: {
+          ...(reqParams.config || {}),
+          abortSignal: controller.signal,
+        },
+      });
+      for await (const chunk of streamResult) {
+        if (firstChunkTimer) {
+          clearTimeout(firstChunkTimer);
+          firstChunkTimer = null;
+        }
+        const chunkText = extractGeminiResponseText(
+          chunk as Parameters<typeof extractGeminiResponseText>[0],
+        );
+        if (chunkText) {
+          accumulated += chunkText;
+          opts?.onChunk(chunkText);
+        }
+      }
+      return {
+        text: accumulated.trim(),
+        modelVersion: reqParams.model,
+      };
+    } catch (err) {
+      if (accumulated.trim().length > 0 && !opts?.abortSignal?.aborted) {
+        // Return partial streamed response cleanly if stream closed late after meaningful output
+        return {
+          text: accumulated.trim(),
+          modelVersion: reqParams.model,
+        };
+      }
+      if (timedOut) {
+        const timeoutErr = new Error(`Gemini request timed out after ${timeoutMs}ms`);
+        timeoutErr.name = 'AbortError';
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      clearTimeout(deadlineTimer);
+      if (firstChunkTimer) clearTimeout(firstChunkTimer);
+      if (opts?.abortSignal) {
+        opts.abortSignal.removeEventListener('abort', onParentAbort);
+      }
+    }
+  };
+
+  let lastError: unknown = null;
+  for (const apiKey of keys) {
+    const primaryClient = clientFactory(apiKey, primaryMode);
+    const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+    if (remainingMs < 3_500) break;
+
+    try {
+      const res = await streamSingleAttempt(primaryClient, params, remainingMs);
+      if (res.text) return res;
+      lastError = new Error('Gemini returned an empty response.');
+    } catch (err) {
+      if (opts?.abortSignal?.aborted) throw err;
+      lastError = err;
+      const parsed = parseGeminiUpstreamError(err, 'Gemini streaming failed');
+
+      const shouldTryAltEndpoint =
+        vertexOverride === null &&
+        (parsed.reason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' ||
+          parsed.reason === 'SERVICE_DISABLED' ||
+          parsed.httpStatus === 401 ||
+          parsed.httpStatus === 403);
+      if (shouldTryAltEndpoint) {
+        const altRemaining = totalBudgetMs - (Date.now() - startedAt);
+        if (altRemaining >= 4_000) {
+          try {
+            const altClient = clientFactory(apiKey, fallbackMode);
+            const altRes = await streamSingleAttempt(altClient, params, altRemaining);
+            if (altRes.text) return altRes;
+          } catch (altErr) {
+            const altParsed = parseGeminiUpstreamError(altErr, '');
+            if (altParsed.reason !== 'SERVICE_DISABLED') {
+              lastError = altErr;
+            }
+          }
+        }
+        break;
+      }
+
+      if (
+        params.model === 'gemini-4-hydrogen' &&
+        (isRetryableGeminiError(parsed) || parsed.httpStatus === 404)
+      ) {
+        const fbRemaining = totalBudgetMs - (Date.now() - startedAt);
+        if (fbRemaining >= 3_500) {
+          const fallbackConfig = params.config ? { ...params.config } : undefined;
+          if (fallbackConfig && 'thinkingConfig' in fallbackConfig) {
+            delete (fallbackConfig as Record<string, unknown>).thinkingConfig;
+          }
+          try {
+            const fbRes = await streamSingleAttempt(
+              primaryClient,
+              {
+                ...params,
+                model: 'gemini-3.5-flash-lite',
+                ...(fallbackConfig ? { config: fallbackConfig } : {}),
+              },
+              fbRemaining,
+            );
+            if (fbRes.text) return fbRes;
+          } catch (fbErr) {
+            lastError = fbErr;
+          }
+        }
+      }
+      break;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Unable to complete AI streaming generation.');
+}
+
 function parseGeminiJsonPayload<T = Record<string, unknown>>(rawText: string): T {
   const trimmed = rawText.trim();
   const withoutFences = trimmed
@@ -909,16 +1077,35 @@ function formatGeminiErrorResponse(
   };
 }
 
-function decodeJwtClaims(token: string): { sub?: string; email_verified?: boolean; aud?: string } | null {
+function decodeJwtClaims(
+  token: string,
+): { sub?: string; email_verified?: boolean; aud?: string; exp?: number } | null {
   try {
     const parts = token.split('.');
     if (parts.length !== 3) return null;
     const payload = Buffer.from(parts[1], 'base64url').toString('utf8');
-    return JSON.parse(payload) as { sub?: string; email_verified?: boolean; aud?: string };
+    return JSON.parse(payload) as { sub?: string; email_verified?: boolean; aud?: string; exp?: number };
   } catch {
     return null;
   }
 }
+
+const VERIFY_TOKEN_CACHE_TTL_MS = 15_000;
+const VERIFY_TOKEN_CACHE_MAX = 200;
+const verifiedTokenCache = new Map<
+  string,
+  {
+    expiresAtMs: number;
+    account: {
+      uid: string;
+      email: string;
+      emailVerified: boolean;
+      disabled: boolean;
+      lastLoginAt?: string;
+      createdAt?: string;
+    };
+  }
+>();
 
 async function verifyFirebaseIdToken(token: string): Promise<{
   uid: string;
@@ -932,6 +1119,18 @@ async function verifyFirebaseIdToken(token: string): Promise<{
   if (!claims?.sub || claims.aud !== firebaseConfig.projectId) {
     return null;
   }
+  const nowMs = Date.now();
+  const claimExpMs = typeof claims.exp === 'number' ? claims.exp * 1000 : nowMs + VERIFY_TOKEN_CACHE_TTL_MS;
+  if (claimExpMs <= nowMs) {
+    return null;
+  }
+
+  const cacheKey = crypto.createHash('sha256').update(token).digest('hex').slice(0, 32);
+  const cached = verifiedTokenCache.get(cacheKey);
+  if (cached && cached.expiresAtMs > nowMs) {
+    return cached.account;
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4_500);
   try {
@@ -960,7 +1159,7 @@ async function verifyFirebaseIdToken(token: string): Promise<{
     };
     const account = data.users?.[0];
     if (!account?.localId) return null;
-    return {
+    const normalized = {
       uid: account.localId,
       email: (account.email || '').trim().toLowerCase(),
       emailVerified: Boolean(account.emailVerified),
@@ -968,6 +1167,17 @@ async function verifyFirebaseIdToken(token: string): Promise<{
       lastLoginAt: account.lastLoginAt,
       createdAt: account.createdAt,
     };
+    if (normalized.emailVerified && !normalized.disabled) {
+      if (verifiedTokenCache.size >= VERIFY_TOKEN_CACHE_MAX) {
+        const oldestKey = verifiedTokenCache.keys().next().value;
+        if (oldestKey) verifiedTokenCache.delete(oldestKey);
+      }
+      verifiedTokenCache.set(cacheKey, {
+        expiresAtMs: Math.min(nowMs + VERIFY_TOKEN_CACHE_TTL_MS, claimExpMs - 1_000),
+        account: normalized,
+      });
+    }
+    return normalized;
   } catch (err) {
     console.warn('[NEXORA Auth] Identity lookup failed:', err instanceof Error ? err.message : 'unknown error');
     return null;
@@ -1047,7 +1257,12 @@ async function verifyBusinessMemberPermission(
   requiredPerm?: ApiBusinessModulePerm,
   fetchImpl: typeof fetch = fetch,
 ): Promise<
-  | { ok: true; ownerId: string; isOwner: boolean }
+  | {
+      ok: true;
+      ownerId: string;
+      isOwner: boolean;
+      rawBizFields?: Record<string, Record<string, unknown>> | null;
+    }
   | { ok: false; status: number; error: string }
 > {
   if (requiredPerm === 'logistics' && businessId === `transporter_${uid}`) {
@@ -1056,7 +1271,7 @@ async function verifyBusinessMemberPermission(
 
   const fetchWithAuthTimeout = async (url: string, init: RequestInit) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4_500);
+    const timer = setTimeout(() => controller.abort(), 3_500);
     try {
       return await fetchImpl(url, { ...init, signal: controller.signal });
     } finally {
@@ -1078,7 +1293,7 @@ async function verifyBusinessMemberPermission(
       `[NEXORA Access] Business doc check failed for ${businessId}:`,
       err instanceof Error ? err.message : 'network error',
     );
-    return { ok: false, status: 503, error: 'Unable to verify business access right now.' };
+    return { ok: false, status: 503, error: 'Unable to verify business access in Firebase right now.' };
   }
 
   if (bizRes.status === 404) {
@@ -1088,18 +1303,19 @@ async function verifyBusinessMemberPermission(
     return { ok: false, status: 403, error: 'Forbidden: Business access denied.' };
   }
   if (!bizRes.ok) {
-    return { ok: false, status: 503, error: 'Unable to verify business access right now.' };
+    return { ok: false, status: 503, error: 'Unable to verify business access in Firebase right now.' };
   }
 
-  const bizDoc = (await bizRes.json().catch(() => ({}))) as {
-    fields?: { ownerId?: { stringValue?: string } };
+  const bizDocJson = (await bizRes.json().catch(() => ({}))) as {
+    fields?: Record<string, Record<string, unknown>>;
   };
-  const ownerId = bizDoc.fields?.ownerId?.stringValue;
+  const ownerId = (bizDocJson.fields?.ownerId as { stringValue?: string } | undefined)?.stringValue;
   if (!ownerId) {
     return { ok: false, status: 403, error: 'Forbidden: Business ownership record incomplete.' };
   }
+  const rawBizFields = bizDocJson.fields || null;
   if (ownerId === uid) {
-    return { ok: true, ownerId, isOwner: true };
+    return { ok: true, ownerId, isOwner: true, rawBizFields };
   }
 
   const memberId = `${businessId}_${uid}`;
@@ -1117,7 +1333,7 @@ async function verifyBusinessMemberPermission(
       `[NEXORA Access] Member doc check failed for ${memberId}:`,
       err instanceof Error ? err.message : 'network error',
     );
-    return { ok: false, status: 503, error: 'Unable to verify business membership right now.' };
+    return { ok: false, status: 503, error: 'Unable to verify business membership in Firebase right now.' };
   }
 
   if (!memberRes.ok) {
@@ -1156,7 +1372,7 @@ async function verifyBusinessMemberPermission(
     }
   }
 
-  return { ok: true, ownerId, isOwner: false };
+  return { ok: true, ownerId, isOwner: false, rawBizFields };
 }
 
 export interface VerifiedApiAccount {
@@ -1187,7 +1403,15 @@ export interface CreateApiAppOptions {
       uid: string,
       businessId: string,
       requiredPerm?: ApiBusinessModulePerm,
-    ) => Promise<{ ok: true; ownerId: string; isOwner: boolean } | { ok: false; status: number; error: string }>;
+    ) => Promise<
+      | {
+          ok: true;
+          ownerId: string;
+          isOwner: boolean;
+          rawBizFields?: Record<string, Record<string, unknown>> | null;
+        }
+      | { ok: false; status: number; error: string }
+    >;
     generateContent?: (
       params: Parameters<GoogleGenAI['models']['generateContent']>[0],
       opts?: {
@@ -1196,6 +1420,14 @@ export interface CreateApiAppOptions {
         totalBudgetMs?: number;
       },
     ) => Promise<{ text?: string }>;
+    generateContentStream?: (
+      params: Parameters<GoogleGenAI['models']['generateContentStream']>[0],
+      opts?: {
+        totalBudgetMs?: number;
+        onChunk: (chunkText: string) => void;
+        abortSignal?: AbortSignal;
+      },
+    ) => Promise<{ text: string; modelVersion: string }>;
     fetchBusinessContext?: (params: {
       firestoreBase: string;
       token: string;
@@ -1203,6 +1435,8 @@ export interface CreateApiAppOptions {
       ownerId: string;
       businessId: string;
       clientContext: Record<string, unknown>;
+      userMessage?: string;
+      prefetchedBizDoc?: Record<string, unknown> | null;
     }) => Promise<Record<string, unknown>>;
   };
   trackingGatewayDeps?: TrackingGatewayDeps;
@@ -1248,6 +1482,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   app.use('/api/security', sensitiveRateLimiter.middleware());
   app.use('/api/notifications', sensitiveRateLimiter.middleware());
   app.use('/api/alerts/advise', aiRateLimiter.middleware());
+  app.use('/api/weekly-reports/analyze', aiRateLimiter.middleware());
   app.use('/api/alerts/cron', sensitiveRateLimiter.middleware());
   app.use('/api/logistics', sensitiveRateLimiter.middleware());
   app.use('/api/messaging', sensitiveRateLimiter.middleware());
@@ -1655,7 +1890,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   });
 
   const computeRemainingAiBudget = (reqStartMs: number) =>
-    Math.max(8_000, Math.min(25_500, 27_500 - (Date.now() - reqStartMs)));
+    Math.max(8_000, Math.min(23_000, 24_500 - (Date.now() - reqStartMs)));
 
   app.post('/api/ai/analyze', async (req: Request, res: Response) => {
     const reqStart = Date.now();
@@ -1722,11 +1957,15 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         );
         if (accessCheck.ok === false) {
           res.status(accessCheck.status).json({
-            errorCode: 'BUSINESS_ACCESS_DENIED',
+            errorCode: accessCheck.status === 503 ? 'FIREBASE_ERROR' : 'BUSINESS_ACCESS_DENIED',
             error: accessCheck.error,
           });
           return;
         }
+        const prefetchedBizDoc =
+          'rawBizFields' in accessCheck && accessCheck.rawBizFields
+            ? { ...decodeFirestoreFields(accessCheck.rawBizFields), id: requestedBusinessId }
+            : null;
         if (!options?.aiDeps?.verifyBusinessAccess || options?.aiDeps?.fetchBusinessContext) {
           try {
             businessContext = await fetchBizContext({
@@ -1736,6 +1975,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               ownerId: accessCheck.ownerId,
               businessId: requestedBusinessId,
               clientContext: businessContext,
+              ...(userPrompt ? { userMessage: userPrompt } : {}),
+              prefetchedBizDoc,
             });
           } catch {
             // Fall back cleanly to client snapshot if Firestore enrichment times out
@@ -1915,9 +2156,16 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           'ai',
         );
         if (accessCheck.ok === false) {
-          res.status(accessCheck.status).json({ error: accessCheck.error });
+          res.status(accessCheck.status).json({
+            errorCode: accessCheck.status === 503 ? 'FIREBASE_ERROR' : 'BUSINESS_ACCESS_DENIED',
+            error: accessCheck.error,
+          });
           return;
         }
+        const prefetchedBizDoc =
+          'rawBizFields' in accessCheck && accessCheck.rawBizFields
+            ? { ...decodeFirestoreFields(accessCheck.rawBizFields), id: requestedBusinessId }
+            : null;
         if (!options?.aiDeps?.verifyBusinessAccess || options?.aiDeps?.fetchBusinessContext) {
           try {
             const enriched = await fetchBizContext({
@@ -1927,6 +2175,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               ownerId: accessCheck.ownerId,
               businessId: requestedBusinessId,
               clientContext: businessContext as unknown as Record<string, unknown>,
+              prefetchedBizDoc,
             });
             businessContext = enriched as unknown as BusinessAiSnapshot;
           } catch {
@@ -2049,7 +2298,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       );
 
         const rawText = (response.text || '').trim();
-        const parsed = JSON.parse(rawText) as {
+        const parsed = parseGeminiJsonPayload<{
           headline?: string;
           executiveOverview?: string;
           financialTrends?: Array<{
@@ -2065,7 +2314,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             expectedImpact?: string;
           }>;
           watchouts?: string[];
-        };
+        }>(rawText);
 
         const validDirections = new Set(['up', 'down', 'stable', 'attention']);
         const validPriorities = new Set(['high', 'medium', 'low']);
@@ -2102,7 +2351,11 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           focusArea,
           generatedAt: new Date().toISOString(),
         });
-      } catch {
+      } catch (aiErr) {
+        const formatted = formatGeminiErrorResponse(aiErr, 'Fallback activated');
+        console.warn(
+          `[NEXORA Daily Summary] Using grounded fallback (${formatted.statusCode}/${formatted.errorCode}): ${formatted.message}`,
+        );
         res.json(fallbackBrief);
       }
     } catch (error: unknown) {
@@ -2112,6 +2365,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   });
 
   app.post('/api/ai/community', async (req: Request, res: Response) => {
+    const reqStart = Date.now();
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -2172,28 +2426,31 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             ? `Draft a clear B2B partnership proposal post for the ${category} sector in ${country}. User notes: "${userPrompt || 'Seeking verified regional distribution and supply partners.'}"`
             : `Draft an engaging business discussion or Q&A post for the ${category} sector in ${country}. User notes: "${userPrompt || 'Share practical operational insights or questions.'}"`;
 
-        const response = await runGeminiGenerateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `${draftInstruction}\nTarget language: ${targetLanguage}`,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING, description: 'Concise post headline under 140 characters.' },
-                content: { type: Type.STRING, description: 'Well-structured post body under 1500 characters.' },
+        const response = await runGeminiGenerateContent(
+          {
+            model: 'gemini-4-hydrogen',
+            contents: `${draftInstruction}\nTarget language: ${targetLanguage}`,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING, description: 'Concise post headline under 140 characters.' },
+                  content: { type: Type.STRING, description: 'Well-structured post body under 1500 characters.' },
+                },
+                required: ['title', 'content'],
               },
-              required: ['title', 'content'],
             },
           },
-        });
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+        );
 
         const raw = (response.text || '').trim();
         let parsed: { title?: string; content?: string } = {};
         try {
-          parsed = JSON.parse(raw) as { title?: string; content?: string };
+          parsed = parseGeminiJsonPayload<{ title?: string; content?: string }>(raw);
         } catch {
           parsed = { title: '', content: raw };
         }
@@ -2218,14 +2475,17 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         qa_advice: `Provide structured expert advice on this business question in ${category} (${country}): "${userPrompt}"\n\nRelated community context:\n${contextText || 'None'}`,
       };
 
-      const response = await runGeminiGenerateContent({
-        model: 'gemini-4-hydrogen',
-        contents: taskPrompts[action] || taskPrompts.ask,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      const response = await runGeminiGenerateContent(
+        {
+          model: 'gemini-4-hydrogen',
+          contents: taskPrompts[action] || taskPrompts.ask,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
         },
-      });
+        { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+      );
 
       const replyText = (response.text || '').trim();
       if (!replyText) {
@@ -2241,11 +2501,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       });
     } catch (error) {
       console.error('Community AI Error:', error);
-      const { statusCode, message } = formatGeminiErrorResponse(
+      const formatted = formatGeminiErrorResponse(
         error,
         'Unexpected server error in Community AI.',
       );
-      res.status(statusCode).json({ error: message });
+      res.status(formatted.statusCode).json({
+        errorCode: formatted.errorCode,
+        error: formatted.message,
+      });
     }
   });
 
@@ -2363,6 +2626,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   async function generateGroundedDailyInsights(
     metrics: ComputedDailyReportMetrics,
     langCode: string,
+    totalBudgetMs = 23_000,
   ): Promise<{
     aiInsights: {
       headline: string;
@@ -2435,18 +2699,18 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             },
           },
         },
-        { timeoutMs: 14_000, totalBudgetMs: 25_500 },
+        { timeoutMs: 12_000, totalBudgetMs: Math.max(4_000, totalBudgetMs) },
       );
 
       const rawText = (response.text || '').trim();
-      const parsed = JSON.parse(rawText) as {
+      const parsed = parseGeminiJsonPayload<{
         headline?: string;
         dailyInsight?: string;
         salesAnalysis?: string;
         expenseAnalysis?: string;
         stockRecommendations?: string[];
         suggestions?: string[];
-      };
+      }>(rawText);
 
       const fallback = buildFallbackDailyAiInsights(metrics, langCode);
       const usedModel = (response as { modelVersion?: string }).modelVersion || 'gemini-4-hydrogen';
@@ -2583,13 +2847,58 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     ownerId: string;
     businessId: string;
     clientContext: Record<string, unknown>;
+    userMessage?: string;
+    prefetchedBizDoc?: Record<string, unknown> | null;
   }): Promise<Record<string, unknown>> {
-    const { firestoreBase, token, ownerId, businessId, clientContext } = params;
+    const {
+      firestoreBase,
+      token,
+      ownerId,
+      businessId,
+      clientContext,
+      userMessage = '',
+      prefetchedBizDoc = null,
+    } = params;
     const round2Local = (n: number) => (Number.isFinite(n) ? Math.round(n * 100) / 100 : 0);
+
+    const lowerMsg = userMessage.toLowerCase();
+    const isSimpleGreeting =
+      lowerMsg.trim().length > 0 &&
+      lowerMsg.trim().length <= 28 &&
+      /^(hi|hello|hey|habari|mambo|sasa|salama|shikamoo|asante|thanks|thank you|bonjour|salut|merci|hola|ok|okay|sawa|poa|bye|kwaheri)[\s!.?,]*$/i.test(
+        lowerMsg.trim(),
+      );
+    const hasClientTotals =
+      Boolean(clientContext.totals) && typeof clientContext.totals === 'object';
+    if (isSimpleGreeting && hasClientTotals) {
+      return clientContext;
+    }
+
+    const wantsLogistics =
+      /mzigo|mizigo|shipment|cargo|delivery|gari|magari|truck|bus|fleet|vehicle|trip|safari|gps|location|mahali|tracking|track|geofence|dereva|driver|transit|route|satellite/i.test(
+        lowerMsg,
+      );
+    const wantsSecurity =
+      /security|usalama|fraud|udanganyifu|audit|alert|tahadhari|wizi|anomaly|ukaguzi|suspicious/i.test(
+        lowerMsg,
+      );
+    const wantsWeeklyHistory =
+      /week|wiki|jumapili|jumatatu|trend|mwenendo|compare|linganisha|past|zamani|history|historia|month|mwezi|report|ripoti/i.test(
+        lowerMsg,
+      );
+    const wantsCustomers =
+      /customer|mteja|wateja|client|buyer|credit|mkopo|deni|madeni|debt|owe|payable|receivable|supplier|msambazaji/i.test(
+        lowerMsg,
+      );
+    const isBroadQuestion =
+      !lowerMsg.trim() ||
+      /summary|muhtasari|overview|status|hali|performance|utendaji|analysis|uchambuzi|advise|advice|ushauri|recommend|pendekeza|biashara|business|everything|yote/i.test(
+        lowerMsg,
+      );
 
     const timedFetch = async (url: string, init: RequestInit) => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4_000);
+      const timer = setTimeout(() => controller.abort(), 2_500);
       try {
         return await fetch(url, { ...init, signal: controller.signal });
       } finally {
@@ -2597,11 +2906,25 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       }
     };
 
+    const queryStatusMap = new Map<string, 'ok' | 'permission_denied' | 'unavailable'>();
+    const recordQueryStatus = (
+      key: string,
+      status: 'ok' | 'permission_denied' | 'unavailable',
+    ) => {
+      const prev = queryStatusMap.get(key);
+      if (prev === 'ok') return;
+      if (status === 'ok' || !prev) {
+        queryStatusMap.set(key, status);
+      } else if (prev === 'unavailable' && status === 'permission_denied') {
+        queryStatusMap.set(key, status);
+      }
+    };
+
     const queryCollection = async (
       collectionId: string,
       whereClause?: Record<string, unknown>,
       parentSubpath = '',
-      rowLimit = 400,
+      rowLimit = 250,
     ): Promise<Array<Record<string, unknown>>> => {
       const cleanParent = parentSubpath ? `/${parentSubpath.replace(/^\/+/, '')}` : '';
       const url = `${firestoreBase}/documents${cleanParent}:runQuery`;
@@ -2621,7 +2944,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           }),
         });
         if (!res.ok) {
-          const errSnippet = (await res.text().catch(() => '')).slice(0, 220);
+          const errSnippet = (await res.text().catch(() => '')).slice(0, 180);
+          recordQueryStatus(collectionId, res.status === 403 ? 'permission_denied' : 'unavailable');
           console.warn(
             `[NEXORA AI Context] queryCollection failed collection=${collectionId} business=${businessId} status=${res.status}: ${errSnippet}`,
           );
@@ -2630,6 +2954,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         const rows = (await res.json().catch(() => [])) as Array<{
           document?: { name?: string; fields?: Record<string, Record<string, unknown>> };
         }>;
+        recordQueryStatus(collectionId, 'ok');
         if (!Array.isArray(rows)) return [];
         return rows
           .filter((row) => row.document?.name)
@@ -2639,6 +2964,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             return { ...decoded, id: String(decoded.id || docId) };
           });
       } catch (err) {
+        recordQueryStatus(collectionId, 'unavailable');
         console.warn(
           `[NEXORA AI Context] queryCollection error collection=${collectionId} business=${businessId}:`,
           err instanceof Error ? err.message : 'unknown error',
@@ -2648,6 +2974,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     };
 
     const getBizDoc = async (): Promise<Record<string, unknown> | null> => {
+      if (prefetchedBizDoc) return prefetchedBizDoc;
       try {
         const res = await timedFetch(
           `${firestoreBase}/documents/businesses/${encodeURIComponent(businessId)}`,
@@ -2681,26 +3008,50 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       },
     };
 
-    const settled = await Promise.allSettled([
+    const emptyArr = Promise.resolve([] as Array<Record<string, unknown>>);
+    const includeLogistics = wantsLogistics || isBroadQuestion;
+    const includeSecurity = wantsSecurity;
+    const includeWeekly = wantsWeeklyHistory || isBroadQuestion;
+    const includeCustomers = wantsCustomers || isBroadQuestion;
+
+    const queryBatch = Promise.allSettled([
       getBizDoc(),
-      queryCollection('products', bizOwnerFilter, '', 350),
-      queryCollection('sales', undefined, `businesses/${encodeURIComponent(businessId)}`, 400),
-      queryCollection('sales', bizOwnerFilter, '', 400),
-      queryCollection('expenses', bizOwnerFilter, '', 400),
-      queryCollection('incomes', bizOwnerFilter, '', 300),
-      queryCollection('purchases', bizOwnerFilter, '', 300),
-      queryCollection('debts', bizOwnerFilter, '', 300),
-      queryCollection('debt_payments', bizOwnerFilter, '', 350),
-      queryCollection('weekly_business_reports', bizOwnerFilter, '', 26),
-      queryCollection('customers', bizOwnerFilter, '', 300),
-      queryCollection('shipments', bizOwnerFilter, '', 200),
-      queryCollection('vehicles', bizOwnerFilter, '', 150),
-      queryCollection('vehicle_trips', bizOwnerFilter, '', 150),
-      queryCollection('gps_devices', bizOwnerFilter, '', 150),
-      queryCollection('live_locations', bizOwnerFilter, '', 150),
-      queryCollection('geofences', bizOwnerFilter, '', 100),
-      queryCollection('security_audit_logs', bizOwnerFilter, '', 80),
+      queryCollection('products', bizOwnerFilter, '', 250),
+      queryCollection('sales', undefined, `businesses/${encodeURIComponent(businessId)}`, 250),
+      queryCollection('sales', bizOwnerFilter, '', 250),
+      queryCollection('expenses', bizOwnerFilter, '', 250),
+      queryCollection('incomes', bizOwnerFilter, '', 150),
+      queryCollection('purchases', bizOwnerFilter, '', 150),
+      queryCollection('debts', bizOwnerFilter, '', 200),
+      includeCustomers ? queryCollection('debt_payments', bizOwnerFilter, '', 200) : emptyArr,
+      includeWeekly ? queryCollection('weekly_business_reports', bizOwnerFilter, '', 12) : emptyArr,
+      includeCustomers ? queryCollection('customers', bizOwnerFilter, '', 200) : emptyArr,
+      includeLogistics ? queryCollection('shipments', bizOwnerFilter, '', 100) : emptyArr,
+      includeLogistics ? queryCollection('vehicles', bizOwnerFilter, '', 80) : emptyArr,
+      includeLogistics ? queryCollection('vehicle_trips', bizOwnerFilter, '', 60) : emptyArr,
+      includeLogistics ? queryCollection('gps_devices', bizOwnerFilter, '', 60) : emptyArr,
+      includeLogistics ? queryCollection('live_locations', bizOwnerFilter, '', 60) : emptyArr,
+      includeLogistics ? queryCollection('geofences', bizOwnerFilter, '', 50) : emptyArr,
+      includeSecurity ? queryCollection('security_audit_logs', bizOwnerFilter, '', 40) : emptyArr,
     ]);
+
+    const settled = await Promise.race([
+      queryBatch,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_200)),
+    ]);
+    if (!settled) {
+      console.warn(
+        `[NEXORA AI Context] Overall context budget (3200ms) reached for business=${businessId}; using client snapshot.`,
+      );
+      return {
+        ...clientContext,
+        serverVerifiedSource: 'client_snapshot',
+        dataAccessMeta: {
+          source: 'client_snapshot',
+          unavailableSections: [{ section: 'firestore_live', reason: 'unavailable' }],
+        },
+      };
+    }
 
     const readArr = <T,>(idx: number): T[] => {
       const entry = settled[idx];
@@ -2743,8 +3094,25 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       vehicles.length > 0 ||
       geofences.length > 0;
 
+    const unavailableSections: Array<{
+      section: string;
+      reason: 'permission_denied' | 'unavailable';
+    }> = [];
+    for (const [section, status] of queryStatusMap.entries()) {
+      if (status !== 'ok') {
+        unavailableSections.push({ section, reason: status });
+      }
+    }
+
     if (!hasServerData) {
-      return clientContext;
+      return {
+        ...clientContext,
+        serverVerifiedSource: 'client_snapshot',
+        dataAccessMeta: {
+          source: 'client_snapshot',
+          unavailableSections,
+        },
+      };
     }
 
     const effectiveTz = resolveWeeklyCycleTimezone(
@@ -2967,7 +3335,12 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       currency: bizCurrency,
       timezone: effectiveTz,
       todayDate: todayIso,
-      serverVerifiedSource: 'firestore_live',
+      serverVerifiedSource:
+        unavailableSections.length > 0 ? 'firestore_partial' : 'firestore_live',
+      dataAccessMeta: {
+        source: unavailableSections.length > 0 ? 'firestore_partial' : 'firestore_live',
+        unavailableSections,
+      },
       todayMetrics: {
         date: todayIso,
         salesCount: todaySales.length,
@@ -3165,6 +3538,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   }
 
   app.post('/api/notifications/generate-daily', async (req: Request, res: Response) => {
+    const reqStart = Date.now();
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -3216,13 +3590,23 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           'reports',
         );
         if (memberAccess.ok === false || memberAccess.ownerId !== metrics.ownerId) {
-          res.status(403).json({ error: 'Forbidden: Reports can only be generated for an authorized business.' });
+          const isUnavailable = memberAccess.ok === false && memberAccess.status === 503;
+          res.status(isUnavailable ? 503 : 403).json({
+            errorCode: isUnavailable ? 'FIREBASE_ERROR' : 'BUSINESS_ACCESS_DENIED',
+            error: isUnavailable
+              ? memberAccess.error
+              : 'Forbidden: Reports can only be generated for an authorized business.',
+          });
           return;
         }
       }
 
       const langCode = body.language && LANGUAGE_NAMES[body.language] ? body.language : 'en';
-      const result = await generateGroundedDailyInsights(metrics, langCode);
+      const result = await generateGroundedDailyInsights(
+        metrics,
+        langCode,
+        computeRemainingAiBudget(reqStart),
+      );
 
       res.json({
         aiInsights: result.aiInsights,
@@ -3241,6 +3625,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   });
 
   app.post('/api/alerts/advise', async (req: Request, res: Response) => {
+    const reqStart = Date.now();
     try {
       const authHeader = req.headers.authorization;
       if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -3277,7 +3662,13 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           body.businessId,
         );
         if (memberAccess.ok === false || memberAccess.ownerId !== body.ownerId) {
-          res.status(403).json({ error: 'Forbidden: Alert advisor can only analyze an authorized business.' });
+          const isUnavailable = memberAccess.ok === false && memberAccess.status === 503;
+          res.status(isUnavailable ? 503 : 403).json({
+            errorCode: isUnavailable ? 'FIREBASE_ERROR' : 'BUSINESS_ACCESS_DENIED',
+            error: isUnavailable
+              ? memberAccess.error
+              : 'Forbidden: Alert advisor can only analyze an authorized business.',
+          });
           return;
         }
       }
@@ -3393,32 +3784,35 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         .join('\n\n');
 
       try {
-        const aiRes = await runGeminiGenerateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                summary: { type: Type.STRING },
-                immediateActions: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
+        const aiRes = await runGeminiGenerateContent(
+          {
+            model: 'gemini-4-hydrogen',
+            contents: prompt,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  summary: { type: Type.STRING },
+                  immediateActions: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  riskLevel: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
                 },
-                riskLevel: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
+                required: ['summary', 'immediateActions', 'riskLevel'],
               },
-              required: ['summary', 'immediateActions', 'riskLevel'],
             },
           },
-        });
-        const parsed = JSON.parse((aiRes.text || '').trim()) as {
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+        );
+        const parsed = parseGeminiJsonPayload<{
           summary?: string;
           immediateActions?: string[];
           riskLevel?: string;
-        };
+        }>((aiRes.text || '').trim());
         if (!parsed.summary || !Array.isArray(parsed.immediateActions) || parsed.immediateActions.length === 0) {
           res.json(deterministicFallback());
           return;
@@ -3431,7 +3825,11 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           riskLevel,
           model: 'gemini-4-hydrogen',
         });
-      } catch {
+      } catch (aiErr) {
+        const formatted = formatGeminiErrorResponse(aiErr, 'Fallback activated');
+        console.warn(
+          `[NEXORA Smart Alerts AI] Using deterministic fallback (${formatted.statusCode}/${formatted.errorCode}): ${formatted.message}`,
+        );
         res.json(deterministicFallback());
       }
     } catch (error) {
@@ -4684,6 +5082,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       }
 
       const body = parsedBody.data;
+      const wantsStream =
+        body.stream === true ||
+        String(req.headers.accept || '').toLowerCase().includes('text/event-stream');
       const message = String(body.message || '').trim().slice(0, 1800);
       if (!message) {
         res.status(400).json({
@@ -4714,6 +5115,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       }
 
       let authorizedOwnerId = verified.uid;
+      let prefetchedBizDoc: Record<string, unknown> | null = null;
       const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
       const projectEnc = encodeURIComponent(firebaseConfig.projectId);
       const firestoreBase = `https://firestore.googleapis.com/v1/projects/${projectEnc}/databases/${dbId}`;
@@ -4732,22 +5134,287 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             `[NEXORA AI Chat] stage=${stage} business=${requestedBusinessId} status=${accessCheck.status}: ${accessCheck.error}`,
           );
           res.status(accessCheck.status).json({
-            errorCode: accessCheck.status === 503 ? 'AI_UNAVAILABLE' : 'BUSINESS_ACCESS_DENIED',
+            errorCode: accessCheck.status === 503 ? 'FIREBASE_ERROR' : 'BUSINESS_ACCESS_DENIED',
             error: accessCheck.error,
             stage,
           });
           return;
         }
         authorizedOwnerId = accessCheck.ownerId;
+        prefetchedBizDoc =
+          'rawBizFields' in accessCheck && accessCheck.rawBizFields
+            ? { ...decodeFirestoreFields(accessCheck.rawBizFields), id: requestedBusinessId }
+            : null;
       }
 
-      if (!options?.aiDeps?.generateContent && getResolvedGeminiApiKeys().length === 0) {
+      const generateAiContentStream =
+        options?.aiDeps?.generateContentStream ?? runGeminiGenerateContentStream;
+      if (
+        !options?.aiDeps?.generateContent &&
+        !options?.aiDeps?.generateContentStream &&
+        getResolvedGeminiApiKeys().length === 0
+      ) {
         res.status(503).json({
           aiConfigured: false,
           errorCode: 'AI_NOT_CONFIGURED',
           error: 'NEXORA AI is not configured on the server right now.',
           stage: 'ai_config',
         });
+        return;
+      }
+
+      const buildContextAndTurns = async () => {
+        let contextMs = 0;
+        let businessContext = clientBusinessContext;
+        if (requestedBusinessId) {
+          const ctxStart = Date.now();
+          try {
+            businessContext = await fetchBizContext({
+              firestoreBase,
+              token,
+              uid: verified.uid,
+              ownerId: authorizedOwnerId,
+              businessId: requestedBusinessId,
+              clientContext: clientBusinessContext,
+              userMessage: message,
+              prefetchedBizDoc,
+            });
+          } catch (ctxErr) {
+            console.warn(
+              `[NEXORA AI Chat] firestore_context fallback to client snapshot for business=${requestedBusinessId}:`,
+              ctxErr instanceof Error ? ctxErr.message : 'context error',
+            );
+            businessContext = clientBusinessContext;
+          }
+          contextMs = Date.now() - ctxStart;
+        }
+
+        const serializedContext = (() => {
+          const raw = JSON.stringify(businessContext);
+          if (raw.length <= 16_000) return raw;
+          const compact: Record<string, unknown> = { ...businessContext };
+          delete compact.recentTrend;
+          const secondPass = JSON.stringify(compact);
+          if (secondPass.length <= 16_000) return secondPass;
+          const smartSnap = businessContext.smartAlertsSnapshot as Record<string, unknown> | undefined;
+          return JSON.stringify({
+            businessId: businessContext.businessId,
+            businessName: businessContext.businessName,
+            currency: businessContext.currency,
+            timezone: businessContext.timezone,
+            todayDate: businessContext.todayDate,
+            dateRangeLabel: businessContext.dateRangeLabel,
+            todayMetrics: businessContext.todayMetrics,
+            weeklyMetrics: businessContext.weeklyMetrics,
+            weeklyCycle: businessContext.weeklyCycle,
+            totals: businessContext.totals,
+            verifiedAllTimeTotals: businessContext.verifiedAllTimeTotals,
+            debtSummary: businessContext.debtSummary,
+            topProducts: Array.isArray(businessContext.topProducts)
+              ? businessContext.topProducts.slice(0, 6)
+              : [],
+            lowStockProducts: Array.isArray(businessContext.lowStockProducts)
+              ? businessContext.lowStockProducts.slice(0, 8)
+              : [],
+            expenseByCategory: Array.isArray(businessContext.expenseByCategory)
+              ? businessContext.expenseByCategory.slice(0, 6)
+              : [],
+            ...(smartSnap
+              ? {
+                  smartAlertsSnapshot: {
+                    countsBySeverity: smartSnap.countsBySeverity,
+                    salesComparison: smartSnap.salesComparison,
+                    unifiedDebtMetrics: smartSnap.unifiedDebtMetrics,
+                  },
+                }
+              : {}),
+            ...(businessContext.customersSummary
+              ? { customersSummary: businessContext.customersSummary }
+              : {}),
+            ...(businessContext.logisticsSummary
+              ? { logisticsSummary: businessContext.logisticsSummary }
+              : {}),
+          });
+        })();
+
+        const conversationalRules = [
+          'RESPONSE STYLE (CRITICAL — FOLLOW EVERY RULE):',
+          `1. LANGUAGE DETECTION: Automatically detect the language the user wrote in (Swahili, English, French, Arabic, Spanish, Chinese, or any global language) and reply naturally in that exact language. If the message is ambiguous or very short, default to ${targetLanguage}.`,
+          '2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.',
+          '3. PLAIN TEXT ONLY — NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.',
+          '4. NO FILLER OR REPETITION: Answer straight away without robotic openers ("Sure!", "Great question!", "As an AI...") and never repeat points already stated.',
+          '5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request is ambiguous instead of guessing.',
+          '6. HONESTY: Never invent facts or pretend to have carried out actions you did not actually execute.',
+        ];
+
+        const systemInstruction = requestedBusinessId
+          ? [
+              'You are NEXORA AI, an intelligent global AI assistant and Business Intelligence advisor inside NEXORA MAX (similar in clarity and natural warmth to ChatGPT).',
+              ...conversationalRules,
+              'GLOBAL & BUSINESS CAPABILITIES:',
+              'You can discuss any topic worldwide — business, technology, education, science, agriculture, finance, logistics — while also analyzing the selected business using strictly verified Firebase records.',
+              'STRICT BUSINESS DATA GROUNDING (WHEN ANSWERING ABOUT THIS BUSINESS):',
+              `Fallback language setting is ${targetLanguage}. Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
+              'Never fabricate missing sales, profits, expenses, stock, debts, ETAs, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step. If `dataAccessMeta.unavailableSections` lists any section, clearly state you could not read that section (permission or temporary load) instead of claiming its value is 0.',
+              'Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.',
+              'For debt questions, clearly separate customer receivables (`MADENI YA WATEJA` in `debtSummary.customerDebts`) from business/supplier payables (`MADENI YA BIASHARA` in `debtSummary.businessDebts`), citing exact amounts and overdue counts.',
+              'Distinguish actual recorded figures from directional forecasts, never accuse employees of fraud (note objective anomalies neutrally for review), and mention concisely when a financial or stock action requires owner confirmation.',
+              '',
+              `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):\n${serializedContext}`,
+            ].join('\n')
+          : [
+              'You are NEXORA AI, an intelligent global AI assistant inside NEXORA MAX (similar in warmth, speed, and natural clarity to ChatGPT).',
+              ...conversationalRules,
+              'GLOBAL KNOWLEDGE & SCOPE:',
+              `Default language preference is ${targetLanguage} when the user language is unclear.`,
+              'You help global users across business strategy, commerce, technology, education, science, agriculture, personal and corporate finance, logistics, and daily work.',
+              'If a user asks for their personal business sales, profit, stock, or debts when no business workspace is selected yet, explain briefly that no business workspace is linked to this chat yet and offer general guidance or invite them to open or create their business in BIASHARA YANGU.',
+            ].join('\n');
+
+        const rawHistory = Array.isArray(body.history) ? body.history.slice(-10) : [];
+        const turns: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+        for (const item of rawHistory) {
+          const cleanText = String(item.text || '').trim().slice(0, 3000);
+          if (!cleanText) continue;
+          const role: 'user' | 'model' = item.role === 'assistant' ? 'model' : 'user';
+          if (turns.length === 0 && role !== 'user') continue;
+          const prev = turns[turns.length - 1];
+          if (prev && prev.role === role) {
+            prev.parts[0].text = `${prev.parts[0].text}\n\n${cleanText}`;
+          } else {
+            turns.push({ role, parts: [{ text: cleanText }] });
+          }
+        }
+        const lastTurn = turns[turns.length - 1];
+        if (!lastTurn || lastTurn.role !== 'user' || lastTurn.parts[0].text !== message) {
+          if (lastTurn && lastTurn.role === 'user') {
+            lastTurn.parts[0].text = message;
+          } else {
+            turns.push({ role: 'user', parts: [{ text: message }] });
+          }
+        }
+
+        const isEstimateNote = requestedBusinessId
+          ? langCode === 'sw'
+            ? 'Takwimu halisi zinatoka kwenye rekodi zako za Firebase; mapendekezo ya AI yanahitaji idhini yako.'
+            : langCode === 'fr'
+              ? 'Les chiffres réels proviennent de vos écritures Firebase ; les estimations IA restent indicatives et exigent votre validation.'
+              : 'Actual figures come from your Firebase records; AI estimates are directional and require human approval.'
+          : undefined;
+
+        return { contextMs, systemInstruction, turns, isEstimateNote };
+      };
+
+      // SSE Streaming path for instant first-token feedback on web and Android PWA
+      if (wantsStream) {
+        const writeSse = (event: string, data: Record<string, unknown>) => {
+          if (res.writableEnded || res.destroyed) return;
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        };
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        if (typeof (res as unknown as { flushHeaders?: () => void }).flushHeaders === 'function') {
+          (res as unknown as { flushHeaders: () => void }).flushHeaders();
+        }
+
+        const clientAbort = new AbortController();
+        const onClose = () => {
+          if (!res.writableEnded) clientAbort.abort();
+        };
+        req.on('close', onClose);
+
+        let streamStage = 'firestore_context';
+        try {
+          writeSse('status', { stage: requestedBusinessId ? 'reading_data' : 'generating' });
+          const { contextMs, systemInstruction, turns, isEstimateNote } = await buildContextAndTurns();
+          if (clientAbort.signal.aborted) return;
+
+          streamStage = 'gemini_stream';
+          writeSse('status', { stage: 'generating' });
+          const aiStart = Date.now();
+          let streamedReply = '';
+          let usedModel = 'gemini-4-hydrogen';
+
+          if (options?.aiDeps?.generateContent && !options?.aiDeps?.generateContentStream) {
+            const single = await options.aiDeps.generateContent(
+              {
+                model: 'gemini-4-hydrogen',
+                contents: turns,
+                config: {
+                  systemInstruction,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                },
+              },
+              { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+            );
+            const rawSingle = extractGeminiResponseText(
+              single as Parameters<typeof extractGeminiResponseText>[0],
+            );
+            streamedReply = stripMarkdownForChat(rawSingle) || rawSingle;
+            usedModel = (single as { modelVersion?: string }).modelVersion || 'gemini-4-hydrogen';
+            if (streamedReply) writeSse('delta', { text: streamedReply });
+          } else {
+            const streamResult = await generateAiContentStream(
+              {
+                model: 'gemini-4-hydrogen',
+                contents: turns,
+                config: {
+                  systemInstruction,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                },
+              },
+              {
+                totalBudgetMs: computeRemainingAiBudget(reqStart),
+                abortSignal: clientAbort.signal,
+                onChunk: (chunkText) => {
+                  writeSse('delta', { text: chunkText });
+                },
+              },
+            );
+            streamedReply = stripMarkdownForChat(streamResult.text) || streamResult.text;
+            usedModel = streamResult.modelVersion || 'gemini-4-hydrogen';
+          }
+
+          const aiMs = Date.now() - aiStart;
+          if (!streamedReply) {
+            writeSse('error', {
+              status: 502,
+              errorCode: 'AI_UNAVAILABLE',
+              error: 'AI returned an empty response. Please try again.',
+              stage: 'response_format',
+            });
+            return;
+          }
+
+          console.info(
+            `[NEXORA AI Chat] stream_ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
+          );
+          writeSse('done', {
+            reply: streamedReply,
+            model: usedModel,
+            language: langCode,
+            ...(requestedBusinessId ? { businessId: requestedBusinessId } : {}),
+            ...(isEstimateNote ? { isEstimateNote } : {}),
+          });
+        } catch (err) {
+          if (clientAbort.signal.aborted) return;
+          const formatted = formatGeminiErrorResponse(err, 'Unable to process AI chat right now.');
+          console.error(
+            `[NEXORA AI Chat] stream_failed stage=${streamStage} business=${requestedBusinessId || 'none'} status=${formatted.statusCode} code=${formatted.errorCode} totalMs=${Date.now() - reqStart}: ${formatted.message}`,
+          );
+          writeSse('error', {
+            status: formatted.statusCode,
+            errorCode: formatted.errorCode,
+            error: formatted.message,
+            stage: streamStage,
+          });
+        } finally {
+          req.off('close', onClose);
+          if (!res.writableEnded) res.end();
+        }
         return;
       }
 
@@ -4769,135 +5436,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         let contextMs = 0;
         let aiMs = 0;
         try {
-          let businessContext = clientBusinessContext;
-          if (requestedBusinessId) {
-            const ctxStart = Date.now();
-            try {
-              businessContext = await fetchBizContext({
-                firestoreBase,
-                token,
-                uid: verified.uid,
-                ownerId: authorizedOwnerId,
-                businessId: requestedBusinessId,
-                clientContext: clientBusinessContext,
-              });
-            } catch (ctxErr) {
-              console.warn(
-                `[NEXORA AI Chat] firestore_context fallback to client snapshot for business=${requestedBusinessId}:`,
-                ctxErr instanceof Error ? ctxErr.message : 'context error',
-              );
-              businessContext = clientBusinessContext;
-            }
-            contextMs = Date.now() - ctxStart;
-          }
-
-          innerStage = 'context_serialize';
-          const serializedContext = (() => {
-            const raw = JSON.stringify(businessContext);
-            if (raw.length <= 26_000) return raw;
-            const compact: Record<string, unknown> = { ...businessContext };
-            delete compact.recentTrend;
-            const secondPass = JSON.stringify(compact);
-            if (secondPass.length <= 26_000) return secondPass;
-            const smartSnap = businessContext.smartAlertsSnapshot as Record<string, unknown> | undefined;
-            return JSON.stringify({
-              businessId: businessContext.businessId,
-              businessName: businessContext.businessName,
-              currency: businessContext.currency,
-              timezone: businessContext.timezone,
-              todayDate: businessContext.todayDate,
-              dateRangeLabel: businessContext.dateRangeLabel,
-              todayMetrics: businessContext.todayMetrics,
-              weeklyMetrics: businessContext.weeklyMetrics,
-              weeklyCycle: businessContext.weeklyCycle,
-              totals: businessContext.totals,
-              verifiedAllTimeTotals: businessContext.verifiedAllTimeTotals,
-              debtSummary: businessContext.debtSummary,
-              topProducts: Array.isArray(businessContext.topProducts)
-                ? businessContext.topProducts.slice(0, 6)
-                : [],
-              lowStockProducts: Array.isArray(businessContext.lowStockProducts)
-                ? businessContext.lowStockProducts.slice(0, 8)
-                : [],
-              expenseByCategory: Array.isArray(businessContext.expenseByCategory)
-                ? businessContext.expenseByCategory.slice(0, 6)
-                : [],
-              ...(smartSnap
-                ? {
-                    smartAlertsSnapshot: {
-                      countsBySeverity: smartSnap.countsBySeverity,
-                      salesComparison: smartSnap.salesComparison,
-                      unifiedDebtMetrics: smartSnap.unifiedDebtMetrics,
-                    },
-                  }
-                : {}),
-              ...(businessContext.customersSummary
-                ? { customersSummary: businessContext.customersSummary }
-                : {}),
-              ...(businessContext.logisticsSummary
-                ? { logisticsSummary: businessContext.logisticsSummary }
-                : {}),
-            });
-          })();
-
-          const conversationalRules = [
-            'RESPONSE STYLE (CRITICAL — FOLLOW EVERY RULE):',
-            `1. LANGUAGE DETECTION: Automatically detect the language the user wrote in (Swahili, English, French, Arabic, Spanish, Chinese, or any global language) and reply naturally in that exact language. If the message is ambiguous or very short, default to ${targetLanguage}.`,
-            '2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.',
-            '3. PLAIN TEXT ONLY — NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.',
-            '4. NO FILLER OR REPETITION: Answer straight away without robotic openers ("Sure!", "Great question!", "As an AI...") and never repeat points already stated.',
-            '5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request is ambiguous instead of guessing.',
-            '6. HONESTY: Never invent facts or pretend to have carried out actions you did not actually execute.',
-          ];
-
-          const systemInstruction = requestedBusinessId
-            ? [
-                'You are NEXORA AI, an intelligent global AI assistant and Business Intelligence advisor inside NEXORA MAX (similar in clarity and natural warmth to ChatGPT).',
-                ...conversationalRules,
-                'GLOBAL & BUSINESS CAPABILITIES:',
-                'You can discuss any topic worldwide — business, technology, education, science, agriculture, finance, logistics — while also analyzing the selected business using strictly verified Firebase records.',
-                'STRICT BUSINESS DATA GROUNDING (WHEN ANSWERING ABOUT THIS BUSINESS):',
-                `Fallback language setting is ${targetLanguage}. Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
-                'Never fabricate missing sales, profits, expenses, stock, debts, ETAs, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step.',
-                'Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.',
-                'For debt questions, clearly separate customer receivables (`MADENI YA WATEJA` in `debtSummary.customerDebts`) from business/supplier payables (`MADENI YA BIASHARA` in `debtSummary.businessDebts`), citing exact amounts and overdue counts.',
-                'Distinguish actual recorded figures from directional forecasts, never accuse employees of fraud (note objective anomalies neutrally for review), and mention concisely when a financial or stock action requires owner confirmation.',
-                '',
-                `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):\n${serializedContext}`,
-              ].join('\n')
-            : [
-                'You are NEXORA AI, an intelligent global AI assistant inside NEXORA MAX (similar in warmth, speed, and natural clarity to ChatGPT).',
-                ...conversationalRules,
-                'GLOBAL KNOWLEDGE & SCOPE:',
-                `Default language preference is ${targetLanguage} when the user language is unclear.`,
-                'You help global users across business strategy, commerce, technology, education, science, agriculture, personal and corporate finance, logistics, and daily work.',
-                'If a user asks for their personal business sales, profit, stock, or debts when no business workspace is selected yet, explain briefly that no business workspace is linked to this chat yet and offer general guidance or invite them to open or create their business in BIASHARA YANGU.',
-              ].join('\n');
-
-          // Build valid alternating user/model multi-turn contents for @google/genai
-          const rawHistory = Array.isArray(body.history) ? body.history.slice(-12) : [];
-          const turns: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
-          for (const item of rawHistory) {
-            const cleanText = String(item.text || '').trim().slice(0, 3500);
-            if (!cleanText) continue;
-            const role: 'user' | 'model' = item.role === 'assistant' ? 'model' : 'user';
-            if (turns.length === 0 && role !== 'user') continue;
-            const prev = turns[turns.length - 1];
-            if (prev && prev.role === role) {
-              prev.parts[0].text = `${prev.parts[0].text}\n\n${cleanText}`;
-            } else {
-              turns.push({ role, parts: [{ text: cleanText }] });
-            }
-          }
-
-          const lastTurn = turns[turns.length - 1];
-          if (!lastTurn || lastTurn.role !== 'user' || lastTurn.parts[0].text !== message) {
-            if (lastTurn && lastTurn.role === 'user') {
-              lastTurn.parts[0].text = message;
-            } else {
-              turns.push({ role: 'user', parts: [{ text: message }] });
-            }
-          }
+          const built = await buildContextAndTurns();
+          contextMs = built.contextMs;
+          const { systemInstruction, turns, isEstimateNote } = built;
 
           innerStage = 'gemini_generate';
           const aiStart = Date.now();
@@ -4933,14 +5474,6 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               },
             };
           }
-
-          const isEstimateNote = requestedBusinessId
-            ? langCode === 'sw'
-              ? 'Takwimu halisi zinatoka kwenye rekodi zako za Firebase; mapendekezo ya AI yanahitaji idhini yako.'
-              : langCode === 'fr'
-                ? 'Les chiffres réels proviennent de vos écritures Firebase ; les estimations IA restent indicatives et exigent votre validation.'
-                : 'Actual figures come from your Firebase records; AI estimates are directional and require human approval.'
-            : undefined;
 
           console.info(
             `[NEXORA AI Chat] ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
@@ -4998,6 +5531,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   // NEXORA Weekly Business Cycle — Grounded AI Performance Analyzer
   // ---------------------------------------------------------------------------
   app.post('/api/weekly-reports/analyze', async (req: Request, res: Response) => {
+    const reqStart = Date.now();
     try {
       const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
       const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
@@ -5053,7 +5587,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       );
       if (accessCheck.ok === false) {
         res.status(accessCheck.status).json({
-          errorCode: 'BUSINESS_ACCESS_DENIED',
+          errorCode: accessCheck.status === 503 ? 'FIREBASE_ERROR' : 'BUSINESS_ACCESS_DENIED',
           error: accessCheck.error,
         });
         return;
@@ -5128,47 +5662,50 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
       const targetLangName = LANGUAGE_NAMES[langCode] || 'English';
       try {
-        const aiRes = await generateAiContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Analyze this verified weekly business performance report JSON (Monday 00:00 – Sunday 23:59 Africa/Dar_es_Salaam) and return grounded executive insights strictly in ${targetLangName}:\n${JSON.stringify(body.report)}`,
-          config: {
-            systemInstruction: [
-              'You are NEXORA AI Weekly Business Analyst.',
-              `Write strictly in natural ${targetLangName}.`,
-              'Cite ONLY exact figures, product names, categories, and dates present in the JSON report.',
-              'NEVER invent or estimate missing financial records.',
-              'Compare with previousWeekComparison when present to determine if sales rose, fell, or remained stable.',
-            ].join(' '),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                headline: { type: Type.STRING },
-                executiveSummary: { type: Type.STRING },
-                salesTrendDirection: { type: Type.STRING, enum: ['rose', 'fell', 'stable'] },
-                salesComparisonNote: { type: Type.STRING },
-                topProductsSummary: { type: Type.STRING },
-                expenseTrendNote: { type: Type.STRING },
-                debtObservation: { type: Type.STRING },
-                recommendations: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
+        const aiRes = await generateAiContent(
+          {
+            model: 'gemini-4-hydrogen',
+            contents: `Analyze this verified weekly business performance report JSON (Monday 00:00 – Sunday 23:59 Africa/Dar_es_Salaam) and return grounded executive insights strictly in ${targetLangName}:\n${JSON.stringify(body.report)}`,
+            config: {
+              systemInstruction: [
+                'You are NEXORA AI Weekly Business Analyst.',
+                `Write strictly in natural ${targetLangName}.`,
+                'Cite ONLY exact figures, product names, categories, and dates present in the JSON report.',
+                'NEVER invent or estimate missing financial records.',
+                'Compare with previousWeekComparison when present to determine if sales rose, fell, or remained stable.',
+              ].join(' '),
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  headline: { type: Type.STRING },
+                  executiveSummary: { type: Type.STRING },
+                  salesTrendDirection: { type: Type.STRING, enum: ['rose', 'fell', 'stable'] },
+                  salesComparisonNote: { type: Type.STRING },
+                  topProductsSummary: { type: Type.STRING },
+                  expenseTrendNote: { type: Type.STRING },
+                  debtObservation: { type: Type.STRING },
+                  recommendations: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
                 },
+                required: [
+                  'headline',
+                  'executiveSummary',
+                  'salesTrendDirection',
+                  'salesComparisonNote',
+                  'topProductsSummary',
+                  'expenseTrendNote',
+                  'debtObservation',
+                  'recommendations',
+                ],
               },
-              required: [
-                'headline',
-                'executiveSummary',
-                'salesTrendDirection',
-                'salesComparisonNote',
-                'topProductsSummary',
-                'expenseTrendNote',
-                'debtObservation',
-                'recommendations',
-              ],
             },
           },
-        });
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+        );
 
         const parsedJson = parseGeminiJsonPayload<Partial<WeeklyAiInsights>>(
           extractGeminiResponseText(aiRes as Parameters<typeof extractGeminiResponseText>[0]),
@@ -5198,7 +5735,11 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           generatedAt: new Date().toISOString(),
         };
         res.json({ insights, source: 'ai' });
-      } catch {
+      } catch (aiErr) {
+        const formatted = formatGeminiErrorResponse(aiErr, 'Fallback activated');
+        console.warn(
+          `[NEXORA Weekly Report AI] Using deterministic fallback (${formatted.statusCode}/${formatted.errorCode}): ${formatted.message}`,
+        );
         res.json({ insights: fallbackInsights, source: 'deterministic_fallback' });
       }
     } catch (err) {
@@ -5471,6 +6012,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   });
 
   app.post('/api/ai/logistics-intelligence', async (req: Request, res: Response) => {
+    const reqStart = Date.now();
     try {
       const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
       const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
@@ -5510,9 +6052,16 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
       const accessCheck = await verifyAiBusiness(firestoreBase, token, verified.uid, businessId, 'logistics');
       if (accessCheck.ok === false) {
-        res.status(accessCheck.status).json({ errorCode: 'ACCESS_DENIED', error: accessCheck.error });
+        res.status(accessCheck.status).json({
+          errorCode: accessCheck.status === 503 ? 'FIREBASE_ERROR' : 'ACCESS_DENIED',
+          error: accessCheck.error,
+        });
         return;
       }
+      const prefetchedBizDoc =
+        'rawBizFields' in accessCheck && accessCheck.rawBizFields
+          ? { ...decodeFirestoreFields(accessCheck.rawBizFields), id: businessId }
+          : null;
 
       const fetchBizCtx = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
       const bizCtx = await fetchBizCtx({
@@ -5522,6 +6071,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         ownerId: accessCheck.ownerId,
         businessId,
         clientContext: { businessId, businessName: 'Logistics Workspace' },
+        userMessage: 'logistics shipment vehicle gps geofence security',
+        prefetchedBizDoc,
       });
 
       const logSummary = (bizCtx.logisticsSummary || {}) as Record<string, unknown>;
@@ -5574,40 +6125,48 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         };
       };
 
-      try {
-        const aiRes = await generateAiContent({
-          model: 'gemini-4-hydrogen',
-          contents: [
-            `Report Focus: ${reportType}`,
-            ...(trackingCode ? [`Target Tracking Code: ${trackingCode}`] : []),
-            ...(vehicleId ? [`Target Vehicle ID: ${vehicleId}`] : []),
-            `Authorized Logistics Snapshot (JSON): ${JSON.stringify(logSummary)}`,
-          ].join('\n'),
-          config: {
-            systemInstruction: `You are NEXORA AI Logistics Analyst. Write in ${targetLanguage}. Use ONLY verified numbers and identifiers from the JSON snapshot. Never fabricate coordinates, ETAs, or vehicles. Return clean JSON matching schema.`,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                summary: { type: Type.STRING },
-                highlights: { type: Type.ARRAY, items: { type: Type.STRING } },
-                warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
-                recommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
-              },
-              required: ['summary', 'highlights', 'warnings', 'recommendations'],
-            },
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        });
+      if (!options?.aiDeps?.generateContent && getResolvedGeminiApiKeys().length === 0) {
+        res.json(buildFallbackLogisticsAnalysis());
+        return;
+      }
 
-        const parsedAi = JSON.parse(
-          extractGeminiResponseText(aiRes as Parameters<typeof extractGeminiResponseText>[0]) || '{}',
-        ) as Partial<{
-          summary: string;
-          highlights: string[];
-          warnings: string[];
-          recommendations: string[];
-        }>;
+      try {
+        const aiRes = await generateAiContent(
+          {
+            model: 'gemini-4-hydrogen',
+            contents: [
+              `Report Focus: ${reportType}`,
+              ...(trackingCode ? [`Target Tracking Code: ${trackingCode}`] : []),
+              ...(vehicleId ? [`Target Vehicle ID: ${vehicleId}`] : []),
+              `Authorized Logistics Snapshot (JSON): ${JSON.stringify(logSummary)}`,
+            ].join('\n'),
+            config: {
+              systemInstruction: `You are NEXORA AI Logistics Analyst. Write in ${targetLanguage}. Use ONLY verified numbers and identifiers from the JSON snapshot. Never fabricate coordinates, ETAs, or vehicles. Return clean JSON matching schema.`,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  summary: { type: Type.STRING },
+                  highlights: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  recommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+                required: ['summary', 'highlights', 'warnings', 'recommendations'],
+              },
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          },
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+        );
+
+        const parsedAi = parseGeminiJsonPayload<
+          Partial<{
+            summary: string;
+            highlights: string[];
+            warnings: string[];
+            recommendations: string[];
+          }>
+        >(extractGeminiResponseText(aiRes as Parameters<typeof extractGeminiResponseText>[0]) || '{}');
         if (!parsedAi.summary) {
           res.json(buildFallbackLogisticsAnalysis());
           return;
