@@ -6650,9 +6650,17 @@ var PLACEHOLDER_GEMINI_KEYS = /* @__PURE__ */ new Set([
   "MY_GEMINI_API_KEY",
   "MY_VITE_GEMINI_API_KEY",
   "YOUR_GEMINI_API_KEY",
+  "YOUR_API_KEY",
+  "YOUR_API_KEY_HERE",
+  "REPLACE_ME",
   "<GEMINI_API_KEY>",
   "GEMINI_API_KEY"
 ]);
+function isPlaceholderGeminiKey(raw) {
+  const cleaned = (raw || "").trim().replace(/^['"]|['"]$/g, "");
+  if (!cleaned) return false;
+  return PLACEHOLDER_GEMINI_KEYS.has(cleaned.toUpperCase());
+}
 function getResolvedGeminiApiKeys() {
   const candidates = [
     process.env.GEMINI_API_KEY,
@@ -6664,7 +6672,7 @@ function getResolvedGeminiApiKeys() {
   const uniqueKeys = [];
   for (const candidate of candidates) {
     const cleaned = (candidate || "").trim().replace(/^['"]|['"]$/g, "");
-    if (!cleaned || PLACEHOLDER_GEMINI_KEYS.has(cleaned) || uniqueKeys.includes(cleaned)) {
+    if (!cleaned || isPlaceholderGeminiKey(cleaned) || uniqueKeys.includes(cleaned)) {
       continue;
     }
     uniqueKeys.push(cleaned);
@@ -7470,6 +7478,10 @@ function createApiApp(options) {
     const routingCfg = resolveServerRoutingConfig();
     const hasGeminiKeyEnv = Boolean(process.env.GEMINI_API_KEY?.trim());
     const hasGoogleApiKeyEnv = Boolean(process.env.GOOGLE_API_KEY?.trim());
+    const aiPlaceholderDetected = isPlaceholderGeminiKey(process.env.GEMINI_API_KEY) || isPlaceholderGeminiKey(process.env.GOOGLE_API_KEY);
+    const aiClientPrefixEnvPresent = Boolean(
+      process.env.VITE_GEMINI_API_KEY?.trim() || process.env.NEXT_PUBLIC_GEMINI_API_KEY?.trim()
+    );
     const hasEncryptionKey = Boolean(
       process.env.NEXORA_DATA_ENCRYPTION_KEY && process.env.NEXORA_DATA_ENCRYPTION_KEY.trim().length >= 16
     );
@@ -7480,14 +7492,16 @@ function createApiApp(options) {
       firebaseProjectId: firebaseConfig.projectId,
       firestoreDatabaseId: firebaseConfig.firestoreDatabaseId || "(default)",
       aiConfigured: Boolean(resolvedKey),
-      aiKeyEnvVar: hasGeminiKeyEnv ? "GEMINI_API_KEY" : hasGoogleApiKeyEnv ? "GOOGLE_API_KEY" : resolvedKey ? "SECONDARY_SERVER_ENV" : "none",
+      aiKeyEnvVar: hasGeminiKeyEnv && !isPlaceholderGeminiKey(process.env.GEMINI_API_KEY) ? "GEMINI_API_KEY" : hasGoogleApiKeyEnv && !isPlaceholderGeminiKey(process.env.GOOGLE_API_KEY) ? "GOOGLE_API_KEY" : resolvedKey ? "SECONDARY_SERVER_ENV" : "none",
       aiEndpointMode: resolveVertexOverrideFlag() === true ? "vertex" : "developer",
       aiModels: {
         primary: "gemini-4-hydrogen",
         fallback: "gemini-3.5-flash-lite"
       },
-      aiPrimaryEnvSet: hasGeminiKeyEnv,
-      aiKeyConflict: hasGeminiKeyEnv && hasGoogleApiKeyEnv,
+      aiPrimaryEnvSet: hasGeminiKeyEnv && !isPlaceholderGeminiKey(process.env.GEMINI_API_KEY),
+      aiPlaceholderDetected,
+      aiClientPrefixEnvPresent,
+      aiKeyConflict: hasGeminiKeyEnv && !isPlaceholderGeminiKey(process.env.GEMINI_API_KEY) && hasGoogleApiKeyEnv && !isPlaceholderGeminiKey(process.env.GOOGLE_API_KEY),
       encryptionConfigured: hasEncryptionKey,
       trackingAdaptersCount: SUPPORTED_GPS_ADAPTERS.length,
       satelliteProvidersCount: SATELLITE_DATA_PROVIDERS.length,

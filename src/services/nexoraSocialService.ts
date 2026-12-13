@@ -853,6 +853,24 @@ export async function fetchSocialStatuses(params: {
   }
 }
 
+export async function fetchMyOwnStatusesHistory(
+  uid: string,
+  limitCount = 50,
+): Promise<SocialStatus[]> {
+  const path = 'social_statuses';
+  const maxItems = Math.min(80, Math.max(1, limitCount));
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), where('ownerId', '==', uid), limit(maxItems)),
+    );
+    return snap.docs
+      .map((d) => d.data() as SocialStatus)
+      .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
 export async function createSocialStatus(params: {
   statusId?: string;
   businessId: string;
@@ -880,22 +898,31 @@ export async function createSocialStatus(params: {
       // Proceed to create
     }
   }
-  const cleanCaption = sanitizePublicText(params.caption, 400);
-  if (!cleanCaption) {
-    throw new Error('Status caption or text is required.');
+  const safeBusinessName = sanitizePublicText(params.businessName, 120) || 'NEXORA Business';
+  const rawCaption = sanitizePublicText(params.caption, 400);
+  if (params.statusType === 'text' && !rawCaption) {
+    throw new Error('Status text message is required.');
   }
+  const cleanCaption = rawCaption || safeBusinessName;
   const safeLogo = isSafeHttpUrl(params.businessLogoUrl)
     ? params.businessLogoUrl!.trim()
     : undefined;
   const safeMedia = isSafeHttpUrl(params.mediaUrl) ? params.mediaUrl!.trim() : undefined;
   const safePoster = isSafeHttpUrl(params.posterUrl) ? params.posterUrl!.trim() : undefined;
 
+  if (params.statusType === 'photo' && !safeMedia) {
+    throw new Error('Photo upload did not return a confirmed storage URL. Status was not published.');
+  }
+  if (params.statusType === 'video' && !safeMedia) {
+    throw new Error('Video upload did not return a confirmed storage URL. Status was not published.');
+  }
+
   const docData = clean({
     id: statusId,
     businessId: params.businessId,
     ownerId: params.ownerId,
     authorUid: params.authorUid,
-    businessName: sanitizePublicText(params.businessName, 120) || 'NEXORA Business',
+    businessName: safeBusinessName,
     ...(safeLogo ? { businessLogoUrl: safeLogo } : {}),
     statusType: params.statusType,
     ...(safeMedia ? { mediaUrl: safeMedia } : {}),

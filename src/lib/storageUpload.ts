@@ -42,7 +42,7 @@ export interface StorageErrorClassification {
   retryable: boolean;
 }
 
-const activeUploadPaths = new Set<string>();
+const activeUploadPromises = new Map<string, Promise<string>>();
 
 /**
  * Strips MIME parameters like `;codecs=vp8,opus` and normalizes common mobile aliases
@@ -407,7 +407,7 @@ export function createResumableStorageUploadTask(options: {
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
   const cleanup = () => {
-    activeUploadPaths.delete(options.path);
+    activeUploadPromises.delete(options.path);
     if (timeoutId !== null) {
       clearTimeout(timeoutId);
       timeoutId = null;
@@ -447,8 +447,10 @@ export function createResumableStorageUploadTask(options: {
       throw emptyErr;
     }
 
-    if (activeUploadPaths.has(options.path)) {
-      logDevWarn('firebaseStorageUpload', `Duplicate concurrent upload skipped/warned for path: ${options.path}`);
+    const existingInFlight = activeUploadPromises.get(options.path);
+    if (existingInFlight) {
+      logDevWarn('firebaseStorageUpload', `Reusing active upload for path: ${options.path}`);
+      return await existingInFlight;
     }
 
     const { uid } = await ensureVerifiedUploadSession(options.expectedUid, options.forceTokenRefresh);
@@ -457,7 +459,6 @@ export function createResumableStorageUploadTask(options: {
       throw new DOMException('Upload cancelled', 'AbortError');
     }
 
-    activeUploadPaths.add(options.path);
     const storageRef = ref(storage, options.path);
     const task = uploadBytesResumable(storageRef, options.blob, {
       contentType: normalizedContentType,
@@ -577,6 +578,13 @@ export function createResumableStorageUploadTask(options: {
       );
     });
   })();
+
+  activeUploadPromises.set(options.path, promise);
+  promise.finally(() => {
+    if (activeUploadPromises.get(options.path) === promise) {
+      activeUploadPromises.delete(options.path);
+    }
+  });
 
   return {
     promise,

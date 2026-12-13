@@ -250,13 +250,12 @@ function isDueNow(pref: PrefDoc, now: Date): { due: boolean; reportDate: string;
 async function generateAiInsightsServer(metrics: Record<string, unknown>, language: string) {
   const candidates = [
     process.env.GEMINI_API_KEY,
-    process.env.VITE_GEMINI_API_KEY,
     process.env.GOOGLE_API_KEY,
   ];
   const keys: string[] = [];
   for (const c of candidates) {
     const cleaned = (c || '').trim().replace(/^['"]|['"]$/g, '');
-    if (cleaned && cleaned !== 'MY_GEMINI_API_KEY' && cleaned !== 'MY_VITE_GEMINI_API_KEY' && !keys.includes(cleaned)) {
+    if (cleaned && cleaned !== 'MY_GEMINI_API_KEY' && cleaned !== 'YOUR_GEMINI_API_KEY' && !keys.includes(cleaned)) {
       keys.push(cleaned);
     }
   }

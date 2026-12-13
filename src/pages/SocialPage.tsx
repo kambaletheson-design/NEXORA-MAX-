@@ -72,6 +72,7 @@ import { SocialPostCard } from '../components/social/SocialPostCard';
 import { SocialComposerModal } from '../components/social/SocialComposerModal';
 import {
   StatusComposerModal,
+  StatusHistoryModal,
   StatusViewerModal,
 } from '../components/social/SocialStatusModals';
 import {
@@ -138,6 +139,7 @@ export function SocialPage() {
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingPost, setEditingPost] = useState<SocialPost | null>(null);
   const [statusComposerOpen, setStatusComposerOpen] = useState(false);
+  const [statusHistoryOpen, setStatusHistoryOpen] = useState(false);
   const [viewingStatus, setViewingStatus] = useState<SocialStatus | null>(null);
   const [viewingBusinessModal, setViewingBusinessModal] = useState<{
     businessId: string;
@@ -876,6 +878,7 @@ export function SocialPage() {
         currentBusinessId={activeBusiness.id}
         onAddStatus={() => setStatusComposerOpen(true)}
         onViewStatus={(st) => setViewingStatus(st)}
+        onOpenHistory={() => setStatusHistoryOpen(true)}
       />
 
       {/* Search, Category & Location Filters + Navigation Tabs */}
@@ -1101,12 +1104,25 @@ export function SocialPage() {
           socialProfile={ownSocialProfile}
           onClose={() => setStatusComposerOpen(false)}
           onCreated={(created) => {
-            setStatuses((prev) => [created, ...prev]);
+            setStatuses((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
             showToast('Business status published.');
           }}
           onQueuedOffline={() => {
             showToast(t('offline.socialStatusQueuedToast'));
           }}
+        />
+      )}
+
+      {statusHistoryOpen && (
+        <StatusHistoryModal
+          uid={user.uid}
+          onClose={() => setStatusHistoryOpen(false)}
+          onViewStatus={(st) => setViewingStatus(st)}
+          onDeleted={(statusId) => {
+            setStatuses((prev) => prev.filter((s) => s.id !== statusId));
+            showToast('Status deleted.');
+          }}
+          formatDateTime={fmtDateTime}
         />
       )}
 

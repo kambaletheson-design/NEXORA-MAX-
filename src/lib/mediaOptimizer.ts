@@ -1,6 +1,7 @@
 import { optimizeImageForUpload } from './imageOptimizer';
 import {
   buildBusinessMediaPath,
+  classifyStorageError,
   createResumableStorageUploadTask,
   normalizeUploadMimeType,
   sanitizeStorageSegment,
@@ -8,6 +9,7 @@ import {
 } from './storageUpload';
 import { compressVideoIfNeeded } from './videoCompressor';
 import {
+  isSafeHttpUrl,
   validateRawSocialVideoFile,
   validateSocialImageFile,
   validateSocialVideoFile,
@@ -254,6 +256,7 @@ export async function uploadSocialImage(
   folder: 'posts' | 'products' | 'statuses' | 'logos',
   onProgress?: (pct: number) => void,
   deterministicId?: string,
+  options?: { signal?: AbortSignal },
 ): Promise<UploadedSocialMedia> {
   const validation = validateSocialImageFile(file);
   if (!validation.valid) {
@@ -266,6 +269,10 @@ export async function uploadSocialImage(
     preferWebp: true,
   });
 
+  if (!optimized.blob || optimized.blob.size <= 0) {
+    throw new Error('Optimized image is empty. Please select another photo.');
+  }
+
   const safeBaseName = sanitizeStorageSegment(optimized.fileName, 'image.webp', 80);
   const safeName = deterministicId
     ? `${sanitizeStorageSegment(deterministicId, 'post', 64)}_${safeBaseName}`
@@ -276,8 +283,12 @@ export async function uploadSocialImage(
     optimized.blob,
     optimized.mimeType,
     onProgress,
-    { expectedUid: uid },
+    { expectedUid: uid, signal: options?.signal },
   );
+
+  if (!isSafeHttpUrl(mediaUrl)) {
+    throw new Error('Image upload did not return a confirmed storage URL.');
+  }
 
   return {
     mediaUrl,
@@ -334,18 +345,38 @@ export async function uploadSocialVideo(
     throw new DOMException('Upload cancelled', 'AbortError');
   }
 
+  if (!compressed.blob || compressed.blob.size <= 0) {
+    throw new Error('Prepared video file is empty. Please choose another clip.');
+  }
+
   let posterUrl: string | undefined;
-  if (meta.posterBlob) {
+  if (meta.posterBlob && meta.posterBlob.size > 0) {
     const posterExt = meta.posterMimeType === 'image/webp' ? 'webp' : 'jpg';
     options?.onStageChange?.('uploading_poster');
-    const posterController = createResumableStorageUpload(
-      `social_media/${uid}/${folder}/posters/${baseStamp}.${posterExt}`,
-      meta.posterBlob,
-      meta.posterMimeType,
-      (info) => onProgress?.(15 + Math.round(info.pct * 0.1)),
-      { expectedUid: uid, signal: options?.signal },
-    );
-    posterUrl = await posterController.promise;
+    try {
+      const posterController = createResumableStorageUpload(
+        `social_media/${uid}/${folder}/posters/${baseStamp}.${posterExt}`,
+        meta.posterBlob,
+        meta.posterMimeType,
+        (info) => onProgress?.(15 + Math.round(info.pct * 0.1)),
+        { expectedUid: uid, signal: options?.signal },
+      );
+      const uploadedPoster = await posterController.promise;
+      if (isSafeHttpUrl(uploadedPoster)) {
+        posterUrl = uploadedPoster;
+      }
+    } catch (posterErr) {
+      const kind = classifyStorageError(posterErr).kind;
+      if (
+        kind === 'canceled' ||
+        kind === 'bucket_not_found' ||
+        kind === 'auth_required' ||
+        kind === 'permission_denied'
+      ) {
+        throw posterErr;
+      }
+      // Continue uploading video if only thumbnail upload failed transiently
+    }
   }
 
   if (options?.signal?.aborted) {
@@ -364,6 +395,10 @@ export async function uploadSocialVideo(
     { expectedUid: uid, signal: options?.signal },
   );
   const mediaUrl = await controller.promise;
+
+  if (!isSafeHttpUrl(mediaUrl)) {
+    throw new Error('Video upload did not return a confirmed storage URL.');
+  }
 
   return {
     mediaUrl,

@@ -2313,6 +2313,9 @@ export async function queueOfflineSocialStatus(params: {
       quality: 0.78,
       preferWebp: true,
     });
+    if (!optimized.blob || optimized.blob.size <= 0) {
+      throw new Error('Selected image file is empty and cannot be queued.');
+    }
     mediaBlobId = `blob_${statusId}_img`;
     await storeOfflineMediaBlob({
       id: mediaBlobId,
@@ -2349,6 +2352,9 @@ export async function queueOfflineSocialStatus(params: {
     }
 
     if (finalBlob) {
+      if (finalBlob.size <= 0) {
+        throw new Error('Selected video file is empty and cannot be queued.');
+      }
       const normalizedMime = normalizeVideoMimeType(
         params.selectedFile?.name || 'status.mp4',
         finalMime || params.selectedFile?.type || 'video/mp4',
@@ -3981,6 +3987,10 @@ async function replaySingleOperationToFirestore(
           );
         }
         await persistStatusMediaUrls();
+      }
+
+      if ((ss.statusType === 'photo' || ss.statusType === 'video') && !isSafeHttpUrl(mediaUrl)) {
+        throw new Error('Status media upload did not return a confirmed storage URL.');
       }
 
       const statusDoc = cleanObj({

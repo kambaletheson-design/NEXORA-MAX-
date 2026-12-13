@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Film, Image as ImageIcon, Plus, Type } from 'lucide-react';
+import { Film, History, Image as ImageIcon, Plus, Type } from 'lucide-react';
 import { isSafeHttpUrl } from '../../../shared/nexoraSocialEngine';
 import type { SocialStatus } from '../../types/domain';
 
@@ -9,6 +9,7 @@ interface SocialStatusBarProps {
   currentBusinessId?: string;
   onAddStatus: () => void;
   onViewStatus: (status: SocialStatus) => void;
+  onOpenHistory?: () => void;
 }
 
 export function SocialStatusBar({
@@ -16,6 +17,7 @@ export function SocialStatusBar({
   currentBusinessId,
   onAddStatus,
   onViewStatus,
+  onOpenHistory,
 }: SocialStatusBarProps) {
   const { t } = useTranslation();
   const [failedThumbIds, setFailedThumbIds] = useState<Set<string>>(new Set());
@@ -29,9 +31,21 @@ export function SocialStatusBar({
         <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
           {t('social.statusBarTitle')}
         </h2>
-        <span className="text-[11px] font-mono-tabular text-slate-400">
-          {statuses.length} active
-        </span>
+        <div className="flex items-center gap-3">
+          <span className="text-[11px] font-mono-tabular text-slate-400">
+            {statuses.length} active
+          </span>
+          {onOpenHistory && (
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>{t('social.statusHistory.button', { defaultValue: 'My History' })}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="flex items-stretch gap-3 overflow-x-auto pb-1">

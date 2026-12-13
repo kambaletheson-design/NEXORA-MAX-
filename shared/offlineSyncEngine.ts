@@ -275,12 +275,10 @@ export function isLikelyNetworkFailure(err: unknown): boolean {
   }
   if (
     code === 'storage/unknown' &&
-    (serverResponse.includes('"code": 404') ||
+    (/"code"\s*:\s*(404|403|401)\b/.test(serverResponse) ||
       serverResponse.includes('not found') ||
       serverResponse.includes('specified bucket does not exist') ||
-      serverResponse.includes('permission denied') ||
-      serverResponse.includes('"code": 403') ||
-      serverResponse.includes('"code": 401'))
+      serverResponse.includes('permission denied'))
   ) {
     return false;
   }

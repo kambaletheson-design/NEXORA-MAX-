@@ -109,7 +109,7 @@ export default defineConfig(() => {
                   maxEntries: 60,
                   maxAgeSeconds: 60 * 60 * 24 * 7,
                 },
-                cacheableResponse: {statuses: [0, 200]},
+                cacheableResponse: {statuses: [200]},
               },
             },
           ],

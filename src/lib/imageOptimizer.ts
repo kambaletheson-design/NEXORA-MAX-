@@ -51,8 +51,19 @@ export async function optimizeImageForUpload(
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Unable to decode image file.'));
+      const timer = setTimeout(() => {
+        el.onload = null;
+        el.onerror = null;
+        reject(new Error('Image decoding timed out. Please try a different photo.'));
+      }, 12000);
+      el.onload = () => {
+        clearTimeout(timer);
+        resolve(el);
+      };
+      el.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('Unable to decode image file.'));
+      };
       el.src = bitmapUrl;
     });
 
@@ -98,13 +109,16 @@ export async function optimizeImageForUpload(
     }
 
     if (!outBlob || outBlob.size <= 0) {
-      return {
-        blob: file,
-        mimeType: normalizedMime,
-        fileName: file.name,
-        originalBytes: file.size,
-        optimizedBytes: file.size,
-      };
+      if (file.size <= SOCIAL_MAX_IMAGE_BYTES) {
+        return {
+          blob: file,
+          mimeType: normalizedMime,
+          fileName: file.name,
+          originalBytes: file.size,
+          optimizedBytes: file.size,
+        };
+      }
+      throw new Error('Image compression failed and original file exceeds the 8 MB limit.');
     }
 
     // If re-encoding lossless PNG made it larger without resizing, re-encode as JPEG if smaller
@@ -125,6 +139,9 @@ export async function optimizeImageForUpload(
           outMime = 'image/jpeg';
           if (outBlob.size <= SOCIAL_MAX_IMAGE_BYTES) break;
         }
+      }
+      if (outBlob.size > SOCIAL_MAX_IMAGE_BYTES) {
+        throw new Error('Image is still larger than 8 MB after compression. Please choose a smaller photo.');
       }
     }
 
