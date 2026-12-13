@@ -426,6 +426,9 @@ export function AiAssistantPage() {
           setChatSaveError(t('aiHistory.saveFailed'));
         }
       } else {
+        if (result.errorCode === 'AI_NOT_CONFIGURED') {
+          markAiUnavailable();
+        }
         const errorBubble: ChatMessage = {
           id: streamMsgId,
           role: 'assistant',

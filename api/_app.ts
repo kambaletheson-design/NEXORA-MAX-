@@ -2366,7 +2366,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             Array.isArray(parsed.watchouts) && parsed.watchouts.length > 0
               ? parsed.watchouts.slice(0, 4).map((w) => String(w).slice(0, 220)).filter(Boolean)
               : fallbackBrief.watchouts,
-          model: 'gemini-4-hydrogen',
+          model: (response as { modelVersion?: string }).modelVersion || 'gemini-4-hydrogen',
           language: langCode,
           todayDate,
           focusArea,
@@ -2427,6 +2427,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       if (getResolvedGeminiApiKeys().length === 0) {
         res.status(503).json({
           aiConfigured: false,
+          errorCode: 'AI_NOT_CONFIGURED',
           error: 'Community AI requires a configured Gemini API key.',
         });
         return;
@@ -2480,7 +2481,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           reply: parsed.content || raw,
           suggestedTitle: (parsed.title || '').slice(0, 180),
           suggestedContent: (parsed.content || raw).slice(0, 4000),
-          model: 'gemini-4-hydrogen',
+          model: (response as { modelVersion?: string }).modelVersion || 'gemini-4-hydrogen',
           language: langCode,
           generatedAt: new Date().toISOString(),
         });
@@ -2516,7 +2517,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
       res.json({
         reply: replyText,
-        model: 'gemini-4-hydrogen',
+        model: (response as { modelVersion?: string }).modelVersion || 'gemini-4-hydrogen',
         language: langCode,
         generatedAt: new Date().toISOString(),
       });
