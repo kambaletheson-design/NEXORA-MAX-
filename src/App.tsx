@@ -498,9 +498,13 @@ function AppRoutes() {
       <Route
         path="/social"
         element={
-          <AppShell>
-            <SocialPage />
-          </AppShell>
+          FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL ? (
+            <AppShell>
+              <SocialPage />
+            </AppShell>
+          ) : (
+            <Navigate to="/dashboard" replace />
+          )
         }
       />
       <Route

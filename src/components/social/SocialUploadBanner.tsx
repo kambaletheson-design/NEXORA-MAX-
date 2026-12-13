@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatEtaRemaining } from '../../../shared/nexoraSocialEngine';
+import { FEATURE_FLAGS } from '../../config/featureFlags';
 import { useSocialUpload } from '../../contexts/SocialUploadContext';
 import type { SocialUploadJobSnapshot, SocialUploadStage } from '../../services/socialUploadPipeline';
 
@@ -27,11 +28,15 @@ function getStageLabel(job: SocialUploadJobSnapshot): string {
     uploading_poster: 'Uploading video preview',
     uploading_video: 'Uploading video',
     uploading_photo: 'Uploading photo',
-    publishing: 'Publishing to NEXORA SOCIAL',
+    publishing: FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL
+      ? 'Publishing to NEXORA SOCIAL'
+      : 'Publishing to Marketplace',
     paused: 'Upload paused',
     retrying: `Reconnecting (attempt ${job.retryAttempt}/${job.maxRetries})`,
     queued_offline: 'Saved offline — will auto-sync',
-    completed: 'Published to NEXORA SOCIAL',
+    completed: FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL
+      ? 'Published to NEXORA SOCIAL'
+      : 'Published to Marketplace',
     failed: 'Upload failed',
     cancelled: 'Upload cancelled',
   };
@@ -181,11 +186,14 @@ export function SocialUploadBanner() {
                   </button>
                 )}
 
-                {isDone && !location.pathname.startsWith('/social') && (
+                {isDone &&
+                  (FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL
+                    ? !location.pathname.startsWith('/social')
+                    : !location.pathname.startsWith('/marketplace')) && (
                   <button
                     type="button"
                     onClick={() => {
-                      navigate('/social');
+                      navigate(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL ? '/social' : '/marketplace?tab=feed');
                       dismissJob(job.jobId);
                     }}
                     className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"

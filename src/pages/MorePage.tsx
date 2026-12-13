@@ -150,7 +150,9 @@ export function MorePage() {
             module: 'messages',
             badgeCount: messagingUnreadCount > 0 ? messagingUnreadCount : undefined,
           },
-          { id: 'nexoraSocial', label: t('nav.social'), to: '/social', icon: Sparkles, module: 'social' },
+          ...(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL
+            ? [{ id: 'nexoraSocial', label: t('nav.social'), to: '/social', icon: Sparkles, module: 'social' as const }]
+            : []),
           { id: 'b2bMarketplace', label: t('more.items.b2bMarketplace'), to: '/marketplace?tab=listings', icon: Store, module: 'marketplace', perm: 'sales' },
           { id: 'community', label: t('more.items.community'), to: '/community', icon: Globe, module: 'social' },
           { id: 'productListings', label: t('more.items.productListings'), to: '/marketplace?tab=listings', icon: ShoppingCart, module: 'marketplace', perm: 'sales' },

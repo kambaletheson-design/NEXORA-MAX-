@@ -420,14 +420,16 @@ export function DashboardPage() {
       module: 'tracking',
       perm: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? 'logistics' : 'sales',
     },
-    {
-      id: 'nexora_social',
-      label: t('nav.social'),
-      icon: Sparkles,
-      to: '/social',
-      module: 'ai',
-      perm: 'ai',
-    },
+    ...(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL
+      ? [{
+          id: 'nexora_social',
+          label: t('nav.social'),
+          icon: Sparkles,
+          to: '/social',
+          module: 'ai' as const,
+          perm: 'ai' as const,
+        }]
+      : []),
   ];
   const quickActions = quickActionItems.filter((act) => canAccessModule(act.perm));
 

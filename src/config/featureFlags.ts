@@ -11,6 +11,7 @@ export const FEATURE_FLAGS = {
   ENABLE_DELIVERY_MODULE: false,
   ENABLE_TRANSPORTATION_MODULE: false,
   ENABLE_LIVE_TRACKING: true,
+  ENABLE_NEXORA_SOCIAL: false,
 } as const;
 
 export function isLiveTrackingOnlyMode(): boolean {

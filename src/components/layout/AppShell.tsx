@@ -254,14 +254,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       perm: 'sales',
       isActive: location.pathname.startsWith('/marketplace'),
     },
-    {
-      id: 'social',
-      to: '/social',
-      label: t('nav.social'),
-      icon: Sparkles,
-      module: 'social',
-      isActive: location.pathname.startsWith('/social'),
-    },
+    ...(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL
+      ? [{
+          id: 'social',
+          to: '/social',
+          label: t('nav.social'),
+          icon: Sparkles,
+          module: 'social' as ModuleKey,
+          isActive: location.pathname.startsWith('/social'),
+        }]
+      : []),
     {
       id: 'messages',
       to: buildNexoraConnectUrl({ from: 'biashara' }),
