@@ -1725,7 +1725,7 @@ service cloud.firestore {
         allow create: if isVerifiedUser() && isNotSuspended()
           && request.resource.data.id == messageId && request.resource.data.conversationId == convId
           && request.resource.data.scope == 'direct' && request.resource.data.senderUid == request.auth.uid
-          && request.resource.data.messageType in ['text', 'image', 'document', 'voice']
+          && request.resource.data.messageType in ['text', 'image', 'document', 'voice', 'video']
           && request.resource.data.isDeleted == false && request.resource.data.text.size() <= 4000
           && request.resource.data.keys().size() <= 26
           && request.auth.uid in get(/databases/$(database)/documents/direct_conversations/$(convId)).data.participantUids
@@ -1772,7 +1772,7 @@ service cloud.firestore {
         allow create: if isVerifiedUser() && isNotSuspended() && isGroupMember(groupId)
           && request.resource.data.id == messageId && request.resource.data.conversationId == groupId
           && request.resource.data.scope == 'group' && request.resource.data.senderUid == request.auth.uid
-          && request.resource.data.messageType in ['text', 'image', 'document', 'voice']
+          && request.resource.data.messageType in ['text', 'image', 'document', 'voice', 'video']
           && request.resource.data.isDeleted == false && request.resource.data.text.size() <= 4000
           && request.resource.data.keys().size() <= 25
           && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;

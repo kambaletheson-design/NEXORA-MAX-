@@ -47,7 +47,7 @@ export interface MessagingOutboxItem {
     businessName?: string;
     role?: string;
   };
-  messageType: 'text' | 'image' | 'document' | 'voice';
+  messageType: 'text' | 'image' | 'document' | 'voice' | 'video';
   text: string;
   mediaBlobId?: string;
   mediaName?: string;
@@ -58,7 +58,7 @@ export interface MessagingOutboxItem {
     messageId: string;
     senderUid: string;
     senderName: string;
-    messageType: 'text' | 'image' | 'document' | 'voice';
+    messageType: 'text' | 'image' | 'document' | 'voice' | 'video';
     preview: string;
   };
   sharedBusinessRef?: {

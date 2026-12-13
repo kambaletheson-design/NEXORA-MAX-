@@ -178,6 +178,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const searchParams = new URLSearchParams(location.search);
   const dashView = searchParams.get('view');
+  const isActiveMobileChatThread =
+    location.pathname.startsWith('/messages') &&
+    Boolean(searchParams.get('chat') || searchParams.get('group'));
 
   const primarySidebarItems: Array<{
     id: string;
@@ -1074,7 +1077,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         {/* Main Workspace Container */}
-        <main className="flex-1 p-3 sm:p-5 lg:p-6 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto min-w-0">
+        <main
+          className={`flex-1 max-w-[1440px] w-full mx-auto min-w-0 ${
+            isActiveMobileChatThread
+              ? 'p-0 sm:p-5 lg:p-6 pb-0 sm:pb-24 lg:pb-8'
+              : 'p-3 sm:p-5 lg:p-6 pb-24 lg:pb-8'
+          }`}
+        >
           {!isOnline && (
             <div
               role="status"
@@ -1246,6 +1255,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       {/* Mobile Compact Bottom Navigation */}
+      {!isActiveMobileChatThread && (
       <nav
         aria-label="Mobile Bottom Navigation"
         className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 shadow-[0_-2px_10px_rgba(16,27,53,0.05)] pb-safe"
@@ -1282,6 +1292,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           })}
         </div>
       </nav>
+      )}
 
       <OfflineSyncDrawer />
 

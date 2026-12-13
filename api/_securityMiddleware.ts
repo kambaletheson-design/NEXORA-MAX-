@@ -322,7 +322,7 @@ export const messagingNotifyRequestSchema = z.object({
   eventType: z.enum(['direct_message', 'group_message', 'group_invite']),
   targetId: z.string().trim().min(1).max(180),
   messageId: z.string().trim().min(1).max(180),
-  messageType: z.enum(['text', 'image', 'document', 'voice']).optional(),
+  messageType: z.enum(['text', 'image', 'document', 'voice', 'video']).optional(),
   text: z.string().max(500).optional(),
   mediaName: z.string().max(220).optional(),
   groupName: z.string().max(120).optional(),

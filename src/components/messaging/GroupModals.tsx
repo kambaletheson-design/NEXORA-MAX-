@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   filterDirectoryProfilesForSearch,
+  formatLastSeenLabel,
   isUserEffectivelyOnline,
   validateChatAttachmentFile,
 } from '../../../shared/messagingEngine';
@@ -60,7 +61,7 @@ function AvatarInitials({
       <img
         src={photoUrl}
         alt={name}
-        className={`${cls} rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0`}
+        className={`${cls} rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0`}
       />
     );
   }
@@ -73,7 +74,7 @@ function AvatarInitials({
     .toUpperCase();
   return (
     <div
-      className={`${cls} rounded-xl bg-[#101B35] text-teal-300 dark:bg-teal-950/80 dark:border dark:border-teal-800 flex items-center justify-center font-display font-bold shrink-0`}
+      className={`${cls} rounded-full bg-[#101B35] text-teal-300 dark:bg-teal-950/80 dark:border dark:border-teal-800 flex items-center justify-center font-display font-bold shrink-0`}
     >
       {letters || 'BG'}
     </div>
@@ -201,9 +202,9 @@ export function CreateGroupModal({
             type="button"
             onClick={onClose}
             aria-label={t('common.close')}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="w-10 h-10 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
@@ -445,9 +446,9 @@ export function InviteUsersModal({
             type="button"
             onClick={onClose}
             aria-label={t('common.close')}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="w-10 h-10 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
@@ -666,9 +667,9 @@ export function GroupInfoDrawer({
             type="button"
             onClick={onClose}
             aria-label={t('common.close')}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="w-10 h-10 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
@@ -839,11 +840,22 @@ export function GroupInfoDrawer({
                         {m.businessName && (
                           <div className="text-[11px] text-slate-500 truncate">{m.businessName}</div>
                         )}
+                        {!isSelf && (
+                          <div
+                            className={`text-[10px] truncate ${
+                              online ? 'text-emerald-600 dark:text-emerald-400 font-medium' : 'text-slate-400'
+                            }`}
+                          >
+                            {online
+                              ? t('messages.onlineLabel')
+                              : formatLastSeenLabel(prof?.lastSeenAtIso, language) || t('messages.offlineLabel')}
+                          </div>
+                        )}
                       </div>
                     </div>
 
                     {isAdmin && !isSelf && (
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           disabled={busy || isSoleAdmin}
@@ -853,12 +865,12 @@ export function GroupInfoDrawer({
                               ? t('messages.groups.demoteBtn')
                               : t('messages.groups.promoteBtn')
                           }
-                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
+                          className="w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
                         >
                           {m.role === 'admin' ? (
-                            <ShieldOff className="w-3.5 h-3.5" />
+                            <ShieldOff className="w-4 h-4" />
                           ) : (
-                            <Shield className="w-3.5 h-3.5 text-[#079B87]" />
+                            <Shield className="w-4 h-4 text-[#079B87]" />
                           )}
                         </button>
                         <button
@@ -866,9 +878,9 @@ export function GroupInfoDrawer({
                           disabled={busy}
                           onClick={() => void handleRemoveOrLeave(m.uid)}
                           title={t('messages.groups.removeMemberBtn')}
-                          className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-40"
+                          className="w-10 h-10 rounded-xl border border-rose-200 dark:border-rose-900 flex items-center justify-center text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-40"
                         >
-                          <UserMinus className="w-3.5 h-3.5" />
+                          <UserMinus className="w-4 h-4" />
                         </button>
                       </div>
                     )}

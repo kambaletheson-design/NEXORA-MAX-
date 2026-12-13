@@ -439,7 +439,7 @@ export async function prepareChatAttachment(params: {
     mimeType: check.normalizedMime,
     fileName: sanitizeStorageFileName(
       params.fileName,
-      params.kind === 'voice' ? 'voice.webm' : 'document.pdf',
+      params.kind === 'voice' ? 'voice.webm' : params.kind === 'video' ? 'video.mp4' : 'document.pdf',
     ),
     sizeBytes: params.file.size,
   };

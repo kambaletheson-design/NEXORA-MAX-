@@ -5,27 +5,24 @@ import {
   AlertCircle,
   ArrowLeft,
   Ban,
-  Briefcase,
   Check,
   CheckCheck,
+  ChevronDown,
   Clock,
+  Copy,
   Download,
   FileText,
+  Film,
   Flag,
-  Image as ImageIcon,
   Info,
   Loader2,
-  Mic,
   Moon,
   Package,
-  Paperclip,
   Plus,
   RefreshCw,
   Reply,
   RotateCcw,
   Search,
-  Send,
-  ShieldAlert,
   Sun,
   Trash2,
   UserPlus,
@@ -41,7 +38,11 @@ import {
 import { NexoraBrandLockup } from '../components/layout/NexoraLogo';
 import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
 import { NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
-import { VoiceRecorderBar } from '../components/messaging/VoiceRecorderBar';
+import {
+  MessageComposer,
+  type StagedChatAttachment,
+} from '../components/messaging/MessageComposer';
+import { DirectChatInfoDrawer } from '../components/messaging/DirectChatInfoDrawer';
 import {
   CreateGroupModal,
   GroupInfoDrawer,
@@ -55,6 +56,9 @@ import {
 import {
   buildDirectConversationId,
   filterDirectoryProfilesForSearch,
+  formatChatDateDivider,
+  formatChatDateKey,
+  formatLastSeenLabel,
   formatMessagePreviewText,
   isBlockPairActive,
   isUserEffectivelyOnline,
@@ -142,11 +146,11 @@ function AvatarBox({
         <img
           src={photoUrl}
           alt={name}
-          className={`${cls} rounded-xl object-cover border border-slate-200 dark:border-slate-700`}
+          className={`${cls} rounded-full object-cover border border-slate-200 dark:border-slate-700`}
         />
       ) : (
         <div
-          className={`${cls} rounded-xl bg-[#101B35] text-teal-300 dark:bg-teal-950/80 dark:border dark:border-teal-800 flex items-center justify-center font-display font-bold`}
+          className={`${cls} rounded-full bg-[#101B35] text-teal-300 dark:bg-teal-950/80 dark:border dark:border-teal-800 flex items-center justify-center font-display font-bold`}
         >
           {letters || 'NX'}
         </div>
@@ -154,11 +158,18 @@ function AvatarBox({
       {online && (
         <span
           aria-label="Online"
-          className="absolute -bottom-0.5 -end-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900"
+          className="absolute bottom-0 end-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900"
         />
       )}
     </div>
   );
+}
+
+function formatMessageTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 function formatFileSize(bytes?: number): string {
@@ -235,13 +246,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
 
   // Composer state
   const [draftText, setDraftText] = useState('');
-  const [pendingAttachment, setPendingAttachment] = useState<{
-    messageType: Extract<ChatMessageType, 'image' | 'document'>;
-    blob: File;
-    fileName: string;
-    mimeType: string;
-    previewUrl?: string;
-  } | null>(null);
+  const [pendingAttachment, setPendingAttachment] = useState<StagedChatAttachment | null>(null);
   const [replyTo, setReplyTo] = useState<ChatReplySnapshot | null>(null);
   const [sharedRecord, setSharedRecord] = useState<ChatSharedBusinessRef | null>(null);
   const [voiceMode, setVoiceMode] = useState(false);
@@ -250,9 +255,11 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
 
   // Feedback & Modals
   const [toastMsg, setToastMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
+  const [directInfoOpen, setDirectInfoOpen] = useState(false);
   const [shareRecordOpen, setShareRecordOpen] = useState(false);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [blockModalTarget, setBlockModalTarget] = useState<{
@@ -271,10 +278,15 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   const [userOutboxItems, setUserOutboxItems] = useState<MessagingOutboxItem[]>([]);
   const [syncingOutbox, setSyncingOutbox] = useState(false);
   const [outboxActionId, setOutboxActionId] = useState<string | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [newMessagesBelowCount, setNewMessagesBelowCount] = useState(0);
+  const [mobileViewportHeight, setMobileViewportHeight] = useState<number | null>(null);
 
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
-  const docInputRef = useRef<HTMLInputElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const prevThreadKeyRef = useRef<string>('');
+  const prevMessageCountRef = useRef<number>(0);
   const prefilledShipmentKeyRef = useRef<string | null>(null);
   const pendingObjectUrlsRef = useRef<string[]>([]);
 
@@ -373,6 +385,10 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     setActiveGroupInvites([]);
     setReplyTo(null);
     setVoiceMode(false);
+    setDirectInfoOpen(false);
+    setShowScrollToBottom(false);
+    setNewMessagesBelowCount(0);
+    isNearBottomRef.current = true;
 
     if (!activeThread || !myUid) return;
 
@@ -458,10 +474,80 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     [serverMessages, pendingMessages],
   );
 
-  // Auto-scroll on new messages
+  // Track mobile visualViewport height so soft keyboard never hides composer
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [mergedMessages.length, activeThread]);
+    if (typeof window === 'undefined' || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const handleResize = () => {
+      if (window.innerWidth < 1024 && activeThread) {
+        const headerOffset = standalone ? 56 : 56;
+        setMobileViewportHeight(Math.max(300, Math.round(vv.height - headerOffset)));
+      } else {
+        setMobileViewportHeight(null);
+      }
+    };
+    handleResize();
+    vv.addEventListener('resize', handleResize);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      vv.removeEventListener('resize', handleResize);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [activeThread, standalone]);
+
+  const scrollMessagesToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = messagesScrollRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior });
+    } else {
+      messagesEndRef.current?.scrollIntoView({ behavior, block: 'end' });
+    }
+    isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
+    setNewMessagesBelowCount(0);
+  }, []);
+
+  const handleMessagesScroll = useCallback(() => {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom <= 120;
+    isNearBottomRef.current = nearBottom;
+    setShowScrollToBottom(!nearBottom);
+    if (nearBottom) {
+      setNewMessagesBelowCount(0);
+    }
+  }, []);
+
+  // Smart auto-scroll on thread change or new messages
+  useEffect(() => {
+    const threadKey = activeThread
+      ? activeThread.kind === 'direct'
+        ? `d:${activeThread.conversationId}`
+        : `g:${activeThread.groupId}`
+      : '';
+
+    const threadChanged = prevThreadKeyRef.current !== threadKey;
+    const prevCount = prevMessageCountRef.current;
+    prevThreadKeyRef.current = threadKey;
+    prevMessageCountRef.current = mergedMessages.length;
+
+    if (!activeThread || mergedMessages.length === 0) return;
+
+    if (threadChanged) {
+      window.requestAnimationFrame(() => scrollMessagesToBottom('auto'));
+      return;
+    }
+
+    if (mergedMessages.length > prevCount) {
+      const latest = mergedMessages[mergedMessages.length - 1];
+      if (isNearBottomRef.current || latest?.senderUid === myUid) {
+        window.requestAnimationFrame(() => scrollMessagesToBottom('smooth'));
+      } else {
+        setNewMessagesBelowCount((c) => c + (mergedMessages.length - prevCount));
+      }
+    }
+  }, [mergedMessages, activeThread, myUid, scrollMessagesToBottom]);
 
   // Mark messages delivered & read when viewing active thread
   useEffect(() => {
@@ -520,11 +606,21 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     };
   }, [activeThread, profileMap, activeDirectConv]);
 
-  const activePeerOnline = useMemo(() => {
-    if (activeThread?.kind !== 'direct') return false;
-    const prof = profileMap.get(activeThread.peerUid);
-    return isUserEffectivelyOnline(prof?.isOnline, prof?.lastSeenAtIso);
+  const activePeerProfile = useMemo(() => {
+    if (activeThread?.kind !== 'direct') return undefined;
+    return profileMap.get(activeThread.peerUid);
   }, [activeThread, profileMap]);
+
+  const activePeerOnline = useMemo(() => {
+    return isUserEffectivelyOnline(activePeerProfile?.isOnline, activePeerProfile?.lastSeenAtIso);
+  }, [activePeerProfile]);
+
+  const activePeerStatusText = useMemo(() => {
+    if (activePeerOnline) return t('messages.onlineLabel');
+    const lastSeen = formatLastSeenLabel(activePeerProfile?.lastSeenAtIso, language);
+    if (lastSeen) return lastSeen;
+    return activeDirectPeer?.businessName || t('messages.offlineLabel');
+  }, [activePeerOnline, activePeerProfile, activeDirectPeer, language, t]);
 
   const activePairBlockStatus = useMemo(() => {
     if (activeThread?.kind !== 'direct' || !myUid) {
@@ -618,7 +714,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
 
   const handleSelectAttachment = (
     e: React.ChangeEvent<HTMLInputElement>,
-    kind: 'image' | 'document',
+    kind: 'image' | 'document' | 'video',
   ) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -629,7 +725,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
       return;
     }
     if (pendingAttachment?.previewUrl) URL.revokeObjectURL(pendingAttachment.previewUrl);
-    const previewUrl = kind === 'image' ? URL.createObjectURL(file) : undefined;
+    const previewUrl = kind === 'image' || kind === 'video' ? URL.createObjectURL(file) : undefined;
     setPendingAttachment({
       messageType: kind,
       blob: file,
@@ -729,6 +825,33 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     } finally {
       setSending(false);
       setUploadPct(null);
+    }
+  };
+
+  const handleCopyMessage = async (msg: ChatMessage) => {
+    const textToCopy = msg.text?.trim() || msg.mediaName?.trim() || '';
+    if (!textToCopy) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(textToCopy);
+      } else {
+        const helper = document.createElement('textarea');
+        helper.value = textToCopy;
+        helper.style.position = 'fixed';
+        helper.style.opacity = '0';
+        document.body.appendChild(helper);
+        helper.focus();
+        helper.select();
+        document.execCommand('copy');
+        document.body.removeChild(helper);
+      }
+      setCopiedMsgId(msg.id);
+      showToast(t('messages.copiedNotice', { defaultValue: 'Message copied.' }));
+      window.setTimeout(() => {
+        setCopiedMsgId((cur) => (cur === msg.id ? null : cur));
+      }, 2000);
+    } catch {
+      showToast(t('messages.copyFailed', { defaultValue: 'Could not copy message.' }), 'error');
     }
   };
 
@@ -873,17 +996,29 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
       fromSource === 'logistics' ||
       fromSource === 'hub');
 
+  const isMobileThreadOpen = Boolean(activeThread);
+
   const outerHeightClass = standalone
-    ? 'h-[calc(100vh-4.5rem)]'
+    ? isMobileThreadOpen
+      ? 'h-[calc(100dvh-3.5rem)] sm:h-[calc(100dvh-4.5rem)]'
+      : 'h-[calc(100dvh-4.5rem)]'
     : showEmbeddedReturnBar
-      ? 'h-[calc(100vh-11.5rem)] lg:h-[calc(100vh-10.5rem)]'
-      : 'h-[calc(100vh-8.5rem)] lg:h-[calc(100vh-7.5rem)]';
+      ? isMobileThreadOpen
+        ? 'h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-10.5rem)]'
+        : 'h-[calc(100dvh-11.5rem)] lg:h-[calc(100dvh-10.5rem)]'
+      : isMobileThreadOpen
+        ? 'h-[calc(100dvh-3.5rem)] sm:h-[calc(100dvh-8.5rem)] lg:h-[calc(100dvh-7.5rem)]'
+        : 'h-[calc(100dvh-8.5rem)] lg:h-[calc(100dvh-7.5rem)]';
 
   const content = (
-    <div className="flex flex-col gap-3">
+    <div className={`flex flex-col ${isMobileThreadOpen ? 'gap-0 sm:gap-3' : 'gap-3'}`}>
       {/* Cross-Service Return Strip when coming from FATILIA MZIGO / Hub */}
       {showEmbeddedReturnBar && (
-        <div className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+        <div
+          className={`px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 items-center justify-between gap-3 ${
+            isMobileThreadOpen ? 'hidden sm:flex' : 'flex'
+          }`}
+        >
           <Link
             to={backRoute}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#101B35] dark:text-white hover:text-[#079B87] dark:hover:text-teal-300 transition-colors"
@@ -922,7 +1057,11 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
         const failedCount = userOutboxItems.filter((i) => i.status === 'failed').length;
         const syncingCount = userOutboxItems.filter((i) => i.status === 'syncing').length;
         return (
-          <div className="px-3.5 py-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2.5">
+          <div
+            className={`px-3.5 py-2 bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2.5 ${
+              isMobileThreadOpen ? 'rounded-none border-x-0 border-t-0 sm:rounded-xl sm:border' : 'rounded-xl'
+            }`}
+          >
             <div className="flex items-center gap-2 min-w-0">
               {syncingCount > 0 || syncingOutbox ? (
                 <Loader2 className="w-4 h-4 animate-spin text-[#079B87] shrink-0" />
@@ -974,7 +1113,16 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
 
       {/* Main Two-Column Messaging Shell */}
       <div
-        className={`${outerHeightClass} min-h-[520px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex shadow-[0_1px_3px_rgba(16,27,53,0.04)]`}
+        style={
+          isMobileThreadOpen && mobileViewportHeight
+            ? { height: `${mobileViewportHeight}px` }
+            : undefined
+        }
+        className={`${outerHeightClass} ${
+          isMobileThreadOpen
+            ? 'min-h-0 rounded-none border-0 sm:min-h-[520px] sm:rounded-2xl sm:border'
+            : 'min-h-[460px] sm:min-h-[520px] rounded-2xl border'
+        } bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 overflow-hidden flex shadow-[0_1px_3px_rgba(16,27,53,0.04)]`}
       >
         {/* LEFT PANE: Conversations, Groups, Invites, User Directory */}
         <aside
@@ -1418,8 +1566,8 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
           ) : (
             <>
               {/* Thread Header */}
-              <div className="px-4 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
+              <div className="shrink-0 px-2.5 sm:px-4 py-2.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
                   <button
                     type="button"
                     onClick={() => {
@@ -1427,37 +1575,45 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                       syncThreadParams({});
                     }}
                     aria-label={t('messages.backToList')}
-                    className="lg:hidden w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
+                    className="lg:hidden w-11 h-11 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0"
                   >
-                    <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
+                    <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
                   </button>
 
                   {activeThread.kind === 'direct' && activeDirectPeer ? (
-                    <>
+                    <button
+                      type="button"
+                      onClick={() => setDirectInfoOpen(true)}
+                      className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 text-start rounded-xl py-0.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                    >
                       <AvatarBox
                         name={activeDirectPeer.displayName}
                         photoUrl={activeDirectPeer.photoUrl}
                         online={activePeerOnline}
                       />
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-white truncate">
                           {activeDirectPeer.displayName}
                         </h2>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {activePeerOnline
-                            ? t('messages.onlineLabel')
-                            : activeDirectPeer.businessName || t('messages.offlineLabel')}
+                        <p
+                          className={`text-[11px] truncate ${
+                            activePeerOnline
+                              ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {activePeerStatusText}
                         </p>
                       </div>
-                    </>
+                    </button>
                   ) : activeGroupDoc ? (
                     <button
                       type="button"
                       onClick={() => setGroupInfoOpen(true)}
-                      className="flex items-center gap-3 min-w-0 text-start"
+                      className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 text-start rounded-xl py-0.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
                     >
                       <AvatarBox name={activeGroupDoc.name} photoUrl={activeGroupDoc.photoUrl} />
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-white truncate">
                           {activeGroupDoc.name}
                         </h2>
@@ -1475,7 +1631,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                 </div>
 
                 {/* Thread Actions */}
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   {activeThread.kind === 'direct' && activeDirectPeer && (
                     <>
                       <button
@@ -1492,7 +1648,12 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                             ? t('messages.moderation.unblockBtn')
                             : t('messages.moderation.blockBtn')
                         }
-                        className="w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        aria-label={
+                          activePairBlockStatus.blockedByMe
+                            ? t('messages.moderation.unblockBtn')
+                            : t('messages.moderation.blockBtn')
+                        }
+                        className="hidden sm:flex w-10 h-10 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 items-center justify-center text-slate-600 dark:text-slate-300"
                       >
                         <Ban className="w-4 h-4" />
                       </button>
@@ -1508,9 +1669,19 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                           })
                         }
                         title={t('messages.moderation.reportUserBtn')}
-                        className="w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        aria-label={t('messages.moderation.reportUserBtn')}
+                        className="hidden sm:flex w-10 h-10 rounded-full hover:bg-rose-50 dark:hover:bg-rose-950/40 items-center justify-center text-rose-600 dark:text-rose-400"
                       >
                         <Flag className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDirectInfoOpen(true)}
+                        title={t('messages.contactInfoTitle', { defaultValue: 'Contact Info' })}
+                        aria-label={t('messages.contactInfoTitle', { defaultValue: 'Contact Info' })}
+                        className="w-10 h-10 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200"
+                      >
+                        <Info className="w-5 h-5" />
                       </button>
                     </>
                   )}
@@ -1521,17 +1692,19 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                         type="button"
                         onClick={() => setInviteModalOpen(true)}
                         title={t('messages.groups.inviteMembersBtn')}
-                        className="w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-[#079B87] hover:bg-teal-50 dark:hover:bg-teal-950/40"
+                        aria-label={t('messages.groups.inviteMembersBtn')}
+                        className="w-10 h-10 rounded-full hover:bg-teal-50 dark:hover:bg-teal-950/40 flex items-center justify-center text-[#079B87]"
                       >
-                        <UserPlus className="w-4 h-4" />
+                        <UserPlus className="w-5 h-5" />
                       </button>
                       <button
                         type="button"
                         onClick={() => setGroupInfoOpen(true)}
                         title={t('messages.groups.infoTitle')}
-                        className="w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        aria-label={t('messages.groups.infoTitle')}
+                        className="w-10 h-10 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200"
                       >
-                        <Info className="w-4 h-4" />
+                        <Info className="w-5 h-5" />
                       </button>
                     </>
                   )}
@@ -1547,479 +1720,420 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
               )}
 
               {/* Message Feed */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
-                {mergedMessages.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400">
-                    {t('messages.noMessagesInThread')}
-                  </div>
-                ) : (
-                  mergedMessages.map((msg) => {
-                    const isMine = msg.senderUid === myUid;
-                    const mediaSrc = msg.mediaUrl || msg.localObjectUrl;
-                    const canDelete = !msg.isDeleted && !msg.pendingOffline && (isMine || isGroupAdmin);
+              <div className="relative flex-1 min-h-0 flex flex-col">
+                <div
+                  ref={messagesScrollRef}
+                  onScroll={handleMessagesScroll}
+                  className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-4 py-3.5 space-y-2.5 bg-[#EDF2F7]/75 dark:bg-slate-950/80"
+                >
+                  {mergedMessages.length === 0 ? (
+                    <div className="h-full flex items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400 px-4">
+                      {t('messages.noMessagesInThread')}
+                    </div>
+                  ) : (
+                    mergedMessages.map((msg, idx) => {
+                      const isMine = msg.senderUid === myUid;
+                      const mediaSrc = msg.mediaUrl || msg.localObjectUrl;
+                      const canDelete =
+                        !msg.isDeleted && !msg.pendingOffline && (isMine || isGroupAdmin);
+                      const canCopy = !msg.isDeleted && Boolean(msg.text?.trim() || msg.mediaName?.trim());
+                      const msgDateKey = formatChatDateKey(msg.createdAtIso);
+                      const prevDateKey =
+                        idx > 0 ? formatChatDateKey(mergedMessages[idx - 1].createdAtIso) : '';
+                      const showDateDivider = Boolean(msgDateKey && msgDateKey !== prevDateKey);
+                      const dateDividerLabel = showDateDivider
+                        ? formatChatDateDivider(msg.createdAtIso, language)
+                        : '';
 
-                    return (
-                      <div
-                        key={msg.id}
-                        className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
-                      >
-                        <div
-                          className={`group relative max-w-[85%] sm:max-w-[72%] rounded-2xl px-3.5 py-2.5 border shadow-2xs ${
-                            isMine
-                              ? 'bg-[#101B35] text-white border-[#101B35] dark:bg-teal-900/80 dark:border-teal-700'
-                              : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-slate-200 dark:border-slate-800'
-                          }`}
-                        >
-                          {/* Sender label in Groups */}
-                          {activeThread.kind === 'group' && !isMine && (
-                            <div className="text-[11px] font-semibold text-[#079B87] dark:text-teal-400 mb-1">
-                              {msg.senderName}
-                            </div>
-                          )}
-
-                          {msg.isDeleted ? (
-                            <p className="text-xs italic opacity-75">{t('messages.deletedPlaceholder')}</p>
-                          ) : (
-                            <div className="space-y-2">
-                              {/* Reply Snapshot */}
-                              {msg.replyTo && (
-                                <div
-                                  className={`px-2.5 py-1.5 rounded-lg border-s-2 border-[#079B87] text-[11px] ${
-                                    isMine
-                                      ? 'bg-white/10 text-slate-200'
-                                      : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                                  }`}
-                                >
-                                  <div className="font-semibold truncate">{msg.replyTo.senderName}</div>
-                                  <div className="truncate opacity-85">{msg.replyTo.preview}</div>
-                                </div>
-                              )}
-
-                              {/* Shared Business Record Card */}
-                              {msg.sharedBusinessRef && (
-                                <button
-                                  type="button"
-                                  onClick={() => navigateSharedRef(msg.sharedBusinessRef!)}
-                                  className={`w-full text-start p-2.5 rounded-xl border transition-colors ${
-                                    isMine
-                                      ? 'bg-white/10 border-white/20 hover:bg-white/15'
-                                      : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:border-[#079B87]'
-                                  }`}
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-[10px] font-mono uppercase tracking-wider text-teal-400 font-semibold">
-                                      {msg.sharedBusinessRef.entityType} · {msg.sharedBusinessRef.businessName}
-                                    </span>
-                                    {msg.sharedBusinessRef.amountLabel && (
-                                      <span className="text-[11px] font-mono-tabular font-bold text-teal-300">
-                                        {msg.sharedBusinessRef.amountLabel}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="text-xs font-semibold mt-0.5 truncate">
-                                    {msg.sharedBusinessRef.title}
-                                  </div>
-                                  {msg.sharedBusinessRef.subtitle && (
-                                    <div className="text-[11px] opacity-75 truncate">
-                                      {msg.sharedBusinessRef.subtitle}
-                                    </div>
-                                  )}
-                                </button>
-                              )}
-
-                              {/* Image Attachment */}
-                              {msg.messageType === 'image' && mediaSrc && (
-                                <button
-                                  type="button"
-                                  onClick={() => setLightboxImageUrl(mediaSrc)}
-                                  className="block rounded-xl overflow-hidden border border-black/10 max-w-xs"
-                                >
-                                  <img
-                                    src={mediaSrc}
-                                    alt={msg.mediaName || 'Chat image'}
-                                    className="max-h-64 w-auto object-cover"
-                                  />
-                                </button>
-                              )}
-
-                              {/* Document Attachment */}
-                              {msg.messageType === 'document' && mediaSrc && (
-                                <a
-                                  href={mediaSrc}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  download={msg.mediaName || 'document'}
-                                  className={`flex items-center gap-2.5 p-2.5 rounded-xl border ${
-                                    isMine
-                                      ? 'bg-white/10 border-white/20 text-white'
-                                      : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100'
-                                  }`}
-                                >
-                                  <FileText className="w-5 h-5 text-teal-400 shrink-0" />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="text-xs font-semibold truncate">
-                                      {msg.mediaName || t('messages.documentLabel')}
-                                    </div>
-                                    {msg.mediaSizeBytes && (
-                                      <div className="text-[10px] opacity-75">
-                                        {formatFileSize(msg.mediaSizeBytes)}
-                                      </div>
-                                    )}
-                                  </div>
-                                  <Download className="w-4 h-4 shrink-0" />
-                                </a>
-                              )}
-
-                              {/* Voice Attachment */}
-                              {msg.messageType === 'voice' && mediaSrc && (
-                                <div className="space-y-1">
-                                  <audio controls src={mediaSrc} className="h-9 max-w-[230px] sm:max-w-xs" />
-                                  {msg.voiceDurationSec && (
-                                    <div className="text-[10px] font-mono-tabular opacity-75">
-                                      {formatVoiceTime(msg.voiceDurationSec)}
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-
-                              {/* Message Text */}
-                              {msg.text && (
-                                <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
-                                  {msg.text}
-                                </p>
-                              )}
-                            </div>
-                          )}
-
-                          {/* Timestamp, Receipt & Quick Actions */}
-                          <div className="mt-1 flex items-center justify-between gap-3">
-                            <div className="flex items-center gap-1.5 opacity-85 group-hover:opacity-100">
-                              {!msg.isDeleted && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setReplyTo({
-                                      messageId: msg.id,
-                                      senderUid: msg.senderUid,
-                                      senderName: msg.senderName,
-                                      messageType: msg.messageType,
-                                      preview: formatMessagePreviewText(
-                                        {
-                                          messageType: msg.messageType,
-                                          text: msg.text,
-                                          mediaName: msg.mediaName,
-                                        },
-                                        language,
-                                      ),
-                                    })
-                                  }
-                                  aria-label={t('messages.replyBtn')}
-                                  className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10"
-                                >
-                                  <Reply className="w-3 h-3" />
-                                </button>
-                              )}
-                              {canDelete && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeleteMessage(msg)}
-                                  aria-label={t('common.delete')}
-                                  className="p-1 rounded hover:bg-rose-500/20"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              )}
-                              {!isMine && !msg.isDeleted && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setReportModalTarget({
-                                      targetType:
-                                        activeThread.kind === 'direct' ? 'direct_message' : 'group_message',
-                                      targetId: msg.id,
-                                      targetUid: msg.senderUid,
-                                      conversationOrGroupId:
-                                        activeThread.kind === 'direct'
-                                          ? activeThread.conversationId
-                                          : activeThread.groupId,
-                                      targetPreview: msg.text || msg.mediaName || msg.messageType,
-                                    })
-                                  }
-                                  aria-label={t('messages.moderation.reportMsgBtn')}
-                                  className="p-1 rounded hover:bg-rose-500/20"
-                                >
-                                  <Flag className="w-3 h-3" />
-                                </button>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-1 text-[10px] font-mono-tabular opacity-85 ms-auto">
-                              <span
-                                className={
-                                  msg.pendingOffline && msg.offlineSyncStatus === 'failed'
-                                    ? 'text-rose-300 font-semibold'
-                                    : ''
-                                }
-                              >
-                                {msg.pendingOffline
-                                  ? msg.offlineSyncStatus === 'failed'
-                                    ? t('messages.offlineFailedTag')
-                                    : msg.offlineSyncStatus === 'syncing'
-                                      ? t('messages.sendingLabel')
-                                      : t('messages.pendingQueueTag')
-                                  : fmtDateTime(msg.createdAtIso)}
+                      return (
+                        <div key={msg.id} className="space-y-2.5">
+                          {showDateDivider && dateDividerLabel && (
+                            <div className="flex justify-center py-1">
+                              <span className="px-3 py-1 rounded-full bg-white/90 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shadow-2xs">
+                                {dateDividerLabel}
                               </span>
-                              {renderDeliveryIcon(msg)}
                             </div>
-                          </div>
+                          )}
 
-                          {/* Outbox Retry / Cancel Controls */}
-                          {msg.pendingOffline && (
-                            <div className="mt-1.5 pt-1.5 border-t border-white/15 flex flex-wrap items-center justify-between gap-2">
-                              {msg.offlineError && msg.offlineSyncStatus === 'failed' ? (
-                                <span className="text-[10px] text-rose-200 leading-tight line-clamp-2 max-w-[200px]">
-                                  {msg.offlineError}
-                                </span>
-                              ) : (
-                                <span className="text-[10px] opacity-70">
-                                  {fmtDateTime(msg.createdAtIso)}
-                                </span>
+                          <div className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
+                            <div
+                              className={`group relative max-w-[88%] sm:max-w-[74%] rounded-2xl px-3.5 py-2.5 border shadow-[0_1px_1px_rgba(16,27,53,0.06)] ${
+                                isMine
+                                  ? 'rounded-ee-sm bg-[#101B35] text-white border-[#101B35] dark:bg-teal-900/90 dark:border-teal-700'
+                                  : 'rounded-es-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-slate-200/80 dark:border-slate-800'
+                              }`}
+                            >
+                              {/* Sender label in Groups */}
+                              {activeThread.kind === 'group' && !isMine && (
+                                <div className="text-[11px] font-semibold text-[#079B87] dark:text-teal-400 mb-1">
+                                  {msg.senderName}
+                                </div>
                               )}
-                              <div className="flex items-center gap-1.5 ms-auto">
-                                {(msg.offlineSyncStatus === 'failed' || isOnline) &&
-                                  msg.offlineSyncStatus !== 'syncing' && (
+
+                              {msg.isDeleted ? (
+                                <p className="text-xs italic opacity-75">
+                                  {t('messages.deletedPlaceholder')}
+                                </p>
+                              ) : (
+                                <div className="space-y-2">
+                                  {/* Reply Snapshot */}
+                                  {msg.replyTo && (
+                                    <div
+                                      className={`px-2.5 py-1.5 rounded-xl border-s-[3px] border-[#079B87] text-[11px] ${
+                                        isMine
+                                          ? 'bg-white/10 text-slate-200'
+                                          : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      <div className="font-semibold truncate">
+                                        {msg.replyTo.senderName}
+                                      </div>
+                                      <div className="truncate opacity-85">
+                                        {msg.replyTo.preview}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {/* Shared Business Record Card */}
+                                  {msg.sharedBusinessRef && (
                                     <button
                                       type="button"
-                                      disabled={!isOnline || outboxActionId === `outbox_${msg.clientMessageId || msg.id}`}
-                                      onClick={() => void handleRetryOutboxMessage(msg)}
-                                      className="inline-flex items-center gap-1 px-2 min-h-[32px] rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold disabled:opacity-45"
+                                      onClick={() => navigateSharedRef(msg.sharedBusinessRef!)}
+                                      className={`w-full text-start p-2.5 rounded-xl border transition-colors ${
+                                        isMine
+                                          ? 'bg-white/10 border-white/20 hover:bg-white/15'
+                                          : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:border-[#079B87]'
+                                      }`}
                                     >
-                                      <RotateCcw className="w-3 h-3" />
-                                      <span>{t('messages.retrySendBtn')}</span>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[10px] font-mono uppercase tracking-wider text-teal-400 font-semibold truncate">
+                                          {msg.sharedBusinessRef.entityType} ·{' '}
+                                          {msg.sharedBusinessRef.businessName}
+                                        </span>
+                                        {msg.sharedBusinessRef.amountLabel && (
+                                          <span className="text-[11px] font-mono-tabular font-bold text-teal-300 shrink-0">
+                                            {msg.sharedBusinessRef.amountLabel}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-xs font-semibold mt-0.5 truncate">
+                                        {msg.sharedBusinessRef.title}
+                                      </div>
+                                      {msg.sharedBusinessRef.subtitle && (
+                                        <div className="text-[11px] opacity-75 truncate">
+                                          {msg.sharedBusinessRef.subtitle}
+                                        </div>
+                                      )}
                                     </button>
                                   )}
-                                <button
-                                  type="button"
-                                  disabled={outboxActionId === `outbox_${msg.clientMessageId || msg.id}`}
-                                  onClick={() => void handleDiscardOutboxMessage(msg)}
-                                  className="inline-flex items-center gap-1 px-2 min-h-[32px] rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 text-[11px] font-semibold disabled:opacity-45"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                  <span>{t('messages.discardPendingBtn')}</span>
-                                </button>
+
+                                  {/* Image Attachment */}
+                                  {msg.messageType === 'image' && mediaSrc && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setLightboxImageUrl(mediaSrc)}
+                                      className="block rounded-xl overflow-hidden border border-black/10 max-w-xs"
+                                    >
+                                      <img
+                                        src={mediaSrc}
+                                        alt={msg.mediaName || 'Chat image'}
+                                        className="max-h-72 w-auto object-cover"
+                                      />
+                                    </button>
+                                  )}
+
+                                  {/* Video Attachment */}
+                                  {msg.messageType === 'video' && mediaSrc && (
+                                    <div className="space-y-1.5 max-w-xs sm:max-w-sm">
+                                      <div className="rounded-xl overflow-hidden bg-slate-950 border border-black/10">
+                                        <video
+                                          controls
+                                          playsInline
+                                          preload="metadata"
+                                          src={mediaSrc}
+                                          className="w-full max-h-72 object-contain"
+                                        />
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2 text-[11px] opacity-80">
+                                        <span className="inline-flex items-center gap-1 truncate min-w-0">
+                                          <Film className="w-3.5 h-3.5 shrink-0" />
+                                          <span className="truncate">
+                                            {msg.mediaName || t('messages.videoLabel', { defaultValue: 'Video' })}
+                                          </span>
+                                        </span>
+                                        <a
+                                          href={mediaSrc}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          download={msg.mediaName || 'video.mp4'}
+                                          className="inline-flex items-center gap-1 font-semibold hover:underline shrink-0"
+                                        >
+                                          <Download className="w-3.5 h-3.5" />
+                                          <span>{t('messages.downloadBtn', { defaultValue: 'Download' })}</span>
+                                        </a>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {/* Document Attachment */}
+                                  {msg.messageType === 'document' && mediaSrc && (
+                                    <a
+                                      href={mediaSrc}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      download={msg.mediaName || 'document'}
+                                      className={`flex items-center gap-2.5 p-2.5 rounded-xl border ${
+                                        isMine
+                                          ? 'bg-white/10 border-white/20 text-white hover:bg-white/15'
+                                          : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 hover:border-[#079B87]'
+                                      }`}
+                                    >
+                                      <FileText className="w-5 h-5 text-teal-400 shrink-0" />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-xs font-semibold truncate">
+                                          {msg.mediaName || t('messages.documentLabel')}
+                                        </div>
+                                        {msg.mediaSizeBytes && (
+                                          <div className="text-[10px] opacity-75">
+                                            {formatFileSize(msg.mediaSizeBytes)}
+                                          </div>
+                                        )}
+                                      </div>
+                                      <Download className="w-4 h-4 shrink-0" />
+                                    </a>
+                                  )}
+
+                                  {/* Voice Attachment */}
+                                  {msg.messageType === 'voice' && mediaSrc && (
+                                    <div className="space-y-1">
+                                      <audio
+                                        controls
+                                        src={mediaSrc}
+                                        className="h-9 w-full max-w-[230px] sm:max-w-xs"
+                                      />
+                                      {msg.voiceDurationSec && (
+                                        <div className="text-[10px] font-mono-tabular opacity-75">
+                                          {formatVoiceTime(msg.voiceDurationSec)}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {/* Message Text */}
+                                  {msg.text && (
+                                    <p className="text-[15px] sm:text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                                      {msg.text}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Timestamp, Receipt & Quick Actions */}
+                              <div className="mt-1.5 flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
+                                  {!msg.isDeleted && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setReplyTo({
+                                          messageId: msg.id,
+                                          senderUid: msg.senderUid,
+                                          senderName: msg.senderName,
+                                          messageType: msg.messageType,
+                                          preview: formatMessagePreviewText(
+                                            {
+                                              messageType: msg.messageType,
+                                              text: msg.text,
+                                              mediaName: msg.mediaName,
+                                            },
+                                            language,
+                                          ),
+                                        })
+                                      }
+                                      aria-label={t('messages.replyBtn')}
+                                      title={t('messages.replyBtn')}
+                                      className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10"
+                                    >
+                                      <Reply className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  {canCopy && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopyMessage(msg)}
+                                      aria-label={t('messages.copyBtn', { defaultValue: 'Copy' })}
+                                      title={t('messages.copyBtn', { defaultValue: 'Copy' })}
+                                      className="p-1.5 rounded-lg hover:bg-black/10 dark:hover:bg-white/10"
+                                    >
+                                      {copiedMsgId === msg.id ? (
+                                        <Check className="w-3.5 h-3.5 text-teal-400" />
+                                      ) : (
+                                        <Copy className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  )}
+                                  {canDelete && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteMessage(msg)}
+                                      aria-label={t('common.delete')}
+                                      title={t('common.delete')}
+                                      className="p-1.5 rounded-lg hover:bg-rose-500/20"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  {!isMine && !msg.isDeleted && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setReportModalTarget({
+                                          targetType:
+                                            activeThread.kind === 'direct'
+                                              ? 'direct_message'
+                                              : 'group_message',
+                                          targetId: msg.id,
+                                          targetUid: msg.senderUid,
+                                          conversationOrGroupId:
+                                            activeThread.kind === 'direct'
+                                              ? activeThread.conversationId
+                                              : activeThread.groupId,
+                                          targetPreview: msg.text || msg.mediaName || msg.messageType,
+                                        })
+                                      }
+                                      aria-label={t('messages.moderation.reportMsgBtn')}
+                                      title={t('messages.moderation.reportMsgBtn')}
+                                      className="p-1.5 rounded-lg hover:bg-rose-500/20"
+                                    >
+                                      <Flag className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-1 text-[10px] font-mono-tabular opacity-85 ms-auto shrink-0">
+                                  <span
+                                    className={
+                                      msg.pendingOffline && msg.offlineSyncStatus === 'failed'
+                                        ? 'text-rose-300 font-semibold'
+                                        : ''
+                                    }
+                                  >
+                                    {msg.pendingOffline
+                                      ? msg.offlineSyncStatus === 'failed'
+                                        ? t('messages.offlineFailedTag')
+                                        : msg.offlineSyncStatus === 'syncing'
+                                          ? t('messages.sendingLabel')
+                                          : t('messages.pendingQueueTag')
+                                      : formatMessageTime(msg.createdAtIso)}
+                                  </span>
+                                  {renderDeliveryIcon(msg)}
+                                </div>
                               </div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-                <div ref={messagesEndRef} />
-              </div>
 
-              {/* Composer Area */}
-              <div className="p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-                {activeThread.kind === 'direct' && activePairBlockStatus.anyBlocked ? (
-                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-3">
-                    <span className="inline-flex items-center gap-2">
-                      <ShieldAlert className="w-4 h-4 shrink-0" />
-                      {activePairBlockStatus.blockedByMe
-                        ? t('messages.moderation.youBlockedNotice')
-                        : t('messages.moderation.theyBlockedNotice')}
-                    </span>
-                    {activePairBlockStatus.blockedByMe && activeDirectPeer && (
-                      <button
-                        type="button"
-                        onClick={() => void unblockMessagingUser(activeDirectPeer.uid)}
-                        className="px-3 min-h-[34px] rounded-lg bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 font-semibold shrink-0"
-                      >
-                        {t('messages.moderation.unblockBtn')}
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <>
-                    {/* Reply Preview */}
-                    {replyTo && (
-                      <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0 border-s-2 border-[#079B87] ps-2.5">
-                          <div className="font-semibold text-[#079B87] truncate">{replyTo.senderName}</div>
-                          <div className="text-slate-500 truncate">{replyTo.preview}</div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setReplyTo(null)}
-                          aria-label={t('common.cancel')}
-                          className="p-1 text-slate-400 hover:text-slate-700"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Shared Business Record Preview */}
-                    {sharedRecord && (
-                      <div className="px-3 py-2 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0">
-                          <div className="text-[10px] font-mono uppercase text-[#079B87] font-bold">
-                            {sharedRecord.entityType} · {sharedRecord.businessName}
-                          </div>
-                          <div className="font-semibold truncate">{sharedRecord.title}</div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setSharedRecord(null)}
-                          aria-label={t('common.cancel')}
-                        >
-                          <X className="w-4 h-4 text-slate-500" />
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Staged File Attachment Preview */}
-                    {pendingAttachment && (
-                      <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          {pendingAttachment.previewUrl ? (
-                            <img
-                              src={pendingAttachment.previewUrl}
-                              alt={pendingAttachment.fileName}
-                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                            />
-                          ) : (
-                            <FileText className="w-5 h-5 text-[#079B87] shrink-0" />
-                          )}
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold truncate">{pendingAttachment.fileName}</div>
-                            <div className="text-[11px] text-slate-500">
-                              {formatFileSize(pendingAttachment.blob.size)}
+                              {/* Outbox Retry / Cancel Controls */}
+                              {msg.pendingOffline && (
+                                <div className="mt-1.5 pt-1.5 border-t border-white/15 flex flex-wrap items-center justify-between gap-2">
+                                  {msg.offlineError && msg.offlineSyncStatus === 'failed' ? (
+                                    <span className="text-[10px] text-rose-200 leading-tight line-clamp-2 max-w-[200px]">
+                                      {msg.offlineError}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] opacity-70">
+                                      {fmtDateTime(msg.createdAtIso)}
+                                    </span>
+                                  )}
+                                  <div className="flex items-center gap-1.5 ms-auto">
+                                    {(msg.offlineSyncStatus === 'failed' || isOnline) &&
+                                      msg.offlineSyncStatus !== 'syncing' && (
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            !isOnline ||
+                                            outboxActionId ===
+                                              `outbox_${msg.clientMessageId || msg.id}`
+                                          }
+                                          onClick={() => void handleRetryOutboxMessage(msg)}
+                                          className="inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold disabled:opacity-45"
+                                        >
+                                          <RotateCcw className="w-3 h-3" />
+                                          <span>{t('messages.retrySendBtn')}</span>
+                                        </button>
+                                      )}
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        outboxActionId ===
+                                        `outbox_${msg.clientMessageId || msg.id}`
+                                      }
+                                      onClick={() => void handleDiscardOutboxMessage(msg)}
+                                      className="inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 text-[11px] font-semibold disabled:opacity-45"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>{t('messages.discardPendingBtn')}</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={clearPendingAttachment}
-                          aria-label={t('common.cancel')}
-                        >
-                          <X className="w-4 h-4 text-slate-500" />
-                        </button>
-                      </div>
+                      );
+                    })
+                  )}
+                  <div ref={messagesEndRef} />
+                </div>
+
+                {/* Floating Scroll-to-Latest Button */}
+                {showScrollToBottom && (
+                  <button
+                    type="button"
+                    onClick={() => scrollMessagesToBottom('smooth')}
+                    aria-label={t('messages.scrollToLatestBtn', {
+                      defaultValue: 'Scroll to latest messages',
+                    })}
+                    className="absolute bottom-3 end-3 z-20 w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-lg flex items-center justify-center text-[#101B35] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    <ChevronDown className="w-5 h-5" />
+                    {newMessagesBelowCount > 0 && (
+                      <span className="absolute -top-1.5 -end-1 px-1.5 min-w-[20px] h-5 rounded-full bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold flex items-center justify-center shadow">
+                        {newMessagesBelowCount > 99 ? '99+' : newMessagesBelowCount}
+                      </span>
                     )}
-
-                    {/* Upload Progress Bar */}
-                    {uploadPct !== null && (
-                      <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                        <div
-                          className="h-full bg-[#079B87] transition-all duration-150"
-                          style={{ width: `${Math.min(100, Math.max(5, uploadPct))}%` }}
-                        />
-                      </div>
-                    )}
-
-                    {/* Voice Recorder Bar or Text Composer */}
-                    {voiceMode ? (
-                      <VoiceRecorderBar
-                        disabled={sending}
-                        onCancel={() => setVoiceMode(false)}
-                        onSendVoice={async (voiceFile) => {
-                          await handleSendMessage(voiceFile);
-                        }}
-                      />
-                    ) : (
-                      <div className="flex items-end gap-1.5 sm:gap-2">
-                        <input
-                          ref={imageInputRef}
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp,image/gif"
-                          onChange={(e) => handleSelectAttachment(e, 'image')}
-                          className="sr-only"
-                        />
-                        <input
-                          ref={docInputRef}
-                          type="file"
-                          accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,application/pdf,text/csv,text/plain"
-                          onChange={(e) => handleSelectAttachment(e, 'document')}
-                          className="sr-only"
-                        />
-
-                        <button
-                          type="button"
-                          onClick={() => imageInputRef.current?.click()}
-                          title={t('messages.attachImageBtn')}
-                          aria-label={t('messages.attachImageBtn')}
-                          className="w-11 h-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
-                        >
-                          <ImageIcon className="w-4 h-4" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => docInputRef.current?.click()}
-                          title={t('messages.attachDocBtn')}
-                          aria-label={t('messages.attachDocBtn')}
-                          className="w-11 h-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
-                        >
-                          <Paperclip className="w-4 h-4" />
-                        </button>
-
-                        {activeBusiness && (
-                          <button
-                            type="button"
-                            onClick={() => setShareRecordOpen(true)}
-                            title={t('messages.shareRecord.title')}
-                            aria-label={t('messages.shareRecord.title')}
-                            className="w-11 h-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-[#079B87] hover:bg-teal-50 dark:hover:bg-teal-950/40 shrink-0"
-                          >
-                            <Briefcase className="w-4 h-4" />
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => setVoiceMode(true)}
-                          title={t('messages.voice.recordBtn')}
-                          aria-label={t('messages.voice.recordBtn')}
-                          className="w-11 h-11 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
-                        >
-                          <Mic className="w-4 h-4" />
-                        </button>
-
-                        <textarea
-                          value={draftText}
-                          onChange={(e) => setDraftText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.shiftKey) {
-                              e.preventDefault();
-                              void handleSendMessage();
-                            }
-                          }}
-                          rows={1}
-                          maxLength={4000}
-                          placeholder={t('messages.typePlaceholder')}
-                          className="flex-1 min-w-0 px-3.5 py-2.5 min-h-[44px] max-h-28 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#079B87] resize-none"
-                        />
-
-                        <button
-                          type="button"
-                          disabled={
-                            sending || (!draftText.trim() && !pendingAttachment && !sharedRecord)
-                          }
-                          onClick={() => void handleSendMessage()}
-                          aria-label={t('messages.sendBtn')}
-                          className="w-11 h-11 rounded-xl bg-[#079B87] hover:bg-[#067F6F] text-white flex items-center justify-center shrink-0 disabled:opacity-40 transition-colors"
-                        >
-                          {sending ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <Send className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
-                    )}
-                  </>
+                  </button>
                 )}
               </div>
+
+              {/* Clean WhatsApp-Style Composer */}
+              <MessageComposer
+                draftText={draftText}
+                onDraftChange={setDraftText}
+                pendingAttachment={pendingAttachment}
+                onSelectFile={handleSelectAttachment}
+                onClearAttachment={clearPendingAttachment}
+                replyTo={replyTo}
+                onClearReply={() => setReplyTo(null)}
+                sharedRecord={sharedRecord}
+                onClearSharedRecord={() => setSharedRecord(null)}
+                onOpenShareRecord={() => setShareRecordOpen(true)}
+                hasActiveBusiness={Boolean(activeBusiness)}
+                voiceMode={voiceMode}
+                onSetVoiceMode={setVoiceMode}
+                sending={sending}
+                uploadPct={uploadPct}
+                onSend={handleSendMessage}
+                mobileFlush={isMobileThreadOpen}
+                blockedState={
+                  activeThread.kind === 'direct'
+                    ? {
+                        anyBlocked: activePairBlockStatus.anyBlocked,
+                        blockedByMe: activePairBlockStatus.blockedByMe,
+                        onUnblock: activeDirectPeer
+                          ? () => void unblockMessagingUser(activeDirectPeer.uid)
+                          : undefined,
+                      }
+                    : undefined
+                }
+              />
             </>
           )}
         </section>
@@ -2110,20 +2224,66 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
         />
       )}
 
+      {activeThread?.kind === 'direct' && activeDirectPeer && (
+        <DirectChatInfoDrawer
+          open={directInfoOpen}
+          onClose={() => setDirectInfoOpen(false)}
+          peer={activeDirectPeer}
+          liveProfile={activePeerProfile}
+          isOnline={activePeerOnline}
+          blockedByMe={activePairBlockStatus.blockedByMe}
+          messages={mergedMessages}
+          language={language}
+          onOpenImage={(url) => {
+            setDirectInfoOpen(false);
+            setLightboxImageUrl(url);
+          }}
+          onToggleBlock={() =>
+            setBlockModalTarget({
+              uid: activeDirectPeer.uid,
+              name: activeDirectPeer.displayName,
+              blockedByMe: activePairBlockStatus.blockedByMe,
+            })
+          }
+          onReportUser={() =>
+            setReportModalTarget({
+              targetType: 'user',
+              targetId: activeDirectPeer.uid,
+              targetUid: activeDirectPeer.uid,
+              conversationOrGroupId: activeThread.conversationId,
+              targetPreview: activeDirectPeer.displayName,
+            })
+          }
+        />
+      )}
+
       {/* Fullscreen Image Lightbox */}
       {lightboxImageUrl && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/85 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-4"
           onClick={() => setLightboxImageUrl(null)}
         >
-          <button
-            type="button"
-            onClick={() => setLightboxImageUrl(null)}
-            aria-label={t('common.close')}
-            className="absolute top-4 end-4 w-10 h-10 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="absolute top-4 end-4 flex items-center gap-2">
+            <a
+              href={lightboxImageUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              download="nexora-image"
+              onClick={(e) => e.stopPropagation()}
+              aria-label={t('messages.downloadBtn', { defaultValue: 'Download' })}
+              className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+            >
+              <Download className="w-5 h-5" />
+            </a>
+            <button
+              type="button"
+              onClick={() => setLightboxImageUrl(null)}
+              aria-label={t('common.close')}
+              className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
           <img
             src={lightboxImageUrl}
             alt="Preview"
@@ -2173,7 +2333,13 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
           </div>
         </header>
 
-        <main className="flex-1 max-w-6xl w-full mx-auto p-3 sm:p-5">{content}</main>
+        <main
+          className={`flex-1 max-w-6xl w-full mx-auto ${
+            isMobileThreadOpen ? 'p-0 sm:p-5' : 'p-3 sm:p-5'
+          }`}
+        >
+          {content}
+        </main>
       </div>
     );
   }

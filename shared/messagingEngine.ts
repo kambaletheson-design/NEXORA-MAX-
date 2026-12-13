@@ -20,6 +20,7 @@ export const CHAT_ATTACHMENT_LIMITS = {
   GROUP_AVATAR_MAX_BYTES: 8 * 1024 * 1024,
   DOCUMENT_MAX_BYTES: 10 * 1024 * 1024,
   VOICE_MAX_BYTES: 8 * 1024 * 1024,
+  VIDEO_MAX_BYTES: 25 * 1024 * 1024,
   VOICE_MAX_DURATION_SEC: 300,
 } as const;
 
@@ -63,6 +64,13 @@ export const ALLOWED_CHAT_VOICE_MIME_TYPES = new Set([
   'audio/aac',
 ]);
 
+export const ALLOWED_CHAT_VIDEO_MIME_TYPES = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-m4v',
+]);
+
 export const FORBIDDEN_ATTACHMENT_EXTENSIONS = new Set([
   'exe',
   'bat',
@@ -95,7 +103,7 @@ export function extractFileExtension(fileName?: string | null): string {
   return clean.slice(idx + 1).replace(/[^a-z0-9]/g, '');
 }
 
-export type ChatAttachmentKind = 'image' | 'document' | 'voice' | 'group_avatar';
+export type ChatAttachmentKind = 'image' | 'document' | 'voice' | 'video' | 'group_avatar';
 
 export interface ChatAttachmentValidationResult {
   valid: boolean;
@@ -227,6 +235,46 @@ export function validateChatAttachmentFile(
       };
     }
     return { valid: true, normalizedMime: effectiveAudioMime };
+  }
+
+  if (kind === 'video') {
+    if (size > CHAT_ATTACHMENT_LIMITS.VIDEO_MAX_BYTES) {
+      return {
+        valid: false,
+        code: 'size_exceeded',
+        normalizedMime: baseMime,
+        message:
+          lang === 'sw'
+            ? 'Video ni kubwa mno (kiwango cha juu ni 25 MB).'
+            : lang === 'fr'
+              ? 'La vidéo dépasse la limite autorisée de 25 Mo.'
+              : 'Video exceeds the 25 MB maximum upload size.',
+      };
+    }
+    const rawVideoMime =
+      baseMime ||
+      (ext === 'mp4' || ext === 'm4v'
+        ? 'video/mp4'
+        : ext === 'webm'
+          ? 'video/webm'
+          : ext === 'mov'
+            ? 'video/quicktime'
+            : '');
+    const normalizedVideoMime = rawVideoMime === 'video/x-m4v' ? 'video/mp4' : rawVideoMime;
+    if (!ALLOWED_CHAT_VIDEO_MIME_TYPES.has(normalizedVideoMime)) {
+      return {
+        valid: false,
+        code: 'unsupported_mime',
+        normalizedMime: normalizedVideoMime,
+        message:
+          lang === 'sw'
+            ? 'Tumia video ya MP4, WEBM au MOV pekee.'
+            : lang === 'fr'
+              ? 'Formats vidéo acceptés : MP4, WEBM ou MOV.'
+              : 'Please select an MP4, WEBM, or MOV video.',
+      };
+    }
+    return { valid: true, normalizedMime: normalizedVideoMime };
   }
 
   // document
@@ -364,7 +412,7 @@ export function filterDirectoryProfilesForSearch<T extends SearchableMessagingPr
   });
 }
 
-export type ChatMessageContentType = 'text' | 'image' | 'document' | 'voice';
+export type ChatMessageContentType = 'text' | 'image' | 'document' | 'voice' | 'video';
 export type ChatDeliveryStatus = 'sending' | 'sent' | 'delivered' | 'read';
 
 export function resolveMessageDeliveryStatus(
@@ -425,7 +473,111 @@ export function formatMessagePreviewText(
           : 'Voice message';
     return `🎤 ${label}`;
   }
+  if (input.messageType === 'video') {
+    const label = lang === 'sw' ? 'Video' : lang === 'fr' ? 'Vidéo' : 'Video';
+    return cleanText ? `🎥 ${label}: ${cleanText}`.slice(0, 140) : `🎥 ${label}`;
+  }
   return cleanText.slice(0, 140);
+}
+
+export function formatChatDateKey(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function formatChatDateDivider(
+  iso?: string,
+  language?: SupportedLanguage,
+  nowMs = Date.now(),
+): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const lang = normalizeMessagingLanguage(language);
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfMsg = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfMsg) / 86_400_000);
+  if (diffDays === 0) {
+    return lang === 'sw' ? 'Leo' : lang === 'fr' ? "Aujourd'hui" : 'Today';
+  }
+  if (diffDays === 1) {
+    return lang === 'sw' ? 'Jana' : lang === 'fr' ? 'Hier' : 'Yesterday';
+  }
+  try {
+    return d.toLocaleDateString(lang === 'sw' ? 'sw-TZ' : lang === 'fr' ? 'fr-FR' : 'en-GB', {
+      day: 'numeric',
+      month: 'short',
+      ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
+    });
+  } catch {
+    return formatChatDateKey(iso);
+  }
+}
+
+export function formatLastSeenLabel(
+  lastSeenAtIso?: string,
+  language?: SupportedLanguage,
+  nowMs = Date.now(),
+): string {
+  if (!lastSeenAtIso) return '';
+  const parsed = Date.parse(lastSeenAtIso);
+  if (!Number.isFinite(parsed)) return '';
+  const lang = normalizeMessagingLanguage(language);
+  const d = new Date(parsed);
+  const diffMin = Math.max(0, Math.floor((nowMs - parsed) / 60_000));
+  const timeStr = (() => {
+    try {
+      return d.toLocaleTimeString(lang === 'sw' ? 'sw-TZ' : lang === 'fr' ? 'fr-FR' : 'en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+    } catch {
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+  })();
+
+  if (diffMin < 1) {
+    return lang === 'sw'
+      ? 'Alionekana sasa hivi'
+      : lang === 'fr'
+        ? "Vu à l'instant"
+        : 'Last seen just now';
+  }
+  if (diffMin < 60) {
+    return lang === 'sw'
+      ? `Alionekana dakika ${diffMin} zilizopita`
+      : lang === 'fr'
+        ? `Vu il y a ${diffMin} min`
+        : `Last seen ${diffMin}m ago`;
+  }
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfMsg = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfMsg) / 86_400_000);
+  if (diffDays === 0) {
+    return lang === 'sw'
+      ? `Alionekana leo saa ${timeStr}`
+      : lang === 'fr'
+        ? `Vu aujourd'hui à ${timeStr}`
+        : `Last seen today at ${timeStr}`;
+  }
+  if (diffDays === 1) {
+    return lang === 'sw'
+      ? `Alionekana jana saa ${timeStr}`
+      : lang === 'fr'
+        ? `Vu hier à ${timeStr}`
+        : `Last seen yesterday at ${timeStr}`;
+  }
+  const dateLabel = formatChatDateDivider(lastSeenAtIso, language, nowMs);
+  return lang === 'sw'
+    ? `Alionekana ${dateLabel} saa ${timeStr}`
+    : lang === 'fr'
+      ? `Vu le ${dateLabel} à ${timeStr}`
+      : `Last seen ${dateLabel} at ${timeStr}`;
 }
 
 export interface MergeableChatMessage {

@@ -203,36 +203,36 @@ export function VoiceRecorderBar({ onSendVoice, onCancel, disabled }: VoiceRecor
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800">
+    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-teal-50/75 dark:bg-teal-950/35 border border-teal-200 dark:border-teal-800">
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
         <button
           type="button"
           onClick={onCancel}
           disabled={status === 'sending'}
           aria-label={t('common.cancel')}
-          className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+          className="w-11 h-11 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0 hover:bg-rose-50 dark:hover:bg-rose-950/40"
         >
           <Trash2 className="w-4 h-4" />
         </button>
 
         {status === 'recording' || status === 'initializing' ? (
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse shrink-0" />
             <Mic className="w-4 h-4 text-rose-600 shrink-0" />
-            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
               {status === 'initializing' ? t('messages.voice.starting') : t('messages.voice.recording')}
             </span>
-            <span className="font-mono-tabular text-xs font-bold text-rose-600 dark:text-rose-400">
+            <span className="font-mono-tabular text-xs font-bold text-rose-600 dark:text-rose-400 shrink-0">
               {formatDuration(durationSec)} / 05:00
             </span>
           </div>
         ) : (
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             {previewUrl && (
               <audio
                 controls
                 src={previewUrl}
-                className="h-9 max-w-[240px] sm:max-w-xs"
+                className="h-9 w-full max-w-[220px] sm:max-w-xs min-w-0"
               />
             )}
             <span className="font-mono-tabular text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">
@@ -247,7 +247,7 @@ export function VoiceRecorderBar({ onSendVoice, onCancel, disabled }: VoiceRecor
           <button
             type="button"
             onClick={handleStopRecording}
-            className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-lg bg-[#101B35] hover:bg-slate-800 text-white text-xs font-semibold"
+            className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-full bg-[#101B35] hover:bg-slate-800 text-white text-xs font-semibold"
           >
             <Square className="w-3.5 h-3.5 fill-current" />
             <span>{t('messages.voice.stopBtn')}</span>
@@ -257,7 +257,7 @@ export function VoiceRecorderBar({ onSendVoice, onCancel, disabled }: VoiceRecor
             type="button"
             disabled={disabled || status === 'sending' || !recordedBlob}
             onClick={() => void handleSend()}
-            className="inline-flex items-center gap-1.5 px-4 min-h-[38px] rounded-lg bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-full bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold disabled:opacity-50"
           >
             <Send className="w-3.5 h-3.5" />
             <span>{status === 'sending' ? t('messages.sendingLabel') : t('messages.voice.sendBtn')}</span>

@@ -146,7 +146,7 @@ service firebase.storage {
       allow delete: if isVerifiedOwner(uid);
     }
 
-    // Real-time messaging attachments (images, documents, voice messages)
+    // Real-time messaging attachments (images, videos, documents, voice messages)
     match /chat_media/{uid}/{targetId}/{fileName} {
       allow read: if isSignedIn();
       allow create, update: if isVerifiedOwner(uid)
@@ -154,7 +154,7 @@ service firebase.storage {
         && targetId.size() <= 260
         && fileName.size() >= 3
         && fileName.size() <= 180
-        && (isValidSocialImage() || isValidChatDocument() || isValidChatVoice());
+        && (isValidSocialImage() || isValidSocialVideo() || isValidChatDocument() || isValidChatVoice());
       allow delete: if isVerifiedOwner(uid);
     }
 

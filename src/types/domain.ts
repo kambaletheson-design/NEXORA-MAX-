@@ -2852,7 +2852,7 @@ export interface SocialBlock {
 // REAL-TIME MESSAGING & BUSINESS GROUPS
 // ---------------------------------------------------------------------------
 
-export type ChatMessageType = 'text' | 'image' | 'document' | 'voice';
+export type ChatMessageType = 'text' | 'image' | 'document' | 'voice' | 'video';
 export type ChatDeliveryStatusType = 'sending' | 'sent' | 'delivered' | 'read';
 export type BusinessGroupMemberRole = 'admin' | 'member';
 export type GroupInviteStatus = 'pending' | 'accepted' | 'declined' | 'revoked';
