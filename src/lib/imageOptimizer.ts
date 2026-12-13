@@ -49,23 +49,37 @@ export async function optimizeImageForUpload(
 
   const bitmapUrl = URL.createObjectURL(file);
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      const timer = setTimeout(() => {
-        el.onload = null;
-        el.onerror = null;
-        reject(new Error('Image decoding timed out. Please try a different photo.'));
-      }, 12000);
-      el.onload = () => {
-        clearTimeout(timer);
-        resolve(el);
-      };
-      el.onerror = () => {
-        clearTimeout(timer);
-        reject(new Error('Unable to decode image file.'));
-      };
-      el.src = bitmapUrl;
-    });
+    let img: HTMLImageElement;
+    try {
+      img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        const timer = setTimeout(() => {
+          el.onload = null;
+          el.onerror = null;
+          reject(new Error('Image decoding timed out.'));
+        }, 12000);
+        el.onload = () => {
+          clearTimeout(timer);
+          resolve(el);
+        };
+        el.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error('Unable to decode image file.'));
+        };
+        el.src = bitmapUrl;
+      });
+    } catch {
+      if (file.size > 0 && file.size <= SOCIAL_MAX_IMAGE_BYTES) {
+        return {
+          blob: file,
+          mimeType: normalizedMime,
+          fileName: file.name,
+          originalBytes: file.size,
+          optimizedBytes: file.size,
+        };
+      }
+      throw new Error('Unable to decode or compress image, and the original file exceeds the upload size limit.');
+    }
 
     const srcW = img.naturalWidth || img.width;
     const srcH = img.naturalHeight || img.height;
@@ -139,6 +153,18 @@ export async function optimizeImageForUpload(
           outMime = 'image/jpeg';
           if (outBlob.size <= SOCIAL_MAX_IMAGE_BYTES) break;
         }
+      }
+      if (outBlob.size <= 0) {
+        if (file.size > 0 && file.size <= SOCIAL_MAX_IMAGE_BYTES) {
+          return {
+            blob: file,
+            mimeType: normalizedMime,
+            fileName: file.name,
+            originalBytes: file.size,
+            optimizedBytes: file.size,
+          };
+        }
+        throw new Error('Image compression produced an empty file.');
       }
       if (outBlob.size > SOCIAL_MAX_IMAGE_BYTES) {
         throw new Error('Image is still larger than 8 MB after compression. Please choose a smaller photo.');

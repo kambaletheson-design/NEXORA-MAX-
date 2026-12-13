@@ -830,17 +830,83 @@ service cloud.firestore {
     }
 
     match /marketplace_listings/{listingId} {
-      allow read: if (isSignedIn() && resource.data.status == 'active') || canBizRead('sales');
-      allow create: if isVerifiedUser()
+      allow read: if (isSignedIn() && resource.data.status == 'active' && (!('moderationStatus' in resource.data) || resource.data.moderationStatus == 'active')) || canBizRead('sales') || isAdminCore();
+      allow create: if isVerifiedUser() && isNotSuspended()
         && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'sellerName', 'originCountry', 'status', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'sellerName', 'originCountry', 'currency', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'sellerName', 'originCountry', 'currency', 'status', 'description', 'imageUrls', 'thumbnailUrl', 'videoUrl', 'videoPosterUrl', 'city', 'contactPhone', 'contactEmail', 'contactWhatsApp', 'availability', 'moderationStatus', 'avgRating', 'reviewCount', 'createdAt', 'updatedAt'])
         && incoming().id == listingId && isValidId(listingId)
+        && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 140
         && incoming().listingType in ['agricultural', 'wholesale', 'industrial']
-        && isNum(incoming().unitPrice) && isNum(incoming().availableQty) && isNum(incoming().minOrderQty) && incoming().minOrderQty > 0
-        && incoming().status in ['active', 'paused']
+        && isNum(incoming().unitPrice) && incoming().unitPrice >= 0 && isNum(incoming().availableQty) && incoming().availableQty >= 0 && isNum(incoming().minOrderQty) && incoming().minOrderQty > 0
+        && incoming().status in ['active', 'paused', 'sold_out']
+        && (!('description' in incoming()) || (incoming().description is string && incoming().description.size() <= 2000))
+        && (!('imageUrls' in incoming()) || (incoming().imageUrls is list && incoming().imageUrls.size() <= 8))
+        && (!('thumbnailUrl' in incoming()) || (incoming().thumbnailUrl is string && incoming().thumbnailUrl.size() <= 1500))
+        && (!('videoUrl' in incoming()) || (incoming().videoUrl is string && incoming().videoUrl.size() <= 1500))
+        && (!('videoPosterUrl' in incoming()) || (incoming().videoPosterUrl is string && incoming().videoPosterUrl.size() <= 1500))
+        && (!('city' in incoming()) || (incoming().city is string && incoming().city.size() <= 100))
+        && (!('contactPhone' in incoming()) || (incoming().contactPhone is string && incoming().contactPhone.size() <= 40))
+        && (!('contactEmail' in incoming()) || (incoming().contactEmail is string && incoming().contactEmail.size() <= 160))
+        && (!('contactWhatsApp' in incoming()) || (incoming().contactWhatsApp is string && incoming().contactWhatsApp.size() <= 40))
+        && (!('availability' in incoming()) || incoming().availability in ['in_stock', 'low_stock', 'out_of_stock', 'made_to_order'])
+        && (!('moderationStatus' in incoming()) || incoming().moderationStatus == 'active')
+        && (!('avgRating' in incoming()) || (isNum(incoming().avgRating) && incoming().avgRating == 0))
+        && (!('reviewCount' in incoming()) || (isNum(incoming().reviewCount) && incoming().reviewCount == 0))
         && canBizCreate('sales');
-      allow update: if isVerifiedUser() && canBizUpdate('sales', ['title', 'category', 'unitPrice', 'availableQty', 'minOrderQty', 'status', 'updatedAt']) && isNum(incoming().unitPrice) && isNum(incoming().availableQty) && incoming().status in ['active', 'paused', 'sold_out'];
-      allow delete: if canBizDelete();
+      allow update: if isVerifiedUser() && (
+        (isAdminCore()
+          && incoming().updatedAt == request.time
+          && (!('moderationStatus' in incoming()) || incoming().moderationStatus in ['active', 'removed'])
+          && incoming().status in ['active', 'paused', 'sold_out']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['moderationStatus', 'status', 'updatedAt']))
+        || (canBizUpdate('sales', ['title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'originCountry', 'currency', 'status', 'description', 'imageUrls', 'thumbnailUrl', 'videoUrl', 'videoPosterUrl', 'city', 'contactPhone', 'contactEmail', 'contactWhatsApp', 'availability', 'updatedAt'])
+          && isNum(incoming().unitPrice) && incoming().unitPrice >= 0
+          && isNum(incoming().availableQty) && incoming().availableQty >= 0
+          && incoming().status in ['active', 'paused', 'sold_out']
+          && (!('description' in incoming()) || (incoming().description is string && incoming().description.size() <= 2000))
+          && (!('imageUrls' in incoming()) || (incoming().imageUrls is list && incoming().imageUrls.size() <= 8))
+          && (!('availability' in incoming()) || incoming().availability in ['in_stock', 'low_stock', 'out_of_stock', 'made_to_order']))
+      );
+      allow delete: if canBizDelete() || isAdmin();
+    }
+
+    match /marketplace_categories/{categoryId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() && isValidId(categoryId)
+        && incoming().keys().hasAll(['id', 'name', 'slug', 'active', 'sortOrder', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'name', 'slug', 'description', 'active', 'sortOrder', 'updatedBy', 'createdAt', 'updatedAt'])
+        && incoming().id == categoryId
+        && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80
+        && incoming().slug is string && incoming().slug.size() >= 2 && incoming().slug.size() <= 80
+        && (!('description' in incoming()) || (incoming().description is string && incoming().description.size() <= 300))
+        && incoming().active is bool
+        && isNum(incoming().sortOrder)
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /seller_reviews/{reviewId} {
+      allow read: if isSignedIn();
+      allow create: if isVerifiedUser() && isNotSuspended()
+        && incoming().keys().hasAll(['id', 'businessId', 'businessOwnerId', 'reviewerUid', 'reviewerName', 'rating', 'comment', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'businessOwnerId', 'reviewerUid', 'reviewerName', 'rating', 'comment', 'createdAt', 'updatedAt'])
+        && incoming().id == reviewId
+        && reviewId == (incoming().businessId + '_' + request.auth.uid)
+        && incoming().reviewerUid == request.auth.uid
+        && incoming().businessOwnerId != request.auth.uid
+        && exists(/databases/$(database)/documents/businesses/$(incoming().businessId))
+        && get(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerId == incoming().businessOwnerId
+        && incoming().reviewerName is string && incoming().reviewerName.size() >= 1 && incoming().reviewerName.size() <= 120
+        && incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5
+        && incoming().comment is string && incoming().comment.size() <= 1000
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isNotSuspended()
+        && existing().reviewerUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'comment', 'updatedAt'])
+        && incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5
+        && incoming().comment is string && incoming().comment.size() <= 1000
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() && (existing().reviewerUid == request.auth.uid || isAdminCore());
     }
 
     match /marketplace_orders/{orderId} {
@@ -857,8 +923,8 @@ service cloud.firestore {
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'sales'))
           && existing().orderStatus != 'completed' && sameBizCore()
-          && incoming().paymentStatus in ['paid', 'unpaid']
-          && incoming().orderStatus in ['pending', 'confirmed', 'shipped', 'completed']
+          && incoming().paymentStatus in ['pending', 'paid', 'escrow', 'unpaid']
+          && incoming().orderStatus in ['pending', 'confirmed', 'shipped', 'completed', 'cancelled']
           && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'orderStatus', 'updatedAt'])
         )
       );

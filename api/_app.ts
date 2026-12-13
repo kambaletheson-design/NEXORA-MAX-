@@ -39,6 +39,7 @@ import {
 } from '../shared/pushNotificationEngine.js';
 import { mergeSalesRecords, resolveSaleDateKey } from '../shared/salesAggregation.js';
 import { buildMessagingFcmNotification } from '../shared/messagingEngine.js';
+import { validateMarketplaceUploadRequest } from '../shared/marketplaceEngine.js';
 import {
   addDaysToIsoDate,
   buildFallbackWeeklyAiAnalysis,
@@ -2546,6 +2547,55 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       email: check.account.email,
       lastLoginAt: check.account.lastLoginAt || null,
       checkedAt: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/marketplace/validate-upload', async (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      res.status(401).json({ valid: false, error: 'Authentication required to validate uploads.' });
+      return;
+    }
+
+    const account = await verifyFirebaseIdToken(token);
+    if (!account || account.disabled) {
+      res.status(401).json({ valid: false, error: 'Invalid or expired authentication session.' });
+      return;
+    }
+    if (!account.emailVerified) {
+      res.status(403).json({ valid: false, error: 'Please verify your email address before uploading media.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const kind = body.kind === 'video' ? 'video' : body.kind === 'image' ? 'image' : null;
+    if (!kind) {
+      res.status(400).json({ valid: false, error: 'Upload kind must be "image" or "video".' });
+      return;
+    }
+
+    const scopeRaw = body.scope;
+    const scope: 'listing' | 'post' | 'status' =
+      scopeRaw === 'post' || scopeRaw === 'status' ? scopeRaw : 'listing';
+
+    const result = validateMarketplaceUploadRequest({
+      kind,
+      fileName: typeof body.fileName === 'string' ? body.fileName : '',
+      mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
+      sizeBytes: Number(body.sizeBytes),
+      scope,
+    });
+
+    if (!result.valid) {
+      res.status(400).json(result);
+      return;
+    }
+
+    res.json({
+      ...result,
+      uid: account.uid,
+      recommendedFolder: scope === 'listing' ? `social_media/${account.uid}/products` : `social_media/${account.uid}/${scope}s`,
     });
   });
 

@@ -19,6 +19,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Store,
   Sun,
   Truck,
   UserCheck,
@@ -43,6 +44,7 @@ import {
 } from '../services/nexoraSocialService';
 import { DEFAULT_TRACKING_PLANS } from '../../shared/nexoraTrackEngine';
 import { AdminUserDetailModal } from '../components/admin/AdminUserDetailModal';
+import { MarketplaceAdminPanel } from '../components/marketplace/MarketplaceAdminPanel';
 import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 import { getModuleTheme, type ModuleKey } from '../lib/moduleTheme';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
@@ -57,7 +59,7 @@ import {
   type UserAccountStatus,
 } from '../types/domain';
 
-type AdminTab = 'overview' | 'users' | 'businesses' | 'tracking_plans' | 'social_moderation';
+type AdminTab = 'overview' | 'users' | 'businesses' | 'tracking_plans' | 'social_moderation' | 'marketplace_admin';
 type DateFilterPreset = 'all' | 'today' | 'last7days' | 'thisMonth' | 'custom';
 type StatusFilter = 'all' | 'active' | 'suspended';
 
@@ -327,6 +329,7 @@ export function AdminDashboardPage() {
     { id: 'users', label: t('admin.nav.users'), icon: Users },
     { id: 'businesses', label: t('admin.nav.businesses'), icon: Building2 },
     { id: 'tracking_plans', label: t('admin.nav.trackingPlans'), icon: Truck },
+    { id: 'marketplace_admin', label: 'Marketplace', icon: Store },
     { id: 'social_moderation', label: t('nav.social'), icon: Sparkles },
   ];
 
@@ -387,6 +390,7 @@ export function AdminDashboardPage() {
   const showBusinessesSection = activeTab === 'businesses';
   const showTrackingPlansSection = activeTab === 'tracking_plans';
   const showSocialModerationSection = activeTab === 'social_moderation';
+  const showMarketplaceAdminSection = activeTab === 'marketplace_admin';
 
   const handleToggleSocialVerified = async (prof: SocialBusinessProfile) => {
     const next = !prof.verified;
@@ -409,6 +413,8 @@ export function AdminDashboardPage() {
         action === 'remove' && rep.targetType === 'status' ? rep.targetId : undefined,
       removeTargetCommentId:
         action === 'remove' && rep.targetType === 'comment' ? rep.targetId : undefined,
+      removeTargetListingId:
+        action === 'remove' && rep.targetType === 'listing' ? rep.targetId : undefined,
     });
     setSocialReports((prev) =>
       prev.map((r) =>
@@ -1260,6 +1266,8 @@ export function AdminDashboardPage() {
               </section>
             </div>
           )}
+
+          {showMarketplaceAdminSection && <MarketplaceAdminPanel />}
         </main>
       </div>
 

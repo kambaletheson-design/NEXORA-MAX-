@@ -3783,14 +3783,29 @@ async function replaySingleOperationToFirestore(
         const posterRec = await getOfflineMediaBlob(sp.posterBlobId, op.uid, op.businessId);
         if (posterRec) {
           const posterExt = posterRec.mimeType === 'image/webp' ? 'webp' : 'jpg';
-          posterUrl = await uploadBlobWithProgress(
-            `social_media/${sp.authorUid}/posts/posters/${sp.postId}.${posterExt}`,
-            posterRec.blob,
-            posterRec.mimeType || 'image/jpeg',
-            (pct) => onMediaPct?.(Math.round(pct * 0.15)),
-            { expectedUid: sp.authorUid },
-          );
-          await persistSocialMediaUrls();
+          try {
+            posterUrl = await uploadBlobWithProgress(
+              `social_media/${sp.authorUid}/posts/posters/${sp.postId}.${posterExt}`,
+              posterRec.blob,
+              posterRec.mimeType || 'image/jpeg',
+              (pct) => onMediaPct?.(Math.round(pct * 0.15)),
+              { expectedUid: sp.authorUid },
+            );
+            await persistSocialMediaUrls();
+          } catch (posterErr) {
+            const code = String((posterErr as { code?: unknown } | null)?.code || '');
+            const msg = String((posterErr as { message?: unknown } | null)?.message || '').toLowerCase();
+            if (
+              code.includes('unauthorized') ||
+              code.includes('unauthenticated') ||
+              code.includes('bucket-not-found') ||
+              msg.includes('404') ||
+              msg.includes('bucket')
+            ) {
+              throw posterErr;
+            }
+            posterUrl = undefined;
+          }
         }
       }
 
@@ -3953,14 +3968,29 @@ async function replaySingleOperationToFirestore(
         const posterRec = await getOfflineMediaBlob(ss.posterBlobId, op.uid, op.businessId);
         if (posterRec) {
           const posterExt = posterRec.mimeType === 'image/webp' ? 'webp' : 'jpg';
-          posterUrl = await uploadBlobWithProgress(
-            `social_media/${ss.authorUid}/statuses/posters/${ss.statusId}.${posterExt}`,
-            posterRec.blob,
-            posterRec.mimeType || 'image/jpeg',
-            (pct) => onMediaPct?.(Math.round(pct * 0.15)),
-            { expectedUid: ss.authorUid },
-          );
-          await persistStatusMediaUrls();
+          try {
+            posterUrl = await uploadBlobWithProgress(
+              `social_media/${ss.authorUid}/statuses/posters/${ss.statusId}.${posterExt}`,
+              posterRec.blob,
+              posterRec.mimeType || 'image/jpeg',
+              (pct) => onMediaPct?.(Math.round(pct * 0.15)),
+              { expectedUid: ss.authorUid },
+            );
+            await persistStatusMediaUrls();
+          } catch (posterErr) {
+            const code = String((posterErr as { code?: unknown } | null)?.code || '');
+            const msg = String((posterErr as { message?: unknown } | null)?.message || '').toLowerCase();
+            if (
+              code.includes('unauthorized') ||
+              code.includes('unauthenticated') ||
+              code.includes('bucket-not-found') ||
+              msg.includes('404') ||
+              msg.includes('bucket')
+            ) {
+              throw posterErr;
+            }
+            posterUrl = undefined;
+          }
         }
       }
 

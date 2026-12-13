@@ -1037,6 +1037,8 @@ export interface Shipment {
   updatedAt?: unknown;
 }
 
+export type MarketplaceAvailability = 'in_stock' | 'low_stock' | 'out_of_stock' | 'made_to_order';
+
 export interface MarketplaceListing {
   id: string;
   businessId: string;
@@ -1052,7 +1054,44 @@ export interface MarketplaceListing {
   sellerName: string;
   originCountry: string;
   currency?: SupportedCurrency;
-  status: 'active' | 'paused';
+  status: 'active' | 'paused' | 'sold_out';
+  description?: string;
+  imageUrls?: string[];
+  thumbnailUrl?: string;
+  videoUrl?: string;
+  videoPosterUrl?: string;
+  city?: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  contactWhatsApp?: string;
+  availability?: MarketplaceAvailability;
+  moderationStatus?: 'active' | 'removed';
+  avgRating?: number;
+  reviewCount?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MarketplaceCategory {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  active: boolean;
+  sortOrder: number;
+  updatedBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SellerReview {
+  id: string;
+  businessId: string;
+  businessOwnerId: string;
+  reviewerUid: string;
+  reviewerName: string;
+  rating: number;
+  comment: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -2828,7 +2867,7 @@ export interface SocialReport {
   id: string;
   reporterUid: string;
   reporterName: string;
-  targetType: 'post' | 'comment' | 'status' | 'business';
+  targetType: 'post' | 'comment' | 'status' | 'business' | 'listing';
   targetId: string;
   targetOwnerId?: string;
   targetPreview: string;

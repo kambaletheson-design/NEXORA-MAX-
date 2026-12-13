@@ -35,6 +35,7 @@ import type {
   SocialProductItem,
 } from '../../types/domain';
 import { SocialVideoPlayer } from './SocialVideoPlayer';
+import { SellerReviewsSection } from '../marketplace/SellerReviewsSection';
 
 interface SocialBusinessProfileModalProps {
   profile: SocialBusinessProfile | null;
@@ -76,7 +77,7 @@ export function SocialBusinessProfileModal({
   );
 
   const [editMode, setEditMode] = useState(initialEditMode && isOwner);
-  const [tab, setTab] = useState<'catalog' | 'videos' | 'posts'>('catalog');
+  const [tab, setTab] = useState<'catalog' | 'videos' | 'posts' | 'reviews'>('catalog');
 
   const [businessName, setBusinessName] = useState(
     profile?.businessName || fallbackBusinessName || activeBusiness?.name || '',
@@ -537,12 +538,13 @@ export function SocialBusinessProfileModal({
               </div>
 
               {/* Storefront Content Tabs */}
-              <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+              <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 overflow-x-auto">
                 {(
                   [
                     { id: 'catalog', label: `${t('social.profileModal.catalogTab')} (${catalogItems.length})` },
                     { id: 'videos', label: `${t('social.profileModal.videosTab')} (${bizVideos.length})` },
                     { id: 'posts', label: `${t('social.profileModal.postsTab')} (${bizPosts.length})` },
+                    { id: 'reviews', label: 'Reviews' },
                   ] as const
                 ).map((tb) => (
                   <button
@@ -654,6 +656,13 @@ export function SocialBusinessProfileModal({
                     ))}
                   </div>
                 )
+              )}
+
+              {tab === 'reviews' && (
+                <SellerReviewsSection
+                  businessId={businessId}
+                  businessOwnerId={profile?.ownerId || (isOwner ? currentUid : '')}
+                />
               )}
             </>
           )}

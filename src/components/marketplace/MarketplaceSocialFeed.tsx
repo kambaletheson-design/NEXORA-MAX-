@@ -727,7 +727,7 @@ export function MarketplaceSocialFeed({
             showToast(t('offline.socialQueuedToast', 'Saved offline — will upload automatically when back online.'));
           }}
           onBackgroundUploadStarted={() => {
-            showToast('Uploading in background — track progress above.');
+            showToast('Uploading — track progress in the Upload Manager above.');
           }}
         />
       )}

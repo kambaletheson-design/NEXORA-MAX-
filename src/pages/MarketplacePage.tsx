@@ -33,20 +33,22 @@ import {
   MarketplaceSocialFeed,
   type MarketplaceSocialMode,
 } from '../components/marketplace/MarketplaceSocialFeed';
+import { ListingCard } from '../components/marketplace/ListingCard';
+import { ListingFormModal } from '../components/marketplace/ListingFormModal';
+import { ListingDetailModal } from '../components/marketplace/ListingDetailModal';
+import {
+  computeRecommendedListings,
+  DEFAULT_MARKETPLACE_CATEGORIES,
+  filterAndSortListings,
+  type CategoryLike,
+  type MarketplaceSortOption,
+} from '../../shared/marketplaceEngine';
+import { fetchActiveMarketplaceCategories } from '../services/marketplaceService';
+import { submitSocialReport } from '../services/nexoraSocialService';
 
 const MARKETPLACE_PAGE_SIZE = 20;
-
-const listingSchema = z.object({
-  title: z.string().trim().min(1).max(140),
-  category: z.string().trim().min(1).max(80),
-  listingType: z.enum(['agricultural', 'wholesale', 'industrial']),
-  unit: z.string().trim().min(1).max(32),
-  unitPrice: z.number().min(0).max(MAX_FINANCIAL_AMOUNT),
-  availableQty: z.number().min(0).max(MAX_FINANCIAL_AMOUNT),
-  minOrderQty: z.number().positive().max(MAX_FINANCIAL_AMOUNT),
-  sellerName: z.string().trim().min(1).max(120),
-  originCountry: z.string().trim().min(2).max(80),
-});
+const LISTINGS_BATCH_SIZE = 12;
+const SAVED_LISTINGS_STORAGE_KEY = 'nexora_saved_listing_ids_v1';
 
 const orderSchema = z.object({
   listingId: z.string().min(1),
@@ -105,12 +107,34 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
 
   const [search, setSearch] = useState('');
   const [sectorFilter, setSectorFilter] = useState<'all' | 'agricultural' | 'wholesale' | 'industrial'>('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [countryFilter, setCountryFilter] = useState('all');
+  const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'in_stock' | 'low_stock' | 'out_of_stock' | 'made_to_order'>('all');
+  const [minPriceFilter, setMinPriceFilter] = useState('');
+  const [maxPriceFilter, setMaxPriceFilter] = useState('');
+  const [sortOption, setSortOption] = useState<MarketplaceSortOption>('newest');
+  const [listingsVisibleCount, setListingsVisibleCount] = useState(LISTINGS_BATCH_SIZE);
+  const [categories, setCategories] = useState<CategoryLike[]>(DEFAULT_MARKETPLACE_CATEGORIES);
+  const [savedListingIds, setSavedListingIds] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem(SAVED_LISTINGS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : []);
+    } catch {
+      return new Set();
+    }
+  });
   const [ordersPage, setOrdersPage] = useState(1);
   const [buyersPage, setBuyersPage] = useState(1);
   const [listingModalOpen, setListingModalOpen] = useState(false);
+  const [editingListing, setEditingListing] = useState<MarketplaceListing | null>(null);
+  const [detailListing, setDetailListing] = useState<MarketplaceListing | null>(null);
+  const [reportListingTarget, setReportListingTarget] = useState<MarketplaceListing | null>(null);
+  const [reportReason, setReportReason] = useState<'fraud' | 'spam' | 'inappropriate' | 'misinformation'>('fraud');
+  const [reportDetails, setReportDetails] = useState('');
+  const [toastMsg, setToastMsg] = useState('');
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [listingError, setListingError] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<
@@ -122,20 +146,81 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
   const mutation = useMutationStatus();
   const mktTheme = getModuleTheme('marketplace');
 
-  const listingForm = useForm<z.infer<typeof listingSchema>>({
-    resolver: zodResolver(listingSchema),
-    defaultValues: {
-      title: '',
-      category: '',
-      listingType: 'wholesale',
-      unit: 'kg',
-      unitPrice: 0,
-      availableQty: 100,
-      minOrderQty: 10,
-      sellerName: activeBusiness?.name || '',
-      originCountry: activeBusiness?.country || 'Kenya',
-    },
-  });
+  useEffect(() => {
+    let active = true;
+    void fetchActiveMarketplaceCategories().then((cats) => {
+      if (active && cats.length > 0) setCategories(cats);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg((cur) => (cur === msg ? '' : cur)), 3500);
+  };
+
+  const toggleSaveListing = (item: MarketplaceListing) => {
+    setSavedListingIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(item.id)) {
+        next.delete(item.id);
+        showToast('Removed from saved listings.');
+      } else {
+        next.add(item.id);
+        showToast('Saved to your bookmarks.');
+      }
+      try {
+        localStorage.setItem(SAVED_LISTINGS_STORAGE_KEY, JSON.stringify(Array.from(next)));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const handleShareListing = async (item: MarketplaceListing) => {
+    const shareUrl = `${window.location.origin}/marketplace?tab=listings&item=${encodeURIComponent(item.id)}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: item.title,
+          text: `${item.title} — ${fmtMoney(item.unitPrice, item.currency)} / ${item.unit} on NexoraMax Marketplace`,
+          url: shareUrl,
+        });
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(shareUrl);
+        showToast('Listing link copied.');
+      }
+    } catch {
+      // User dismissed native share sheet
+    }
+  };
+
+  const handleSubmitListingReport = async () => {
+    if (!reportListingTarget || !user) return;
+    setBusy(true);
+    try {
+      await submitSocialReport({
+        reporterUid: user.uid,
+        reporterName: activeBusiness?.name || user.displayName || 'Buyer',
+        targetType: 'listing',
+        targetId: reportListingTarget.id,
+        targetOwnerId: reportListingTarget.ownerId,
+        targetPreview: reportListingTarget.title,
+        reason: reportReason,
+        details: reportDetails.trim() || undefined,
+      });
+      setReportListingTarget(null);
+      setReportDetails('');
+      showToast('Report submitted for moderation review.');
+    } catch (err) {
+      setPageError(getFriendlyErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const orderForm = useForm<z.infer<typeof orderSchema>>({
     resolver: zodResolver(orderSchema),
@@ -147,22 +232,62 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
     },
   });
 
+  const availableCountries = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of marketplaceListings) {
+      if (l.originCountry?.trim()) set.add(l.originCountry.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [marketplaceListings]);
+
   const filteredListings = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return marketplaceListings.filter((l) => {
-      if (sectorFilter !== 'all' && l.listingType !== sectorFilter) return false;
-      if (!q) return true;
-      return (
-        l.title.toLowerCase().includes(q) ||
-        l.category.toLowerCase().includes(q) ||
-        l.sellerName.toLowerCase().includes(q) ||
-        l.originCountry.toLowerCase().includes(q)
-      );
+    const minP = minPriceFilter.trim() !== '' ? Number(minPriceFilter) : null;
+    const maxP = maxPriceFilter.trim() !== '' ? Number(maxPriceFilter) : null;
+    return filterAndSortListings(marketplaceListings, {
+      search,
+      category: categoryFilter,
+      country: countryFilter,
+      listingType: sectorFilter,
+      availability: availabilityFilter,
+      minPrice: minP !== null && Number.isFinite(minP) ? minP : null,
+      maxPrice: maxP !== null && Number.isFinite(maxP) ? maxP : null,
+      sort: sortOption,
+      includeInactiveForOwnerId: user?.uid,
     });
-  }, [marketplaceListings, search, sectorFilter]);
+  }, [
+    marketplaceListings,
+    search,
+    categoryFilter,
+    countryFilter,
+    sectorFilter,
+    availabilityFilter,
+    minPriceFilter,
+    maxPriceFilter,
+    sortOption,
+    user?.uid,
+  ]);
+
+  const pagedListings = useMemo(
+    () => filteredListings.slice(0, listingsVisibleCount),
+    [filteredListings, listingsVisibleCount],
+  );
+
+  const recommendedListings = useMemo(
+    () =>
+      computeRecommendedListings(marketplaceListings, {
+        preferredCategory: categoryFilter !== 'all' ? categoryFilter : undefined,
+        preferredCountry: countryFilter !== 'all' ? countryFilter : activeBusiness?.country,
+        limit: 4,
+      }),
+    [marketplaceListings, categoryFilter, countryFilter, activeBusiness?.country],
+  );
+
+  useEffect(() => {
+    setListingsVisibleCount(LISTINGS_BATCH_SIZE);
+  }, [search, categoryFilter, countryFilter, sectorFilter, availabilityFilter, minPriceFilter, maxPriceFilter, sortOption]);
 
   const activeListings = useMemo(
-    () => marketplaceListings.filter((l) => l.status === 'active'),
+    () => marketplaceListings.filter((l) => l.status === 'active' && l.moderationStatus !== 'removed'),
     [marketplaceListings],
   );
 
@@ -240,18 +365,12 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
       navigate('/onboarding');
       return;
     }
-    setListingError(null);
-    listingForm.reset({
-      title: '',
-      category: '',
-      listingType: 'wholesale',
-      unit: 'kg',
-      unitPrice: 0,
-      availableQty: 100,
-      minOrderQty: 10,
-      sellerName: activeBusiness?.name || '',
-      originCountry: activeBusiness?.country || 'Kenya',
-    });
+    setEditingListing(null);
+    setListingModalOpen(true);
+  };
+
+  const openEditListing = (item: MarketplaceListing) => {
+    setEditingListing(item);
     setListingModalOpen(true);
   };
 
@@ -273,33 +392,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
     setOrderModalOpen(true);
   };
 
-  const onCreateListing = async (vals: z.infer<typeof listingSchema>) => {
-    if (!user || !activeBusiness) return;
-    setListingError(null);
-    setBusy(true);
-    try {
-      await createMarketplaceListing({
-        businessId: activeBusiness.id,
-        ownerId: activeBusiness.ownerId,
-        actorUid: user.uid,
-        title: vals.title,
-        category: vals.category,
-        listingType: vals.listingType,
-        unit: vals.unit,
-        unitPrice: vals.unitPrice,
-        availableQty: vals.availableQty,
-        minOrderQty: vals.minOrderQty,
-        sellerName: vals.sellerName,
-        originCountry: vals.originCountry,
-        currency: activeBusiness.currency,
-      });
-      setListingModalOpen(false);
-    } catch (err) {
-      setListingError(getFriendlyErrorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  // Listing creation/update handled by ListingFormModal with verified media uploads
 
   const onCreateOrder = async (vals: z.infer<typeof orderSchema>) => {
     if (!user || !activeBusiness || busy) return;
@@ -576,9 +669,15 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
         </div>
       )}
 
+      {toastMsg && (
+        <div className="fixed bottom-20 start-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#101B35] text-white text-xs font-semibold shadow-xl">
+          {toastMsg}
+        </div>
+      )}
+
       {/* Tabs + Search */}
-      <div className="flex flex-col sm:flex-row gap-3 justify-between">
-        <div className="inline-flex flex-wrap rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1">
+      <div className="flex flex-col gap-3">
+        <div className="inline-flex flex-wrap rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 gap-1 overflow-x-auto max-w-full">
           <button
             type="button"
             onClick={() => selectTab('feed')}
@@ -706,94 +805,147 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
       {isSocialTab ? null : workspaceDataLoading ? (
         <TableSkeleton />
       ) : tab === 'listings' ? (
-        filteredListings.length === 0 ? (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
-            <Globe className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
-            <p className="text-sm text-slate-500 dark:text-slate-400">{t('common.noData')}</p>
+        <div className="space-y-5">
+          {/* Global Discovery Filters */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+            <select
+              aria-label="Filter by category"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
+            >
+              <option value="all">All Categories</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by country"
+              value={countryFilter}
+              onChange={(e) => setCountryFilter(e.target.value)}
+              className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
+            >
+              <option value="all">All Countries</option>
+              {availableCountries.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by availability"
+              value={availabilityFilter}
+              onChange={(e) => setAvailabilityFilter(e.target.value as typeof availabilityFilter)}
+              className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
+            >
+              <option value="all">Any Availability</option>
+              <option value="in_stock">In Stock</option>
+              <option value="low_stock">Low Stock</option>
+              <option value="made_to_order">Made to Order</option>
+              <option value="out_of_stock">Out of Stock</option>
+            </select>
+            <input
+              type="number"
+              min="0"
+              value={minPriceFilter}
+              onChange={(e) => setMinPriceFilter(e.target.value)}
+              placeholder="Min price"
+              className="min-h-[42px] px-3 text-xs font-mono-tabular rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
+            />
+            <input
+              type="number"
+              min="0"
+              value={maxPriceFilter}
+              onChange={(e) => setMaxPriceFilter(e.target.value)}
+              placeholder="Max price"
+              className="min-h-[42px] px-3 text-xs font-mono-tabular rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
+            />
+            <select
+              aria-label="Sort listings"
+              value={sortOption}
+              onChange={(e) => setSortOption(e.target.value as MarketplaceSortOption)}
+              className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
+            >
+              <option value="newest">Newest First</option>
+              <option value="price_asc">Price: Low to High</option>
+              <option value="price_desc">Price: High to Low</option>
+              <option value="rating_desc">Top Rated</option>
+              <option value="qty_desc">Highest Stock</option>
+            </select>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {filteredListings.map((l) => (
-              <div
-                key={l.id}
-                className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 nx-card-hover ${mktTheme.cardHoverBorder}`}
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <StatusBadge
-                          tone={
-                            l.listingType === 'agricultural'
-                              ? 'success'
-                              : l.listingType === 'industrial'
-                                ? 'indigo'
-                                : 'info'
-                          }
-                        >
-                          {l.listingType}
-                        </StatusBadge>
-                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                          {l.category}
-                        </span>
-                      </div>
-                      <h3 className="text-base font-display font-bold text-[#101B35] dark:text-slate-100">
-                        {l.title}
-                      </h3>
-                    </div>
-                    {l.ownerId === user?.uid && (
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTarget({ kind: 'listing', item: l })}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">
-                    {l.sellerName} · {l.originCountry}
-                  </p>
-                  <div className="mt-4 flex items-baseline justify-between gap-2">
-                    <span className="text-lg font-display font-bold tabular-nums text-[#101B35] dark:text-slate-100 break-words">
-                      {fmtMoney(l.unitPrice, l.currency)}{' '}
-                      <span className="text-xs font-normal text-slate-500">/ {l.unit}</span>
-                    </span>
-                    <span className="text-xs text-slate-500 tabular-nums shrink-0">
-                      {fmtNum(l.availableQty)} {l.unit}
-                    </span>
-                  </div>
-                </div>
 
-                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-                  <span className="text-xs text-slate-500">
-                    {t('marketplace.minOrderQty')}: {fmtNum(l.minOrderQty)} {l.unit}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {l.ownerId === user?.uid && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleToggleListing(l)}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
-                      >
-                        {l.status === 'active' ? 'Pause' : 'Activate'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={l.status !== 'active'}
-                      onClick={() => openOrderForListing(l)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${mktTheme.primaryBtn}`}
-                    >
-                      {t('marketplace.placeOrder')}
-                    </button>
-                  </div>
-                </div>
+          {filteredListings.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-2">
+              <Globe className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+              <p className="text-sm text-slate-500 dark:text-slate-400">{t('common.noData')}</p>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {pagedListings.map((l) => (
+                  <ListingCard
+                    key={l.id}
+                    listing={l}
+                    isOwn={l.ownerId === user?.uid}
+                    isSaved={savedListingIds.has(l.id)}
+                    fallbackCurrency={activeBusiness?.currency || 'USD'}
+                    onView={setDetailListing}
+                    onToggleSave={toggleSaveListing}
+                    onShare={(item) => void handleShareListing(item)}
+                    onOrder={openOrderForListing}
+                    onOpenSeller={() => selectTab('sellers')}
+                    onEdit={openEditListing}
+                    onToggleStatus={(item) => void handleToggleListing(item)}
+                    onDelete={(item) => setDeleteTarget({ kind: 'listing', item })}
+                    onReport={(item) => {
+                      setReportListingTarget(item);
+                      setReportReason('fraud');
+                      setReportDetails('');
+                    }}
+                  />
+                ))}
               </div>
-            ))}
-          </div>
-        )
+
+              {filteredListings.length > listingsVisibleCount && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setListingsVisibleCount((c) => c + LISTINGS_BATCH_SIZE)}
+                    className="min-h-[44px] px-6 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-[#101B35] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    Load more ({fmtNum(filteredListings.length - listingsVisibleCount)} remaining)
+                  </button>
+                </div>
+              )}
+
+              {recommendedListings.length > 0 && !search.trim() && (
+                <section className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <h3 className="text-sm font-bold text-[#101B35] dark:text-white">
+                    Recommended Products
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {recommendedListings.map((rec) => (
+                      <ListingCard
+                        key={`rec_${rec.id}`}
+                        listing={rec}
+                        isOwn={rec.ownerId === user?.uid}
+                        isSaved={savedListingIds.has(rec.id)}
+                        fallbackCurrency={activeBusiness?.currency || 'USD'}
+                        onView={setDetailListing}
+                        onToggleSave={toggleSaveListing}
+                        onShare={(item) => void handleShareListing(item)}
+                        onOrder={openOrderForListing}
+                        onOpenSeller={() => selectTab('sellers')}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+        </div>
       ) : tab === 'orders' ? (
         marketplaceOrders.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
@@ -1002,153 +1154,86 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
         )
       )}
 
-      {/* New Listing Modal */}
-      {listingModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
-            <div className={`h-1 w-full ${mktTheme.topBarClass}`} />
-            <div className="p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-display font-bold text-[#101B35] dark:text-white">{t('marketplace.addListing')}</h2>
-              <button
-                type="button"
-                onClick={() => setListingModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
-              >
+      <ListingFormModal
+        open={listingModalOpen}
+        onClose={() => {
+          setListingModalOpen(false);
+          setEditingListing(null);
+        }}
+        editingListing={editingListing}
+        categories={categories}
+        onSaved={(msg) => showToast(msg)}
+      />
+
+      <ListingDetailModal
+        listing={detailListing}
+        allListings={marketplaceListings}
+        isSaved={detailListing ? savedListingIds.has(detailListing.id) : false}
+        isOwn={Boolean(detailListing && detailListing.ownerId === user?.uid)}
+        fallbackCurrency={activeBusiness?.currency || 'USD'}
+        onClose={() => setDetailListing(null)}
+        onSelectListing={setDetailListing}
+        onToggleSave={toggleSaveListing}
+        onShare={(item) => void handleShareListing(item)}
+        onOrder={(item) => {
+          setDetailListing(null);
+          openOrderForListing(item);
+        }}
+        onOpenSeller={() => selectTab('sellers')}
+        onReport={(item) => {
+          setDetailListing(null);
+          setReportListingTarget(item);
+          setReportReason('fraud');
+          setReportDetails('');
+        }}
+      />
+
+      {reportListingTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#101B35] dark:text-white">Report Listing</h3>
+              <button type="button" onClick={() => setReportListingTarget(null)} className="p-1 text-slate-400">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {listingError && (
-              <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
-                {listingError}
-              </div>
-            )}
-            <form onSubmit={listingForm.handleSubmit(onCreateListing)} className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium mb-1">{t('marketplace.productTitle')}</label>
-                <input
-                  type="text"
-                  {...listingForm.register('title')}
-                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                />
-                {listingForm.formState.errors.title && (
-                  <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                )}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('inventory.category')}</label>
-                  <input
-                    type="text"
-                    {...listingForm.register('category')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                  {listingForm.formState.errors.category && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('marketplace.listingType')}</label>
-                  <select
-                    {...listingForm.register('listingType')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  >
-                    <option value="wholesale">Wholesale</option>
-                    <option value="agricultural">Agricultural</option>
-                    <option value="industrial">Industrial</option>
-                  </select>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('inventory.unit')}</label>
-                  <input
-                    type="text"
-                    {...listingForm.register('unit')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                  {listingForm.formState.errors.unit && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('marketplace.unitPrice')}</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    {...listingForm.register('unitPrice', { valueAsNumber: true })}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                  {listingForm.formState.errors.unitPrice && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('marketplace.availableQty')}</label>
-                  <input
-                    type="number"
-                    {...listingForm.register('availableQty', { valueAsNumber: true })}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                  {listingForm.formState.errors.availableQty && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('marketplace.minOrderQty')}</label>
-                  <input
-                    type="number"
-                    {...listingForm.register('minOrderQty', { valueAsNumber: true })}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                  {listingForm.formState.errors.minOrderQty && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                  )}
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('marketplace.sellerName')}</label>
-                  <input
-                    type="text"
-                    {...listingForm.register('sellerName')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                  {listingForm.formState.errors.sellerName && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">{t('marketplace.originCountry')}</label>
-                  <select
-                    {...listingForm.register('originCountry')}
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  >
-                    {GLOBAL_COUNTRIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setListingModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs"
-                >
-                  {t('common.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className={`px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 ${mktTheme.primaryBtn}`}
-                >
-                  {busy ? '...' : t('common.save')}
-                </button>
-              </div>
-            </form>
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {reportListingTarget.title}
+            </p>
+            <select
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value as typeof reportReason)}
+              className="w-full min-h-[42px] px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            >
+              <option value="fraud">Fraud or scam</option>
+              <option value="spam">Spam or duplicate</option>
+              <option value="inappropriate">Prohibited or inappropriate item</option>
+              <option value="misinformation">Misleading price or description</option>
+            </select>
+            <textarea
+              value={reportDetails}
+              onChange={(e) => setReportDetails(e.target.value)}
+              rows={3}
+              maxLength={500}
+              placeholder="Optional details for our moderation team..."
+              className="w-full p-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReportListingTarget(null)}
+                className="min-h-[40px] px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSubmitListingReport()}
+                className="min-h-[40px] px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                Submit Report
+              </button>
             </div>
           </div>
         </div>

@@ -3077,6 +3077,7 @@ export async function deleteShipment(shipment: Shipment, actorUid: string) {
 // B2B Marketplace (Listings + Orders)
 // ---------------------------------------------------------------------------
 export async function createMarketplaceListing(params: {
+  id?: string;
   businessId: string;
   ownerId: string;
   actorUid: string;
@@ -3090,10 +3091,25 @@ export async function createMarketplaceListing(params: {
   sellerName: string;
   originCountry: string;
   currency?: SupportedCurrency;
+  description?: string;
+  imageUrls?: string[];
+  thumbnailUrl?: string;
+  videoUrl?: string;
+  videoPosterUrl?: string;
+  city?: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  contactWhatsApp?: string;
+  availability?: MarketplaceListing['availability'];
 }): Promise<string> {
-  const id = generateEntityId('lst');
+  const id = params.id && /^[a-zA-Z0-9_-]{3,128}$/.test(params.id) ? params.id : generateEntityId('lst');
   const logId = generateEntityId('log');
   const batch = writeBatch(db);
+
+  const safeImages = (params.imageUrls || [])
+    .map((u) => String(u || '').trim())
+    .filter((u) => u.startsWith('https://') || u.startsWith('http://'))
+    .slice(0, 8);
 
   const payload: Record<string, unknown> = {
     id,
@@ -3109,11 +3125,30 @@ export async function createMarketplaceListing(params: {
     minOrderQty: Math.max(1, roundCurrency(params.minOrderQty)),
     sellerName: clampStr(params.sellerName, 120),
     originCountry: clampStr(params.originCountry, 80),
-    status: 'active',
+    status: params.availableQty <= 0 && params.availability !== 'made_to_order' ? 'sold_out' : 'active',
+    moderationStatus: 'active',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
   if (params.currency) payload.currency = params.currency;
+  if (params.description?.trim()) payload.description = clampStr(params.description.trim(), 2000);
+  if (safeImages.length > 0) {
+    payload.imageUrls = safeImages;
+    payload.thumbnailUrl = (params.thumbnailUrl && params.thumbnailUrl.startsWith('https://'))
+      ? params.thumbnailUrl.slice(0, 1500)
+      : safeImages[0];
+  }
+  if (params.videoUrl && params.videoUrl.startsWith('https://')) {
+    payload.videoUrl = params.videoUrl.slice(0, 1500);
+  }
+  if (params.videoPosterUrl && params.videoPosterUrl.startsWith('https://')) {
+    payload.videoPosterUrl = params.videoPosterUrl.slice(0, 1500);
+  }
+  if (params.city?.trim()) payload.city = clampStr(params.city.trim(), 100);
+  if (params.contactPhone?.trim()) payload.contactPhone = clampStr(params.contactPhone.trim(), 40);
+  if (params.contactEmail?.trim()) payload.contactEmail = clampStr(params.contactEmail.trim(), 160);
+  if (params.contactWhatsApp?.trim()) payload.contactWhatsApp = clampStr(params.contactWhatsApp.trim(), 40);
+  if (params.availability) payload.availability = params.availability;
 
   batch.set(doc(db, 'marketplace_listings', id), payload);
 
@@ -3134,6 +3169,85 @@ export async function createMarketplaceListing(params: {
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `marketplace_listings/${id}`);
+  }
+}
+
+export async function updateMarketplaceListing(
+  listingId: string,
+  patch: Partial<
+    Pick<
+      MarketplaceListing,
+      | 'title'
+      | 'category'
+      | 'listingType'
+      | 'unit'
+      | 'unitPrice'
+      | 'availableQty'
+      | 'minOrderQty'
+      | 'originCountry'
+      | 'currency'
+      | 'status'
+      | 'description'
+      | 'imageUrls'
+      | 'thumbnailUrl'
+      | 'videoUrl'
+      | 'videoPosterUrl'
+      | 'city'
+      | 'contactPhone'
+      | 'contactEmail'
+      | 'contactWhatsApp'
+      | 'availability'
+    >
+  >,
+): Promise<void> {
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (patch.title !== undefined) payload.title = clampStr(patch.title, 140);
+  if (patch.category !== undefined) payload.category = clampStr(patch.category, 80);
+  if (patch.listingType !== undefined) payload.listingType = patch.listingType;
+  if (patch.unit !== undefined) payload.unit = clampStr(patch.unit, 32);
+  if (patch.unitPrice !== undefined) payload.unitPrice = Math.max(0, roundCurrency(patch.unitPrice));
+  if (patch.availableQty !== undefined) payload.availableQty = Math.max(0, roundCurrency(patch.availableQty));
+  if (patch.minOrderQty !== undefined) payload.minOrderQty = Math.max(1, roundCurrency(patch.minOrderQty));
+  if (patch.originCountry !== undefined) payload.originCountry = clampStr(patch.originCountry, 80);
+  if (patch.currency !== undefined) payload.currency = patch.currency;
+  if (patch.status !== undefined) payload.status = patch.status;
+  if (patch.description !== undefined) payload.description = clampStr(patch.description.trim(), 2000);
+  if (patch.imageUrls !== undefined) {
+    const safeImages = patch.imageUrls
+      .map((u) => String(u || '').trim())
+      .filter((u) => u.startsWith('https://') || u.startsWith('http://'))
+      .slice(0, 8);
+    payload.imageUrls = safeImages;
+    payload.thumbnailUrl = safeImages[0] || '';
+  }
+  if (patch.thumbnailUrl !== undefined) payload.thumbnailUrl = patch.thumbnailUrl.slice(0, 1500);
+  if (patch.videoUrl !== undefined) payload.videoUrl = patch.videoUrl.slice(0, 1500);
+  if (patch.videoPosterUrl !== undefined) payload.videoPosterUrl = patch.videoPosterUrl.slice(0, 1500);
+  if (patch.city !== undefined) payload.city = clampStr(patch.city.trim(), 100);
+  if (patch.contactPhone !== undefined) payload.contactPhone = clampStr(patch.contactPhone.trim(), 40);
+  if (patch.contactEmail !== undefined) payload.contactEmail = clampStr(patch.contactEmail.trim(), 160);
+  if (patch.contactWhatsApp !== undefined) payload.contactWhatsApp = clampStr(patch.contactWhatsApp.trim(), 40);
+  if (patch.availability !== undefined) payload.availability = patch.availability;
+
+  try {
+    await updateDoc(doc(db, 'marketplace_listings', listingId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `marketplace_listings/${listingId}`);
+  }
+}
+
+export async function adminModerateMarketplaceListing(params: {
+  listingId: string;
+  moderationStatus: 'active' | 'removed';
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'marketplace_listings', params.listingId), {
+      moderationStatus: params.moderationStatus,
+      status: params.moderationStatus === 'removed' ? 'paused' : 'active',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `marketplace_listings/${params.listingId}`);
   }
 }
 

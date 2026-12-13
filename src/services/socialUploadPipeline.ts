@@ -549,7 +549,22 @@ export function createSocialPostUploadPipelineExecutor(
               });
             },
           );
-          media.uploadedPosterUrl = await activeController.promise;
+          try {
+            media.uploadedPosterUrl = await activeController.promise;
+          } catch (posterErr) {
+            activeController = null;
+            if (userCancelled || userPaused) throw posterErr;
+            const classified = classifyStorageError(posterErr);
+            if (
+              classified.kind === 'auth_required' ||
+              classified.kind === 'permission_denied' ||
+              classified.kind === 'bucket_not_found'
+            ) {
+              throw posterErr;
+            }
+            // Poster thumbnail is optional; continue uploading the video itself.
+            media.uploadedPosterUrl = undefined;
+          }
           activeController = null;
         }
 

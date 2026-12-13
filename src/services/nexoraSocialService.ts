@@ -1131,7 +1131,7 @@ export async function unblockSocialBusinessOwner(
 export async function submitSocialReport(params: {
   reporterUid: string;
   reporterName: string;
-  targetType: 'post' | 'comment' | 'status' | 'business';
+  targetType: 'post' | 'comment' | 'status' | 'business' | 'listing';
   targetId: string;
   targetOwnerId?: string;
   targetPreview: string;
@@ -1181,6 +1181,7 @@ export async function resolveSocialReportAdmin(params: {
   removeTargetPostId?: string;
   removeTargetStatusId?: string;
   removeTargetCommentId?: string;
+  removeTargetListingId?: string;
 }): Promise<void> {
   const path = `social_reports/${params.reportId}`;
   try {
@@ -1207,6 +1208,13 @@ export async function resolveSocialReportAdmin(params: {
     if (params.removeTargetCommentId) {
       batch.update(doc(db, 'social_comments', params.removeTargetCommentId), {
         moderationStatus: 'removed',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (params.removeTargetListingId) {
+      batch.update(doc(db, 'marketplace_listings', params.removeTargetListingId), {
+        moderationStatus: 'removed',
+        status: 'paused',
         updatedAt: serverTimestamp(),
       });
     }

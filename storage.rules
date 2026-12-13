@@ -74,7 +74,8 @@ service firebase.storage {
         && (
           (folder == 'documents' && (isValidBusinessDocument() || isValidSocialImage()))
           || (folder == 'posts' && (isValidSocialImage() || isValidBusinessVideo()))
-          || (folder in ['logos', 'covers', 'products'] && isValidSocialImage())
+          || (folder == 'products' && (isValidSocialImage() || isValidSocialVideo()))
+          || (folder in ['logos', 'covers'] && isValidSocialImage())
         );
       allow delete: if isVerifiedOwner(uid);
     }
@@ -108,7 +109,7 @@ service firebase.storage {
         && folder in ['posts', 'products', 'statuses', 'logos']
         && fileName.size() >= 3
         && fileName.size() <= 180
-        && (isValidSocialImage() || (folder == 'statuses' && isValidSocialVideo()));
+        && (isValidSocialImage() || (folder in ['statuses', 'products'] && isValidSocialVideo()));
       allow delete: if isVerifiedOwner(uid);
     }
 
