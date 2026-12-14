@@ -6,6 +6,8 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock,
+  Globe,
+  Layers,
   Lock,
   MailCheck,
   MapPin,
@@ -17,9 +19,11 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Truck,
   WifiOff,
 } from 'lucide-react';
+import { getDefaultNasaGibsDateIso, SATELLITE_IMAGERY_DISCLAIMER } from '../lib/mapConfig';
 import { doc, getDoc } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { FEATURE_FLAGS } from '../config/featureFlags';
@@ -139,6 +143,13 @@ export function PublicTrackPage() {
   const [notFoundCode, setNotFoundCode] = useState<string | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [isCachedOffline, setIsCachedOffline] = useState(false);
+  const [isBrowserOnline, setIsBrowserOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+  const [mapTypeId, setMapTypeId] = useState<'roadmap' | 'satellite' | 'hybrid'>('roadmap');
+  const [showNasaOverlay, setShowNasaOverlay] = useState(false);
+  const nasaDateIso = useMemo(() => getDefaultNasaGibsDateIso(), []);
+  const [accessRefreshTick, setAccessRefreshTick] = useState(0);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [googleRouteInfo, setGoogleRouteInfo] = useState<ComputedGoogleRouteInfo | null>(null);
@@ -207,6 +218,21 @@ export function PublicTrackPage() {
     },
     [t],
   );
+
+  // Track real browser connectivity so cached data never masquerades as LIVE
+  useEffect(() => {
+    const onOnline = () => {
+      setIsBrowserOnline(true);
+      setAccessRefreshTick((n) => n + 1);
+    };
+    const onOffline = () => setIsBrowserOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     if (trackingNumber) {
@@ -300,7 +326,7 @@ export function PublicTrackPage() {
     return () => {
       active = false;
     };
-  }, [record?.trackingCode, urlAccessToken, user?.uid, user?.emailVerified, user?.email, authorizedShipment]);
+  }, [record?.trackingCode, urlAccessToken, user?.uid, user?.emailVerified, user?.email, authorizedShipment, accessRefreshTick]);
 
   // Subscribe to pending recipient tracking invites when signed in
   useEffect(() => {
@@ -328,6 +354,7 @@ export function PublicTrackPage() {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       void runLookup(code, { silent: true });
+      setAccessRefreshTick((n) => n + 1);
     }, 30_000);
 
     return () => window.clearInterval(timer);
@@ -401,15 +428,28 @@ export function PublicTrackPage() {
     if (!record || !liveGpsAuthorized) {
       return { isLive: false, reason: 'disabled' as const, ageSeconds: null };
     }
-    return evaluateGpsSignal({
-      liveGpsEnabled: Boolean(record.liveGpsActive),
-      gpsConsentGranted: Boolean(record.liveGpsActive || effectiveLastGpsAt),
-      lastGpsUpdateAt: effectiveLastGpsAt,
+    const baseEval = evaluateGpsSignal({
+      liveGpsEnabled: Boolean(
+        record.liveGpsActive || accessState.liveLocation?.signalHealth === 'live',
+      ),
+      gpsConsentGranted: Boolean(
+        record.liveGpsActive || accessState.liveLocation?.consentGranted || effectiveLastGpsAt,
+      ),
+      lastGpsUpdateAt: effectiveLastGpsAt || undefined,
       hasCurrentCoords:
         typeof effectiveLat === 'number' && typeof effectiveLng === 'number',
       staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
     });
-  }, [record, liveGpsAuthorized, effectiveLastGpsAt, effectiveLat, effectiveLng]);
+    // Cached or offline data must NEVER be reported as LIVE
+    if (isCachedOffline || !isBrowserOnline) {
+      return {
+        isLive: false,
+        reason: effectiveLastGpsAt ? ('stale' as const) : ('disabled' as const),
+        ageSeconds: baseEval.ageSeconds,
+      };
+    }
+    return baseEval;
+  }, [record, liveGpsAuthorized, accessState.liveLocation, effectiveLastGpsAt, effectiveLat, effectiveLng, isCachedOffline, isBrowserOnline]);
 
   const routeEta = useMemo(() => {
     if (!record) return { available: false as const, reason: 'no_routing_data' as const };
@@ -552,35 +592,44 @@ export function PublicTrackPage() {
 
   const gpsBannerState = useMemo(() => {
     if (!record) return null;
+    if (isCachedOffline || !isBrowserOnline) {
+      return {
+        tone: 'amber' as const,
+        badge: 'OFFLINE',
+        title: effectiveLastGpsAt
+          ? 'OFFLINE — Showing last known cached location'
+          : 'OFFLINE — Showing cached shipment snapshot',
+      };
+    }
     if (accessState.checked && !liveGpsAuthorized) {
       return {
         tone: 'amber' as const,
+        badge: 'PROTECTED',
         title: t('trackPublic.privacyLockedTitle'),
       };
     }
     if (gpsStatus.isLive) {
       return {
         tone: 'emerald' as const,
+        badge: 'LIVE',
         title: t('trackPublic.gpsLiveMsg'),
       };
     }
-    if (gpsStatus.reason === 'stale') {
+    if (gpsStatus.reason === 'stale' || effectiveLastGpsAt) {
       return {
         tone: 'amber' as const,
-        title: t('trackPublic.gpsOutdatedMsg'),
-      };
-    }
-    if (!effectiveLastGpsAt) {
-      return {
-        tone: 'slate' as const,
-        title: t('trackPublic.gpsNoRecordMsg'),
+        badge: 'LAST KNOWN LOCATION',
+        title: effectiveLastGpsAt
+          ? `${t('trackPublic.gpsOutdatedMsg')} — Last known GPS recorded`
+          : t('trackPublic.gpsOutdatedMsg'),
       };
     }
     return {
       tone: 'slate' as const,
-      title: t('trackPublic.gpsPausedMsg'),
+      badge: 'OFFLINE',
+      title: t('trackPublic.gpsNoRecordMsg'),
     };
-  }, [record, accessState.checked, liveGpsAuthorized, effectiveLastGpsAt, gpsStatus.isLive, gpsStatus.reason, t]);
+  }, [record, isCachedOffline, isBrowserOnline, accessState.checked, liveGpsAuthorized, effectiveLastGpsAt, gpsStatus.isLive, gpsStatus.reason, t]);
 
   return (
     <div className="min-h-screen overflow-x-clip bg-[#F1F5F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
@@ -953,12 +1002,24 @@ export function PublicTrackPage() {
                     <button
                       type="button"
                       disabled={refreshing}
-                      onClick={() => void runLookup(record.trackingCode, { silent: true })}
+                      onClick={() => {
+                        void runLookup(record.trackingCode, { silent: true });
+                        setAccessRefreshTick((n) => n + 1);
+                      }}
                       className="inline-flex items-center gap-1.5 px-2.5 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                       <span>{t('trackPublic.refreshBtn')}</span>
                     </button>
+                    {user && (
+                      <Link
+                        to={`/ai?q=${encodeURIComponent(`Summarize tracking status, GPS freshness, and any delays for shipment ${record.trackingCode} (${record.origin} -> ${record.destination}).`)}`}
+                        className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/80 dark:bg-indigo-950/40 text-xs font-semibold text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100/80"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Ask AI</span>
+                      </Link>
+                    )}
                     <Link
                       to={nexoraConnectTrackHref}
                       className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/80 dark:bg-teal-950/40 text-xs font-semibold text-[#066B5D] dark:text-teal-300 hover:bg-teal-100/80 dark:hover:bg-teal-950/70"
@@ -1006,7 +1067,12 @@ export function PublicTrackPage() {
                       <Radio className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
                     )}
                     <div className="space-y-0.5">
-                      <span className="font-semibold block">{gpsBannerState.title}</span>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-[10px] font-bold tracking-wider uppercase px-1.5 py-0.5 rounded border border-current/25">
+                          {gpsBannerState.badge}
+                        </span>
+                        <span className="font-semibold">{gpsBannerState.title}</span>
+                      </div>
                       {accessState.checked && !liveGpsAuthorized && (
                         <p className="text-[11px] opacity-90">{t('trackPublic.privacyLockedBody')}</p>
                       )}
@@ -1299,29 +1365,63 @@ export function PublicTrackPage() {
                 )}
               </div>
 
-              {/* Non-PII Google Live Route Map */}
+              {/* Non-PII Live / Satellite Route Map */}
               {hasMapPoints && (
                 <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col">
-                  <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+                  <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-display font-bold">{t('trackPublic.routeMapLabel')}</span>
-                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-500">
-                      <Radio
-                        className={`w-3 h-3 ${
-                          gpsStatus.isLive
-                            ? 'text-emerald-600'
-                            : gpsStatus.reason === 'stale'
-                              ? 'text-amber-500'
-                              : 'text-slate-400'
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-950 text-[11px]">
+                        {(['roadmap', 'satellite', 'hybrid'] as const).map((layer) => (
+                          <button
+                            key={layer}
+                            type="button"
+                            onClick={() => setMapTypeId(layer)}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold capitalize ${
+                              mapTypeId === layer
+                                ? 'bg-[#101B35] text-white dark:bg-[#079B87]'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {layer === 'satellite' && <Layers className="w-3 h-3" />}
+                            <span>{t(`logistics.nx.mapLayer_${layer}`, { defaultValue: layer })}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowNasaOverlay((v) => !v)}
+                        title={`NASA GIBS VIIRS Earth Observation (${nasaDateIso})`}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold ${
+                          showNasaOverlay
+                            ? 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-700 dark:bg-sky-950/40 dark:text-sky-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                         }`}
-                      />
-                      <span>
-                        {gpsStatus.isLive
-                          ? t('logistics.nx.liveGpsBadge')
-                          : gpsStatus.reason === 'stale'
-                            ? t('logistics.nx.staleGpsBadge')
-                            : t('logistics.checkpointLabel')}
+                      >
+                        <Globe className="w-3 h-3" />
+                        <span>NASA</span>
+                      </button>
+                      <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                        <Radio
+                          className={`w-3 h-3 ${
+                            gpsStatus.isLive
+                              ? 'text-emerald-600'
+                              : isCachedOffline || !isBrowserOnline || effectiveLastGpsAt
+                                ? 'text-amber-500'
+                                : 'text-slate-400'
+                          }`}
+                        />
+                        <span>
+                          {isCachedOffline || !isBrowserOnline
+                            ? 'OFFLINE'
+                            : gpsStatus.isLive
+                              ? 'LIVE'
+                              : effectiveLastGpsAt
+                                ? 'LAST KNOWN'
+                                : 'OFFLINE'}
+                        </span>
                       </span>
-                    </span>
+                    </div>
                   </div>
                   <div className="h-[320px] w-full bg-slate-100 dark:bg-slate-950">
                     <GoogleLiveTrackMap
@@ -1330,6 +1430,9 @@ export function PublicTrackPage() {
                       defaultCenter={mapCenter}
                       defaultZoom={6}
                       language={i18n.language}
+                      mapTypeId={mapTypeId}
+                      showNasaOverlay={showNasaOverlay}
+                      nasaDateIso={nasaDateIso}
                       publicMode
                       onRouteComputed={setGoogleRouteInfo}
                       className="w-full h-full"
@@ -1349,6 +1452,16 @@ export function PublicTrackPage() {
                       {publicOpStatus}
                     </span>
                   </div>
+                  {(mapTypeId !== 'roadmap' || showNasaOverlay) && (
+                    <div className="px-3.5 py-2 border-t border-slate-200 dark:border-slate-800 bg-sky-50/50 dark:bg-sky-950/20 text-[10px] text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
+                      <span>{SATELLITE_IMAGERY_DISCLAIMER}</span>
+                      {showNasaOverlay && (
+                        <span className="font-mono text-sky-700 dark:text-sky-300 shrink-0">
+                          {nasaDateIso}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

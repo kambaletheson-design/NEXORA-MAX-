@@ -179,3 +179,155 @@ export function resolveRoutingProviderConfig(
 export function getRoutingProviderConfig(): RoutingProviderConfig {
   return resolveRoutingProviderConfig();
 }
+
+export type MapLayerMode = 'roadmap' | 'satellite' | 'hybrid';
+
+export const DEFAULT_ESRI_SATELLITE_TILE_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+export const DEFAULT_ESRI_SATELLITE_ATTRIBUTION =
+  'Imagery &copy; <a href="https://www.esri.com/" target="_blank" rel="noopener noreferrer">Esri</a>, Maxar, Earthstar Geographics, and the GIS User Community';
+
+export const DEFAULT_ESRI_REFERENCE_LABELS_URL =
+  'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
+export const DEFAULT_ESRI_REFERENCE_LABELS_ATTRIBUTION =
+  'Labels &copy; <a href="https://www.esri.com/" target="_blank" rel="noopener noreferrer">Esri</a>';
+
+export const NASA_GIBS_ATTRIBUTION =
+  'Earth Observation &copy; <a href="https://earthdata.nasa.gov/eosdis/science-system-description/eosdis-components/gibs" target="_blank" rel="noopener noreferrer">NASA EOSDIS GIBS</a> (VIIRS)';
+
+export const SATELLITE_IMAGERY_DISCLAIMER =
+  'Satellite imagery provides geographic and environmental context only — not live vehicle tracking. Vehicle positions come solely from real GPS/GNSS telemetry.';
+
+export interface ResolvedMapLayerBundle {
+  mode: MapLayerMode;
+  base: MapTileConfig;
+  overlayLabels?: {
+    urlTemplate: string;
+    attribution: string;
+    maxZoom: number;
+    minZoom: number;
+  };
+  isSatelliteImagery: boolean;
+  providerLabel: string;
+}
+
+/**
+ * Returns YYYY-MM-DD lagged by `lagDays` (default 2) so NASA GIBS global daily
+ * VIIRS reflectance tiles are reliably populated without 404 gaps.
+ */
+export function getDefaultNasaGibsDateIso(nowMs: number = Date.now(), lagDays: number = 2): string {
+  const safeLag = Math.max(1, Math.min(14, Math.round(lagDays)));
+  const d = new Date(nowMs - safeLag * 86_400_000);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Builds a legitimate NASA EOSDIS GIBS WMTS tile URL for global VIIRS true-color imagery.
+ * Never returns fake data; tiles are public Earth observation composites (maxNativeZoom: 9).
+ */
+export function buildNasaGibsTileUrl(dateIso?: string): {
+  urlTemplate: string;
+  dateIso: string;
+  attribution: string;
+  maxNativeZoom: number;
+  maxZoom: number;
+} {
+  const validDate =
+    typeof dateIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateIso.trim())
+      ? dateIso.trim()
+      : getDefaultNasaGibsDateIso();
+  return {
+    urlTemplate: `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_CorrectedReflectance_TrueColor/default/${validDate}/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg`,
+    dateIso: validDate,
+    attribution: NASA_GIBS_ATTRIBUTION,
+    maxNativeZoom: 9,
+    maxZoom: 18,
+  };
+}
+
+export function resolveSentinelTileConfig(
+  envOverride?: Record<string, string | undefined>,
+): { configured: boolean; urlTemplate: string; attribution: string } {
+  let rawUrl = envOverride?.VITE_SENTINEL_TILE_URL;
+  if (!envOverride) {
+    try {
+      rawUrl = import.meta.env.VITE_SENTINEL_TILE_URL;
+    } catch {
+      // Non-Vite runtime
+    }
+  }
+  const safe = sanitizeTileUrl(rawUrl);
+  if (!safe) {
+    return { configured: false, urlTemplate: '', attribution: '' };
+  }
+  return {
+    configured: true,
+    urlTemplate: safe,
+    attribution:
+      'Copernicus Sentinel data &copy; <a href="https://dataspace.copernicus.eu/" target="_blank" rel="noopener noreferrer">ESA Copernicus</a>',
+  };
+}
+
+export function resolveMapLayerConfig(
+  mode: MapLayerMode,
+  envOverride?: Record<string, string | undefined>,
+): ResolvedMapLayerBundle {
+  if (mode === 'roadmap') {
+    return {
+      mode: 'roadmap',
+      base: resolveMapTileConfig(envOverride),
+      isSatelliteImagery: false,
+      providerLabel: 'OpenStreetMap',
+    };
+  }
+
+  let rawSatUrl = envOverride?.VITE_SATELLITE_TILE_URL;
+  if (!envOverride) {
+    try {
+      rawSatUrl = import.meta.env.VITE_SATELLITE_TILE_URL;
+    } catch {
+      // Non-Vite runtime
+    }
+  }
+  const satUrl = sanitizeTileUrl(rawSatUrl) || DEFAULT_ESRI_SATELLITE_TILE_URL;
+  const sentinel = resolveSentinelTileConfig(envOverride);
+
+  const satBase: MapTileConfig = {
+    urlTemplate: satUrl,
+    attribution: satUrl.includes('arcgisonline.com')
+      ? DEFAULT_ESRI_SATELLITE_ATTRIBUTION
+      : sentinel.configured && satUrl === sentinel.urlTemplate
+        ? sentinel.attribution
+        : DEFAULT_ESRI_SATELLITE_ATTRIBUTION,
+    maxZoom: satUrl.includes('arcgisonline.com') ? 18 : 19,
+    minZoom: 2,
+    detectRetina: false,
+    updateWhenIdle: true,
+    updateWhenZooming: false,
+    keepBuffer: 2,
+    isDefaultPublicOsm: false,
+  };
+
+  if (mode === 'hybrid') {
+    return {
+      mode: 'hybrid',
+      base: satBase,
+      overlayLabels: {
+        urlTemplate: DEFAULT_ESRI_REFERENCE_LABELS_URL,
+        attribution: DEFAULT_ESRI_REFERENCE_LABELS_ATTRIBUTION,
+        maxZoom: 18,
+        minZoom: 2,
+      },
+      isSatelliteImagery: true,
+      providerLabel: 'Esri World Imagery + Labels',
+    };
+  }
+
+  return {
+    mode: 'satellite',
+    base: satBase,
+    isSatelliteImagery: true,
+    providerLabel: satUrl.includes('arcgisonline.com') ? 'Esri World Imagery' : 'Satellite Imagery',
+  };
+}
+

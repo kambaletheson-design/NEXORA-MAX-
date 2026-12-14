@@ -1,12 +1,50 @@
 import type { User } from 'firebase/auth';
 import { logDevError, logDevWarn } from './friendlyError';
 
-export type AiSupportedLanguage = 'en' | 'sw' | 'fr';
+export type AiSupportedLanguage =
+  | 'en'
+  | 'sw'
+  | 'fr'
+  | 'ar'
+  | 'es'
+  | 'pt'
+  | 'de'
+  | 'zh'
+  | 'ja'
+  | 'hi'
+  | 'it'
+  | 'ru'
+  | 'tr'
+  | 'id'
+  | 'ko';
+
+const AI_SUPPORTED_LANGUAGES: ReadonlySet<AiSupportedLanguage> = new Set([
+  'en',
+  'sw',
+  'fr',
+  'ar',
+  'es',
+  'pt',
+  'de',
+  'zh',
+  'ja',
+  'hi',
+  'it',
+  'ru',
+  'tr',
+  'id',
+  'ko',
+]);
 
 export function normalizeAiLanguage(lang?: string | null): AiSupportedLanguage {
-  const lower = (lang || '').trim().toLowerCase();
-  if (lower.startsWith('sw')) return 'sw';
-  if (lower.startsWith('fr')) return 'fr';
+  const base = (lang || '').trim().toLowerCase().split(/[-_]/)[0] as AiSupportedLanguage;
+  if (AI_SUPPORTED_LANGUAGES.has(base)) return base;
+  return 'en';
+}
+
+function normalizeAiErrorCopyLanguage(lang?: string | null): 'en' | 'sw' | 'fr' {
+  const normalized = normalizeAiLanguage(lang);
+  if (normalized === 'sw' || normalized === 'fr') return normalized;
   return 'en';
 }
 
@@ -37,7 +75,7 @@ export function formatAiErrorForUser(params: {
   isTimeout?: boolean;
   language?: string | null;
 }): string {
-  const lang = normalizeAiLanguage(params.language);
+  const lang = normalizeAiErrorCopyLanguage(params.language);
   const code = (params.errorCode || '').toUpperCase();
   const status = params.status || 0;
 

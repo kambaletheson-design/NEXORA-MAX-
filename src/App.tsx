@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MotionConfig } from 'motion/react';
@@ -11,6 +11,7 @@ import { SocialUploadProvider } from './contexts/SocialUploadContext';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { AppShell } from './components/layout/AppShell';
 import { FEATURE_FLAGS } from './config/featureFlags';
+import { lazyWithRetry } from './lib/lazyWithRetry';
 import type { BusinessModulePermission } from './types/domain';
 
 function LogisticsRedirect() {
@@ -22,101 +23,101 @@ function LogisticsRedirect() {
   }
   return <Navigate to={registerMode ? '/track?register=1' : '/track'} replace />;
 }
-const AuthPage = lazy(() =>
+const AuthPage = lazyWithRetry(() =>
   import('./pages/AuthPage').then((m) => ({ default: m.AuthPage })),
 );
-const WelcomePage = lazy(() =>
+const WelcomePage = lazyWithRetry(() =>
   import('./pages/WelcomePage').then((m) => ({ default: m.WelcomePage })),
 );
-const VerifyEmailPage = lazy(() =>
+const VerifyEmailPage = lazyWithRetry(() =>
   import('./pages/VerifyEmailPage').then((m) => ({ default: m.VerifyEmailPage })),
 );
-const OnboardingPage = lazy(() =>
+const OnboardingPage = lazyWithRetry(() =>
   import('./pages/OnboardingPage').then((m) => ({ default: m.OnboardingPage })),
 );
-const DashboardPage = lazy(() =>
+const DashboardPage = lazyWithRetry(() =>
   import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })),
 );
 
-const InventoryPage = lazy(() =>
+const InventoryPage = lazyWithRetry(() =>
   import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage })),
 );
-const SalesPage = lazy(() =>
+const SalesPage = lazyWithRetry(() =>
   import('./pages/SalesPage').then((m) => ({ default: m.SalesPage })),
 );
-const DebtsPage = lazy(() =>
+const DebtsPage = lazyWithRetry(() =>
   import('./pages/DebtsPage').then((m) => ({ default: m.DebtsPage })),
 );
-const PurchasesPage = lazy(() =>
+const PurchasesPage = lazyWithRetry(() =>
   import('./pages/PurchasesPage').then((m) => ({ default: m.PurchasesPage })),
 );
-const IncomePage = lazy(() =>
+const IncomePage = lazyWithRetry(() =>
   import('./pages/IncomePage').then((m) => ({ default: m.IncomePage })),
 );
-const ExpensesPage = lazy(() =>
+const ExpensesPage = lazyWithRetry(() =>
   import('./pages/ExpensesPage').then((m) => ({ default: m.ExpensesPage })),
 );
-const PartnersPage = lazy(() =>
+const PartnersPage = lazyWithRetry(() =>
   import('./pages/PartnersPage').then((m) => ({ default: m.PartnersPage })),
 );
-const ReportsPage = lazy(() =>
+const ReportsPage = lazyWithRetry(() =>
   import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
 );
-const AgriculturePage = lazy(() =>
+const AgriculturePage = lazyWithRetry(() =>
   import('./pages/AgriculturePage').then((m) => ({ default: m.AgriculturePage })),
 );
-const LogisticsPage = lazy(() =>
+const LogisticsPage = lazyWithRetry(() =>
   import('./pages/LogisticsPage').then((m) => ({ default: m.LogisticsPage })),
 );
-const MarketplacePage = lazy(() =>
+const MarketplacePage = lazyWithRetry(() =>
   import('./pages/MarketplacePage').then((m) => ({ default: m.MarketplacePage })),
 );
-const AiAssistantPage = lazy(() =>
+const AiAssistantPage = lazyWithRetry(() =>
   import('./pages/AiAssistantPage').then((m) => ({ default: m.AiAssistantPage })),
 );
-const PlansPage = lazy(() =>
+const PlansPage = lazyWithRetry(() =>
   import('./pages/PlansPage').then((m) => ({ default: m.PlansPage })),
 );
-const AuditLogsPage = lazy(() =>
+const AuditLogsPage = lazyWithRetry(() =>
   import('./pages/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })),
 );
-const ProfileSettingsPage = lazy(() =>
+const ProfileSettingsPage = lazyWithRetry(() =>
   import('./pages/ProfileSettingsPage').then((m) => ({ default: m.ProfileSettingsPage })),
 );
-const MorePage = lazy(() =>
+const MorePage = lazyWithRetry(() =>
   import('./pages/MorePage').then((m) => ({ default: m.MorePage })),
 );
-const CommunityPage = lazy(() =>
+const CommunityPage = lazyWithRetry(() =>
   import('./pages/CommunityPage').then((m) => ({ default: m.CommunityPage })),
 );
-const AdminLoginPage = lazy(() =>
+const AdminLoginPage = lazyWithRetry(() =>
   import('./pages/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage })),
 );
-const AdminDashboardPage = lazy(() =>
+const AdminDashboardPage = lazyWithRetry(() =>
   import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })),
 );
-const DailyNotificationsPage = lazy(() =>
+const DailyNotificationsPage = lazyWithRetry(() =>
   import('./pages/DailyNotificationsPage').then((m) => ({ default: m.DailyNotificationsPage })),
 );
-const SecurityDashboardPage = lazy(() =>
+const SecurityDashboardPage = lazyWithRetry(() =>
   import('./pages/SecurityDashboardPage').then((m) => ({ default: m.SecurityDashboardPage })),
 );
-const CrmPage = lazy(() =>
+const CrmPage = lazyWithRetry(() =>
   import('./pages/CrmPage').then((m) => ({ default: m.CrmPage })),
 );
-const PublicTrackPage = lazy(() =>
+const PublicTrackPage = lazyWithRetry(() =>
   import('./pages/PublicTrackPage').then((m) => ({ default: m.PublicTrackPage })),
 );
-const DriverPortalPage = lazy(() =>
+const DriverPortalPage = lazyWithRetry(() =>
   import('./pages/DriverPortalPage').then((m) => ({ default: m.DriverPortalPage })),
 );
-const SocialPage = lazy(() =>
+const SocialPage = lazyWithRetry(() =>
   import('./pages/SocialPage').then((m) => ({ default: m.SocialPage })),
 );
-const ServiceHubPage = lazy(() =>
+const ServiceHubPage = lazyWithRetry(() =>
   import('./pages/ServiceHubPage').then((m) => ({ default: m.ServiceHubPage })),
 );
-const MessagesPage = lazy(() =>
+const MessagesPage = lazyWithRetry(() =>
   import('./pages/MessagesPage').then((m) => ({ default: m.MessagesPage })),
 );
 
@@ -306,7 +307,11 @@ function AppRoutes() {
         <Routes>
           <Route path="/hub" element={<ServiceHubPage />} />
           <Route path="/ai" element={<AiAssistantPage />} />
-          <Route path="/marketplace" element={<MarketplacePage standalone />} />
+          {FEATURE_FLAGS.ENABLE_MARKETPLACE ? (
+            <Route path="/marketplace" element={<MarketplacePage standalone />} />
+          ) : (
+            <Route path="/marketplace" element={<Navigate to="/hub" replace />} />
+          )}
           <Route path="/messages" element={<MessagesPage standalone />} />
           <Route path="/track" element={<PublicTrackPage />} />
           <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
@@ -488,11 +493,15 @@ function AppRoutes() {
       <Route
         path="/marketplace"
         element={
-          <AppShell>
-            <ModuleRouteGuard perm="sales">
-              <MarketplacePage />
-            </ModuleRouteGuard>
-          </AppShell>
+          FEATURE_FLAGS.ENABLE_MARKETPLACE ? (
+            <AppShell>
+              <ModuleRouteGuard perm="sales">
+                <MarketplacePage />
+              </ModuleRouteGuard>
+            </AppShell>
+          ) : (
+            <Navigate to="/dashboard" replace />
+          )
         }
       />
       <Route
@@ -528,9 +537,13 @@ function AppRoutes() {
       <Route
         path="/community"
         element={
-          <AppShell>
-            <CommunityPage />
-          </AppShell>
+          FEATURE_FLAGS.ENABLE_COMMUNITY ? (
+            <AppShell>
+              <CommunityPage />
+            </AppShell>
+          ) : (
+            <Navigate to="/dashboard" replace />
+          )
         }
       />
       <Route

@@ -44,6 +44,7 @@ export function NexoraAiAssistantWidget() {
     shipments,
     marketplaceOrders,
     debts,
+    customers,
     verifiedWorkspace,
     weeklyReports,
     smartAlertEvaluation,
@@ -138,8 +139,9 @@ export function NexoraAiAssistantWidget() {
         stockMovements,
         securityAlerts,
         lookbackDays: 30,
+        language,
       }),
-    [products, analytics30d.filteredSales, analytics30d.filteredExpenses, stockMovements, securityAlerts],
+    [products, analytics30d.filteredSales, analytics30d.filteredExpenses, stockMovements, securityAlerts, language],
   );
 
   if (!user || !activeBusiness) return null;
@@ -208,6 +210,7 @@ export function NexoraAiAssistantWidget() {
         incomes,
         purchases,
         debts,
+        customers,
         debtPayments: verifiedWorkspace.debtPayments,
         stockMovements,
         weeklyReports,

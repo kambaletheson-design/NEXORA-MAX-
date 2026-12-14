@@ -125,10 +125,12 @@ export function ServiceHubPage() {
     businessesCount: businesses.length,
     canAccessLogistics: canLogistics,
   });
-  const marketplaceRoute = resolveHubServiceRoute({
-    serviceId: 'marketplace',
-    businessesCount: businesses.length,
-  });
+  const marketplaceRoute = FEATURE_FLAGS.ENABLE_MARKETPLACE
+    ? resolveHubServiceRoute({
+        serviceId: 'marketplace',
+        businessesCount: businesses.length,
+      })
+    : '/dashboard';
   const connectRoute = resolveHubServiceRoute({
     serviceId: 'connect',
     businessesCount: businesses.length,
@@ -778,35 +780,72 @@ export function ServiceHubPage() {
               </div>
             )}
 
-            {/* 5. NEXORA MARKETPLACE */}
-            <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-[0_1px_3px_rgba(16,27,53,0.05)] hover:shadow-md transition-shadow">
-              <div aria-hidden="true" className="h-1.5 w-full bg-emerald-600" />
-              <div className="p-5 flex-1 flex flex-col justify-between gap-4">
-                <div className="space-y-3">
-                  <div className="w-11 h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
-                    <Store className="w-5 h-5" />
+            {/* 5. NEXORA MARKETPLACE (hidden when feature flag is off; preserved for future rollout) */}
+            {FEATURE_FLAGS.ENABLE_MARKETPLACE && (
+              <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-[0_1px_3px_rgba(16,27,53,0.05)] hover:shadow-md transition-shadow">
+                <div aria-hidden="true" className="h-1.5 w-full bg-emerald-600" />
+                <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                  <div className="space-y-3">
+                    <div className="w-11 h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
+                      <Store className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <h2 className="text-lg font-display font-bold tracking-tight text-[#101B35] dark:text-white">
+                        {t('serviceHub.marketplaceTitle')}
+                      </h2>
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {t('serviceHub.marketplaceDesc')}
+                      </p>
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <h2 className="text-lg font-display font-bold tracking-tight text-[#101B35] dark:text-white">
-                      {t('serviceHub.marketplaceTitle')}
+                  <button
+                    type="button"
+                    onClick={() => navigate(marketplaceRoute)}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition-colors"
+                  >
+                    <span>{t('serviceHub.openMarketplaceBtn')}</span>
+                    <ArrowRight className="w-4 h-4 rtl:rotate-180" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 6. NEXORA AI (Central Intelligence Engine) */}
+            <div
+              className={`${
+                FEATURE_FLAGS.ENABLE_MARKETPLACE &&
+                !(FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE || FEATURE_FLAGS.ENABLE_DELIVERY_MODULE)
+                  ? 'md:col-span-2 lg:col-span-1'
+                  : 'md:col-span-2 lg:col-span-2'
+              } bg-white dark:bg-slate-900 border border-cyan-200/80 dark:border-cyan-900/60 rounded-2xl overflow-hidden flex flex-col shadow-[0_1px_4px_rgba(8,145,178,0.08)] hover:shadow-md transition-shadow`}
+            >
+              <div aria-hidden="true" className="h-1.5 w-full bg-gradient-to-r from-[#0891B2] to-[#079B87]" />
+              <div className="p-5 sm:p-6 flex-1 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+                <div className="flex items-start gap-4">
+                  <div className="w-12 h-12 rounded-xl bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-200 dark:border-cyan-800 text-[#0891B2] dark:text-cyan-400 flex items-center justify-center shrink-0">
+                    <Bot className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h2 className="text-xl font-display font-bold tracking-tight text-[#101B35] dark:text-white">
+                      {t('serviceHub.aiTitle')}
                     </h2>
-                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                      {t('serviceHub.marketplaceDesc')}
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
+                      {t('serviceHub.aiDesc')}
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => navigate(marketplaceRoute)}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition-colors"
+                  onClick={() => navigate(aiRoute)}
+                  className="px-5 min-h-[44px] shrink-0 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0891B2] to-[#079B87] hover:from-cyan-700 hover:to-[#067F6F] text-white text-xs sm:text-sm font-semibold transition-colors shadow-xs"
                 >
-                  <span>{t('serviceHub.openMarketplaceBtn')}</span>
+                  <span>{t('serviceHub.openAiBtn')}</span>
                   <ArrowRight className="w-4 h-4 rtl:rotate-180" />
                 </button>
               </div>
             </div>
 
-            {/* 6. NEXORA CONNECT */}
+            {/* 7. NEXORA CONNECT */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-[0_1px_3px_rgba(16,27,53,0.05)] hover:shadow-md transition-shadow">
               <div aria-hidden="true" className="h-1.5 w-full bg-indigo-600" />
               <div className="p-5 flex-1 flex flex-col justify-between gap-4">
@@ -836,40 +875,6 @@ export function ServiceHubPage() {
                   className="w-full inline-flex items-center justify-center gap-2 px-4 min-h-[42px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold transition-colors"
                 >
                   <span>{t('serviceHub.openConnectBtn')}</span>
-                  <ArrowRight className="w-4 h-4 rtl:rotate-180" />
-                </button>
-              </div>
-            </div>
-
-            {/* 7. NEXORA AI */}
-            <div
-              className={`${
-                FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE || FEATURE_FLAGS.ENABLE_DELIVERY_MODULE
-                  ? 'md:col-span-2 lg:col-span-2'
-                  : 'md:col-span-2 lg:col-span-1'
-              } bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-[0_1px_3px_rgba(16,27,53,0.05)] hover:shadow-md transition-shadow`}
-            >
-              <div aria-hidden="true" className="h-1.5 w-full bg-gradient-to-r from-[#0891B2] to-[#079B87]" />
-              <div className={`p-5 flex-1 flex flex-col justify-between gap-4 ${FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE || FEATURE_FLAGS.ENABLE_DELIVERY_MODULE ? 'sm:p-6 sm:flex-row sm:items-center gap-5' : ''}`}>
-                <div className={`flex items-start gap-3 ${FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE || FEATURE_FLAGS.ENABLE_DELIVERY_MODULE ? 'gap-4' : 'flex-col'}`}>
-                  <div className="w-11 h-11 rounded-xl bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-200 dark:border-cyan-800 text-[#0891B2] dark:text-cyan-400 flex items-center justify-center shrink-0">
-                    <Bot className="w-5 h-5" />
-                  </div>
-                  <div className="space-y-1">
-                    <h2 className="text-lg font-display font-bold tracking-tight text-[#101B35] dark:text-white">
-                      {t('serviceHub.aiTitle')}
-                    </h2>
-                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-                      {t('serviceHub.aiDesc')}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigate(aiRoute)}
-                  className={`${FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE || FEATURE_FLAGS.ENABLE_DELIVERY_MODULE ? 'px-5 min-h-[44px] shrink-0' : 'w-full px-4 min-h-[42px]'} inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0891B2] to-[#079B87] hover:from-cyan-700 hover:to-[#067F6F] text-white text-xs sm:text-sm font-semibold transition-colors shadow-xs`}
-                >
-                  <span>{t('serviceHub.openAiBtn')}</span>
                   <ArrowRight className="w-4 h-4 rtl:rotate-180" />
                 </button>
               </div>

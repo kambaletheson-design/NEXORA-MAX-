@@ -17,6 +17,7 @@ import {
   formatUtcToLocalTimestamp,
 } from '../../../shared/personalTrackingEngine';
 import type { GeofenceZone, GpsDistanceUnit, VehicleOperationalStatus } from '../../types/domain';
+import { LeafletRouteCanvas, type CorridorMapRouteItem } from './LeafletRouteCanvas';
 
 export interface LiveMapRoutePoint {
   lat: number;
@@ -55,6 +56,8 @@ interface GoogleLiveTrackMapProps {
   region?: string;
   distanceUnit?: GpsDistanceUnit;
   mapTypeId?: 'roadmap' | 'satellite' | 'hybrid';
+  showNasaOverlay?: boolean;
+  nasaDateIso?: string;
   geofences?: GeofenceZone[];
   routeHistory?: Array<{ lat: number; lng: number; timestampUtc?: string }>;
   publicMode?: boolean;
@@ -449,6 +452,8 @@ export function GoogleLiveTrackMap({
   region = 'TZ',
   distanceUnit = 'km',
   mapTypeId = 'roadmap',
+  showNasaOverlay = false,
+  nasaDateIso,
   geofences = [],
   routeHistory = [],
   publicMode = false,
@@ -487,31 +492,57 @@ export function GoogleLiveTrackMap({
     return defaultCenter;
   }, [selectedItem, defaultCenter]);
 
+  const leafletRoutes = useMemo<CorridorMapRouteItem[]>(() => {
+    return items.map((item) => {
+      const pinColor = getOperationalPinColors(item.operationalStatus).background;
+      const metaParts: string[] = [];
+      if (!publicMode && item.vehicleReg) metaParts.push(item.vehicleReg);
+      if (typeof item.speedKmh === 'number') {
+        metaParts.push(formatSpeedWithUnit(item.speedKmh, distanceUnit));
+      }
+      if (item.lastUpdatedAt) {
+        metaParts.push(formatUtcToLocalTimestamp(item.lastUpdatedAt, language));
+      }
+      return {
+        id: item.id,
+        trackingCode: item.trackingCode,
+        statusLabel: item.statusLabel,
+        routeLabel: item.routeLabel,
+        subtitle: item.subtitle,
+        metaLine: metaParts.length > 0 ? metaParts.join(' · ') : undefined,
+        color: pinColor,
+        isSelected: Boolean(selectedItem && item.id === selectedItem.id),
+        origin: item.origin,
+        destination: item.destination,
+        current: item.current,
+        gpsBadgeText: item.gpsBadgeText,
+      };
+    });
+  }, [items, publicMode, distanceUnit, language, selectedItem]);
+
   const mapLanguage = (language || 'en').split('-')[0].toLowerCase();
 
-  if (!apiKey || !isOnline) {
+  if (!isOnline) {
     return (
       <div
         className={`${className} rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-5 flex flex-col justify-center items-center text-center gap-3`}
       >
         <div className="w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center">
-          {!isOnline ? <WifiOff className="w-5 h-5" /> : <Truck className="w-5 h-5" />}
+          <WifiOff className="w-5 h-5" />
         </div>
         <div className="space-y-1 max-w-md">
           <p className="text-xs font-bold text-[#101B35] dark:text-slate-100">
-            {!isOnline
-              ? t('logistics.nx.offlineSnapshotTitle')
-              : t('logistics.nx.liveTelemetryTitle')}
+            {t('logistics.nx.offlineSnapshotTitle')}
           </p>
           {selectedItem ? (
             <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
               <p className="font-mono font-semibold">{selectedItem.trackingCode}</p>
               <p>{selectedItem.routeLabel}</p>
               {selectedItem.current && (
-                <p className="font-mono text-teal-700 dark:text-teal-400 flex items-center justify-center gap-1">
+                <p className="font-mono text-amber-700 dark:text-amber-400 flex items-center justify-center gap-1">
                   <Radio className="w-3 h-3" />
                   <span>
-                    GPS: {selectedItem.current.lat.toFixed(5)}, {selectedItem.current.lng.toFixed(5)}
+                    Last known GPS: {selectedItem.current.lat.toFixed(5)}, {selectedItem.current.lng.toFixed(5)}
                   </span>
                   {typeof selectedItem.speedKmh === 'number' && (
                     <span>· {formatSpeedWithUnit(selectedItem.speedKmh, distanceUnit)}</span>
@@ -530,6 +561,34 @@ export function GoogleLiveTrackMap({
             </p>
           )}
         </div>
+      </div>
+    );
+  }
+
+  // Fallback to interactive Leaflet map with real Esri World Imagery / Hybrid / NASA GIBS layers when Google Maps key is not configured
+  if (!apiKey) {
+    return (
+      <div className={`${className} relative overflow-hidden`}>
+        {leafletRoutes.length === 0 ? (
+          <div className="w-full h-full min-h-[300px] flex flex-col justify-center items-center text-center gap-2 p-5 bg-slate-50 dark:bg-slate-950">
+            <Truck className="w-6 h-6 text-slate-400" />
+            <p className="text-xs text-slate-500">{t('logistics.nx.noActiveCoords')}</p>
+          </div>
+        ) : (
+          <LeafletRouteCanvas
+            routes={leafletRoutes}
+            defaultCenter={initialCenter}
+            defaultZoom={defaultZoom}
+            selectedId={selectedItem?.id || null}
+            onSelectRoute={onSelectItem}
+            mapTypeId={mapTypeId}
+            showNasaOverlay={showNasaOverlay}
+            nasaDateIso={nasaDateIso}
+            geofences={geofences}
+            routeHistory={routeHistory}
+            className="w-full h-full min-h-[300px]"
+          />
+        )}
       </div>
     );
   }

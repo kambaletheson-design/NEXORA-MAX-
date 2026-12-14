@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Compass, History, Info, Layers, MapPin, Navigation, Radio, Route as RouteIcon, ShieldCheck, Truck } from 'lucide-react';
+import { Compass, Globe, History, Info, Layers, MapPin, Navigation, Radio, Route as RouteIcon, ShieldCheck, Truck } from 'lucide-react';
+import { getDefaultNasaGibsDateIso, SATELLITE_IMAGERY_DISCLAIMER } from '../../lib/mapConfig';
 import {
   computeDirectCorridorKm,
   formatCoordPair,
@@ -90,6 +91,8 @@ export function TransitRouteMap({
   const [filterMode, setFilterMode] = useState<'active' | 'all'>('active');
   const [distanceUnit, setDistanceUnit] = useState<GpsDistanceUnit>('km');
   const [mapTypeId, setMapTypeId] = useState<'roadmap' | 'satellite' | 'hybrid'>('roadmap');
+  const [showNasaOverlay, setShowNasaOverlay] = useState(false);
+  const nasaDateIso = useMemo(() => getDefaultNasaGibsDateIso(), []);
   const [showGeofences, setShowGeofences] = useState(true);
   const [showHistory, setShowHistory] = useState(false);
   const [routeHistory, setRouteHistory] = useState<RouteHistoryPoint[]>([]);
@@ -296,6 +299,19 @@ export function TransitRouteMap({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            onClick={() => setShowNasaOverlay((v) => !v)}
+            title={`NASA GIBS VIIRS Earth Observation (${nasaDateIso})`}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold ${
+              showNasaOverlay
+                ? 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-700 dark:bg-sky-950/40 dark:text-sky-300'
+                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>NASA GIBS</span>
+          </button>
           {geofences.length > 0 && (
             <button
               type="button"
@@ -412,6 +428,8 @@ export function TransitRouteMap({
               language={i18n.language}
               distanceUnit={distanceUnit}
               mapTypeId={mapTypeId}
+              showNasaOverlay={showNasaOverlay}
+              nasaDateIso={nasaDateIso}
               geofences={showGeofences ? geofences : []}
               routeHistory={showHistory ? routeHistory : []}
               onRouteComputed={setGoogleRouteInfo}
@@ -595,6 +613,19 @@ export function TransitRouteMap({
           >
             {t('logistics.nx.addCoordsNowBtn')} ({analyzed.withoutCoords[0].trackingCode})
           </button>
+        </div>
+      )}
+      {(mapTypeId !== 'roadmap' || showNasaOverlay) && (
+        <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-sky-50/50 dark:bg-sky-950/20 text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5">
+            <Globe className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+            <span>{SATELLITE_IMAGERY_DISCLAIMER}</span>
+          </span>
+          {showNasaOverlay && (
+            <span className="font-mono text-[10px] text-sky-700 dark:text-sky-300 shrink-0">
+              NASA VIIRS: {nasaDateIso}
+            </span>
+          )}
         </div>
       )}
     </div>

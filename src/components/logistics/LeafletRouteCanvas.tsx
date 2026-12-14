@@ -2,7 +2,12 @@ import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { formatCoordPair, type LatLngPoint } from '../../lib/shipmentGeo';
-import { getMapTileConfig } from '../../lib/mapConfig';
+import {
+  buildNasaGibsTileUrl,
+  resolveMapLayerConfig,
+  type MapLayerMode,
+} from '../../lib/mapConfig';
+import type { GeofenceZone } from '../../types/domain';
 
 export interface CorridorMapRouteItem {
   id: string;
@@ -27,6 +32,11 @@ interface LeafletRouteCanvasProps {
   selectedId?: string | null;
   onSelectRoute?: (id: string) => void;
   interactive?: boolean;
+  mapTypeId?: MapLayerMode;
+  showNasaOverlay?: boolean;
+  nasaDateIso?: string;
+  geofences?: GeofenceZone[];
+  routeHistory?: Array<{ lat: number; lng: number; timestampUtc?: string }>;
   className?: string;
 }
 
@@ -187,10 +197,16 @@ export function LeafletRouteCanvas({
   selectedId = null,
   onSelectRoute,
   interactive = true,
+  mapTypeId = 'roadmap',
+  showNasaOverlay = false,
+  nasaDateIso,
+  geofences = [],
+  routeHistory = [],
   className = 'w-full h-full',
 }: LeafletRouteCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  const baseLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const overlayLayerRef = useRef<L.LayerGroup | null>(null);
   const onSelectRef = useRef(onSelectRoute);
   onSelectRef.current = onSelectRoute;
@@ -200,7 +216,6 @@ export function LeafletRouteCanvas({
     const el = containerRef.current;
     if (!el || mapRef.current) return;
 
-    const tileConfig = getMapTileConfig();
     const map = L.map(el, {
       center: [defaultCenter.lat, defaultCenter.lng],
       zoom: defaultZoom,
@@ -213,19 +228,10 @@ export function LeafletRouteCanvas({
       tapHold: true,
     });
 
-    L.tileLayer(tileConfig.urlTemplate, {
-      attribution: tileConfig.attribution,
-      maxZoom: tileConfig.maxZoom,
-      minZoom: tileConfig.minZoom,
-      detectRetina: tileConfig.detectRetina,
-      updateWhenIdle: tileConfig.updateWhenIdle,
-      updateWhenZooming: tileConfig.updateWhenZooming,
-      keepBuffer: tileConfig.keepBuffer,
-      ...(tileConfig.subdomains ? { subdomains: tileConfig.subdomains } : {}),
-    }).addTo(map);
-
+    const baseGroup = L.layerGroup().addTo(map);
     const group = L.layerGroup().addTo(map);
     mapRef.current = map;
+    baseLayerGroupRef.current = baseGroup;
     overlayLayerRef.current = group;
 
     const resizeObserver =
@@ -238,20 +244,106 @@ export function LeafletRouteCanvas({
 
     return () => {
       resizeObserver?.disconnect();
+      baseGroup.clearLayers();
       group.clearLayers();
       map.remove();
       mapRef.current = null;
+      baseLayerGroupRef.current = null;
       overlayLayerRef.current = null;
     };
   }, []);
 
-  // Sync markers, polylines, and viewport bounds safely
+  // Switch tile layers cleanly (OSM / Esri Satellite / Hybrid / optional NASA GIBS) without destroying the map
+  useEffect(() => {
+    const baseGroup = baseLayerGroupRef.current;
+    if (!baseGroup) return;
+    baseGroup.clearLayers();
+
+    const bundle = resolveMapLayerConfig(mapTypeId);
+    L.tileLayer(bundle.base.urlTemplate, {
+      attribution: bundle.base.attribution,
+      maxZoom: bundle.base.maxZoom,
+      minZoom: bundle.base.minZoom,
+      detectRetina: bundle.base.detectRetina,
+      updateWhenIdle: bundle.base.updateWhenIdle,
+      updateWhenZooming: bundle.base.updateWhenZooming,
+      keepBuffer: bundle.base.keepBuffer,
+      ...(bundle.base.subdomains ? { subdomains: bundle.base.subdomains } : {}),
+    }).addTo(baseGroup);
+
+    if (showNasaOverlay) {
+      const nasa = buildNasaGibsTileUrl(nasaDateIso);
+      L.tileLayer(nasa.urlTemplate, {
+        attribution: nasa.attribution,
+        maxNativeZoom: nasa.maxNativeZoom,
+        maxZoom: nasa.maxZoom,
+        minZoom: 2,
+        opacity: 0.65,
+        updateWhenIdle: true,
+        updateWhenZooming: false,
+      }).addTo(baseGroup);
+    }
+
+    if (bundle.overlayLabels) {
+      L.tileLayer(bundle.overlayLabels.urlTemplate, {
+        attribution: bundle.overlayLabels.attribution,
+        maxZoom: bundle.overlayLabels.maxZoom,
+        minZoom: bundle.overlayLabels.minZoom,
+        updateWhenIdle: true,
+        updateWhenZooming: false,
+      }).addTo(baseGroup);
+    }
+  }, [mapTypeId, showNasaOverlay, nasaDateIso]);
+
+  // Sync markers, geofences, breadcrumb history, polylines, and viewport bounds safely
   useEffect(() => {
     const map = mapRef.current;
     const layer = overlayLayerRef.current;
     if (!map || !layer) return;
 
     layer.clearLayers();
+
+    // Render active geofences
+    for (const gf of geofences) {
+      if (gf.active === false) continue;
+      if (
+        typeof gf.centerLat !== 'number' ||
+        typeof gf.centerLng !== 'number' ||
+        typeof gf.radiusMeters !== 'number'
+      ) {
+        continue;
+      }
+      L.circle([gf.centerLat, gf.centerLng], {
+        radius: Math.max(50, gf.radiusMeters),
+        color: '#f59e0b',
+        fillColor: '#f59e0b',
+        fillOpacity: 0.12,
+        weight: 2,
+      })
+        .bindTooltip(gf.name, { direction: 'top' })
+        .addTo(layer);
+    }
+
+    // Render real recorded GPS breadcrumb history (never simulated)
+    const validHistory = routeHistory.filter(
+      (p) =>
+        typeof p.lat === 'number' &&
+        typeof p.lng === 'number' &&
+        Number.isFinite(p.lat) &&
+        Number.isFinite(p.lng) &&
+        !(Math.abs(p.lat) < 0.0001 && Math.abs(p.lng) < 0.0001),
+    );
+    if (validHistory.length >= 2) {
+      L.polyline(
+        validHistory.map((p) => [p.lat, p.lng] as L.LatLngExpression),
+        {
+          color: '#0284c7',
+          weight: 3.5,
+          opacity: 0.9,
+          dashArray: '6 5',
+        },
+      ).addTo(layer);
+    }
 
     const fitPoints: L.LatLngExpression[] = [];
     const selectedRoutes = selectedId ? routes.filter((r) => r.id === selectedId) : [];
@@ -274,7 +366,7 @@ export function LeafletRouteCanvas({
 
       if (route.origin) {
         const marker = L.marker([route.origin.lat, route.origin.lng], {
-          icon: createBadgeIcon('A', route.isSelected ? '#4338ca' : route.color, size),
+          icon: createBadgeIcon('A', route.isSelected ? '#101B35' : route.color, size),
           zIndexOffset: route.isSelected ? 300 : 100,
           title: `${route.trackingCode} · Origin`,
         });
@@ -287,7 +379,7 @@ export function LeafletRouteCanvas({
 
       if (route.destination) {
         const marker = L.marker([route.destination.lat, route.destination.lng], {
-          icon: createBadgeIcon('B', '#0f172a', size),
+          icon: createBadgeIcon('B', '#079B87', size),
           zIndexOffset: route.isSelected ? 300 : 100,
           title: `${route.trackingCode} · Destination`,
         });
@@ -300,7 +392,7 @@ export function LeafletRouteCanvas({
 
       if (route.current) {
         const marker = L.marker([route.current.lat, route.current.lng], {
-          icon: createTruckIcon(route.isSelected ? '#4338ca' : '#d97706', route.isSelected ? 34 : 28),
+          icon: createTruckIcon(route.isSelected ? '#059669' : '#d97706', route.isSelected ? 34 : 28),
           zIndexOffset: route.isSelected ? 500 : 250,
           title: `${route.trackingCode} · ${route.gpsBadgeText || 'GPS Checkpoint'}`,
         });
@@ -339,13 +431,18 @@ export function LeafletRouteCanvas({
         map.fitBounds(bounds, { padding: [36, 36], maxZoom: 13, animate: false });
       }
     }
-  }, [routes, selectedId]);
+  }, [routes, selectedId, geofences, routeHistory]);
 
   return (
     <div
       ref={containerRef}
       className={className}
-      aria-label="Interactive OpenStreetMap Shipment Map"
+      aria-label={
+        mapTypeId === 'roadmap'
+          ? 'Interactive OpenStreetMap Shipment Map'
+          : 'Interactive Satellite Shipment Map'
+      }
     />
   );
 }
+

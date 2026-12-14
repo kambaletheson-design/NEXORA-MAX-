@@ -23,6 +23,7 @@ import {
   Info,
   Layers,
   MapPin,
+  MessageSquare,
   Package,
   Plus,
   Receipt,
@@ -411,6 +412,30 @@ export function DashboardPage() {
       perm: 'sales',
     },
     {
+      id: 'open_debts',
+      label: t('homeFeed.nav.debts'),
+      icon: Wallet,
+      to: '/debts',
+      module: 'debts',
+      perm: 'sales',
+    },
+    {
+      id: 'ask_ai',
+      label: t('homeFeed.nav.aiAssistant'),
+      icon: Bot,
+      to: '/ai',
+      module: 'ai',
+      perm: 'ai',
+    },
+    {
+      id: 'open_connect',
+      label: t('nexoraConnect.brandTitle'),
+      icon: MessageSquare,
+      to: '/messages',
+      module: 'messages',
+      perm: 'sales',
+    },
+    {
       id: 'create_shipment',
       label: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
         ? t('homeFeed.quickActions.createShipment')
@@ -431,7 +456,18 @@ export function DashboardPage() {
         }]
       : []),
   ];
-  const quickActions = quickActionItems.filter((act) => canAccessModule(act.perm));
+  const quickActions = quickActionItems.filter((act) => {
+    if (act.id === 'open_connect') return true;
+    if (act.id === 'open_debts') {
+      return (
+        canAccessModule('sales') ||
+        canAccessModule('finance') ||
+        canAccessModule('reports') ||
+        canAccessModule('customers')
+      );
+    }
+    return canAccessModule(act.perm);
+  });
 
   const dashTheme = getModuleTheme('dashboard');
   const bizStatus = activeBusiness.status || 'active';
@@ -1317,7 +1353,9 @@ export function DashboardPage() {
                       ['all', t('homeFeed.filters.all'), 'dashboard'],
                       ['sale', t('homeFeed.filters.sales'), 'sales'],
                       ['customer', t('homeFeed.filters.customers'), 'customers'],
-                      ['order', t('homeFeed.filters.orders'), 'marketplace'],
+                      ...(FEATURE_FLAGS.ENABLE_MARKETPLACE
+                        ? [['order', t('homeFeed.filters.orders'), 'marketplace'] as [FeedFilter, string, ModuleKey]]
+                        : []),
                       ['inventory', t('homeFeed.filters.inventory'), 'inventory'],
                       [
                         'shipment',

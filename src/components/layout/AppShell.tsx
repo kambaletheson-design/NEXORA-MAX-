@@ -220,6 +220,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       isActive: location.pathname.startsWith('/sales'),
     },
     {
+      id: 'inventory',
+      to: '/inventory',
+      label: t('homeFeed.nav.inventory'),
+      icon: Package,
+      module: 'inventory',
+      perm: 'inventory',
+      isActive: location.pathname.startsWith('/inventory'),
+    },
+    {
       id: 'debts',
       to: '/debts',
       label: t('homeFeed.nav.debts'),
@@ -231,50 +240,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       isActive: location.pathname.startsWith('/debts'),
     },
     {
-      id: 'inventory',
-      to: '/inventory',
-      label: t('homeFeed.nav.inventory'),
-      icon: Package,
-      module: 'inventory',
-      perm: 'inventory',
-      isActive: location.pathname.startsWith('/inventory'),
-    },
-    {
-      id: 'customers',
-      to: '/crm',
-      label: t('homeFeed.nav.customers'),
-      icon: UserCheck,
-      module: 'customers',
-      perm: 'customers',
-      isActive: location.pathname.startsWith('/crm'),
-    },
-    {
-      id: 'marketplace',
-      to: '/marketplace',
-      label: t('homeFeed.nav.marketplace'),
-      icon: ShoppingCart,
-      module: 'marketplace',
-      perm: 'sales',
-      isActive: location.pathname.startsWith('/marketplace'),
-    },
-    ...(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL
-      ? [{
-          id: 'social',
-          to: '/social',
-          label: t('nav.social'),
-          icon: Sparkles,
-          module: 'social' as ModuleKey,
-          isActive: location.pathname.startsWith('/social'),
-        }]
-      : []),
-    {
-      id: 'messages',
-      to: buildNexoraConnectUrl({ from: 'biashara' }),
-      label: t('nexoraConnect.brandTitle'),
-      icon: NexoraConnectIcon,
-      module: 'messages',
-      badgeCount: messagingUnreadCount > 0 ? messagingUnreadCount : undefined,
-      isActive: location.pathname.startsWith('/messages'),
+      id: 'ai',
+      to: '/ai',
+      label: t('homeFeed.nav.aiAssistant'),
+      icon: Bot,
+      module: 'ai',
+      perm: 'ai',
+      isActive: location.pathname.startsWith('/ai'),
     },
     ...(FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
       ? [{
@@ -295,14 +267,44 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           isActive: location.pathname.startsWith('/track'),
         }]),
     {
-      id: 'ai',
-      to: '/ai',
-      label: t('homeFeed.nav.aiAssistant'),
-      icon: Bot,
-      module: 'ai',
-      perm: 'ai',
-      isActive: location.pathname.startsWith('/ai'),
+      id: 'messages',
+      to: buildNexoraConnectUrl({ from: 'biashara' }),
+      label: t('nexoraConnect.brandTitle'),
+      icon: NexoraConnectIcon,
+      module: 'messages',
+      badgeCount: messagingUnreadCount > 0 ? messagingUnreadCount : undefined,
+      isActive: location.pathname.startsWith('/messages'),
     },
+    {
+      id: 'customers',
+      to: '/crm',
+      label: t('homeFeed.nav.customers'),
+      icon: UserCheck,
+      module: 'customers',
+      perm: 'customers',
+      isActive: location.pathname.startsWith('/crm'),
+    },
+    ...(FEATURE_FLAGS.ENABLE_MARKETPLACE
+      ? [{
+          id: 'marketplace',
+          to: '/marketplace',
+          label: t('homeFeed.nav.marketplace'),
+          icon: ShoppingCart,
+          module: 'marketplace' as ModuleKey,
+          perm: 'sales' as BusinessModulePermission,
+          isActive: location.pathname.startsWith('/marketplace'),
+        }]
+      : []),
+    ...(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL
+      ? [{
+          id: 'social',
+          to: '/social',
+          label: t('nav.social'),
+          icon: Sparkles,
+          module: 'social' as ModuleKey,
+          isActive: location.pathname.startsWith('/social'),
+        }]
+      : []),
     {
       id: 'reports',
       to: '/reports',
@@ -355,7 +357,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { to: '/expenses', label: t('nav.expenses'), icon: Wallet, module: 'finance', perm: 'finance' },
     { to: '/partners', label: t('nav.partners'), icon: Users, module: 'customers', perm: 'customers' },
     { to: '/agriculture', label: t('nav.agriculture'), icon: Sprout, module: 'agriculture', perm: 'inventory' },
-    { to: '/community', label: t('nav.community'), icon: Globe, module: 'social' },
+    ...(FEATURE_FLAGS.ENABLE_COMMUNITY
+      ? [{ to: '/community', label: t('nav.community'), icon: Globe, module: 'social' as ModuleKey }]
+      : []),
     { to: '/security', label: t('guard.brand'), icon: ShieldCheck, module: 'settings', perm: 'settings' },
     { to: '/plans', label: t('nav.plans'), icon: CreditCard, module: 'finance', perm: 'finance' },
     { to: '/audit', label: t('nav.audit'), icon: Boxes, module: 'reports', perm: 'reports' },
@@ -1211,7 +1215,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             </div>
           )}
-          <SocialUploadBanner />
+          {(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL || FEATURE_FLAGS.ENABLE_MARKETPLACE) && (
+            <SocialUploadBanner />
+          )}
 
           {pendingBusinessInvites.length > 0 && (
             <div className="mb-4 p-4 rounded-2xl bg-gradient-to-r from-[#101B35] via-slate-900 to-teal-950 text-white border border-teal-500/40 shadow-sm space-y-2.5">

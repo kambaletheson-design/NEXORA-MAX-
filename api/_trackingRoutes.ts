@@ -7,6 +7,14 @@ import {
   validateTelemetryTimestampSkew,
 } from '../shared/gpsGatewayEngine.js';
 import {
+  DEFAULT_GPS_STALE_THRESHOLD_SEC,
+  evaluateGpsSignal,
+} from '../shared/nexoraTrackEngine.js';
+import {
+  SUPPORTED_GPS_ADAPTERS,
+  SATELLITE_DATA_PROVIDERS,
+} from '../shared/gpsGatewayEngine.js';
+import {
   canExposeLiveGpsToViewer,
   DEFAULT_ACCESS_TOKEN_TTL_HOURS,
 } from '../shared/personalTrackingEngine.js';
@@ -1357,6 +1365,8 @@ export function registerGlobalTrackingRoutes(
       let liveLocation: LiveLocationRecord | null = null;
       let isLogisticsMember = false;
 
+      let adminTokenMissingForTokenLookup = false;
+
       if (ctx.deps?.resolveTrackingAccessContext) {
         const resolved = await ctx.deps.resolveTrackingAccessContext({
           trackingCode,
@@ -1389,7 +1399,14 @@ export function registerGlobalTrackingRoutes(
         const adminToken = ctx.deps?.getServiceAccessToken
           ? await ctx.deps.getServiceAccessToken()
           : await ctx.mintAdminAccessToken();
-        const queryToken = adminToken || (req.headers.authorization?.slice(7).trim() || '');
+        const callerToken = authHeader && authHeader.startsWith('Bearer ')
+          ? authHeader.slice(7).trim()
+          : '';
+        const queryToken = adminToken || callerToken;
+
+        if (!adminToken && rawToken && !callerToken) {
+          adminTokenMissingForTokenLookup = true;
+        }
 
         if (queryToken && shipmentId) {
           const shpRes = await fetchImpl(
@@ -1404,6 +1421,28 @@ export function registerGlobalTrackingRoutes(
               fields?: Record<string, Record<string, unknown>>;
             };
             shipment = ctx.decodeFirestoreFields(shpJson.fields) as unknown as Shipment;
+          }
+
+          if (shipment && viewer?.uid && shipment.businessId && callerToken) {
+            const memberCheck = ctx.deps?.verifyBusinessAccess
+              ? await ctx.deps.verifyBusinessAccess(
+                  ctx.firestoreBase,
+                  callerToken,
+                  viewer.uid,
+                  shipment.businessId,
+                  'logistics',
+                )
+              : await ctx.verifyBusinessMemberPermission(
+                  ctx.firestoreBase,
+                  callerToken,
+                  viewer.uid,
+                  shipment.businessId,
+                  'logistics',
+                  fetchImpl,
+                );
+            if (memberCheck.ok) {
+              isLogisticsMember = true;
+            }
           }
 
           if (viewer?.uid) {
@@ -1443,17 +1482,67 @@ export function registerGlobalTrackingRoutes(
               if (permission.tokenHash && timingSafeSecretEqual(permission.tokenHash, tokenHash)) {
                 tokenMatched = true;
               }
+            } else if (!adminToken) {
+              adminTokenMissingForTokenLookup = true;
+            }
+          }
+
+          // Fetch real live_locations record from shipmentId or optional linked vehicleId
+          if (shipment) {
+            const linkedVehicleId = (shipment as unknown as { vehicleId?: string }).vehicleId;
+            const candidateIds = Array.from(
+              new Set(
+                [shipmentId, shipment.id, linkedVehicleId].filter(
+                  (v): v is string => typeof v === 'string' && v.trim().length > 0,
+                ),
+              ),
+            );
+            for (const candId of candidateIds) {
+              const locRes = await fetchImpl(
+                `${ctx.firestoreBase}/documents/live_locations/${encodeURIComponent(candId)}`,
+                {
+                  method: 'GET',
+                  headers: { Authorization: `Bearer ${queryToken}` },
+                },
+              );
+              if (locRes.ok) {
+                const locJson = (await locRes.json()) as {
+                  fields?: Record<string, Record<string, unknown>>;
+                };
+                const decodedLoc = ctx.decodeFirestoreFields(locJson.fields);
+                if (
+                  typeof decodedLoc.lat === 'number' &&
+                  typeof decodedLoc.lng === 'number' &&
+                  Number.isFinite(decodedLoc.lat) &&
+                  Number.isFinite(decodedLoc.lng)
+                ) {
+                  liveLocation = decodedLoc as unknown as LiveLocationRecord;
+                  break;
+                }
+              }
             }
           }
         }
       }
 
       if (!shipment) {
+        if (adminTokenMissingForTokenLookup) {
+          res.status(503).json({
+            trackingCode,
+            liveGpsAuthorized: false,
+            reason: 'service_credentials_unavailable',
+            connectionStatus: 'offline',
+            privacyProtected: true,
+            error: 'Server service credentials are required to validate share-link tokens.',
+          });
+          return;
+        }
         // Without participant or valid token resolution, never expose live GPS coordinates
         res.status(rawToken ? 403 : 200).json({
           trackingCode,
           liveGpsAuthorized: false,
-          reason: rawToken ? 'unauthorized_bare_code' : 'unauthorized_bare_code',
+          reason: 'unauthorized_bare_code',
+          connectionStatus: 'unauthorized',
           privacyProtected: true,
         });
         return;
@@ -1491,36 +1580,105 @@ export function registerGlobalTrackingRoutes(
           trackingCode,
           liveGpsAuthorized: false,
           reason: decision.reason,
+          connectionStatus: 'unauthorized',
           privacyProtected: true,
         });
         return;
       }
+
+      const currentTimeMs = nowFn();
+      const candidateLat = liveLocation?.lat ?? shipment.currentLat;
+      const candidateLng = liveLocation?.lng ?? shipment.currentLng;
+      const candidateTimestamp = liveLocation?.timestampUtc || shipment.lastGpsUpdateAt || '';
+      const hasValidCoords =
+        typeof candidateLat === 'number' &&
+        typeof candidateLng === 'number' &&
+        Number.isFinite(candidateLat) &&
+        Number.isFinite(candidateLng) &&
+        !(Math.abs(candidateLat) < 0.0001 && Math.abs(candidateLng) < 0.0001);
+
+      const evalSignal = evaluateGpsSignal({
+        liveGpsEnabled: Boolean(
+          liveLocation?.signalHealth === 'live' || shipment.liveGpsEnabled,
+        ),
+        gpsConsentGranted: Boolean(
+          liveLocation?.consentGranted || shipment.gpsConsentGranted,
+        ),
+        lastGpsUpdateAt: candidateTimestamp || undefined,
+        hasCurrentCoords: hasValidCoords,
+        nowMs: currentTimeMs,
+        staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
+      });
+
+      const honestSignalHealth: LiveLocationRecord['signalHealth'] = evalSignal.isLive
+        ? 'live'
+        : evalSignal.reason === 'stale'
+          ? 'gps_signal_lost'
+          : 'offline';
+      const connectionStatus: 'live' | 'stale' | 'offline' = evalSignal.isLive
+        ? 'live'
+        : evalSignal.reason === 'stale'
+          ? 'stale'
+          : 'offline';
+
+      const linkedShipmentVehicleId = (shipment as unknown as { vehicleId?: string }).vehicleId;
+      const responseLiveLocation: LiveLocationRecord | null = hasValidCoords
+        ? {
+            id: liveLocation?.id || shipment.id,
+            entityType: liveLocation?.entityType || 'shipment',
+            shipmentId: liveLocation?.shipmentId || shipment.id,
+            ...(liveLocation?.vehicleId || linkedShipmentVehicleId
+              ? { vehicleId: liveLocation?.vehicleId || linkedShipmentVehicleId }
+              : {}),
+            ...(liveLocation?.deviceId ? { deviceId: liveLocation.deviceId } : {}),
+            businessId: liveLocation?.businessId || shipment.businessId,
+            ownerId: liveLocation?.ownerId || shipment.ownerId,
+            lat: candidateLat as number,
+            lng: candidateLng as number,
+            ...(typeof (liveLocation?.speedKmh ?? shipment.gpsSpeedKmh) === 'number'
+              ? { speedKmh: liveLocation?.speedKmh ?? shipment.gpsSpeedKmh }
+              : {}),
+            ...(typeof liveLocation?.headingDeg === 'number'
+              ? { headingDeg: liveLocation.headingDeg }
+              : {}),
+            ...(typeof (liveLocation?.accuracyMeters ?? shipment.gpsAccuracyMeters) === 'number'
+              ? { accuracyMeters: liveLocation?.accuracyMeters ?? shipment.gpsAccuracyMeters }
+              : {}),
+            ...(typeof liveLocation?.batteryPct === 'number'
+              ? { batteryPct: liveLocation.batteryPct }
+              : {}),
+            ...(liveLocation?.gnssConstellation
+              ? { gnssConstellation: liveLocation.gnssConstellation }
+              : {}),
+            ...(typeof liveLocation?.satellitesCount === 'number'
+              ? { satellitesCount: liveLocation.satellitesCount }
+              : {}),
+            sourceType: liveLocation?.sourceType || shipment.gpsSourceType || 'smartphone',
+            signalHealth: honestSignalHealth,
+            operationalStatus: evalSignal.isLive
+              ? typeof (liveLocation?.speedKmh ?? shipment.gpsSpeedKmh) === 'number' &&
+                Number(liveLocation?.speedKmh ?? shipment.gpsSpeedKmh) >= 3
+                ? 'moving'
+                : 'stopped'
+              : honestSignalHealth === 'gps_signal_lost'
+                ? 'gps_signal_lost'
+                : 'offline',
+            consentGranted: Boolean(
+              liveLocation?.consentGranted || shipment.gpsConsentGranted,
+            ),
+            // Never fabricate current time when GPS timestamp is missing
+            timestampUtc: candidateTimestamp,
+          }
+        : null;
 
       res.json({
         trackingCode,
         liveGpsAuthorized: true,
         reason: decision.reason,
         privacyProtected: false,
-        liveLocation:
-          liveLocation ||
-          (typeof shipment.currentLat === 'number' && typeof shipment.currentLng === 'number'
-            ? {
-                id: shipment.id,
-                entityType: 'shipment' as const,
-                shipmentId: shipment.id,
-                businessId: shipment.businessId,
-                ownerId: shipment.ownerId,
-                lat: shipment.currentLat,
-                lng: shipment.currentLng,
-                speedKmh: shipment.gpsSpeedKmh,
-                accuracyMeters: shipment.gpsAccuracyMeters,
-                sourceType: shipment.gpsSourceType || 'smartphone',
-                signalHealth: shipment.liveGpsEnabled ? 'live' : 'offline',
-                operationalStatus: shipment.liveGpsEnabled ? 'moving' : 'offline',
-                consentGranted: Boolean(shipment.gpsConsentGranted),
-                timestampUtc: shipment.lastGpsUpdateAt || new Date(nowFn()).toISOString(),
-              }
-            : null),
+        connectionStatus,
+        gpsAgeSeconds: evalSignal.ageSeconds,
+        liveLocation: responseLiveLocation,
       });
     } catch (err) {
       console.error('Tracking access verify error:', err);
@@ -1731,11 +1889,52 @@ export function registerGlobalTrackingRoutes(
           }
         }
 
+        let persistedLiveLocation = false;
+        if (body.shipmentId || body.vehicleId) {
+          const locId = body.shipmentId || body.vehicleId!;
+          const locPayload: Record<string, unknown> = {
+            id: locId,
+            entityType: body.shipmentId ? 'shipment' : 'vehicle',
+            ...(body.shipmentId ? { shipmentId: body.shipmentId } : {}),
+            ...(body.vehicleId ? { vehicleId: body.vehicleId } : {}),
+            businessId: body.businessId,
+            ownerId: caller.account.uid,
+            assignedDriverUid: caller.account.uid,
+            lat: body.lat,
+            lng: body.lng,
+            ...(body.speedKmh !== undefined ? { speedKmh: body.speedKmh } : {}),
+            ...(body.headingDeg !== undefined ? { headingDeg: body.headingDeg } : {}),
+            ...(body.accuracyMeters !== undefined ? { accuracyMeters: body.accuracyMeters } : {}),
+            ...(body.batteryPct !== undefined ? { batteryPct: body.batteryPct } : {}),
+            sourceType: 'smartphone',
+            signalHealth,
+            operationalStatus,
+            consentGranted: true,
+            timestampUtc,
+            updatedAt: { __serverTimestamp: true },
+          };
+          const saveRes = await fetchImpl(
+            `${ctx.firestoreBase}/documents/live_locations/${encodeURIComponent(locId)}`,
+            {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${caller.token}`,
+              },
+              body: JSON.stringify({ fields: encodeFsFields(locPayload) }),
+            },
+          ).catch(() => null);
+          if (saveRes?.ok) {
+            persistedLiveLocation = true;
+          }
+        }
+
         res.json({
           ok: true,
           signalHealth,
           operationalStatus,
           timestampUtc,
+          persistedLiveLocation,
           ...(drvGeoAlerts.length > 0 ? { geofenceAlerts: drvGeoAlerts } : {}),
         });
       } catch (err) {
@@ -1994,4 +2193,118 @@ export function registerGlobalTrackingRoutes(
       }
     },
   );
+
+  // -------------------------------------------------------------------------
+  // 12. Public Non-Secret Satellite Imagery & GPS Adapter Capabilities
+  // -------------------------------------------------------------------------
+  app.get('/api/satellite/config', (_req, res) => {
+    const hasGoogleMapsKey = Boolean(
+      (process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim(),
+    );
+    const hasSentinelHub = Boolean(
+      (
+        process.env.SENTINEL_HUB_INSTANCE_ID ||
+        process.env.COPERNICUS_CLIENT_ID ||
+        process.env.VITE_SENTINEL_TILE_URL ||
+        ''
+      ).trim(),
+    );
+    const hasNasaEarthdata = Boolean((process.env.NASA_EARTHDATA_TOKEN || '').trim());
+    const hasPlanetLabs = Boolean((process.env.PLANET_API_KEY || '').trim());
+    const hasServiceCredentials = Boolean(
+      (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim(),
+    );
+
+    res.json({
+      imageryDisclaimer:
+        'Satellite imagery provides geographic and environmental context only. It is NOT live vehicle tracking. Live vehicle positions require real GPS/GNSS hardware or consented smartphone telemetry.',
+      layers: [
+        {
+          id: 'osm_roadmap',
+          name: 'OpenStreetMap Roads',
+          provider: 'OpenStreetMap Foundation',
+          type: 'roadmap',
+          status: 'active_builtin',
+          requiresCredentials: false,
+        },
+        {
+          id: 'esri_world_imagery',
+          name: 'Esri World Imagery (Satellite)',
+          provider: 'Esri ArcGIS Online',
+          type: 'satellite',
+          status: 'active_builtin',
+          requiresCredentials: false,
+        },
+        {
+          id: 'esri_hybrid_labels',
+          name: 'Esri World Imagery + Labels (Hybrid)',
+          provider: 'Esri ArcGIS Online',
+          type: 'hybrid',
+          status: 'active_builtin',
+          requiresCredentials: false,
+        },
+        {
+          id: 'nasa_gibs_viirs',
+          name: 'NASA GIBS VIIRS True Color',
+          provider: 'NASA EOSDIS Worldview',
+          type: 'earth_observation_overlay',
+          status: 'active_builtin',
+          requiresCredentials: false,
+          note: 'Global daily Earth observation context layer (typically 2-day composite lag).',
+        },
+        {
+          id: 'google_maps_platform',
+          name: 'Google Maps Satellite / Routes',
+          provider: 'Google Maps Platform',
+          type: 'satellite',
+          status: hasGoogleMapsKey ? 'configured' : 'requires_credentials',
+          requiresCredentials: true,
+          envVar: 'VITE_GOOGLE_MAPS_API_KEY',
+        },
+        {
+          id: 'copernicus_sentinel_2',
+          name: 'Copernicus Sentinel-2 / Sentinel Hub',
+          provider: 'ESA Copernicus',
+          type: 'earth_observation_overlay',
+          status: hasSentinelHub ? 'configured' : 'requires_credentials',
+          requiresCredentials: true,
+          envVar: 'COPERNICUS_CLIENT_ID / SENTINEL_HUB_INSTANCE_ID / VITE_SENTINEL_TILE_URL',
+        },
+        {
+          id: 'nasa_earthdata',
+          name: 'NASA Earthdata Protected Feeds',
+          provider: 'NASA EOSDIS',
+          type: 'earth_observation_overlay',
+          status: hasNasaEarthdata ? 'configured' : 'requires_credentials',
+          requiresCredentials: true,
+          envVar: 'NASA_EARTHDATA_TOKEN',
+        },
+        {
+          id: 'planet_labs',
+          name: 'Planet Labs Corridor Imagery',
+          provider: 'Planet Labs',
+          type: 'satellite_geospatial',
+          status: hasPlanetLabs ? 'configured' : 'requires_credentials',
+          requiresCredentials: true,
+          envVar: 'PLANET_API_KEY',
+        },
+      ],
+      hardwareGateway: {
+        serviceCredentialsConfigured: hasServiceCredentials,
+        requiredEnvVar: 'FIREBASE_SERVICE_ACCOUNT_JSON',
+        adaptersCount: SUPPORTED_GPS_ADAPTERS.length,
+        adapters: SUPPORTED_GPS_ADAPTERS.map((a) => ({
+          key: a.key,
+          label: a.label,
+          webhookPath: a.sampleWebhookPath,
+        })),
+      },
+      satelliteProviders: SATELLITE_DATA_PROVIDERS.map((p) => ({
+        id: p.id,
+        name: p.name,
+        category: p.category,
+        status: p.status,
+      })),
+    });
+  });
 }

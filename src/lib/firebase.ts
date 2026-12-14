@@ -290,17 +290,45 @@ export function handleFirestoreError(
 }
 
 export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: string }> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return { ok: true };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (message.includes('the client is offline')) {
+  const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (isBrowserOffline) {
+    return { ok: false, error: 'offline' };
+  }
+
+  const maxAttempts = 2;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      return { ok: true };
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+          ? (error as { code: string }).code.toLowerCase()
+          : '';
+      const message = error instanceof Error ? error.message : String(error);
+      const isTransientOffline =
+        message.toLowerCase().includes('the client is offline') || code === 'unavailable';
+
+      if (!isTransientOffline) {
+        // permission-denied / not-found confirms Firestore server reachability
+        return { ok: true };
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return { ok: false, error: message };
+      }
+
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        continue;
+      }
+
       logDevError('testFirestoreConnection', 'Please check your Firebase configuration.');
       return { ok: false, error: message };
     }
-    return { ok: true };
   }
+
+  return { ok: false, error: 'offline' };
 }
 
 if (typeof window !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {

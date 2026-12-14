@@ -140,7 +140,9 @@ export function MorePage() {
           },
       {
         id: 'trade',
-        title: t('more.categories.trade'),
+        title: FEATURE_FLAGS.ENABLE_MARKETPLACE || FEATURE_FLAGS.ENABLE_COMMUNITY || FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL
+          ? t('more.categories.trade')
+          : t('nexoraConnect.brandTitle'),
         items: [
           {
             id: 'messages',
@@ -153,11 +155,17 @@ export function MorePage() {
           ...(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL
             ? [{ id: 'nexoraSocial', label: t('nav.social'), to: '/social', icon: Sparkles, module: 'social' as const }]
             : []),
-          { id: 'b2bMarketplace', label: t('more.items.b2bMarketplace'), to: '/marketplace?tab=listings', icon: Store, module: 'marketplace', perm: 'sales' },
-          { id: 'community', label: t('more.items.community'), to: '/community', icon: Globe, module: 'social' },
-          { id: 'productListings', label: t('more.items.productListings'), to: '/marketplace?tab=listings', icon: ShoppingCart, module: 'marketplace', perm: 'sales' },
-          { id: 'buyers', label: t('more.items.buyers'), to: '/marketplace?tab=buyers', icon: Briefcase, module: 'marketplace', perm: 'sales' },
-          { id: 'orders', label: t('more.items.orders'), to: '/marketplace?tab=orders', icon: ShoppingBag, module: 'marketplace', perm: 'sales' },
+          ...(FEATURE_FLAGS.ENABLE_MARKETPLACE
+            ? [
+                { id: 'b2bMarketplace', label: t('more.items.b2bMarketplace'), to: '/marketplace?tab=listings', icon: Store, module: 'marketplace' as const, perm: 'sales' as const },
+                { id: 'productListings', label: t('more.items.productListings'), to: '/marketplace?tab=listings', icon: ShoppingCart, module: 'marketplace' as const, perm: 'sales' as const },
+                { id: 'buyers', label: t('more.items.buyers'), to: '/marketplace?tab=buyers', icon: Briefcase, module: 'marketplace' as const, perm: 'sales' as const },
+                { id: 'orders', label: t('more.items.orders'), to: '/marketplace?tab=orders', icon: ShoppingBag, module: 'marketplace' as const, perm: 'sales' as const },
+              ]
+            : []),
+          ...(FEATURE_FLAGS.ENABLE_COMMUNITY
+            ? [{ id: 'community', label: t('more.items.community'), to: '/community', icon: Globe, module: 'social' as const }]
+            : []),
         ],
       },
       {

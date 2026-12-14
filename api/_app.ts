@@ -3564,48 +3564,74 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             .slice(0, 8),
         };
       })(),
-      logisticsSummary: {
-        shipmentsTotal: shipments.length,
-        shipmentsInTransit: shipments.filter((s) => s.status === 'in_transit' || s.status === 'out_for_delivery').length,
-        shipmentsDelayed: shipments.filter((s) => s.status === 'delayed').length,
-        shipmentsDelivered: shipments.filter((s) => s.status === 'delivered').length,
-        activeShipments: shipments
-          .filter((s) => s.status !== 'delivered' && s.status !== 'cancelled')
-          .slice(0, 8)
-          .map((s) => ({
-            trackingCode: s.trackingCode,
-            status: s.status,
-            origin: s.origin,
-            destination: s.destination,
-            etaDate: s.estimatedDeliveryDate || s.scheduledDate || null,
-            liveGpsEnabled: Boolean(s.liveGpsEnabled),
-            lastGpsUpdateAt: s.lastGpsUpdateAt || null,
+      logisticsSummary: (() => {
+        const nowEvalMs = Date.now();
+        const staleThresholdMs = 300_000;
+        const activeNonTerminal = shipments.filter(
+          (s) => s.status !== 'delivered' && s.status !== 'cancelled' && s.status !== 'returned',
+        );
+        const shipmentsMissingGpsCount = activeNonTerminal.filter(
+          (s) => !s.lastGpsUpdateAt || typeof s.currentLat !== 'number' || typeof s.currentLng !== 'number',
+        ).length;
+        const shipmentsStaleGpsCount = activeNonTerminal.filter((s) => {
+          if (!s.lastGpsUpdateAt) return false;
+          const ms = Date.parse(s.lastGpsUpdateAt);
+          return Number.isFinite(ms) && nowEvalMs - ms > staleThresholdMs;
+        }).length;
+        return {
+          shipmentsTotal: shipments.length,
+          shipmentsInTransit: shipments.filter((s) => s.status === 'in_transit' || s.status === 'out_for_delivery').length,
+          shipmentsDelayed: shipments.filter((s) => s.status === 'delayed').length,
+          shipmentsDelivered: shipments.filter((s) => s.status === 'delivered').length,
+          shipmentsMissingGpsCount,
+          shipmentsStaleGpsCount,
+          activeShipments: shipments
+            .filter((s) => s.status !== 'delivered' && s.status !== 'cancelled')
+            .slice(0, 8)
+            .map((s) => ({
+              trackingCode: s.trackingCode,
+              status: s.status,
+              origin: s.origin,
+              destination: s.destination,
+              etaDate: s.estimatedDeliveryDate || s.scheduledDate || null,
+              liveGpsEnabled: Boolean(s.liveGpsEnabled),
+              lastGpsUpdateAt: s.lastGpsUpdateAt || null,
+              hasCoordinates: typeof s.currentLat === 'number' && typeof s.currentLng === 'number',
+            })),
+          vehiclesTotal: vehicles.length,
+          vehiclesOnlineOrMoving: vehicles.filter(
+            (v) => v.operationalStatus === 'moving' || v.gpsSignalHealth === 'live',
+          ).length,
+          vehiclesGpsSignalLostCount: vehicles.filter(
+            (v) => v.gpsSignalHealth === 'gps_signal_lost' || v.operationalStatus === 'gps_signal_lost',
+          ).length,
+          vehiclesOfflineCount: vehicles.filter(
+            (v) => !v.gpsSignalHealth || v.gpsSignalHealth === 'offline',
+          ).length,
+          vehiclesSample: vehicles.slice(0, 8).map((v) => ({
+            registrationNumber: v.registration,
+            vehicleType: v.vehicleType,
+            operationalStatus: v.operationalStatus || v.status,
+            gpsSignalHealth: v.gpsSignalHealth || 'offline',
+            lastSpeedKmh: v.lastSpeedKmh ?? null,
+            lastGpsUpdateAt: v.lastGpsUpdateAt || null,
           })),
-        vehiclesTotal: vehicles.length,
-        vehiclesOnlineOrMoving: vehicles.filter(
-          (v) => v.operationalStatus === 'moving' || v.gpsSignalHealth === 'live',
-        ).length,
-        vehiclesSample: vehicles.slice(0, 8).map((v) => ({
-          registrationNumber: v.registration,
-          vehicleType: v.vehicleType,
-          operationalStatus: v.operationalStatus || v.status,
-          gpsSignalHealth: v.gpsSignalHealth || 'offline',
-          lastSpeedKmh: v.lastSpeedKmh ?? null,
-          lastGpsUpdateAt: v.lastGpsUpdateAt || null,
-        })),
-        activeTripsCount: vehicleTrips.filter((t) => t.status === 'active').length,
-        gpsDevicesCount: gpsDevices.length,
-        gpsDevicesOnlineCount: gpsDevices.filter((d) => d.connectionStatus === 'online').length,
-        liveLocationsCount: liveLocations.length,
-        activeGeofencesCount: geofences.filter((g) => g.active !== false).length,
-        geofencesSample: geofences
-          .filter((g) => g.active !== false)
-          .slice(0, 6)
-          .map((g) => ({ name: g.name, radiusMeters: g.radiusMeters })),
-        recentSecurityAlertsCount: securityAuditLogs.filter(
-          (l) => l.severity === 'high' || l.severity === 'critical',
-        ).length,
-      },
+          activeTripsCount: vehicleTrips.filter((t) => t.status === 'active').length,
+          gpsDevicesCount: gpsDevices.length,
+          gpsDevicesOnlineCount: gpsDevices.filter((d) => d.connectionStatus === 'online').length,
+          liveLocationsCount: liveLocations.length,
+          activeGeofencesCount: geofences.filter((g) => g.active !== false).length,
+          geofencesSample: geofences
+            .filter((g) => g.active !== false)
+            .slice(0, 6)
+            .map((g) => ({ name: g.name, radiusMeters: g.radiusMeters })),
+          recentSecurityAlertsCount: securityAuditLogs.filter(
+            (l) => l.severity === 'high' || l.severity === 'critical',
+          ).length,
+          satelliteImageryNote:
+            'Satellite imagery (Esri World Imagery / NASA GIBS VIIRS) provides geographic/environmental context only and does NOT report live vehicle coordinates.',
+        };
+      })(),
     };
   }
 
@@ -6114,7 +6140,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
       const { businessId, reportType, trackingCode, vehicleId } = parsed.data;
       const rawLang = (parsed.data.language || '').trim().toLowerCase().slice(0, 2);
-      const langCode = (rawLang === 'sw' || rawLang === 'fr' ? rawLang : 'en') as 'en' | 'sw' | 'fr';
+      const langCode = rawLang && rawLang in LANGUAGE_NAMES ? rawLang : 'en';
       const targetLanguage = LANGUAGE_NAMES[langCode] || 'English';
 
       const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
@@ -6160,6 +6186,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         activeGeofencesCount: Number(logSummary.activeGeofencesCount || 0),
         recentSecurityAlertsCount: Number(logSummary.recentSecurityAlertsCount || 0),
       };
+      const missingGpsCount = Number(logSummary.shipmentsMissingGpsCount || 0);
+      const staleGpsCount = Number(logSummary.shipmentsStaleGpsCount || 0);
 
       const buildFallbackLogisticsAnalysis = (): LogisticsAiAnalysisResult => {
         const delayed = groundedMetrics.shipmentsDelayed;
@@ -6171,9 +6199,15 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             : langCode === 'fr'
               ? `${groundedMetrics.shipmentsTotal} expéditions enregistrées (${inTransit} en transit, ${delayed} retardées, ${groundedMetrics.shipmentsDelivered} livrées). ${groundedMetrics.vehiclesOnlineOrMoving}/${groundedMetrics.vehiclesTotal} véhicules en ligne et ${alerts} alertes de sécurité récentes.`
               : `${groundedMetrics.shipmentsTotal} shipments recorded (${inTransit} in transit, ${delayed} delayed, ${groundedMetrics.shipmentsDelivered} delivered). ${groundedMetrics.vehiclesOnlineOrMoving}/${groundedMetrics.vehiclesTotal} vehicles active/online with ${alerts} recent security or movement alerts.`;
+        const fallbackWarnings: string[] = [];
+        if (delayed > 0) fallbackWarnings.push(`${delayed} shipment(s) currently marked delayed.`);
+        if (missingGpsCount > 0) fallbackWarnings.push(`${missingGpsCount} active shipment(s) have no GPS coordinates recorded yet.`);
+        if (staleGpsCount > 0) fallbackWarnings.push(`${staleGpsCount} active shipment(s) have stale GPS timestamps (>5 min old).`);
+        if (alerts > 0) fallbackWarnings.push(`${alerts} high/critical security or geofence alert(s) logged.`);
+
         return {
           reportType,
-          language: langCode,
+          language: langCode as LogisticsAiAnalysisResult['language'],
           generatedAtIso: new Date().toISOString(),
           summary,
           highlights: [
@@ -6181,17 +6215,16 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             `Online GPS devices: ${groundedMetrics.gpsDevicesOnlineCount}`,
             `Active geofences: ${groundedMetrics.activeGeofencesCount}`,
           ],
-          warnings:
-            delayed > 0 || alerts > 0
-              ? [
-                  ...(delayed > 0 ? [`${delayed} shipment(s) currently marked delayed.`] : []),
-                  ...(alerts > 0 ? [`${alerts} high/critical security or geofence alert(s) logged.`] : []),
-                ]
-              : [],
+          warnings: fallbackWarnings,
           recommendations:
             groundedMetrics.shipmentsTotal === 0 && groundedMetrics.vehiclesTotal === 0
               ? ['Register vehicles, GPS units, or shipments first to unlock route and ETA optimization.']
-              : ['Review delayed shipments and verify GPS signal health on active vehicles.'],
+              : [
+                  'Review delayed shipments and verify GPS signal health on active vehicles.',
+                  ...(missingGpsCount > 0 || staleGpsCount > 0
+                    ? ['Enable consented driver smartphone GPS or verify hardware GPS webhook connectivity for shipments missing fresh updates.']
+                    : []),
+                ],
           groundedMetrics,
           source: 'deterministic_fallback',
         };
@@ -6213,7 +6246,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               `Authorized Logistics Snapshot (JSON): ${JSON.stringify(logSummary)}`,
             ].join('\n'),
             config: {
-              systemInstruction: `You are NEXORA AI Logistics Analyst. Write in ${targetLanguage}. Use ONLY verified numbers and identifiers from the JSON snapshot. Never fabricate coordinates, ETAs, or vehicles. Return clean JSON matching schema.`,
+              systemInstruction: `You are NEXORA AI Tracking & Logistics Analyst. Write strictly in ${targetLanguage}. Use ONLY verified numbers, statuses, timestamps, and identifiers from the Authorized Logistics Snapshot JSON. Flag missing GPS coordinates, stale GPS updates (>5 minutes old), offline devices, and delayed shipments factually. Explain clearly if tracking is OFFLINE vs LAST KNOWN vs LIVE. NEVER invent GPS coordinates, routes, ETAs, speeds, or claim a shipment has arrived without explicit status evidence in the JSON. Clarify when relevant that satellite imagery is geographic context only and not live GPS tracking. Return clean JSON matching schema.`,
               responseMimeType: 'application/json',
               responseSchema: {
                 type: Type.OBJECT,
@@ -6245,7 +6278,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         }
         const payload: LogisticsAiAnalysisResult = {
           reportType,
-          language: langCode,
+          language: langCode as LogisticsAiAnalysisResult['language'],
           generatedAtIso: new Date().toISOString(),
           summary: stripMarkdownForChat(parsedAi.summary) || parsedAi.summary,
           highlights: Array.isArray(parsedAi.highlights) ? parsedAi.highlights.slice(0, 6) : [],

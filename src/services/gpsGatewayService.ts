@@ -539,6 +539,8 @@ export async function verifyTrackingAccessApi(params: {
   liveGpsAuthorized: boolean;
   reason: string;
   privacyProtected: boolean;
+  connectionStatus?: 'live' | 'stale' | 'offline' | 'unauthorized';
+  gpsAgeSeconds?: number | null;
   liveLocation?: LiveLocationRecord | null;
 }> {
   let idToken: string | null = null;
@@ -559,12 +561,16 @@ export async function verifyTrackingAccessApi(params: {
     liveGpsAuthorized?: boolean;
     reason?: string;
     privacyProtected?: boolean;
+    connectionStatus?: 'live' | 'stale' | 'offline' | 'unauthorized';
+    gpsAgeSeconds?: number | null;
     liveLocation?: LiveLocationRecord | null;
   };
   return {
     liveGpsAuthorized: Boolean(data.liveGpsAuthorized),
     reason: data.reason || (res.status === 403 ? 'expired_or_revoked' : 'unauthorized_bare_code'),
     privacyProtected: data.privacyProtected ?? !data.liveGpsAuthorized,
+    connectionStatus: data.connectionStatus,
+    gpsAgeSeconds: data.gpsAgeSeconds ?? null,
     liveLocation: data.liveLocation ?? null,
   };
 }

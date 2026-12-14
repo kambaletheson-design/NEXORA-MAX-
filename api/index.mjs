@@ -3283,6 +3283,7 @@ var CHAT_ATTACHMENT_LIMITS = {
   GROUP_AVATAR_MAX_BYTES: 8 * 1024 * 1024,
   DOCUMENT_MAX_BYTES: 10 * 1024 * 1024,
   VOICE_MAX_BYTES: 8 * 1024 * 1024,
+  VIDEO_MAX_BYTES: 25 * 1024 * 1024,
   VOICE_MAX_DURATION_SEC: 300
 };
 function formatMessagePreviewText(input, language) {
@@ -3303,6 +3304,10 @@ function formatMessagePreviewText(input, language) {
   if (input.messageType === "voice") {
     const label = lang === "sw" ? "Ujumbe wa sauti" : lang === "fr" ? "Message vocal" : "Voice message";
     return `\u{1F3A4} ${label}`;
+  }
+  if (input.messageType === "video") {
+    const label = lang === "sw" ? "Video" : lang === "fr" ? "Vid\xE9o" : "Video";
+    return cleanText ? `\u{1F3A5} ${label}: ${cleanText}`.slice(0, 140) : `\u{1F3A5} ${label}`;
   }
   return cleanText.slice(0, 140);
 }
@@ -3371,6 +3376,68 @@ function buildMessagingFcmNotification(params) {
       icon: "/pwa-192x192.png"
     }
   };
+}
+
+// shared/marketplaceEngine.ts
+var MARKETPLACE_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+var MARKETPLACE_MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+var ALLOWED_IMAGE_MIME_TYPES = /* @__PURE__ */ new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif"
+]);
+var ALLOWED_VIDEO_MIME_TYPES = /* @__PURE__ */ new Set([
+  "video/mp4",
+  "video/webm",
+  "video/quicktime"
+]);
+var ALLOWED_IMAGE_EXTS = /* @__PURE__ */ new Set(["jpg", "jpeg", "png", "webp", "gif"]);
+var ALLOWED_VIDEO_EXTS = /* @__PURE__ */ new Set(["mp4", "webm", "mov", "m4v"]);
+function validateMarketplaceUploadRequest(input) {
+  const kind = input.kind;
+  const maxBytes = kind === "video" ? MARKETPLACE_MAX_VIDEO_BYTES : MARKETPLACE_MAX_IMAGE_BYTES;
+  const rawName = String(input.fileName || "").trim();
+  const mime = String(input.mimeType || "").trim().toLowerCase();
+  const sizeBytes = Number(input.sizeBytes);
+  if (!rawName) {
+    return { valid: false, error: "File name is required.", maxBytes, sanitizedFileName: "" };
+  }
+  if (rawName.includes("..") || rawName.includes("/") || rawName.includes("\\")) {
+    return { valid: false, error: "Invalid file name.", maxBytes, sanitizedFileName: "" };
+  }
+  const sanitizedFileName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 140);
+  const dotIdx = sanitizedFileName.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? sanitizedFileName.slice(dotIdx + 1).toLowerCase() : "";
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+    return { valid: false, error: "File is empty or unreadable (0 bytes).", maxBytes, sanitizedFileName };
+  }
+  if (sizeBytes > maxBytes) {
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    return {
+      valid: false,
+      error: `File exceeds the maximum ${kind} upload limit of ${maxMb} MB.`,
+      maxBytes,
+      sanitizedFileName
+    };
+  }
+  if (kind === "image") {
+    if (!ALLOWED_IMAGE_MIME_TYPES.has(mime)) {
+      return { valid: false, error: "Unsupported image format. Use JPG, PNG, WebP, or GIF.", maxBytes, sanitizedFileName };
+    }
+    if (ext && !ALLOWED_IMAGE_EXTS.has(ext)) {
+      return { valid: false, error: "Image file extension does not match supported formats.", maxBytes, sanitizedFileName };
+    }
+    return { valid: true, maxBytes, sanitizedFileName };
+  }
+  if (!ALLOWED_VIDEO_MIME_TYPES.has(mime)) {
+    return { valid: false, error: "Unsupported video format. Use MP4, WebM, or MOV.", maxBytes, sanitizedFileName };
+  }
+  if (ext && !ALLOWED_VIDEO_EXTS.has(ext)) {
+    return { valid: false, error: "Video file extension does not match supported formats.", maxBytes, sanitizedFileName };
+  }
+  return { valid: true, maxBytes, sanitizedFileName };
 }
 
 // shared/weeklyCycleEngine.ts
@@ -4709,7 +4776,7 @@ var messagingNotifyRequestSchema = z.object({
   eventType: z.enum(["direct_message", "group_message", "group_invite"]),
   targetId: z.string().trim().min(1).max(180),
   messageId: z.string().trim().min(1).max(180),
-  messageType: z.enum(["text", "image", "document", "voice"]).optional(),
+  messageType: z.enum(["text", "image", "document", "voice", "video"]).optional(),
   text: z.string().max(500).optional(),
   mediaName: z.string().max(220).optional(),
   groupName: z.string().max(120).optional(),
@@ -4906,6 +4973,31 @@ function sanitizeServerRoutingUrl(raw, allowLocalDev = process.env.NODE_ENV !== 
 
 // api/_trackingRoutes.ts
 import crypto2 from "node:crypto";
+
+// shared/nexoraTrackEngine.ts
+var DEFAULT_GPS_STALE_THRESHOLD_SEC = 300;
+function evaluateGpsSignal(params) {
+  if (!params.gpsConsentGranted) {
+    return { isLive: false, ageSeconds: null, reason: "no_consent" };
+  }
+  if (!params.liveGpsEnabled) {
+    return { isLive: false, ageSeconds: null, reason: "disabled" };
+  }
+  if (!params.hasCurrentCoords || !params.lastGpsUpdateAt) {
+    return { isLive: false, ageSeconds: null, reason: "missing" };
+  }
+  const tsMs = Date.parse(params.lastGpsUpdateAt);
+  if (Number.isNaN(tsMs)) {
+    return { isLive: false, ageSeconds: null, reason: "missing" };
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  const ageSeconds = Math.max(0, Math.round((nowMs - tsMs) / 1e3));
+  const maxSec = params.staleThresholdSec ?? DEFAULT_GPS_STALE_THRESHOLD_SEC;
+  if (ageSeconds > maxSec) {
+    return { isLive: false, ageSeconds, reason: "stale" };
+  }
+  return { isLive: true, ageSeconds, reason: "active" };
+}
 
 // shared/personalTrackingEngine.ts
 var DEFAULT_ACCESS_TOKEN_TTL_HOURS = 168;
@@ -6038,6 +6130,7 @@ function registerGlobalTrackingRoutes(app, ctx) {
       let tokenMatched = false;
       let liveLocation = null;
       let isLogisticsMember = false;
+      let adminTokenMissingForTokenLookup = false;
       if (ctx.deps?.resolveTrackingAccessContext) {
         const resolved = await ctx.deps.resolveTrackingAccessContext({
           trackingCode,
@@ -6065,7 +6158,11 @@ function registerGlobalTrackingRoutes(app, ctx) {
         const pubData = ctx.decodeFirestoreFields(pubJson.fields);
         const shipmentId = String(pubData.shipmentId || "");
         const adminToken = ctx.deps?.getServiceAccessToken ? await ctx.deps.getServiceAccessToken() : await ctx.mintAdminAccessToken();
-        const queryToken = adminToken || (req.headers.authorization?.slice(7).trim() || "");
+        const callerToken = authHeader && authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+        const queryToken = adminToken || callerToken;
+        if (!adminToken && rawToken && !callerToken) {
+          adminTokenMissingForTokenLookup = true;
+        }
         if (queryToken && shipmentId) {
           const shpRes = await fetchImpl(
             `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(shipmentId)}`,
@@ -6077,6 +6174,25 @@ function registerGlobalTrackingRoutes(app, ctx) {
           if (shpRes.ok) {
             const shpJson = await shpRes.json();
             shipment = ctx.decodeFirestoreFields(shpJson.fields);
+          }
+          if (shipment && viewer?.uid && shipment.businessId && callerToken) {
+            const memberCheck = ctx.deps?.verifyBusinessAccess ? await ctx.deps.verifyBusinessAccess(
+              ctx.firestoreBase,
+              callerToken,
+              viewer.uid,
+              shipment.businessId,
+              "logistics"
+            ) : await ctx.verifyBusinessMemberPermission(
+              ctx.firestoreBase,
+              callerToken,
+              viewer.uid,
+              shipment.businessId,
+              "logistics",
+              fetchImpl
+            );
+            if (memberCheck.ok) {
+              isLogisticsMember = true;
+            }
           }
           if (viewer?.uid) {
             const partRes = await fetchImpl(
@@ -6110,15 +6226,55 @@ function registerGlobalTrackingRoutes(app, ctx) {
               if (permission.tokenHash && timingSafeSecretEqual(permission.tokenHash, tokenHash)) {
                 tokenMatched = true;
               }
+            } else if (!adminToken) {
+              adminTokenMissingForTokenLookup = true;
+            }
+          }
+          if (shipment) {
+            const candidateIds = Array.from(
+              new Set(
+                [shipmentId, shipment.id, shipment.vehicleId].filter(
+                  (v) => typeof v === "string" && v.trim().length > 0
+                )
+              )
+            );
+            for (const candId of candidateIds) {
+              const locRes = await fetchImpl(
+                `${ctx.firestoreBase}/documents/live_locations/${encodeURIComponent(candId)}`,
+                {
+                  method: "GET",
+                  headers: { Authorization: `Bearer ${queryToken}` }
+                }
+              );
+              if (locRes.ok) {
+                const locJson = await locRes.json();
+                const decodedLoc = ctx.decodeFirestoreFields(locJson.fields);
+                if (typeof decodedLoc.lat === "number" && typeof decodedLoc.lng === "number" && Number.isFinite(decodedLoc.lat) && Number.isFinite(decodedLoc.lng)) {
+                  liveLocation = decodedLoc;
+                  break;
+                }
+              }
             }
           }
         }
       }
       if (!shipment) {
+        if (adminTokenMissingForTokenLookup) {
+          res.status(503).json({
+            trackingCode,
+            liveGpsAuthorized: false,
+            reason: "service_credentials_unavailable",
+            connectionStatus: "offline",
+            privacyProtected: true,
+            error: "Server service credentials are required to validate share-link tokens."
+          });
+          return;
+        }
         res.status(rawToken ? 403 : 200).json({
           trackingCode,
           liveGpsAuthorized: false,
-          reason: rawToken ? "unauthorized_bare_code" : "unauthorized_bare_code",
+          reason: "unauthorized_bare_code",
+          connectionStatus: "unauthorized",
           privacyProtected: true
         });
         return;
@@ -6144,31 +6300,63 @@ function registerGlobalTrackingRoutes(app, ctx) {
           trackingCode,
           liveGpsAuthorized: false,
           reason: decision.reason,
+          connectionStatus: "unauthorized",
           privacyProtected: true
         });
         return;
       }
+      const currentTimeMs = nowFn();
+      const candidateLat = liveLocation?.lat ?? shipment.currentLat;
+      const candidateLng = liveLocation?.lng ?? shipment.currentLng;
+      const candidateTimestamp = liveLocation?.timestampUtc || shipment.lastGpsUpdateAt || "";
+      const hasValidCoords = typeof candidateLat === "number" && typeof candidateLng === "number" && Number.isFinite(candidateLat) && Number.isFinite(candidateLng) && !(Math.abs(candidateLat) < 1e-4 && Math.abs(candidateLng) < 1e-4);
+      const evalSignal = evaluateGpsSignal({
+        liveGpsEnabled: Boolean(
+          liveLocation?.signalHealth === "live" || shipment.liveGpsEnabled
+        ),
+        gpsConsentGranted: Boolean(
+          liveLocation?.consentGranted || shipment.gpsConsentGranted
+        ),
+        lastGpsUpdateAt: candidateTimestamp || void 0,
+        hasCurrentCoords: hasValidCoords,
+        nowMs: currentTimeMs,
+        staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC
+      });
+      const honestSignalHealth = evalSignal.isLive ? "live" : evalSignal.reason === "stale" ? "gps_signal_lost" : "offline";
+      const connectionStatus = evalSignal.isLive ? "live" : evalSignal.reason === "stale" ? "stale" : "offline";
+      const responseLiveLocation = hasValidCoords ? {
+        id: liveLocation?.id || shipment.id,
+        entityType: liveLocation?.entityType || "shipment",
+        shipmentId: liveLocation?.shipmentId || shipment.id,
+        ...liveLocation?.vehicleId || shipment.vehicleId ? { vehicleId: liveLocation?.vehicleId || shipment.vehicleId } : {},
+        ...liveLocation?.deviceId ? { deviceId: liveLocation.deviceId } : {},
+        businessId: liveLocation?.businessId || shipment.businessId,
+        ownerId: liveLocation?.ownerId || shipment.ownerId,
+        lat: candidateLat,
+        lng: candidateLng,
+        ...typeof (liveLocation?.speedKmh ?? shipment.gpsSpeedKmh) === "number" ? { speedKmh: liveLocation?.speedKmh ?? shipment.gpsSpeedKmh } : {},
+        ...typeof liveLocation?.headingDeg === "number" ? { headingDeg: liveLocation.headingDeg } : {},
+        ...typeof (liveLocation?.accuracyMeters ?? shipment.gpsAccuracyMeters) === "number" ? { accuracyMeters: liveLocation?.accuracyMeters ?? shipment.gpsAccuracyMeters } : {},
+        ...typeof liveLocation?.batteryPct === "number" ? { batteryPct: liveLocation.batteryPct } : {},
+        ...liveLocation?.gnssConstellation ? { gnssConstellation: liveLocation.gnssConstellation } : {},
+        ...typeof liveLocation?.satellitesCount === "number" ? { satellitesCount: liveLocation.satellitesCount } : {},
+        sourceType: liveLocation?.sourceType || shipment.gpsSourceType || "smartphone",
+        signalHealth: honestSignalHealth,
+        operationalStatus: evalSignal.isLive ? typeof (liveLocation?.speedKmh ?? shipment.gpsSpeedKmh) === "number" && Number(liveLocation?.speedKmh ?? shipment.gpsSpeedKmh) >= 3 ? "moving" : "stopped" : honestSignalHealth === "gps_signal_lost" ? "gps_signal_lost" : "offline",
+        consentGranted: Boolean(
+          liveLocation?.consentGranted || shipment.gpsConsentGranted
+        ),
+        // Never fabricate current time when GPS timestamp is missing
+        timestampUtc: candidateTimestamp
+      } : null;
       res.json({
         trackingCode,
         liveGpsAuthorized: true,
         reason: decision.reason,
         privacyProtected: false,
-        liveLocation: liveLocation || (typeof shipment.currentLat === "number" && typeof shipment.currentLng === "number" ? {
-          id: shipment.id,
-          entityType: "shipment",
-          shipmentId: shipment.id,
-          businessId: shipment.businessId,
-          ownerId: shipment.ownerId,
-          lat: shipment.currentLat,
-          lng: shipment.currentLng,
-          speedKmh: shipment.gpsSpeedKmh,
-          accuracyMeters: shipment.gpsAccuracyMeters,
-          sourceType: shipment.gpsSourceType || "smartphone",
-          signalHealth: shipment.liveGpsEnabled ? "live" : "offline",
-          operationalStatus: shipment.liveGpsEnabled ? "moving" : "offline",
-          consentGranted: Boolean(shipment.gpsConsentGranted),
-          timestampUtc: shipment.lastGpsUpdateAt || new Date(nowFn()).toISOString()
-        } : null)
+        connectionStatus,
+        gpsAgeSeconds: evalSignal.ageSeconds,
+        liveLocation: responseLiveLocation
       });
     } catch (err) {
       console.error("Tracking access verify error:", err);
@@ -6354,11 +6542,51 @@ function registerGlobalTrackingRoutes(app, ctx) {
             }
           }
         }
+        let persistedLiveLocation = false;
+        if (body.shipmentId || body.vehicleId) {
+          const locId = body.shipmentId || body.vehicleId;
+          const locPayload = {
+            id: locId,
+            entityType: body.shipmentId ? "shipment" : "vehicle",
+            ...body.shipmentId ? { shipmentId: body.shipmentId } : {},
+            ...body.vehicleId ? { vehicleId: body.vehicleId } : {},
+            businessId: body.businessId,
+            ownerId: caller.account.uid,
+            assignedDriverUid: caller.account.uid,
+            lat: body.lat,
+            lng: body.lng,
+            ...body.speedKmh !== void 0 ? { speedKmh: body.speedKmh } : {},
+            ...body.headingDeg !== void 0 ? { headingDeg: body.headingDeg } : {},
+            ...body.accuracyMeters !== void 0 ? { accuracyMeters: body.accuracyMeters } : {},
+            ...body.batteryPct !== void 0 ? { batteryPct: body.batteryPct } : {},
+            sourceType: "smartphone",
+            signalHealth,
+            operationalStatus,
+            consentGranted: true,
+            timestampUtc,
+            updatedAt: { __serverTimestamp: true }
+          };
+          const saveRes = await fetchImpl(
+            `${ctx.firestoreBase}/documents/live_locations/${encodeURIComponent(locId)}`,
+            {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${caller.token}`
+              },
+              body: JSON.stringify({ fields: encodeFsFields(locPayload) })
+            }
+          ).catch(() => null);
+          if (saveRes?.ok) {
+            persistedLiveLocation = true;
+          }
+        }
         res.json({
           ok: true,
           signalHealth,
           operationalStatus,
           timestampUtc,
+          persistedLiveLocation,
           ...drvGeoAlerts.length > 0 ? { geofenceAlerts: drvGeoAlerts } : {}
         });
       } catch (err) {
@@ -6583,6 +6811,109 @@ function registerGlobalTrackingRoutes(app, ctx) {
       }
     }
   );
+  app.get("/api/satellite/config", (_req, res) => {
+    const hasGoogleMapsKey = Boolean(
+      (process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || "").trim()
+    );
+    const hasSentinelHub = Boolean(
+      (process.env.SENTINEL_HUB_INSTANCE_ID || process.env.COPERNICUS_CLIENT_ID || process.env.VITE_SENTINEL_TILE_URL || "").trim()
+    );
+    const hasNasaEarthdata = Boolean((process.env.NASA_EARTHDATA_TOKEN || "").trim());
+    const hasPlanetLabs = Boolean((process.env.PLANET_API_KEY || "").trim());
+    const hasServiceCredentials = Boolean(
+      (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS || "").trim()
+    );
+    res.json({
+      imageryDisclaimer: "Satellite imagery provides geographic and environmental context only. It is NOT live vehicle tracking. Live vehicle positions require real GPS/GNSS hardware or consented smartphone telemetry.",
+      layers: [
+        {
+          id: "osm_roadmap",
+          name: "OpenStreetMap Roads",
+          provider: "OpenStreetMap Foundation",
+          type: "roadmap",
+          status: "active_builtin",
+          requiresCredentials: false
+        },
+        {
+          id: "esri_world_imagery",
+          name: "Esri World Imagery (Satellite)",
+          provider: "Esri ArcGIS Online",
+          type: "satellite",
+          status: "active_builtin",
+          requiresCredentials: false
+        },
+        {
+          id: "esri_hybrid_labels",
+          name: "Esri World Imagery + Labels (Hybrid)",
+          provider: "Esri ArcGIS Online",
+          type: "hybrid",
+          status: "active_builtin",
+          requiresCredentials: false
+        },
+        {
+          id: "nasa_gibs_viirs",
+          name: "NASA GIBS VIIRS True Color",
+          provider: "NASA EOSDIS Worldview",
+          type: "earth_observation_overlay",
+          status: "active_builtin",
+          requiresCredentials: false,
+          note: "Global daily Earth observation context layer (typically 2-day composite lag)."
+        },
+        {
+          id: "google_maps_platform",
+          name: "Google Maps Satellite / Routes",
+          provider: "Google Maps Platform",
+          type: "satellite",
+          status: hasGoogleMapsKey ? "configured" : "requires_credentials",
+          requiresCredentials: true,
+          envVar: "VITE_GOOGLE_MAPS_API_KEY"
+        },
+        {
+          id: "copernicus_sentinel_2",
+          name: "Copernicus Sentinel-2 / Sentinel Hub",
+          provider: "ESA Copernicus",
+          type: "earth_observation_overlay",
+          status: hasSentinelHub ? "configured" : "requires_credentials",
+          requiresCredentials: true,
+          envVar: "COPERNICUS_CLIENT_ID / SENTINEL_HUB_INSTANCE_ID / VITE_SENTINEL_TILE_URL"
+        },
+        {
+          id: "nasa_earthdata",
+          name: "NASA Earthdata Protected Feeds",
+          provider: "NASA EOSDIS",
+          type: "earth_observation_overlay",
+          status: hasNasaEarthdata ? "configured" : "requires_credentials",
+          requiresCredentials: true,
+          envVar: "NASA_EARTHDATA_TOKEN"
+        },
+        {
+          id: "planet_labs",
+          name: "Planet Labs Corridor Imagery",
+          provider: "Planet Labs",
+          type: "satellite_geospatial",
+          status: hasPlanetLabs ? "configured" : "requires_credentials",
+          requiresCredentials: true,
+          envVar: "PLANET_API_KEY"
+        }
+      ],
+      hardwareGateway: {
+        serviceCredentialsConfigured: hasServiceCredentials,
+        requiredEnvVar: "FIREBASE_SERVICE_ACCOUNT_JSON",
+        adaptersCount: SUPPORTED_GPS_ADAPTERS.length,
+        adapters: SUPPORTED_GPS_ADAPTERS.map((a) => ({
+          key: a.key,
+          label: a.label,
+          webhookPath: a.sampleWebhookPath
+        }))
+      },
+      satelliteProviders: SATELLITE_DATA_PROVIDERS.map((p) => ({
+        id: p.id,
+        name: p.name,
+        category: p.category,
+        status: p.status
+      }))
+    });
+  });
 }
 
 // api/_app.ts
@@ -8139,7 +8470,7 @@ function createApiApp(options) {
             expectedImpact: String(item.expectedImpact || "").slice(0, 180)
           })) : fallbackBrief.operationalSuggestions,
           watchouts: Array.isArray(parsed.watchouts) && parsed.watchouts.length > 0 ? parsed.watchouts.slice(0, 4).map((w) => String(w).slice(0, 220)).filter(Boolean) : fallbackBrief.watchouts,
-          model: "gemini-4-hydrogen",
+          model: response.modelVersion || "gemini-4-hydrogen",
           language: langCode,
           todayDate,
           focusArea,
@@ -8195,6 +8526,7 @@ function createApiApp(options) {
       if (getResolvedGeminiApiKeys().length === 0) {
         res.status(503).json({
           aiConfigured: false,
+          errorCode: "AI_NOT_CONFIGURED",
           error: "Community AI requires a configured Gemini API key."
         });
         return;
@@ -8240,7 +8572,7 @@ Target language: ${targetLanguage}`,
           reply: parsed.content || raw,
           suggestedTitle: (parsed.title || "").slice(0, 180),
           suggestedContent: (parsed.content || raw).slice(0, 4e3),
-          model: "gemini-4-hydrogen",
+          model: response2.modelVersion || "gemini-4-hydrogen",
           language: langCode,
           generatedAt: (/* @__PURE__ */ new Date()).toISOString()
         });
@@ -8283,7 +8615,7 @@ ${contextText || "None"}`
       }
       res.json({
         reply: replyText,
-        model: "gemini-4-hydrogen",
+        model: response.modelVersion || "gemini-4-hydrogen",
         language: langCode,
         generatedAt: (/* @__PURE__ */ new Date()).toISOString()
       });
@@ -8311,6 +8643,47 @@ ${contextText || "None"}`
       email: check.account.email,
       lastLoginAt: check.account.lastLoginAt || null,
       checkedAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  });
+  app.post("/api/marketplace/validate-upload", async (req, res) => {
+    const authHeader = String(req.headers.authorization || "");
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token) {
+      res.status(401).json({ valid: false, error: "Authentication required to validate uploads." });
+      return;
+    }
+    const account = await verifyFirebaseIdToken(token);
+    if (!account || account.disabled) {
+      res.status(401).json({ valid: false, error: "Invalid or expired authentication session." });
+      return;
+    }
+    if (!account.emailVerified) {
+      res.status(403).json({ valid: false, error: "Please verify your email address before uploading media." });
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const kind = body.kind === "video" ? "video" : body.kind === "image" ? "image" : null;
+    if (!kind) {
+      res.status(400).json({ valid: false, error: 'Upload kind must be "image" or "video".' });
+      return;
+    }
+    const scopeRaw = body.scope;
+    const scope = scopeRaw === "post" || scopeRaw === "status" ? scopeRaw : "listing";
+    const result = validateMarketplaceUploadRequest({
+      kind,
+      fileName: typeof body.fileName === "string" ? body.fileName : "",
+      mimeType: typeof body.mimeType === "string" ? body.mimeType : "",
+      sizeBytes: Number(body.sizeBytes),
+      scope
+    });
+    if (!result.valid) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json({
+      ...result,
+      uid: account.uid,
+      recommendedFolder: scope === "listing" ? `social_media/${account.uid}/products` : `social_media/${account.uid}/${scope}s`
     });
   });
   app.post("/api/admin/users/:uid/status", async (req, res) => {
@@ -9112,42 +9485,67 @@ Respond in ${targetLanguage}.`,
           topCustomers: enriched.slice().sort((a, b) => b.totalSpent - a.totalSpent || b.outstandingBalance - a.outstandingBalance).slice(0, 8)
         };
       })(),
-      logisticsSummary: {
-        shipmentsTotal: shipments.length,
-        shipmentsInTransit: shipments.filter((s) => s.status === "in_transit" || s.status === "out_for_delivery").length,
-        shipmentsDelayed: shipments.filter((s) => s.status === "delayed").length,
-        shipmentsDelivered: shipments.filter((s) => s.status === "delivered").length,
-        activeShipments: shipments.filter((s) => s.status !== "delivered" && s.status !== "cancelled").slice(0, 8).map((s) => ({
-          trackingCode: s.trackingCode,
-          status: s.status,
-          origin: s.origin,
-          destination: s.destination,
-          etaDate: s.estimatedDeliveryDate || s.scheduledDate || null,
-          liveGpsEnabled: Boolean(s.liveGpsEnabled),
-          lastGpsUpdateAt: s.lastGpsUpdateAt || null
-        })),
-        vehiclesTotal: vehicles.length,
-        vehiclesOnlineOrMoving: vehicles.filter(
-          (v) => v.operationalStatus === "moving" || v.gpsSignalHealth === "live"
-        ).length,
-        vehiclesSample: vehicles.slice(0, 8).map((v) => ({
-          registrationNumber: v.registration,
-          vehicleType: v.vehicleType,
-          operationalStatus: v.operationalStatus || v.status,
-          gpsSignalHealth: v.gpsSignalHealth || "offline",
-          lastSpeedKmh: v.lastSpeedKmh ?? null,
-          lastGpsUpdateAt: v.lastGpsUpdateAt || null
-        })),
-        activeTripsCount: vehicleTrips.filter((t) => t.status === "active").length,
-        gpsDevicesCount: gpsDevices.length,
-        gpsDevicesOnlineCount: gpsDevices.filter((d) => d.connectionStatus === "online").length,
-        liveLocationsCount: liveLocations.length,
-        activeGeofencesCount: geofences.filter((g) => g.active !== false).length,
-        geofencesSample: geofences.filter((g) => g.active !== false).slice(0, 6).map((g) => ({ name: g.name, radiusMeters: g.radiusMeters })),
-        recentSecurityAlertsCount: securityAuditLogs.filter(
-          (l) => l.severity === "high" || l.severity === "critical"
-        ).length
-      }
+      logisticsSummary: (() => {
+        const nowEvalMs = Date.now();
+        const staleThresholdMs = 3e5;
+        const activeNonTerminal = shipments.filter(
+          (s) => s.status !== "delivered" && s.status !== "cancelled" && s.status !== "returned"
+        );
+        const shipmentsMissingGpsCount = activeNonTerminal.filter(
+          (s) => !s.lastGpsUpdateAt || typeof s.currentLat !== "number" || typeof s.currentLng !== "number"
+        ).length;
+        const shipmentsStaleGpsCount = activeNonTerminal.filter((s) => {
+          if (!s.lastGpsUpdateAt) return false;
+          const ms = Date.parse(s.lastGpsUpdateAt);
+          return Number.isFinite(ms) && nowEvalMs - ms > staleThresholdMs;
+        }).length;
+        return {
+          shipmentsTotal: shipments.length,
+          shipmentsInTransit: shipments.filter((s) => s.status === "in_transit" || s.status === "out_for_delivery").length,
+          shipmentsDelayed: shipments.filter((s) => s.status === "delayed").length,
+          shipmentsDelivered: shipments.filter((s) => s.status === "delivered").length,
+          shipmentsMissingGpsCount,
+          shipmentsStaleGpsCount,
+          activeShipments: shipments.filter((s) => s.status !== "delivered" && s.status !== "cancelled").slice(0, 8).map((s) => ({
+            trackingCode: s.trackingCode,
+            status: s.status,
+            origin: s.origin,
+            destination: s.destination,
+            etaDate: s.estimatedDeliveryDate || s.scheduledDate || null,
+            liveGpsEnabled: Boolean(s.liveGpsEnabled),
+            lastGpsUpdateAt: s.lastGpsUpdateAt || null,
+            hasCoordinates: typeof s.currentLat === "number" && typeof s.currentLng === "number"
+          })),
+          vehiclesTotal: vehicles.length,
+          vehiclesOnlineOrMoving: vehicles.filter(
+            (v) => v.operationalStatus === "moving" || v.gpsSignalHealth === "live"
+          ).length,
+          vehiclesGpsSignalLostCount: vehicles.filter(
+            (v) => v.gpsSignalHealth === "gps_signal_lost" || v.operationalStatus === "gps_signal_lost"
+          ).length,
+          vehiclesOfflineCount: vehicles.filter(
+            (v) => !v.gpsSignalHealth || v.gpsSignalHealth === "offline"
+          ).length,
+          vehiclesSample: vehicles.slice(0, 8).map((v) => ({
+            registrationNumber: v.registration,
+            vehicleType: v.vehicleType,
+            operationalStatus: v.operationalStatus || v.status,
+            gpsSignalHealth: v.gpsSignalHealth || "offline",
+            lastSpeedKmh: v.lastSpeedKmh ?? null,
+            lastGpsUpdateAt: v.lastGpsUpdateAt || null
+          })),
+          activeTripsCount: vehicleTrips.filter((t) => t.status === "active").length,
+          gpsDevicesCount: gpsDevices.length,
+          gpsDevicesOnlineCount: gpsDevices.filter((d) => d.connectionStatus === "online").length,
+          liveLocationsCount: liveLocations.length,
+          activeGeofencesCount: geofences.filter((g) => g.active !== false).length,
+          geofencesSample: geofences.filter((g) => g.active !== false).slice(0, 6).map((g) => ({ name: g.name, radiusMeters: g.radiusMeters })),
+          recentSecurityAlertsCount: securityAuditLogs.filter(
+            (l) => l.severity === "high" || l.severity === "critical"
+          ).length,
+          satelliteImageryNote: "Satellite imagery (Esri World Imagery / NASA GIBS VIIRS) provides geographic/environmental context only and does NOT report live vehicle coordinates."
+        };
+      })()
     };
   }
   app.post("/api/notifications/generate-daily", async (req, res) => {
@@ -11295,7 +11693,7 @@ ${JSON.stringify(body.report)}`,
       }
       const { businessId, reportType, trackingCode, vehicleId } = parsed.data;
       const rawLang = (parsed.data.language || "").trim().toLowerCase().slice(0, 2);
-      const langCode = rawLang === "sw" || rawLang === "fr" ? rawLang : "en";
+      const langCode = rawLang && rawLang in LANGUAGE_NAMES ? rawLang : "en";
       const targetLanguage = LANGUAGE_NAMES[langCode] || "English";
       const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
       const firestoreBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -11334,11 +11732,18 @@ ${JSON.stringify(body.report)}`,
         activeGeofencesCount: Number(logSummary.activeGeofencesCount || 0),
         recentSecurityAlertsCount: Number(logSummary.recentSecurityAlertsCount || 0)
       };
+      const missingGpsCount = Number(logSummary.shipmentsMissingGpsCount || 0);
+      const staleGpsCount = Number(logSummary.shipmentsStaleGpsCount || 0);
       const buildFallbackLogisticsAnalysis = () => {
         const delayed = groundedMetrics.shipmentsDelayed;
         const inTransit = groundedMetrics.shipmentsInTransit;
         const alerts = groundedMetrics.recentSecurityAlertsCount;
         const summary = langCode === "sw" ? `Mizigo ${groundedMetrics.shipmentsTotal} imesajiliwa (${inTransit} iko safarini, ${delayed} imechelewa, ${groundedMetrics.shipmentsDelivered} imewasilishwa). Magari ${groundedMetrics.vehiclesOnlineOrMoving}/${groundedMetrics.vehiclesTotal} yana mawimbi hai na kuna arifa ${alerts} za kiusalama.` : langCode === "fr" ? `${groundedMetrics.shipmentsTotal} exp\xE9ditions enregistr\xE9es (${inTransit} en transit, ${delayed} retard\xE9es, ${groundedMetrics.shipmentsDelivered} livr\xE9es). ${groundedMetrics.vehiclesOnlineOrMoving}/${groundedMetrics.vehiclesTotal} v\xE9hicules en ligne et ${alerts} alertes de s\xE9curit\xE9 r\xE9centes.` : `${groundedMetrics.shipmentsTotal} shipments recorded (${inTransit} in transit, ${delayed} delayed, ${groundedMetrics.shipmentsDelivered} delivered). ${groundedMetrics.vehiclesOnlineOrMoving}/${groundedMetrics.vehiclesTotal} vehicles active/online with ${alerts} recent security or movement alerts.`;
+        const fallbackWarnings = [];
+        if (delayed > 0) fallbackWarnings.push(`${delayed} shipment(s) currently marked delayed.`);
+        if (missingGpsCount > 0) fallbackWarnings.push(`${missingGpsCount} active shipment(s) have no GPS coordinates recorded yet.`);
+        if (staleGpsCount > 0) fallbackWarnings.push(`${staleGpsCount} active shipment(s) have stale GPS timestamps (>5 min old).`);
+        if (alerts > 0) fallbackWarnings.push(`${alerts} high/critical security or geofence alert(s) logged.`);
         return {
           reportType,
           language: langCode,
@@ -11349,11 +11754,11 @@ ${JSON.stringify(body.report)}`,
             `Online GPS devices: ${groundedMetrics.gpsDevicesOnlineCount}`,
             `Active geofences: ${groundedMetrics.activeGeofencesCount}`
           ],
-          warnings: delayed > 0 || alerts > 0 ? [
-            ...delayed > 0 ? [`${delayed} shipment(s) currently marked delayed.`] : [],
-            ...alerts > 0 ? [`${alerts} high/critical security or geofence alert(s) logged.`] : []
-          ] : [],
-          recommendations: groundedMetrics.shipmentsTotal === 0 && groundedMetrics.vehiclesTotal === 0 ? ["Register vehicles, GPS units, or shipments first to unlock route and ETA optimization."] : ["Review delayed shipments and verify GPS signal health on active vehicles."],
+          warnings: fallbackWarnings,
+          recommendations: groundedMetrics.shipmentsTotal === 0 && groundedMetrics.vehiclesTotal === 0 ? ["Register vehicles, GPS units, or shipments first to unlock route and ETA optimization."] : [
+            "Review delayed shipments and verify GPS signal health on active vehicles.",
+            ...missingGpsCount > 0 || staleGpsCount > 0 ? ["Enable consented driver smartphone GPS or verify hardware GPS webhook connectivity for shipments missing fresh updates."] : []
+          ],
           groundedMetrics,
           source: "deterministic_fallback"
         };
@@ -11373,7 +11778,7 @@ ${JSON.stringify(body.report)}`,
               `Authorized Logistics Snapshot (JSON): ${JSON.stringify(logSummary)}`
             ].join("\n"),
             config: {
-              systemInstruction: `You are NEXORA AI Logistics Analyst. Write in ${targetLanguage}. Use ONLY verified numbers and identifiers from the JSON snapshot. Never fabricate coordinates, ETAs, or vehicles. Return clean JSON matching schema.`,
+              systemInstruction: `You are NEXORA AI Tracking & Logistics Analyst. Write strictly in ${targetLanguage}. Use ONLY verified numbers, statuses, timestamps, and identifiers from the Authorized Logistics Snapshot JSON. Flag missing GPS coordinates, stale GPS updates (>5 minutes old), offline devices, and delayed shipments factually. Explain clearly if tracking is OFFLINE vs LAST KNOWN vs LIVE. NEVER invent GPS coordinates, routes, ETAs, speeds, or claim a shipment has arrived without explicit status evidence in the JSON. Clarify when relevant that satellite imagery is geographic context only and not live GPS tracking. Return clean JSON matching schema.`,
               responseMimeType: "application/json",
               responseSchema: {
                 type: Type.OBJECT,

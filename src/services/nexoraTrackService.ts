@@ -2264,16 +2264,33 @@ export async function flushOfflineGpsQueue(params: {
   const queue = getQueuedOfflineGpsPings(params.uid);
   if (queue.length === 0) return { flushedCount: 0, remainingCount: 0 };
 
+  // Sort chronologically so an older offline ping never overwrites a newer one
+  const sortedQueue = [...queue].sort((a, b) =>
+    (a.capturedAtIso || '').localeCompare(b.capturedAtIso || ''),
+  );
+
   let flushedCount = 0;
   const remaining: OfflineQueuedGpsPing[] = [];
   const shipmentById = new Map(params.shipments.map((s) => [s.id, s]));
 
-  for (let i = 0; i < queue.length; i += 1) {
-    const item = queue[i];
+  for (let i = 0; i < sortedQueue.length; i += 1) {
+    const item = sortedQueue[i];
     const target = shipmentById.get(item.shipmentId);
     if (!target) continue;
     if (isTerminalShipmentStatus(target.status)) continue;
     if (!item.gpsConsentGranted) continue;
+
+    // Never overwrite a newer live GPS fix with an older cached offline ping
+    const pingMs = Date.parse(item.capturedAtIso || '');
+    const latestMs = Date.parse(target.lastGpsUpdateAt || '');
+    if (Number.isFinite(pingMs) && Number.isFinite(latestMs) && pingMs < latestMs) {
+      flushedCount += 1;
+      continue;
+    }
+    // Reject Null Island (0, 0) coordinates
+    if (Math.abs(item.latitude) < 0.0001 && Math.abs(item.longitude) < 0.0001) {
+      continue;
+    }
 
     try {
       await recordConsentedGpsPingAtomic({
@@ -2289,9 +2306,15 @@ export async function flushOfflineGpsQueue(params: {
         actorName: params.actorName,
         gpsConsentGranted: true,
       });
+      shipmentById.set(target.id, {
+        ...target,
+        currentLat: item.latitude,
+        currentLng: item.longitude,
+        lastGpsUpdateAt: item.capturedAtIso,
+      });
       flushedCount += 1;
     } catch {
-      remaining.push(...queue.slice(i));
+      remaining.push(...sortedQueue.slice(i));
       break;
     }
   }
