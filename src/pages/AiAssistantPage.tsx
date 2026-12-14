@@ -6,6 +6,7 @@ import {
   Bell,
   Bot,
   Boxes,
+  Brain,
   Building2,
   FileBarChart2,
   Globe2,
@@ -17,6 +18,7 @@ import {
   ShieldAlert,
   Trash2,
   TrendingUp,
+  Volume2,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
@@ -47,6 +49,14 @@ import {
   subscribeStockMovements,
 } from '../services/securityService';
 import { AiConversationHistoryPanel } from '../components/ai/AiConversationHistoryPanel';
+import { BusinessBrainDashboard } from '../components/ai/BusinessBrainDashboard';
+import {
+  VoiceMicButton,
+  VoiceReadAloudToggle,
+  speakBusinessText,
+  stopSpeakingBusinessText,
+} from '../components/ai/VoiceAssistantControls';
+import { computeBusinessBrainSnapshot } from '../../shared/businessBrainEngine';
 import type {
   AiConversation,
   AiReportType,
@@ -55,7 +65,7 @@ import type {
   StockMovementRecord,
 } from '../types/domain';
 
-type BiTab = 'chat' | 'inventory' | 'forecast' | 'advisor' | 'reports';
+type BiTab = 'brain' | 'chat' | 'inventory' | 'forecast' | 'advisor' | 'reports';
 
 interface ChatMessage {
   id: string;
@@ -71,7 +81,9 @@ export function AiAssistantPage() {
   const navigate = useNavigate();
   const {
     user,
+    businesses,
     activeBusiness,
+    switchBusiness,
     fmtMoney,
     fmtNum,
     fmtDateTime,
@@ -101,7 +113,11 @@ export function AiAssistantPage() {
   const aiStatus = useAiAvailability();
 
   const [activeTab, setActiveTab] = useState<BiTab>(
-    focusSection === 'reports' ? 'reports' : 'chat',
+    focusSection === 'reports'
+      ? 'reports'
+      : searchParams.get('tab') === 'chat'
+        ? 'chat'
+        : 'brain',
   );
   const [range, setRange] = useState<DateRangePreset>('30d');
   const [envMode, setEnvMode] = useState<'production' | 'sandbox'>('production');
@@ -123,6 +139,8 @@ export function AiAssistantPage() {
   const [loadingConversations, setLoadingConversations] = useState(true);
   const [chatSavingState, setChatSavingState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [chatSaveError, setChatSaveError] = useState<string | null>(null);
+  const [voiceReadAloud, setVoiceReadAloud] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
 
   const chatDraftKey = activeBusiness
     ? `nexora_ai_draft_${activeBusiness.id}`
@@ -181,8 +199,16 @@ export function AiAssistantPage() {
   useEffect(() => {
     if (focusSection === 'reports') {
       setActiveTab('reports');
+    } else if (searchParams.get('tab') === 'chat') {
+      setActiveTab('chat');
     }
-  }, [focusSection]);
+  }, [focusSection, searchParams]);
+
+  useEffect(() => {
+    return () => {
+      stopSpeakingBusinessText();
+    };
+  }, []);
 
   useEffect(() => {
     if (!user || !activeBusiness) return;
@@ -229,6 +255,28 @@ export function AiAssistantPage() {
         language,
       }),
     [products, analytics.filteredSales, analytics.filteredExpenses, stockMovements, securityAlerts, lookbackDays, language],
+  );
+
+  const brainSnapshot = useMemo(
+    () =>
+      activeBusiness
+        ? computeBusinessBrainSnapshot({
+            businessId: activeBusiness.id,
+            businessName: activeBusiness.name,
+            currency: activeBusiness.currency,
+            timezone: activeBusiness.timezone || 'Africa/Dar_es_Salaam',
+            todayDate: todayBizDate,
+            dataSource: 'firestore_live',
+            products,
+            sales,
+            expenses,
+            incomes,
+            purchases,
+            debts,
+            customers,
+          })
+        : null,
+    [activeBusiness, todayBizDate, products, sales, expenses, incomes, purchases, debts, customers],
   );
 
   if (!user) return null;
@@ -404,6 +452,10 @@ export function AiAssistantPage() {
               note: result.isEstimateNote,
             },
           ]);
+        }
+
+        if (voiceReadAloud && result.reply) {
+          speakBusinessText(result.reply, language);
         }
 
         // Persist the confirmed user + assistant exchange to Firestore
@@ -671,6 +723,7 @@ export function AiAssistantPage() {
   ];
 
   const tabs: Array<{ id: BiTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'brain', label: 'My Business Brain', icon: Brain },
     { id: 'chat', label: t('nexoraBi.tabs.chat'), icon: MessageSquare },
     { id: 'inventory', label: t('nexoraBi.tabs.inventory'), icon: Boxes },
     { id: 'forecast', label: t('nexoraBi.tabs.forecast'), icon: TrendingUp },
@@ -699,6 +752,20 @@ export function AiAssistantPage() {
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {businesses.length > 1 && (
+              <select
+                aria-label="Switch business"
+                value={activeBusiness.id}
+                onChange={(e) => switchBusiness(e.target.value)}
+                className="px-2.5 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 max-w-[190px]"
+              >
+                {businesses.map((biz) => (
+                  <option key={biz.id} value={biz.id}>
+                    {biz.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg">
               {(['week', '7d', '30d', '90d', 'all'] as DateRangePreset[]).map((preset) => (
                 <button
@@ -768,48 +835,62 @@ export function AiAssistantPage() {
       </div>
 
       {/* Live Grounding Snapshot Summary (Actual Data) */}
-      <div className="space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {activeBusiness.name} · {activeBusiness.currency} · {t(`dashboard.ranges.${range}`)}
+      {activeTab !== 'brain' && (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              {activeBusiness.name} · {activeBusiness.currency} · {t(`dashboard.ranges.${range}`)}
+            </div>
+            <StatusBadge tone="success">{t('nexoraBi.actualBadge')}</StatusBadge>
           </div>
-          <StatusBadge tone="success">{t('nexoraBi.actualBadge')}</StatusBadge>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <ModuleStatCard
+              module="ai"
+              label={t('dashboard.kpis.revenue')}
+              value={fmtMoney(analytics.revenue)}
+              isMoney
+              icon={TrendingUp}
+            />
+            <ModuleStatCard
+              module="finance"
+              label={t('dashboard.kpis.expenses')}
+              value={fmtMoney(analytics.expensesTotal)}
+              isMoney
+              icon={FileBarChart2}
+            />
+            <ModuleStatCard
+              module="sales"
+              label={
+                brainSnapshot?.currentMonth.costReliability === 'missing'
+                  ? `${t('dashboard.kpis.netProfit')} (cost needed)`
+                  : brainSnapshot?.currentMonth.costReliability === 'partial'
+                    ? `${t('dashboard.kpis.netProfit')} (Est.)`
+                    : t('dashboard.kpis.netProfit')
+              }
+              value={
+                brainSnapshot?.currentMonth.costReliability === 'missing'
+                  ? '—'
+                  : fmtMoney(analytics.netProfit)
+              }
+              isMoney={brainSnapshot?.currentMonth.costReliability !== 'missing'}
+              icon={Bot}
+              valueClassName={
+                brainSnapshot?.currentMonth.costReliability === 'missing'
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : analytics.netProfit >= 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+              }
+            />
+            <ModuleStatCard
+              module={analytics.lowStockProducts.length > 0 ? 'tracking' : 'inventory'}
+              label={t('dashboard.lowStockTitle')}
+              value={`${fmtNum(analytics.lowStockProducts.length)} / ${fmtNum(analytics.activeProductCount)}`}
+              icon={Boxes}
+            />
+          </div>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <ModuleStatCard
-            module="ai"
-            label={t('dashboard.kpis.revenue')}
-            value={fmtMoney(analytics.revenue)}
-            isMoney
-            icon={TrendingUp}
-          />
-          <ModuleStatCard
-            module="finance"
-            label={t('dashboard.kpis.expenses')}
-            value={fmtMoney(analytics.expensesTotal)}
-            isMoney
-            icon={FileBarChart2}
-          />
-          <ModuleStatCard
-            module="sales"
-            label={t('dashboard.kpis.netProfit')}
-            value={fmtMoney(analytics.netProfit)}
-            isMoney
-            icon={Bot}
-            valueClassName={
-              analytics.netProfit >= 0
-                ? 'text-emerald-700 dark:text-emerald-400'
-                : 'text-rose-600 dark:text-rose-400'
-            }
-          />
-          <ModuleStatCard
-            module={analytics.lowStockProducts.length > 0 ? 'tracking' : 'inventory'}
-            label={t('dashboard.lowStockTitle')}
-            value={`${fmtNum(analytics.lowStockProducts.length)} / ${fmtNum(analytics.activeProductCount)}`}
-            icon={Boxes}
-          />
-        </div>
-      </div>
+      )}
 
       {/* NEXORA AI Tab Strip */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -833,6 +914,24 @@ export function AiAssistantPage() {
           );
         })}
       </div>
+
+      {/* TAB 0: MY BUSINESS BRAIN EXECUTIVE DASHBOARD */}
+      {activeTab === 'brain' && brainSnapshot && (
+        <BusinessBrainDashboard
+          user={user}
+          businessId={activeBusiness.id}
+          businessName={activeBusiness.name}
+          currency={activeBusiness.currency}
+          language={language}
+          localSnapshot={brainSnapshot}
+          fmtMoney={fmtMoney}
+          fmtNum={fmtNum}
+          onAskVoicePrompt={(prompt) => {
+            setActiveTab('chat');
+            void handleSendChat(prompt);
+          }}
+        />
+      )}
 
       {/* TAB 1: INTERACTIVE AI BUSINESS ASSISTANT CHAT */}
       {activeTab === 'chat' && (
@@ -863,7 +962,16 @@ export function AiAssistantPage() {
                 <p className="text-xs text-slate-500 dark:text-slate-400">{t('nexoraBi.chatWelcome')}</p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <VoiceReadAloudToggle
+                enabled={voiceReadAloud}
+                language={language}
+                onToggle={() => {
+                  const next = !voiceReadAloud;
+                  setVoiceReadAloud(next);
+                  if (!next) stopSpeakingBusinessText();
+                }}
+              />
               {chatMessages.length > 0 && (
                 <button
                   type="button"
@@ -909,6 +1017,18 @@ export function AiAssistantPage() {
                 }`}
               >
                 <div>{msg.text}</div>
+                {msg.role === 'assistant' && !msg.isError && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => speakBusinessText(msg.text, language)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-700 dark:text-cyan-400 hover:underline"
+                    >
+                      <Volume2 className="w-3 h-3" />
+                      <span>Listen</span>
+                    </button>
+                  </div>
+                )}
                 {msg.retryPrompt && (
                   <div className="mt-2.5 flex items-center gap-2">
                     <button
@@ -937,25 +1057,51 @@ export function AiAssistantPage() {
             )}
           </div>
 
+          {voiceNotice && (
+            <div className="px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
+              <span>{voiceNotice}</span>
+              <button
+                type="button"
+                onClick={() => setVoiceNotice(null)}
+                className="font-semibold underline shrink-0"
+              >
+                OK
+              </button>
+            </div>
+          )}
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void handleSendChat();
             }}
-            className="flex flex-col sm:flex-row gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800"
+            className="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800"
           >
+            <VoiceMicButton
+              language={language}
+              disabled={chatLoading}
+              onTranscript={(spoken, isFinal) => {
+                setVoiceNotice(null);
+                if (isFinal && spoken.trim()) {
+                  setChatInput((prev) => (prev ? `${prev} ${spoken.trim()}` : spoken.trim()));
+                }
+              }}
+              onStatusChange={(status) => {
+                if (status.error) setVoiceNotice(status.error);
+              }}
+            />
             <input
               type="text"
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
               maxLength={1500}
               placeholder={t('nexoraBi.chatPlaceholder')}
-              className="flex-1 px-3.5 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#06B6D4]/30 focus:border-[#06B6D4]"
+              className="flex-1 min-w-0 px-3.5 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#06B6D4]/30 focus:border-[#06B6D4]"
             />
             <button
               type="submit"
               disabled={chatLoading || !chatInput.trim()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-gradient-to-r from-[#0891B2] to-[#079B87] hover:from-cyan-700 hover:to-[#067F6F] text-white text-xs font-semibold shadow-xs disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-gradient-to-r from-[#0891B2] to-[#079B87] hover:from-cyan-700 hover:to-[#067F6F] text-white text-xs font-semibold shadow-xs disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Send className="w-3.5 h-3.5" />
               <span>{t('nexoraBi.chatSend')}</span>

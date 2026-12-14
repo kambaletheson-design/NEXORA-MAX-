@@ -261,15 +261,20 @@ async function generateAiInsightsServer(metrics: Record<string, unknown>, langua
   }
   if (keys.length === 0) return null;
 
-  const tryClient = async (apiKey: string, vertexai: boolean) => {
-    const ai = new GoogleGenAI({ apiKey, ...(vertexai ? { vertexai: true } : {}) });
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+  const tryClient = async (apiKey: string, vertexai: boolean, model: string) => {
+    const ai = new GoogleGenAI({
+      apiKey,
+      ...(vertexai ? { vertexai: true } : {}),
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    const isPrimary = model === 'gemini-4-hydrogen';
+    const requestPromise = ai.models.generateContent({
+      model,
       contents: `Analyze this daily business report JSON strictly and respond in language code "${language}":\n${JSON.stringify(metrics)}`,
       config: {
         systemInstruction:
-          'You are the NEXORA MAX AI Business Assistant. NEVER invent, estimate, or alter any transaction, customer, debt, inventory item, or stock forecast figure not present in the JSON metrics. If dataSufficiency === "insufficient_history", explicitly state that historical sales data is insufficient rather than inventing days left or restock quantities. When verified records exist, reference today vs previousDaySummary, debtSummary overdue/due-today follow-ups, stockForecasts restock quantities & slowMovingProducts, and rising expenses. Even if sales and expenses are 0, NEVER say unavailable; warmly explain that the business is at an early stage (e.g. "Biashara yako iko mwanzoni, hivi ndivyo vya kufanya..." in Swahili) and provide practical first-step recommendations.',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          'You are the NEXORA MAX AI Business Assistant. NEVER invent, estimate, or alter any transaction, customer, debt, inventory item, or stock forecast figure not present in the JSON metrics. If hasReliableDailyCostData === false or dailyProfitOrLoss === null, DO NOT invent or quote a profit figure; state plainly that product cost prices are missing. If dataSufficiency === "insufficient_history", explicitly state that historical sales data is insufficient rather than inventing days left or restock quantities. When verified records exist, reference today vs previousDaySummary, debtSummary overdue/due-today follow-ups, stockForecasts restock quantities & slowMovingProducts, and rising expenses. Even if sales and expenses are 0, NEVER say unavailable; warmly explain that the business is at an early stage (e.g. "Biashara yako iko mwanzoni, hivi ndivyo vya kufanya..." in Swahili) and provide practical first-step recommendations.',
+        ...(isPrimary ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -292,21 +297,34 @@ async function generateAiInsightsServer(metrics: Record<string, unknown>, langua
         },
       },
     });
+    const response = await Promise.race([
+      requestPromise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Gemini timeout (${model})`)), 15_000),
+      ),
+    ]);
     const raw = (response.text || '').trim();
     return raw ? JSON.parse(raw) : null;
   };
 
+  const modelsToTry = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
   for (const apiKey of keys) {
-    try {
-      const result = await tryClient(apiKey, false);
-      if (result) return result;
-    } catch {
-      if (apiKey.startsWith('AQ.')) {
-        try {
-          const vertexResult = await tryClient(apiKey, true);
-          if (vertexResult) return vertexResult;
-        } catch {
-          // Try next configured key
+    const preferVertex = apiKey.startsWith('AQ.');
+    for (const model of modelsToTry) {
+      try {
+        const result = await tryClient(apiKey, preferVertex, model);
+        if (result) return result;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.slice(0, 180) : 'unknown_error';
+        console.warn(`[NEXORA Functions AI] attempt failed model=${model} vertex=${preferVertex}: ${msg}`);
+        if (preferVertex) {
+          try {
+            const devResult = await tryClient(apiKey, false, model);
+            if (devResult) return devResult;
+          } catch (devErr) {
+            const devMsg = devErr instanceof Error ? devErr.message.slice(0, 180) : 'unknown_error';
+            console.warn(`[NEXORA Functions AI] fallback dev failed model=${model}: ${devMsg}`);
+          }
         }
       }
     }
@@ -561,18 +579,32 @@ export const scheduledDailyBusinessNotifications = onSchedule(
 
       const totalDailySales = round2(dailySales.reduce((a, s) => a + Number(s.totalAmount || 0), 0));
       const otherDailyIncome = round2(dailyIncomes.reduce((a, i) => a + Number(i.amount || 0), 0));
-      const dailyCogs = round2(dailySales.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+      const hasReliableDailyCostData =
+        dailySales.length === 0 || dailySales.every((s) => Number(s.totalCost || 0) > 0);
+      const dailyCogs = hasReliableDailyCostData
+        ? round2(dailySales.reduce((a, s) => a + Number(s.totalCost || 0), 0))
+        : null;
       const totalDailyExpenses = round2(dailyExpenses.reduce((a, e) => a + Number(e.amount || 0), 0));
-      const dailyProfitOrLoss = round2(totalDailySales + otherDailyIncome - dailyCogs - totalDailyExpenses);
+      const dailyProfitOrLoss =
+        dailyCogs !== null
+          ? round2(totalDailySales + otherDailyIncome - dailyCogs - totalDailyExpenses)
+          : null;
 
       const prevSales = sales.filter((s) => String(s.saleDate || '').slice(0, 10) === previousDayDate);
       const prevExpenses = expenses.filter((e) => String(e.expenseDate || '').slice(0, 10) === previousDayDate);
       const prevIncomes = incomes.filter((i) => String(i.incomeDate || '').slice(0, 10) === previousDayDate);
       const prevTotalSales = round2(prevSales.reduce((a, s) => a + Number(s.totalAmount || 0), 0));
       const prevOtherIncome = round2(prevIncomes.reduce((a, i) => a + Number(i.amount || 0), 0));
-      const prevCogs = round2(prevSales.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+      const hasReliablePrevCostData =
+        prevSales.length === 0 || prevSales.every((s) => Number(s.totalCost || 0) > 0);
+      const prevCogs = hasReliablePrevCostData
+        ? round2(prevSales.reduce((a, s) => a + Number(s.totalCost || 0), 0))
+        : null;
       const prevTotalExpenses = round2(prevExpenses.reduce((a, e) => a + Number(e.amount || 0), 0));
-      const prevProfitOrLoss = round2(prevTotalSales + prevOtherIncome - prevCogs - prevTotalExpenses);
+      const prevProfitOrLoss =
+        prevCogs !== null
+          ? round2(prevTotalSales + prevOtherIncome - prevCogs - prevTotalExpenses)
+          : null;
 
       const previousDaySummary = {
         reportDate: previousDayDate,
@@ -589,7 +621,10 @@ export const scheduledDailyBusinessNotifications = onSchedule(
         expensesDelta: round2(totalDailyExpenses - prevTotalExpenses),
         expensesChangePct:
           prevTotalExpenses > 0 ? round2(((totalDailyExpenses - prevTotalExpenses) / prevTotalExpenses) * 100) : null,
-        profitDelta: round2(dailyProfitOrLoss - prevProfitOrLoss),
+        profitDelta:
+          dailyProfitOrLoss !== null && prevProfitOrLoss !== null
+            ? round2(dailyProfitOrLoss - prevProfitOrLoss)
+            : null,
       };
 
       const activeProducts = products.filter((p) => p.status !== 'archived');
@@ -969,7 +1004,10 @@ export const scheduledDailyBusinessNotifications = onSchedule(
       const aiGenerated = await generateAiInsightsServer(metricsSummary, language);
       const salesStr = formatMoneySimple(totalDailySales, currency);
       const expStr = formatMoneySimple(totalDailyExpenses, currency);
-      const profitStr = formatMoneySimple(dailyProfitOrLoss, currency);
+      const profitStr =
+        dailyProfitOrLoss !== null
+          ? formatMoneySimple(dailyProfitOrLoss, currency)
+          : 'Unavailable (missing cost price)';
       const prevSalesStr = formatMoneySimple(prevTotalSales, currency);
 
       const aiInsights = aiGenerated || {
@@ -1005,6 +1043,7 @@ export const scheduledDailyBusinessNotifications = onSchedule(
         totalDailyExpenses,
         expensesCount: dailyExpenses.length,
         dailyProfitOrLoss,
+        hasReliableDailyCostData,
         previousDaySummary,
         productsSold,
         lowStockProducts,
@@ -1050,8 +1089,10 @@ export const scheduledDailyBusinessNotifications = onSchedule(
 
       if (cats.dailySummary) {
         const prio: 'high' | 'medium' | 'low' =
-          dailyProfitOrLoss < 0 && (totalDailyExpenses > 0 || dailyCogs > 0)
-            ? prevProfitOrLoss < 0
+          dailyProfitOrLoss !== null &&
+          dailyProfitOrLoss < 0 &&
+          (totalDailyExpenses > 0 || (dailyCogs ?? 0) > 0)
+            ? prevProfitOrLoss !== null && prevProfitOrLoss < 0
               ? 'high'
               : 'medium'
             : 'low';

@@ -26,7 +26,9 @@ export function isChunkLoadError(error: unknown): boolean {
     message.includes('importing a module script failed') ||
     message.includes('loading chunk') ||
     message.includes('loading css chunk') ||
-    message.includes('unable to preload css')
+    message.includes('unable to preload css') ||
+    message.includes("cannot read properties of null (reading 'usecontext')") ||
+    message.includes('invalid hook call')
   );
 }
 

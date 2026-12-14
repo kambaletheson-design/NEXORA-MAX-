@@ -3993,6 +3993,671 @@ function buildFallbackWeeklyAiAnalysis(report, language = "en") {
   };
 }
 
+// src/types/domain.ts
+var LANGUAGE_OPTIONS = [
+  { code: "sw", nativeName: "Kiswahili", englishName: "Swahili", dir: "ltr", intlLocale: "sw-TZ" },
+  { code: "en", nativeName: "English", englishName: "English", dir: "ltr", intlLocale: "en-US" },
+  { code: "fr", nativeName: "Fran\xE7ais", englishName: "French", dir: "ltr", intlLocale: "fr-FR" },
+  { code: "ar", nativeName: "\u0627\u0644\u0639\u0631\u0628\u064A\u0629", englishName: "Arabic", dir: "rtl", intlLocale: "ar-SA" },
+  { code: "es", nativeName: "Espa\xF1ol", englishName: "Spanish", dir: "ltr", intlLocale: "es-ES" },
+  { code: "pt", nativeName: "Portugu\xEAs", englishName: "Portuguese", dir: "ltr", intlLocale: "pt-BR" },
+  { code: "de", nativeName: "Deutsch", englishName: "German", dir: "ltr", intlLocale: "de-DE" },
+  { code: "zh", nativeName: "\u4E2D\u6587", englishName: "Chinese", dir: "ltr", intlLocale: "zh-CN" },
+  { code: "ja", nativeName: "\u65E5\u672C\u8A9E", englishName: "Japanese", dir: "ltr", intlLocale: "ja-JP" },
+  { code: "hi", nativeName: "\u0939\u093F\u0928\u094D\u0926\u0940", englishName: "Hindi", dir: "ltr", intlLocale: "hi-IN" },
+  { code: "it", nativeName: "Italiano", englishName: "Italian", dir: "ltr", intlLocale: "it-IT" },
+  { code: "ru", nativeName: "\u0420\u0443\u0441\u0441\u043A\u0438\u0439", englishName: "Russian", dir: "ltr", intlLocale: "ru-RU" },
+  { code: "tr", nativeName: "T\xFCrk\xE7e", englishName: "Turkish", dir: "ltr", intlLocale: "tr-TR" },
+  { code: "id", nativeName: "Bahasa Indonesia", englishName: "Indonesian", dir: "ltr", intlLocale: "id-ID" },
+  { code: "ko", nativeName: "\uD55C\uAD6D\uC5B4", englishName: "Korean", dir: "ltr", intlLocale: "ko-KR" }
+];
+var SUPPORTED_LANGUAGES = LANGUAGE_OPTIONS.map((o) => o.code);
+var SUPPORTED_LANGUAGE_SET = new Set(SUPPORTED_LANGUAGES);
+var LANGUAGE_ALIASES = {
+  in: "id",
+  ind: "id",
+  jpn: "ja",
+  zho: "zh",
+  chi: "zh",
+  ara: "ar",
+  swa: "sw",
+  eng: "en",
+  fra: "fr",
+  fre: "fr",
+  spa: "es",
+  por: "pt",
+  deu: "de",
+  ger: "de",
+  hin: "hi",
+  ita: "it",
+  rus: "ru",
+  tur: "tr",
+  kor: "ko"
+};
+function tryParseSupportedLanguage(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  const base = trimmed.split(/[-_]/)[0] || "";
+  if (SUPPORTED_LANGUAGE_SET.has(base)) {
+    return base;
+  }
+  return LANGUAGE_ALIASES[base] ?? null;
+}
+function normalizeSupportedLanguage(raw, fallback = "en") {
+  return tryParseSupportedLanguage(raw) ?? fallback;
+}
+
+// shared/businessBrainEngine.ts
+function round23(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100) / 100;
+}
+function formatAmount(amount, currency) {
+  const zeroDec = ["TZS", "KES", "UGX", "RWF", "JPY", "KRW"].includes(currency.toUpperCase());
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: currency || "TZS",
+      minimumFractionDigits: zeroDec ? 0 : 2,
+      maximumFractionDigits: zeroDec ? 0 : 2
+    }).format(Number.isFinite(amount) ? amount : 0);
+  } catch {
+    return `${currency || ""} ${round23(amount).toLocaleString("en-US")}`.trim();
+  }
+}
+function isIsoDateLike3(v) {
+  return typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v.trim());
+}
+function resolveDateInTimezone(date, timezone) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone || "UTC",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).formatToParts(date);
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+  }
+  return date.toISOString().slice(0, 10);
+}
+function addDaysIso3(isoDate, deltaDays) {
+  const dt = /* @__PURE__ */ new Date(`${isoDate.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return isoDate.slice(0, 10);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+function diffDaysIso3(fromIso, toIso) {
+  const a = (/* @__PURE__ */ new Date(`${fromIso.slice(0, 10)}T12:00:00Z`)).getTime();
+  const b = (/* @__PURE__ */ new Date(`${toIso.slice(0, 10)}T12:00:00Z`)).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((b - a) / 864e5);
+}
+function getMondayStartIso(isoDate) {
+  const dt = /* @__PURE__ */ new Date(`${isoDate.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return isoDate.slice(0, 10);
+  const dow = dt.getUTCDay();
+  const diff = dow === 0 ? -6 : 1 - dow;
+  dt.setUTCDate(dt.getUTCDate() + diff);
+  return dt.toISOString().slice(0, 10);
+}
+function getMonthBounds(isoDate) {
+  const year = Number(isoDate.slice(0, 4));
+  const month = Number(isoDate.slice(5, 7));
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return { start: isoDate, end: isoDate, prevStart: isoDate, prevEnd: isoDate };
+  }
+  const start = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-01`;
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const end = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+  const prevMonthDate = new Date(Date.UTC(year, month - 2, 1));
+  const py = prevMonthDate.getUTCFullYear();
+  const pm = prevMonthDate.getUTCMonth() + 1;
+  const prevStart = `${String(py).padStart(4, "0")}-${String(pm).padStart(2, "0")}-01`;
+  const prevLastDay = new Date(Date.UTC(py, pm, 0)).getUTCDate();
+  const prevEnd = `${String(py).padStart(4, "0")}-${String(pm).padStart(2, "0")}-${String(prevLastDay).padStart(2, "0")}`;
+  return { start, end, prevStart, prevEnd };
+}
+function resolveRecordDate(raw, createdAt, tz) {
+  if (isIsoDateLike3(raw)) return raw.trim().slice(0, 10);
+  if (typeof createdAt === "string" && createdAt.trim()) {
+    const parsed = new Date(createdAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      return resolveDateInTimezone(parsed, tz);
+    }
+    if (isIsoDateLike3(createdAt)) return createdAt.trim().slice(0, 10);
+  }
+  return "";
+}
+function evaluateSaleCost(sale, productById) {
+  const items = Array.isArray(sale.items) ? sale.items : [];
+  if (items.length > 0) {
+    let allItemsHaveCost = true;
+    let sumCost = 0;
+    for (const item of items) {
+      const qty = Math.max(0, Number(item.quantity || 0));
+      const directCost = Number(item.costPrice);
+      const prodCost = Number(productById.get(item.productId || "")?.costPrice);
+      if (Number.isFinite(directCost) && directCost > 0) {
+        sumCost += qty * directCost;
+      } else if (Number.isFinite(prodCost) && prodCost > 0) {
+        sumCost += qty * prodCost;
+      } else if (qty > 0) {
+        allItemsHaveCost = false;
+      }
+    }
+    if (allItemsHaveCost && sumCost > 0) {
+      return { hasReliableCost: true, costTotal: round23(sumCost) };
+    }
+    const explicitTotalCost2 = Number(sale.totalCost);
+    if (Number.isFinite(explicitTotalCost2) && explicitTotalCost2 > 0) {
+      return { hasReliableCost: true, costTotal: round23(explicitTotalCost2) };
+    }
+    return { hasReliableCost: false, costTotal: round23(sumCost) };
+  }
+  const explicitTotalCost = Number(sale.totalCost);
+  if (Number.isFinite(explicitTotalCost) && explicitTotalCost > 0) {
+    return { hasReliableCost: true, costTotal: round23(explicitTotalCost) };
+  }
+  return { hasReliableCost: false, costTotal: 0 };
+}
+function computePeriodMetrics(params) {
+  const { label, startDate, endDate, productById } = params;
+  const pSales = params.sales.filter((x) => x.date >= startDate && x.date <= endDate);
+  const pExpenses = params.expenses.filter((x) => x.date >= startDate && x.date <= endDate);
+  const pIncomes = params.incomes.filter((x) => x.date >= startDate && x.date <= endDate);
+  const salesRevenue = round23(pSales.reduce((a, x) => a + Math.max(0, Number(x.sale.totalAmount || 0)), 0));
+  const otherIncome = round23(pIncomes.reduce((a, x) => a + Math.max(0, Number(x.income.amount || 0)), 0));
+  const totalRevenue = round23(salesRevenue + otherIncome);
+  const cashCollected = round23(
+    pSales.reduce((a, x) => a + Math.max(0, Number(x.sale.amountPaid || 0)), 0) + otherIncome
+  );
+  const expensesTotal = round23(pExpenses.reduce((a, x) => a + Math.max(0, Number(x.expense.amount || 0)), 0));
+  let salesWithCostCount = 0;
+  let knownCostSum = 0;
+  for (const x of pSales) {
+    const evalCost = evaluateSaleCost(x.sale, productById);
+    if (evalCost.hasReliableCost) {
+      salesWithCostCount += 1;
+      knownCostSum += evalCost.costTotal;
+    }
+  }
+  let costReliability = "no_sales";
+  let basis = "actual";
+  let costCoveragePct = 0;
+  let cogs = 0;
+  let grossProfit = 0;
+  let netProfit = round23(otherIncome - expensesTotal);
+  let profitMarginPct = totalRevenue > 0 ? round23(netProfit / totalRevenue * 100) : null;
+  if (pSales.length > 0) {
+    costCoveragePct = round23(salesWithCostCount / pSales.length * 100);
+    if (salesWithCostCount === pSales.length) {
+      costReliability = "reliable";
+      basis = "actual";
+      cogs = round23(knownCostSum);
+      grossProfit = round23(salesRevenue - cogs);
+      netProfit = round23(grossProfit + otherIncome - expensesTotal);
+      profitMarginPct = totalRevenue > 0 ? round23(netProfit / totalRevenue * 100) : null;
+    } else if (salesWithCostCount > 0) {
+      costReliability = "partial";
+      basis = "estimated";
+      cogs = round23(knownCostSum);
+      grossProfit = round23(salesRevenue - cogs);
+      netProfit = round23(grossProfit + otherIncome - expensesTotal);
+      profitMarginPct = totalRevenue > 0 ? round23(netProfit / totalRevenue * 100) : null;
+    } else {
+      costReliability = "missing";
+      basis = "incomplete";
+      cogs = null;
+      grossProfit = null;
+      netProfit = null;
+      profitMarginPct = null;
+    }
+  }
+  return {
+    label,
+    startDate,
+    endDate,
+    salesCount: pSales.length,
+    salesRevenue,
+    otherIncome,
+    totalRevenue,
+    cashCollected,
+    expensesTotal,
+    expensesCount: pExpenses.length,
+    cogs,
+    grossProfit,
+    netProfit,
+    profitMarginPct,
+    salesWithCostCount,
+    costCoveragePct,
+    costReliability,
+    basis
+  };
+}
+function localizedCopy(lang) {
+  if (lang === "sw") {
+    return {
+      lowStockTitle: (n) => `Bidhaa ${n} ziko chini ya kiwango au zimeisha`,
+      outOfStockDetail: (names) => `Zimeisha au ziko karibu kuisha: ${names}.`,
+      debtOverdueTitle: (n) => `Madeni ${n} yamechelewa au yanaisha leo`,
+      debtDueSoonTitle: (n) => `Madeni ${n} yanatakiwa kulipwa ndani ya siku 7`,
+      salesUpTitle: (pct) => `Mauzo yameongezeka kwa ${pct}% (siku 7)`,
+      salesDownTitle: (pct) => `Mauzo yameshuka kwa ${Math.abs(pct)}% (siku 7)`,
+      expenseSpikeTitle: (pct) => `Matumizi yamepanda kwa ${pct}% (siku 7)`,
+      missingCostTitle: (n) => `Bidhaa ${n} hazina bei ya kununulia (cost price)`,
+      missingDueTitle: (n) => `Madeni ${n} hayana tarehe ya kulipwa`,
+      missingPhoneTitle: (n) => `Wateja ${n} hawana namba ya simu`,
+      noSalesTitle: "Hakuna mauzo yaliyorekodiwa bado",
+      noProductsTitle: "Hakuna bidhaa zilizosajiliwa bado",
+      advMissingCost: {
+        title: "Kamilisha bei ya gharama (cost price) ili kupata faida sahihi",
+        observation: (missing, total) => `Bidhaa ${missing} kati ya ${total} hazina bei ya manunuzi iliyoaminika.`,
+        why: "Bila bei halisi ya gharama, AI haiwezi kuhesabu faida halisi ya biashara bila kutoa takwimu zisizo sahihi.",
+        action: "Fungua Stoo na weka bei halisi ya kununulia kwa kila bidhaa unayouza."
+      },
+      advLowStock: {
+        title: "Agiza upya bidhaa zinazokaribia kuisha stoo",
+        observation: (name, qty, min, unit) => `${name} ina ${qty} ${unit} pekee (kiwango cha chini: ${min}).`,
+        why: "Kuishiwa bidhaa zinazouzwa kunapoteza mauzo na kuwafanya wateja kuhamia kwa washindani.",
+        action: "Kagua orodha ya stoo ndogo na panga manunuzi mapya baada ya kuthibitisha."
+      },
+      advCustomerDebt: {
+        title: "Fuatilia madeni ya wateja yaliyo wazi",
+        observation: (amt, count, overdue) => `Wateja wanadaiwa ${amt} kwenye ankara ${count} (${overdue} zimechelewa).`,
+        why: "Kukusanya madeni kwa wakati kunaongeza mtiririko wa pesa na uwezo wa kuongeza stoo.",
+        action: "Tuma vikumbusho vya heshima kwa wateja waliochelewa kupitia NEXORA CONNECT au simu."
+      },
+      advExpenseSpike: {
+        title: "Kagua ongezeko la matumizi ya wiki hii",
+        observation: (pct, curr, prev) => `Matumizi ya siku 7 zilizopita (${curr}) yamepanda kwa ${pct}% kutoka ${prev}.`,
+        why: "Ongezeko la ghafla la matumizi linapunguza faida na pesa za uendeshaji.",
+        action: "Fungua Matumizi na kagua aina kubwa za gharama zilizoongezeka wiki hii."
+      },
+      advSalesDrop: {
+        title: "Chunguza kushuka kwa mauzo ya wiki hii",
+        observation: (pct, curr, prev) => `Mauzo ya siku 7 zilizopita (${curr}) yameshuka kwa ${Math.abs(pct)}% kutoka ${prev}.`,
+        why: "Kutambua sababu mapema kunasaidia kurejesha kasi ya mauzo kabla mwezi haujaisha.",
+        action: "Kagua bidhaa zinazouza zaidi, upatikanaji wa stoo, na fuatilia wateja wa kawaida."
+      },
+      advTopSeller: {
+        title: "Linda upatikanaji wa bidhaa zinazoongoza kwa mauzo",
+        observation: (name, units, unit, rev) => `${name} imeongoza katika siku 30 zilizopita kwa kuuzwa ${units} ${unit} (${rev}).`,
+        why: "Bidhaa zinazoongoza ndizo zinazoleta sehemu kubwa ya mapato yako ya kila mwezi.",
+        action: "Hakikisha bidhaa hii haikosi stoo na fikiria kuongeza wateja wa jumla."
+      },
+      advFirstSteps: {
+        title: "Anza kuijenga historia ya biashara yako",
+        observation: "Bado hakuna miamala ya kutosha ya mauzo kuchambua mwenendo.",
+        why: "Kurekodi mauzo, gharama, na stoo halisi kunamwezesha Mshauri wa AI kutoa ushauri wa kina.",
+        action: "Sajili bidhaa zenye bei ya gharama na rekodi mauzo ya leo."
+      }
+    };
+  }
+  if (lang === "fr") {
+    return {
+      lowStockTitle: (n) => `${n} produit(s) en stock faible ou \xE9puis\xE9`,
+      outOfStockDetail: (names) => `Produits concern\xE9s : ${names}.`,
+      debtOverdueTitle: (n) => `${n} dette(s) en retard ou dues aujourd\u2019hui`,
+      debtDueSoonTitle: (n) => `${n} dette(s) \xE0 \xE9ch\xE9ance sous 7 jours`,
+      salesUpTitle: (pct) => `Ventes en hausse de ${pct}% (7 j)`,
+      salesDownTitle: (pct) => `Ventes en baisse de ${Math.abs(pct)}% (7 j)`,
+      expenseSpikeTitle: (pct) => `D\xE9penses en hausse de ${pct}% (7 j)`,
+      missingCostTitle: (n) => `${n} produit(s) sans prix de revient`,
+      missingDueTitle: (n) => `${n} dette(s) sans date d\u2019\xE9ch\xE9ance`,
+      missingPhoneTitle: (n) => `${n} client(s) sans t\xE9l\xE9phone`,
+      noSalesTitle: "Aucune vente enregistr\xE9e",
+      noProductsTitle: "Aucun produit enregistr\xE9",
+      advMissingCost: {
+        title: "Renseignez les prix de revient pour fiabiliser la marge",
+        observation: (missing, total) => `${missing} produit(s) sur ${total} n\u2019ont pas de prix d\u2019achat fiable.`,
+        why: "Sans co\xFBt r\xE9el, l\u2019IA ne calcule pas de b\xE9n\xE9fice afin d\u2019\xE9viter des chiffres trompeurs.",
+        action: "Ouvrez Stock et saisissez le co\xFBt d\u2019achat r\xE9el pour chaque produit."
+      },
+      advLowStock: {
+        title: "R\xE9approvisionnez les produits critiques",
+        observation: (name, qty, min, unit) => `${name} : ${qty} ${unit} restant(s) (seuil min : ${min}).`,
+        why: "Une rupture de stock fait perdre des ventes imm\xE9diates.",
+        action: "Validez une commande de r\xE9approvisionnement depuis Stock ou Achats."
+      },
+      advCustomerDebt: {
+        title: "Relancez les cr\xE9ances clients ouvertes",
+        observation: (amt, count, overdue) => `Les clients doivent ${amt} sur ${count} dossier(s) (${overdue} en retard).`,
+        why: "Un encaissement rapide s\xE9curise votre tr\xE9sorerie.",
+        action: "Contactez en priorit\xE9 les clients en retard via NEXORA CONNECT."
+      },
+      advExpenseSpike: {
+        title: "V\xE9rifiez la hausse des d\xE9penses cette semaine",
+        observation: (pct, curr, prev) => `Les d\xE9penses des 7 derniers jours (${curr}) ont augment\xE9 de ${pct}% vs ${prev}.`,
+        why: "Une hausse soudaine p\xE8se sur votre tr\xE9sorerie.",
+        action: "Ouvrez D\xE9penses pour auditer les postes qui ont augment\xE9."
+      },
+      advSalesDrop: {
+        title: "Analysez le ralentissement des ventes",
+        observation: (pct, curr, prev) => `Les ventes des 7 derniers jours (${curr}) reculent de ${Math.abs(pct)}% vs ${prev}.`,
+        why: "R\xE9agir t\xF4t permet de redresser le chiffre d\u2019affaires mensuel.",
+        action: "V\xE9rifiez vos meilleures ventes, vos stocks et relancez vos clients fid\xE8les."
+      },
+      advTopSeller: {
+        title: "S\xE9curisez vos meilleures ventes",
+        observation: (name, units, unit, rev) => `${name} domine sur 30 jours avec ${units} ${unit} vendues (${rev}).`,
+        why: "Vos produits phares portent l\u2019essentiel du revenu mensuel.",
+        action: "Maintenez un stock de s\xE9curit\xE9 sur cet article."
+      },
+      advFirstSteps: {
+        title: "Construisez votre historique commercial",
+        observation: "Pas encore assez de ventes pour analyser les tendances.",
+        why: "Des donn\xE9es r\xE9elles permettent des recommandations fiables.",
+        action: "Ajoutez vos produits avec prix de revient et enregistrez vos ventes du jour."
+      }
+    };
+  }
+  return {
+    lowStockTitle: (n) => `${n} product(s) low or out of stock`,
+    outOfStockDetail: (names) => `Priority items: ${names}.`,
+    debtOverdueTitle: (n) => `${n} debt(s) overdue or due today`,
+    debtDueSoonTitle: (n) => `${n} debt(s) due within 7 days`,
+    salesUpTitle: (pct) => `Sales rose ${pct}% (last 7 days)`,
+    salesDownTitle: (pct) => `Sales dropped ${Math.abs(pct)}% (last 7 days)`,
+    expenseSpikeTitle: (pct) => `Expenses jumped ${pct}% (last 7 days)`,
+    missingCostTitle: (n) => `${n} product(s) missing cost price`,
+    missingDueTitle: (n) => `${n} open debt(s) missing a due date`,
+    missingPhoneTitle: (n) => `${n} customer(s) missing phone number`,
+    noSalesTitle: "No sales recorded yet",
+    noProductsTitle: "No products added yet",
+    advMissingCost: {
+      title: "Add reliable cost prices to unlock true P&L",
+      observation: (missing, total) => `${missing} of ${total} active product(s) do not have a reliable purchase cost price.`,
+      why: "Without accurate cost data, profit cannot be calculated honestly \u2014 hiding true margins.",
+      action: "Open Inventory and enter each product\u2019s real unit cost price."
+    },
+    advLowStock: {
+      title: "Restock products running critically low",
+      observation: (name, qty, min, unit) => `${name} has ${qty} ${unit} left (minimum level: ${min}).`,
+      why: "Stockouts on active items directly cause lost revenue and send buyers elsewhere.",
+      action: "Review low-stock items in Inventory and approve a replenishment order."
+    },
+    advCustomerDebt: {
+      title: "Prioritize collecting open customer receivables",
+      observation: (amt, count, overdue) => `Customers currently owe ${amt} across ${count} open record(s) (${overdue} overdue).`,
+      why: "Faster collections improve working capital so you can restock without borrowing.",
+      action: "Follow up with overdue customers first via NEXORA CONNECT or phone."
+    },
+    advExpenseSpike: {
+      title: "Audit this week\u2019s expense increase",
+      observation: (pct, curr, prev) => `Operating expenses in the last 7 days (${curr}) rose ${pct}% vs prior 7 days (${prev}).`,
+      why: "Unchecked cost spikes quietly erode cash flow and operating sustainability.",
+      action: "Open Expenses and verify which categories drove the jump before approving new spend."
+    },
+    advSalesDrop: {
+      title: "Investigate the 7-day sales decline",
+      observation: (pct, curr, prev) => `Sales over the last 7 days (${curr}) dropped ${Math.abs(pct)}% compared to the prior 7 days (${prev}).`,
+      why: "Catching a slowdown early helps recover monthly revenue before closing.",
+      action: "Check top-seller stock levels, pricing, and re-engage repeat buyers."
+    },
+    advTopSeller: {
+      title: "Protect availability of your top-selling product",
+      observation: (name, units, unit, rev) => `${name} led the past 30 days with ${units} ${unit} sold (${rev} revenue).`,
+      why: "Your top SKU drives a disproportionate share of cash inflow and customer retention.",
+      action: "Keep extra buffer stock for this SKU and feature it in repeat-order follow-ups."
+    },
+    advFirstSteps: {
+      title: "Build your live business record history",
+      observation: "There are not enough recorded sales yet to detect meaningful business trends.",
+      why: "Grounded insights and growth recommendations only come from verified sales, stock, and expense entries.",
+      action: "Add your products with real cost prices and log today\u2019s sales."
+    }
+  };
+}
+function computeBusinessBrainSnapshot(params) {
+  const lang = normalizeSupportedLanguage(params.language || "en", "en");
+  const copy = localizedCopy(lang);
+  const timezone = params.timezone || "Africa/Dar_es_Salaam";
+  const currency = params.currency || "TZS";
+  const todayDate = isIsoDateLike3(params.todayDate) ? params.todayDate.trim().slice(0, 10) : resolveDateInTimezone(/* @__PURE__ */ new Date(), timezone);
+  const activeProducts = (params.products || []).filter((p) => p && p.status !== "archived");
+  const productById = new Map(activeProducts.map((p) => [p.id, p]));
+  const datedSales = (params.sales || []).filter((s) => s && (!s.businessId || s.businessId === params.businessId)).map((sale) => ({ sale, date: resolveRecordDate(sale.saleDate, sale.createdAt, timezone) })).filter((x) => Boolean(x.date));
+  const datedExpenses = (params.expenses || []).filter((e) => e && (!e.businessId || e.businessId === params.businessId)).map((expense) => ({ expense, date: resolveRecordDate(expense.expenseDate, expense.createdAt, timezone) })).filter((x) => Boolean(x.date));
+  const datedIncomes = (params.incomes || []).filter((i) => i && (!i.businessId || i.businessId === params.businessId)).map((income) => ({ income, date: resolveRecordDate(income.incomeDate, income.createdAt, timezone) })).filter((x) => Boolean(x.date));
+  const weekStart = getMondayStartIso(todayDate);
+  const weekEnd = addDaysIso3(weekStart, 6);
+  const rolling7Start = addDaysIso3(todayDate, -6);
+  const prev7Start = addDaysIso3(todayDate, -13);
+  const prev7End = addDaysIso3(todayDate, -7);
+  const rolling30Start = addDaysIso3(todayDate, -29);
+  const monthBounds = getMonthBounds(todayDate);
+  const today = computePeriodMetrics({ label: "today", startDate: todayDate, endDate: todayDate, sales: datedSales, expenses: datedExpenses, incomes: datedIncomes, productById });
+  const currentWeek = computePeriodMetrics({ label: "current_week", startDate: weekStart, endDate: weekEnd, sales: datedSales, expenses: datedExpenses, incomes: datedIncomes, productById });
+  const rolling7d = computePeriodMetrics({ label: "rolling_7d", startDate: rolling7Start, endDate: todayDate, sales: datedSales, expenses: datedExpenses, incomes: datedIncomes, productById });
+  const prev7d = computePeriodMetrics({ label: "previous_7d", startDate: prev7Start, endDate: prev7End, sales: datedSales, expenses: datedExpenses, incomes: datedIncomes, productById });
+  const currentMonth = computePeriodMetrics({ label: "current_month", startDate: monthBounds.start, endDate: monthBounds.end, sales: datedSales, expenses: datedExpenses, incomes: datedIncomes, productById });
+  const rolling30d = computePeriodMetrics({ label: "rolling_30d", startDate: rolling30Start, endDate: todayDate, sales: datedSales, expenses: datedExpenses, incomes: datedIncomes, productById });
+  const previousMonth = computePeriodMetrics({ label: "previous_month", startDate: monthBounds.prevStart, endDate: monthBounds.prevEnd, sales: datedSales, expenses: datedExpenses, incomes: datedIncomes, productById });
+  let totalUnitsInStock = 0;
+  let productsWithCostCount = 0;
+  let stockRetailValue = 0;
+  let knownStockCostValue = 0;
+  const lowStockAll = [];
+  let outOfStockCount = 0;
+  for (const p of activeProducts) {
+    const qty = Math.max(0, Number(p.quantity || 0));
+    const minLvl = Math.max(0, Number(p.minStockLevel || 0));
+    const sellPrice = Math.max(0, Number(p.sellingPrice || 0));
+    const costPrice = Number(p.costPrice);
+    totalUnitsInStock += qty;
+    stockRetailValue += qty * sellPrice;
+    if (Number.isFinite(costPrice) && costPrice > 0) {
+      productsWithCostCount += 1;
+      knownStockCostValue += qty * costPrice;
+    }
+    if (qty <= 0) outOfStockCount += 1;
+    if (qty <= minLvl) {
+      lowStockAll.push({ productId: p.id, name: p.name, sku: p.sku || "", quantity: round23(qty), minStockLevel: round23(minLvl), unit: p.unit || "pcs" });
+    }
+  }
+  lowStockAll.sort((a, b) => a.quantity - b.quantity);
+  const productsMissingCostCount = Math.max(0, activeProducts.length - productsWithCostCount);
+  const stockCostBasis = activeProducts.length === 0 ? "actual" : productsWithCostCount === activeProducts.length ? "actual" : productsWithCostCount > 0 ? "estimated" : "incomplete";
+  const prodMap = /* @__PURE__ */ new Map();
+  const sales30d = datedSales.filter((x) => x.date >= rolling30Start && x.date <= todayDate);
+  for (const x of sales30d) {
+    const items = Array.isArray(x.sale.items) ? x.sale.items : [];
+    for (const item of items) {
+      const pid = item.productId || item.productName || "item";
+      const prod = productById.get(item.productId || "");
+      const hasCost = Number.isFinite(Number(item.costPrice)) && Number(item.costPrice) > 0 || Number.isFinite(Number(prod?.costPrice)) && Number(prod?.costPrice) > 0;
+      const prev = prodMap.get(pid);
+      if (prev) {
+        prev.unitsSold = round23(prev.unitsSold + Math.max(0, Number(item.quantity || 0)));
+        prev.revenue = round23(prev.revenue + Math.max(0, Number(item.lineTotal || 0)));
+        prev.hasCostData = prev.hasCostData && hasCost;
+      } else {
+        prodMap.set(pid, {
+          productId: pid,
+          name: item.productName || prod?.name || "Item",
+          sku: item.sku || prod?.sku || "",
+          unitsSold: round23(Math.max(0, Number(item.quantity || 0))),
+          revenue: round23(Math.max(0, Number(item.lineTotal || 0))),
+          currentStock: prod ? round23(Math.max(0, Number(prod.quantity || 0))) : null,
+          unit: item.unit || prod?.unit || "pcs",
+          hasCostData: hasCost
+        });
+      }
+    }
+  }
+  const topProducts30d = Array.from(prodMap.values()).sort((a, b) => b.revenue - a.revenue || b.unitsSold - a.unitsSold).slice(0, 8);
+  const openDebts = (params.debts || []).filter(
+    (d) => d && (!d.businessId || d.businessId === params.businessId) && d.status !== "paid" && Number(d.remainingBalance || 0) > 0
+  );
+  const openCustomerDebts = openDebts.filter((d) => d.debtType === "customer");
+  const openBusinessDebts = openDebts.filter((d) => d.debtType === "business");
+  const classifyDebt = (d) => {
+    const cleanDue = isIsoDateLike3(d.dueDate) ? d.dueDate.trim().slice(0, 10) : null;
+    if (!cleanDue) {
+      return { id: d.id, debtType: d.debtType === "business" ? "business" : "customer", counterpartyName: d.counterpartyName || "Unknown", remainingBalance: round23(Number(d.remainingBalance || 0)), dueDate: null, daysUntilDue: null, urgency: "no_due_date" };
+    }
+    const daysUntilDue = diffDaysIso3(todayDate, cleanDue);
+    const urgency = daysUntilDue < 0 ? "overdue" : daysUntilDue === 0 ? "due_today" : daysUntilDue <= 7 ? "due_soon" : "upcoming";
+    return { id: d.id, debtType: d.debtType === "business" ? "business" : "customer", counterpartyName: d.counterpartyName || "Unknown", remainingBalance: round23(Number(d.remainingBalance || 0)), dueDate: cleanDue, daysUntilDue, urgency };
+  };
+  const classifiedDebts = openDebts.map(classifyDebt);
+  const customerOverdue = classifiedDebts.filter((d) => d.debtType === "customer" && d.urgency === "overdue");
+  const businessOverdue = classifiedDebts.filter((d) => d.debtType === "business" && d.urgency === "overdue");
+  const missingDueDateCount = classifiedDebts.filter((d) => d.urgency === "no_due_date").length;
+  const urgencyRank = { overdue: 0, due_today: 1, due_soon: 2, upcoming: 3, no_due_date: 4 };
+  const upcomingDeadlines = [...classifiedDebts].sort((a, b) => {
+    const rDiff = urgencyRank[a.urgency] - urgencyRank[b.urgency];
+    if (rDiff !== 0) return rDiff;
+    if (a.daysUntilDue !== null && b.daysUntilDue !== null) return a.daysUntilDue - b.daysUntilDue;
+    return b.remainingBalance - a.remainingBalance;
+  }).slice(0, 10);
+  const creditSalesReceivablesTotal = round23(
+    (params.sales || []).filter((s) => s && (!s.businessId || s.businessId === params.businessId)).reduce((a, s) => a + Math.max(0, Number(s.balanceDue || 0)), 0)
+  );
+  const exp30d = datedExpenses.filter((x) => x.date >= rolling30Start && x.date <= todayDate);
+  const expCatMap = /* @__PURE__ */ new Map();
+  for (const x of exp30d) {
+    const cat = String(x.expense.category || "other");
+    expCatMap.set(cat, round23((expCatMap.get(cat) || 0) + Math.max(0, Number(x.expense.amount || 0))));
+  }
+  const topCategories30d = Array.from(expCatMap.entries()).map(([category, amount]) => ({ category, amount, percentage: rolling30d.expensesTotal > 0 ? round23(amount / rolling30d.expensesTotal * 100) : 0 })).sort((a, b) => b.amount - a.amount).slice(0, 6);
+  const expChangePct = prev7d.expensesTotal > 0 ? round23((rolling7d.expensesTotal - prev7d.expensesTotal) / prev7d.expensesTotal * 100) : null;
+  const salesChangePct = prev7d.salesRevenue > 0 ? round23((rolling7d.salesRevenue - prev7d.salesRevenue) / prev7d.salesRevenue * 100) : null;
+  const daily7d = [];
+  for (let offset = -6; offset <= 0; offset += 1) {
+    const date = addDaysIso3(todayDate, offset);
+    const daySales = datedSales.filter((x) => x.date === date);
+    const dayExp = datedExpenses.filter((x) => x.date === date);
+    daily7d.push({
+      date,
+      salesRevenue: round23(daySales.reduce((a, x) => a + Math.max(0, Number(x.sale.totalAmount || 0)), 0)),
+      expensesTotal: round23(dayExp.reduce((a, x) => a + Math.max(0, Number(x.expense.amount || 0)), 0)),
+      salesCount: daySales.length
+    });
+  }
+  const customers = (params.customers || []).filter((c) => c && (!c.businessId || c.businessId === params.businessId));
+  const customersMissingPhoneCount = customers.filter((c) => !String(c.phone || "").trim()).length;
+  const missingRecords = {
+    productsMissingCostCount,
+    customersMissingPhoneCount,
+    debtsMissingDueDateCount: missingDueDateCount,
+    noProductsYet: activeProducts.length === 0,
+    noSalesYet: datedSales.length === 0,
+    noExpensesYet: datedExpenses.length === 0
+  };
+  const proactiveAlerts = [];
+  if (lowStockAll.length > 0) {
+    const sample = lowStockAll.slice(0, 3).map((i) => `${i.name} (${i.quantity} ${i.unit})`).join(", ");
+    proactiveAlerts.push({ id: "alert-low-stock", category: "low_stock", severity: outOfStockCount > 0 ? "critical" : "warning", title: copy.lowStockTitle(lowStockAll.length), detail: copy.outOfStockDetail(sample), metricValue: `${lowStockAll.length} item(s)`, route: "/inventory" });
+  }
+  const urgentDebts = classifiedDebts.filter((d) => d.urgency === "overdue" || d.urgency === "due_today");
+  const dueSoonDebts = classifiedDebts.filter((d) => d.urgency === "due_soon");
+  if (urgentDebts.length > 0) {
+    const totalUrgent = round23(urgentDebts.reduce((a, d) => a + d.remainingBalance, 0));
+    proactiveAlerts.push({ id: "alert-debt-urgent", category: "debt_deadline", severity: "critical", title: copy.debtOverdueTitle(urgentDebts.length), detail: urgentDebts.slice(0, 3).map((d) => `${d.counterpartyName} (${formatAmount(d.remainingBalance, currency)})`).join(", "), metricValue: formatAmount(totalUrgent, currency), route: "/debts" });
+  } else if (dueSoonDebts.length > 0) {
+    const totalSoon = round23(dueSoonDebts.reduce((a, d) => a + d.remainingBalance, 0));
+    proactiveAlerts.push({ id: "alert-debt-soon", category: "debt_deadline", severity: "warning", title: copy.debtDueSoonTitle(dueSoonDebts.length), detail: dueSoonDebts.slice(0, 3).map((d) => `${d.counterpartyName} (${d.dueDate})`).join(", "), metricValue: formatAmount(totalSoon, currency), route: "/debts" });
+  }
+  if (salesChangePct !== null && Math.abs(salesChangePct) >= 20) {
+    proactiveAlerts.push({ id: "alert-sales-change", category: "sales_change", severity: salesChangePct < 0 ? "warning" : "info", title: salesChangePct < 0 ? copy.salesDownTitle(salesChangePct) : copy.salesUpTitle(salesChangePct), detail: `${formatAmount(rolling7d.salesRevenue, currency)} vs ${formatAmount(prev7d.salesRevenue, currency)}`, metricValue: `${salesChangePct > 0 ? "+" : ""}${salesChangePct}%`, route: "/sales" });
+  }
+  if (expChangePct !== null && expChangePct >= 25 && rolling7d.expensesTotal > 0) {
+    proactiveAlerts.push({ id: "alert-expense-spike", category: "expense_spike", severity: "warning", title: copy.expenseSpikeTitle(expChangePct), detail: `${formatAmount(rolling7d.expensesTotal, currency)} vs ${formatAmount(prev7d.expensesTotal, currency)}`, metricValue: `+${expChangePct}%`, route: "/expenses" });
+  }
+  if (productsMissingCostCount > 0) {
+    proactiveAlerts.push({ id: "alert-missing-cost", category: "missing_records", severity: "warning", title: copy.missingCostTitle(productsMissingCostCount), detail: `${productsWithCostCount}/${activeProducts.length} active products have verified cost prices.`, metricValue: `${productsMissingCostCount}`, route: "/inventory" });
+  }
+  if (missingDueDateCount > 0) {
+    proactiveAlerts.push({ id: "alert-missing-due", category: "missing_records", severity: "info", title: copy.missingDueTitle(missingDueDateCount), detail: `${missingDueDateCount} open debt record(s) need payment dates for deadline reminders.`, metricValue: `${missingDueDateCount}`, route: "/debts" });
+  }
+  if (customersMissingPhoneCount > 0) {
+    proactiveAlerts.push({ id: "alert-missing-phone", category: "missing_records", severity: "info", title: copy.missingPhoneTitle(customersMissingPhoneCount), detail: `${customersMissingPhoneCount}/${customers.length} customer profiles lack a phone number.`, metricValue: `${customersMissingPhoneCount}`, route: "/customers" });
+  }
+  if (missingRecords.noProductsYet) {
+    proactiveAlerts.push({ id: "alert-no-products", category: "missing_records", severity: "info", title: copy.noProductsTitle, detail: "Add products with selling & cost prices to unlock inventory and margin tracking.", metricValue: "0", route: "/inventory" });
+  }
+  if (missingRecords.noSalesYet) {
+    proactiveAlerts.push({ id: "alert-no-sales", category: "missing_records", severity: "info", title: copy.noSalesTitle, detail: "Record your first sale to enable daily, weekly, and monthly trend analysis.", metricValue: "0", route: "/sales" });
+  }
+  const growthAdvisor = [];
+  if (datedSales.length === 0) {
+    growthAdvisor.push({ id: "grow-first-steps", category: "data_quality", priority: "high", basis: "incomplete", title: copy.advFirstSteps.title, observation: copy.advFirstSteps.observation, supportingData: `Products: ${activeProducts.length}, Sales: 0, Expenses: ${datedExpenses.length}.`, whyItMatters: copy.advFirstSteps.why, suggestedAction: copy.advFirstSteps.action, route: activeProducts.length === 0 ? "/inventory" : "/sales" });
+  }
+  if (productsMissingCostCount > 0 && activeProducts.length > 0) {
+    growthAdvisor.push({ id: "grow-missing-cost", category: "profitability", priority: "high", basis: "incomplete", title: copy.advMissingCost.title, observation: copy.advMissingCost.observation(productsMissingCostCount, activeProducts.length), supportingData: `Cost coverage (30d sales): ${rolling30d.costCoveragePct}% (${rolling30d.salesWithCostCount}/${rolling30d.salesCount} sales).`, whyItMatters: copy.advMissingCost.why, suggestedAction: copy.advMissingCost.action, route: "/inventory" });
+  }
+  if (lowStockAll.length > 0) {
+    const topLow = lowStockAll[0];
+    growthAdvisor.push({ id: "grow-low-stock", category: "inventory", priority: topLow.quantity <= 0 ? "high" : "medium", basis: "actual", title: copy.advLowStock.title, observation: copy.advLowStock.observation(topLow.name, topLow.quantity, topLow.minStockLevel, topLow.unit), supportingData: `${lowStockAll.length} item(s) at or below minimum stock (${outOfStockCount} out of stock).`, whyItMatters: copy.advLowStock.why, suggestedAction: copy.advLowStock.action, route: "/inventory" });
+  }
+  const custDebtTotal = round23(openCustomerDebts.reduce((a, d) => a + Number(d.remainingBalance || 0), 0));
+  if (custDebtTotal > 0) {
+    growthAdvisor.push({ id: "grow-customer-debts", category: "debts", priority: customerOverdue.length > 0 ? "high" : "medium", basis: "actual", title: copy.advCustomerDebt.title, observation: copy.advCustomerDebt.observation(formatAmount(custDebtTotal, currency), openCustomerDebts.length, customerOverdue.length), supportingData: `Overdue: ${formatAmount(round23(customerOverdue.reduce((a, d) => a + d.remainingBalance, 0)), currency)} (${customerOverdue.length} debt(s)).`, whyItMatters: copy.advCustomerDebt.why, suggestedAction: copy.advCustomerDebt.action, route: "/debts" });
+  }
+  if (expChangePct !== null && expChangePct >= 25 && rolling7d.expensesTotal > 0) {
+    growthAdvisor.push({ id: "grow-expense-spike", category: "expenses", priority: "high", basis: "actual", title: copy.advExpenseSpike.title, observation: copy.advExpenseSpike.observation(expChangePct, formatAmount(rolling7d.expensesTotal, currency), formatAmount(prev7d.expensesTotal, currency)), supportingData: topCategories30d[0] ? `Top 30d category: ${topCategories30d[0].category} (${formatAmount(topCategories30d[0].amount, currency)}, ${topCategories30d[0].percentage}%).` : `7d expense count: ${rolling7d.expensesCount}.`, whyItMatters: copy.advExpenseSpike.why, suggestedAction: copy.advExpenseSpike.action, route: "/expenses" });
+  }
+  if (salesChangePct !== null && salesChangePct <= -20) {
+    growthAdvisor.push({ id: "grow-sales-drop", category: "sales", priority: "high", basis: "actual", title: copy.advSalesDrop.title, observation: copy.advSalesDrop.observation(salesChangePct, formatAmount(rolling7d.salesRevenue, currency), formatAmount(prev7d.salesRevenue, currency)), supportingData: `Sales count: ${rolling7d.salesCount} (last 7d) vs ${prev7d.salesCount} (previous 7d).`, whyItMatters: copy.advSalesDrop.why, suggestedAction: copy.advSalesDrop.action, route: "/sales" });
+  }
+  if (topProducts30d.length > 0) {
+    const leader = topProducts30d[0];
+    growthAdvisor.push({ id: "grow-top-seller", category: "sales", priority: "medium", basis: leader.hasCostData ? "actual" : "estimated", title: copy.advTopSeller.title, observation: copy.advTopSeller.observation(leader.name, leader.unitsSold, leader.unit, formatAmount(leader.revenue, currency)), supportingData: `Remaining stock: ${leader.currentStock ?? "unknown"} ${leader.unit}. Cost recorded: ${leader.hasCostData ? "yes" : "no"}.`, whyItMatters: copy.advTopSeller.why, suggestedAction: copy.advTopSeller.action, route: "/inventory" });
+  }
+  return {
+    businessId: params.businessId,
+    businessName: params.businessName,
+    currency,
+    timezone,
+    todayDate,
+    generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    dataSource: params.dataSource || "client_snapshot",
+    today,
+    currentWeek,
+    rolling7d,
+    currentMonth,
+    rolling30d,
+    previousMonth,
+    inventory: {
+      activeProductsCount: activeProducts.length,
+      totalUnitsInStock: round23(totalUnitsInStock),
+      lowStockCount: lowStockAll.length,
+      outOfStockCount,
+      productsWithCostCount,
+      productsMissingCostCount,
+      stockRetailValue: round23(stockRetailValue),
+      stockCostValue: productsWithCostCount > 0 ? round23(knownStockCostValue) : null,
+      stockCostBasis,
+      lowStockItems: lowStockAll.slice(0, 12)
+    },
+    debts: {
+      customerReceivablesTotal: custDebtTotal,
+      customerOpenCount: openCustomerDebts.length,
+      customerOverdueCount: customerOverdue.length,
+      customerOverdueTotal: round23(customerOverdue.reduce((a, d) => a + d.remainingBalance, 0)),
+      businessPayablesTotal: round23(openBusinessDebts.reduce((a, d) => a + Number(d.remainingBalance || 0), 0)),
+      businessOpenCount: openBusinessDebts.length,
+      businessOverdueCount: businessOverdue.length,
+      businessOverdueTotal: round23(businessOverdue.reduce((a, d) => a + d.remainingBalance, 0)),
+      creditSalesReceivablesTotal,
+      upcomingDeadlines,
+      missingDueDateCount
+    },
+    expenses: { topCategories30d, recent7dTotal: rolling7d.expensesTotal, previous7dTotal: prev7d.expensesTotal, changePct: expChangePct },
+    salesTrend: { recent7dTotal: rolling7d.salesRevenue, previous7dTotal: prev7d.salesRevenue, changePct: salesChangePct, daily7d },
+    topProducts30d,
+    missingRecords,
+    proactiveAlerts,
+    growthAdvisor
+  };
+}
+
 // shared/gpsGatewayEngine.ts
 var SUPPORTED_GPS_ADAPTERS = [
   {
@@ -6231,9 +6896,10 @@ function registerGlobalTrackingRoutes(app, ctx) {
             }
           }
           if (shipment) {
+            const linkedVehicleId = shipment.vehicleId;
             const candidateIds = Array.from(
               new Set(
-                [shipmentId, shipment.id, shipment.vehicleId].filter(
+                [shipmentId, shipment.id, linkedVehicleId].filter(
                   (v) => typeof v === "string" && v.trim().length > 0
                 )
               )
@@ -6324,11 +6990,12 @@ function registerGlobalTrackingRoutes(app, ctx) {
       });
       const honestSignalHealth = evalSignal.isLive ? "live" : evalSignal.reason === "stale" ? "gps_signal_lost" : "offline";
       const connectionStatus = evalSignal.isLive ? "live" : evalSignal.reason === "stale" ? "stale" : "offline";
+      const linkedShipmentVehicleId = shipment.vehicleId;
       const responseLiveLocation = hasValidCoords ? {
         id: liveLocation?.id || shipment.id,
         entityType: liveLocation?.entityType || "shipment",
         shipmentId: liveLocation?.shipmentId || shipment.id,
-        ...liveLocation?.vehicleId || shipment.vehicleId ? { vehicleId: liveLocation?.vehicleId || shipment.vehicleId } : {},
+        ...liveLocation?.vehicleId || linkedShipmentVehicleId ? { vehicleId: liveLocation?.vehicleId || linkedShipmentVehicleId } : {},
         ...liveLocation?.deviceId ? { deviceId: liveLocation.deviceId } : {},
         businessId: liveLocation?.businessId || shipment.businessId,
         ownerId: liveLocation?.ownerId || shipment.ownerId,
@@ -7834,6 +8501,10 @@ function createApiApp(options) {
       aiClientPrefixEnvPresent,
       aiKeyConflict: hasGeminiKeyEnv && !isPlaceholderGeminiKey(process.env.GEMINI_API_KEY) && hasGoogleApiKeyEnv && !isPlaceholderGeminiKey(process.env.GOOGLE_API_KEY),
       encryptionConfigured: hasEncryptionKey,
+      cronConfigured: Boolean((process.env.CRON_SECRET || "").trim()),
+      pushServerConfigured: Boolean(
+        (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS || "").trim()
+      ),
       trackingAdaptersCount: SUPPORTED_GPS_ADAPTERS.length,
       satelliteProvidersCount: SATELLITE_DATA_PROVIDERS.length,
       hostingEnvironment,
@@ -8980,7 +9651,7 @@ Respond in ${targetLanguage}.`,
     );
     const timedFetch = async (url, init) => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2500);
+      const timer = setTimeout(() => controller.abort(), 4500);
       try {
         return await fetch(url, { ...init, signal: controller.signal });
       } finally {
@@ -9098,11 +9769,11 @@ Respond in ${targetLanguage}.`,
     ]);
     const settled = await Promise.race([
       queryBatch,
-      new Promise((resolve) => setTimeout(() => resolve(null), 3200))
+      new Promise((resolve) => setTimeout(() => resolve(null), 5500))
     ]);
     if (!settled) {
       console.warn(
-        `[NEXORA AI Context] Overall context budget (3200ms) reached for business=${businessId}; using client snapshot.`
+        `[NEXORA AI Context] Overall context budget (5500ms) reached for business=${businessId}; using client snapshot.`
       );
       return {
         ...clientContext,
@@ -9176,9 +9847,10 @@ Respond in ${targetLanguage}.`,
     const todayCashCollected = round2Local(
       todaySales.reduce((a, s) => a + Number(s.amountPaid || 0), 0) + todayOtherIncome
     );
-    const todayCogs = round2Local(todaySales.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const todayCostReliable = todaySales.length === 0 || todaySales.every((s) => Number(s.totalCost || 0) > 0);
+    const todayCogs = todayCostReliable ? round2Local(todaySales.reduce((a, s) => a + Number(s.totalCost || 0), 0)) : null;
     const todayExpenses = round2Local(todayExpensesList.reduce((a, e) => a + Number(e.amount || 0), 0));
-    const todayNetProfit = round2Local(todayRevenue - todayCogs - todayExpenses);
+    const todayNetProfit = todayCogs !== null ? round2Local(todayRevenue - todayCogs - todayExpenses) : null;
     const todayProdMap = /* @__PURE__ */ new Map();
     for (const sale of todaySales) {
       const items = Array.isArray(sale.items) ? sale.items : [];
@@ -9233,10 +9905,11 @@ Respond in ${targetLanguage}.`,
     const salesRev7d = round2Local(sales7d.reduce((a, s) => a + Number(s.totalAmount || 0), 0));
     const otherInc7d = round2Local(incomes7d.reduce((a, i) => a + Number(i.amount || 0), 0));
     const rev7d = round2Local(salesRev7d + otherInc7d);
-    const cogs7d = round2Local(sales7d.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const cost7dReliable = sales7d.length === 0 || sales7d.every((s) => Number(s.totalCost || 0) > 0);
+    const cogs7d = cost7dReliable ? round2Local(sales7d.reduce((a, s) => a + Number(s.totalCost || 0), 0)) : null;
     const exp7d = round2Local(expenses7d.reduce((a, e) => a + Number(e.amount || 0), 0));
-    const gross7d = round2Local(rev7d - cogs7d);
-    const net7d = round2Local(gross7d - exp7d);
+    const gross7d = cogs7d !== null ? round2Local(rev7d - cogs7d) : null;
+    const net7d = gross7d !== null ? round2Local(gross7d - exp7d) : null;
     const prod7dMap = /* @__PURE__ */ new Map();
     for (const s of sales7d) {
       const items = Array.isArray(s.items) ? s.items : [];
@@ -9307,11 +9980,12 @@ Respond in ${targetLanguage}.`,
     const allCash = round2Local(
       mergedSales.reduce((a, s) => a + Number(s.amountPaid || 0), 0) + allOtherInc
     );
-    const allCogs = round2Local(mergedSales.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const allCostReliable = mergedSales.length === 0 || mergedSales.every((s) => Number(s.totalCost || 0) > 0);
+    const allCogs = allCostReliable ? round2Local(mergedSales.reduce((a, s) => a + Number(s.totalCost || 0), 0)) : null;
     const allExp = round2Local(expenses.reduce((a, e) => a + Number(e.amount || 0), 0));
     const allPurchases = round2Local(purchases.reduce((a, p) => a + Number(p.totalCost || 0), 0));
-    const allGross = round2Local(allRev - allCogs);
-    const allNet = round2Local(allGross - allExp);
+    const allGross = allCogs !== null ? round2Local(allRev - allCogs) : null;
+    const allNet = allGross !== null ? round2Local(allGross - allExp) : null;
     const stockCostValue = round2Local(
       products.reduce((a, p) => a + Math.max(0, Number(p.quantity || 0)) * Math.max(0, Number(p.costPrice || 0)), 0)
     );
@@ -9334,7 +10008,8 @@ Respond in ${targetLanguage}.`,
       expenses: allExp,
       purchasesTotal: allPurchases,
       netProfit: allNet,
-      profitMarginPct: allRev > 0 ? round2Local(allNet / allRev * 100) : 0,
+      costReliability: mergedSales.length === 0 ? "no_sales" : allCostReliable ? "reliable" : "missing",
+      profitMarginPct: allNet !== null && allRev > 0 ? round2Local(allNet / allRev * 100) : null,
       outstandingDebts: creditSalesOutstanding,
       unpaidInvoicesCount: mergedSales.filter((s) => Number(s.balanceDue || 0) > 0).length,
       stockCostValue,
@@ -9343,6 +10018,21 @@ Respond in ${targetLanguage}.`,
       productCount: products.length,
       lowStockCount: lowStockProducts.length
     };
+    const businessBrain = computeBusinessBrainSnapshot({
+      businessId,
+      businessName: bizName,
+      currency: bizCurrency,
+      timezone: effectiveTz,
+      todayDate: todayIso,
+      dataSource: unavailableSections.length > 0 ? "firestore_partial" : "firestore_live",
+      products,
+      sales: mergedSales,
+      expenses,
+      incomes,
+      purchases,
+      debts,
+      customers
+    });
     return {
       ...clientContext,
       businessId,
@@ -9357,6 +10047,12 @@ Respond in ${targetLanguage}.`,
         source: unavailableSections.length > 0 ? "firestore_partial" : "firestore_live",
         unavailableSections
       },
+      businessBrain,
+      monthlyMetrics: {
+        currentMonth: businessBrain.currentMonth,
+        rolling30d: businessBrain.rolling30d,
+        previousMonth: businessBrain.previousMonth
+      },
       todayMetrics: {
         date: todayIso,
         salesCount: todaySales.length,
@@ -9367,6 +10063,7 @@ Respond in ${targetLanguage}.`,
         cogs: todayCogs,
         expenses: todayExpenses,
         netProfit: todayNetProfit,
+        costReliability: todaySales.length === 0 ? "no_sales" : todayCostReliable ? "reliable" : "missing",
         topProductsToday: Array.from(todayProdMap.values()).sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue).slice(0, 5)
       },
       weeklyMetrics: {
@@ -9379,7 +10076,8 @@ Respond in ${targetLanguage}.`,
         grossProfit: gross7d,
         expenses: exp7d,
         netProfit: net7d,
-        profitMarginPct: rev7d > 0 ? round2Local(net7d / rev7d * 100) : 0,
+        costReliability: sales7d.length === 0 ? "no_sales" : cost7dReliable ? "reliable" : "missing",
+        profitMarginPct: net7d !== null && rev7d > 0 ? round2Local(net7d / rev7d * 100) : null,
         topProductsByUnits: Array.from(prod7dMap.values()).sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue).slice(0, 5)
       },
       weeklyCycle: {
@@ -10959,7 +11657,18 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
             dateRangeLabel: businessContext.dateRangeLabel,
             todayMetrics: businessContext.todayMetrics,
             weeklyMetrics: businessContext.weeklyMetrics,
+            monthlyMetrics: businessContext.monthlyMetrics,
             weeklyCycle: businessContext.weeklyCycle,
+            ...businessContext.businessBrain ? {
+              businessBrainSummary: {
+                today: businessContext.businessBrain.today,
+                currentWeek: businessContext.businessBrain.currentWeek,
+                currentMonth: businessContext.businessBrain.currentMonth,
+                proactiveAlerts: Array.isArray(
+                  businessContext.businessBrain.proactiveAlerts
+                ) ? businessContext.businessBrain.proactiveAlerts.slice(0, 6) : []
+              }
+            } : {},
             totals: businessContext.totals,
             verifiedAllTimeTotals: businessContext.verifiedAllTimeTotals,
             debtSummary: businessContext.debtSummary,
@@ -10994,7 +11703,8 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           "STRICT BUSINESS DATA GROUNDING (WHEN ANSWERING ABOUT THIS BUSINESS):",
           `Fallback language setting is ${targetLanguage}. Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
           "Never fabricate missing sales, profits, expenses, stock, debts, ETAs, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step. If `dataAccessMeta.unavailableSections` lists any section, clearly state you could not read that section (permission or temporary load) instead of claiming its value is 0.",
-          "Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday\u2013Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.",
+          "Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday\u2013Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `monthlyMetrics` / `businessBrain.currentMonth` for monthly figures, `businessBrain.proactiveAlerts` and `businessBrain.debts.upcomingDeadlines` for proactive alerts and deadlines, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.",
+          'STRICT COST & PROFIT RELIABILITY RULE: Whenever `costReliability` is "missing" or `netProfit` is null inside `businessBrain` / `monthlyMetrics`, DO NOT calculate, guess, or report a profit number. State plainly that reliable product cost prices are missing and recommend adding cost prices in Inventory before reading net profit. Always distinguish actual recorded figures from estimates.',
           "For debt questions, clearly separate customer receivables (`MADENI YA WATEJA` in `debtSummary.customerDebts`) from business/supplier payables (`MADENI YA BIASHARA` in `debtSummary.businessDebts`), citing exact amounts and overdue counts.",
           "Distinguish actual recorded figures from directional forecasts, never accuse employees of fraud (note objective anomalies neutrally for review), and mention concisely when a financial or stock action requires owner confirmation.",
           "",
@@ -11663,6 +12373,191 @@ ${JSON.stringify(body.report)}`,
     } catch (err) {
       console.error("Messaging Notify Error:", err);
       res.status(500).json({ error: "Unable to relay messaging notification right now." });
+    }
+  });
+  app.post("/api/ai/business-brain", async (req, res) => {
+    const reqStart = Date.now();
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const fetchBizContext = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({
+          ok: false,
+          errorCode: "AUTH_REQUIRED",
+          error: "Authentication required to access My Business Brain."
+        });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      const decoded = await verifyAiToken(idToken);
+      if (!decoded) {
+        res.status(401).json({
+          ok: false,
+          errorCode: "INVALID_SESSION",
+          error: "Session is invalid or expired. Please sign in again."
+        });
+        return;
+      }
+      if (decoded.disabled) {
+        res.status(403).json({
+          ok: false,
+          errorCode: "ACCOUNT_DISABLED",
+          error: "This account is disabled."
+        });
+        return;
+      }
+      if (!decoded.emailVerified) {
+        res.status(403).json({
+          ok: false,
+          errorCode: "EMAIL_NOT_VERIFIED",
+          error: "Verified email required to access My Business Brain."
+        });
+        return;
+      }
+      const body = req.body || {};
+      const businessId = String(body.businessId || "").trim();
+      if (!businessId) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "MISSING_BUSINESS_ID",
+          error: "A businessId is required for My Business Brain."
+        });
+        return;
+      }
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId
+      )}/databases/${dbId}`;
+      const access = await verifyAiBusiness(
+        firestoreBase,
+        idToken,
+        decoded.uid,
+        businessId,
+        "ai"
+      );
+      if (access.ok === false) {
+        res.status(access.status).json({
+          ok: false,
+          errorCode: "BUSINESS_ACCESS_DENIED",
+          error: access.error
+        });
+        return;
+      }
+      const prefetchedBizDoc = "rawBizFields" in access && access.rawBizFields ? { ...decodeFirestoreFields(access.rawBizFields), id: businessId } : null;
+      const rawLang = String(body.language || "").trim().toLowerCase().slice(0, 2);
+      const langCode = rawLang && rawLang in LANGUAGE_NAMES ? rawLang : "en";
+      const targetLanguage = LANGUAGE_NAMES[langCode] || "English";
+      const context = await fetchBizContext({
+        firestoreBase,
+        token: idToken,
+        uid: decoded.uid,
+        ownerId: access.ownerId,
+        businessId,
+        clientContext: { businessId },
+        userMessage: "business brain dashboard sales profit expenses inventory debts alerts",
+        prefetchedBizDoc
+      });
+      const brain = context.businessBrain;
+      const includeBriefing = Boolean(body.includeBriefing);
+      const hasCustomGenerator = Boolean(options?.aiDeps?.generateContent);
+      const configuredKey = getResolvedGeminiApiKey();
+      if (!includeBriefing) {
+        res.json({
+          ok: true,
+          businessBrain: brain ?? null,
+          briefing: null,
+          model: null,
+          aiStatus: {
+            configured: Boolean(configuredKey || hasCustomGenerator),
+            errorCode: configuredKey || hasCustomGenerator ? null : "AI_NOT_CONFIGURED",
+            message: configuredKey || hasCustomGenerator ? null : "Gemini AI is not configured on this server right now."
+          }
+        });
+        return;
+      }
+      if (!configuredKey && !hasCustomGenerator) {
+        res.json({
+          ok: true,
+          businessBrain: brain ?? null,
+          briefing: null,
+          model: null,
+          aiStatus: {
+            configured: false,
+            errorCode: "AI_NOT_CONFIGURED",
+            message: "Gemini AI is not configured on this server right now."
+          }
+        });
+        return;
+      }
+      const compactBrain = brain ? {
+        businessName: brain.businessName,
+        currency: brain.currency,
+        todayDate: brain.todayDate,
+        today: brain.today,
+        currentWeek: brain.currentWeek,
+        currentMonth: brain.currentMonth,
+        inventory: brain.inventory,
+        debts: brain.debts,
+        proactiveAlerts: Array.isArray(brain.proactiveAlerts) ? brain.proactiveAlerts.slice(0, 8) : [],
+        growthAdvisor: Array.isArray(brain.growthAdvisor) ? brain.growthAdvisor.slice(0, 5) : []
+      } : {};
+      const systemInstruction = [
+        "You are MY BUSINESS BRAIN, the executive intelligence engine inside NEXORA MAX.",
+        `Write naturally in ${targetLanguage}. Plain text only \u2014 no Markdown, no headings (#), no bold (**), no bullet symbols.`,
+        "Deliver a crisp 3 to 5 sentence executive briefing using ONLY the verified business snapshot JSON below.",
+        "Mention today and current week/month sales, the highest-priority alert (stock, overdue/due-soon debt, or expense spike), and one concrete recommended next action.",
+        'STRICT COST & PROFIT RULE: If costReliability is "missing" or netProfit is null, DO NOT invent or quote a profit figure \u2014 state plainly that product cost prices are missing so net profit cannot be reliably calculated yet.'
+      ].join("\n");
+      try {
+        const aiResult = await generateAiContent(
+          {
+            model: "gemini-4-hydrogen",
+            contents: `Generate an executive Business Brain briefing from this verified snapshot:
+${JSON.stringify(compactBrain).slice(0, 14e3)}`,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+            }
+          },
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+        );
+        const cleaned = stripMarkdownForChat(String(aiResult.text || "").trim());
+        const modelVersion = "modelVersion" in aiResult && aiResult.modelVersion ? String(aiResult.modelVersion) : "gemini-4-hydrogen";
+        res.json({
+          ok: true,
+          businessBrain: brain ?? null,
+          briefing: cleaned || null,
+          model: modelVersion,
+          aiStatus: {
+            configured: true,
+            errorCode: null,
+            message: null
+          }
+        });
+      } catch (aiErr) {
+        const formatted = formatGeminiErrorResponse(aiErr, langCode);
+        res.json({
+          ok: true,
+          businessBrain: brain ?? null,
+          briefing: null,
+          model: null,
+          aiStatus: {
+            configured: formatted.errorCode !== "AI_NOT_CONFIGURED",
+            errorCode: formatted.errorCode,
+            message: formatted.message
+          }
+        });
+      }
+    } catch (err) {
+      console.error("Business Brain Error:", err);
+      res.status(500).json({
+        ok: false,
+        errorCode: "INTERNAL_ERROR",
+        error: "Unable to load My Business Brain right now."
+      });
     }
   });
   app.post("/api/ai/logistics-intelligence", async (req, res) => {

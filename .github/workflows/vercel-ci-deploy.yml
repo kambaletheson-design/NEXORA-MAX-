@@ -23,7 +23,7 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-  run: npm ci
+        run: npm ci
 
       - name: Run TypeScript type check
         run: npm run lint
@@ -34,7 +34,7 @@ jobs:
   deploy-vercel:
     name: Deploy to Vercel Production
     needs: verify
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.VERCEL_TOKEN != '' && secrets.VERCEL_ORG_ID != '' && secrets.VERCEL_PROJECT_ID != ''
     runs-on: ubuntu-latest
     env:
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}

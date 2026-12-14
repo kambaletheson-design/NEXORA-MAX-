@@ -50,6 +50,7 @@ import {
   resolveWeeklyCycleTimezone,
   WEEKLY_CYCLE_TIMEZONE,
 } from '../shared/weeklyCycleEngine.js';
+import { computeBusinessBrainSnapshot } from '../shared/businessBrainEngine.js';
 import type {
   Business,
   BusinessNotification,
@@ -1605,6 +1606,10 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         hasGoogleApiKeyEnv &&
         !isPlaceholderGeminiKey(process.env.GOOGLE_API_KEY),
       encryptionConfigured: hasEncryptionKey,
+      cronConfigured: Boolean((process.env.CRON_SECRET || '').trim()),
+      pushServerConfigured: Boolean(
+        (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim(),
+      ),
       trackingAdaptersCount: SUPPORTED_GPS_ADAPTERS.length,
       satelliteProvidersCount: SATELLITE_DATA_PROVIDERS.length,
       hostingEnvironment,
@@ -2970,7 +2975,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
     const timedFetch = async (url: string, init: RequestInit) => {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2_500);
+      const timer = setTimeout(() => controller.abort(), 4_500);
       try {
         return await fetch(url, { ...init, signal: controller.signal });
       } finally {
@@ -3109,11 +3114,11 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
     const settled = await Promise.race([
       queryBatch,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_200)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_500)),
     ]);
     if (!settled) {
       console.warn(
-        `[NEXORA AI Context] Overall context budget (3200ms) reached for business=${businessId}; using client snapshot.`,
+        `[NEXORA AI Context] Overall context budget (5500ms) reached for business=${businessId}; using client snapshot.`,
       );
       return {
         ...clientContext,
@@ -3211,9 +3216,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     const todayCashCollected = round2Local(
       todaySales.reduce((a, s) => a + Number(s.amountPaid || 0), 0) + todayOtherIncome,
     );
-    const todayCogs = round2Local(todaySales.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const todayCostReliable =
+      todaySales.length === 0 || todaySales.every((s) => Number(s.totalCost || 0) > 0);
+    const todayCogs = todayCostReliable
+      ? round2Local(todaySales.reduce((a, s) => a + Number(s.totalCost || 0), 0))
+      : null;
     const todayExpenses = round2Local(todayExpensesList.reduce((a, e) => a + Number(e.amount || 0), 0));
-    const todayNetProfit = round2Local(todayRevenue - todayCogs - todayExpenses);
+    const todayNetProfit =
+      todayCogs !== null ? round2Local(todayRevenue - todayCogs - todayExpenses) : null;
 
     const todayProdMap = new Map<string, { name: string; unitsSold: number; revenue: number }>();
     for (const sale of todaySales) {
@@ -3273,10 +3283,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     const salesRev7d = round2Local(sales7d.reduce((a, s) => a + Number(s.totalAmount || 0), 0));
     const otherInc7d = round2Local(incomes7d.reduce((a, i) => a + Number(i.amount || 0), 0));
     const rev7d = round2Local(salesRev7d + otherInc7d);
-    const cogs7d = round2Local(sales7d.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const cost7dReliable =
+      sales7d.length === 0 || sales7d.every((s) => Number(s.totalCost || 0) > 0);
+    const cogs7d = cost7dReliable
+      ? round2Local(sales7d.reduce((a, s) => a + Number(s.totalCost || 0), 0))
+      : null;
     const exp7d = round2Local(expenses7d.reduce((a, e) => a + Number(e.amount || 0), 0));
-    const gross7d = round2Local(rev7d - cogs7d);
-    const net7d = round2Local(gross7d - exp7d);
+    const gross7d = cogs7d !== null ? round2Local(rev7d - cogs7d) : null;
+    const net7d = gross7d !== null ? round2Local(gross7d - exp7d) : null;
 
     const prod7dMap = new Map<string, { name: string; unitsSold: number; revenue: number; currentStock: number }>();
     for (const s of sales7d) {
@@ -3359,11 +3373,15 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     const allCash = round2Local(
       mergedSales.reduce((a, s) => a + Number(s.amountPaid || 0), 0) + allOtherInc,
     );
-    const allCogs = round2Local(mergedSales.reduce((a, s) => a + Number(s.totalCost || 0), 0));
+    const allCostReliable =
+      mergedSales.length === 0 || mergedSales.every((s) => Number(s.totalCost || 0) > 0);
+    const allCogs = allCostReliable
+      ? round2Local(mergedSales.reduce((a, s) => a + Number(s.totalCost || 0), 0))
+      : null;
     const allExp = round2Local(expenses.reduce((a, e) => a + Number(e.amount || 0), 0));
     const allPurchases = round2Local(purchases.reduce((a, p) => a + Number(p.totalCost || 0), 0));
-    const allGross = round2Local(allRev - allCogs);
-    const allNet = round2Local(allGross - allExp);
+    const allGross = allCogs !== null ? round2Local(allRev - allCogs) : null;
+    const allNet = allGross !== null ? round2Local(allGross - allExp) : null;
     const stockCostValue = round2Local(
       products.reduce((a, p) => a + Math.max(0, Number(p.quantity || 0)) * Math.max(0, Number(p.costPrice || 0)), 0),
     );
@@ -3388,7 +3406,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       expenses: allExp,
       purchasesTotal: allPurchases,
       netProfit: allNet,
-      profitMarginPct: allRev > 0 ? round2Local((allNet / allRev) * 100) : 0,
+      costReliability:
+        mergedSales.length === 0 ? 'no_sales' : allCostReliable ? 'reliable' : 'missing',
+      profitMarginPct: allNet !== null && allRev > 0 ? round2Local((allNet / allRev) * 100) : null,
       outstandingDebts: creditSalesOutstanding,
       unpaidInvoicesCount: mergedSales.filter((s) => Number(s.balanceDue || 0) > 0).length,
       stockCostValue,
@@ -3397,6 +3417,22 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       productCount: products.length,
       lowStockCount: lowStockProducts.length,
     };
+
+    const businessBrain = computeBusinessBrainSnapshot({
+      businessId,
+      businessName: bizName,
+      currency: bizCurrency,
+      timezone: effectiveTz,
+      todayDate: todayIso,
+      dataSource: unavailableSections.length > 0 ? 'firestore_partial' : 'firestore_live',
+      products,
+      sales: mergedSales,
+      expenses,
+      incomes,
+      purchases,
+      debts,
+      customers,
+    });
 
     return {
       ...clientContext,
@@ -3413,6 +3449,12 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         source: unavailableSections.length > 0 ? 'firestore_partial' : 'firestore_live',
         unavailableSections,
       },
+      businessBrain,
+      monthlyMetrics: {
+        currentMonth: businessBrain.currentMonth,
+        rolling30d: businessBrain.rolling30d,
+        previousMonth: businessBrain.previousMonth,
+      },
       todayMetrics: {
         date: todayIso,
         salesCount: todaySales.length,
@@ -3423,6 +3465,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         cogs: todayCogs,
         expenses: todayExpenses,
         netProfit: todayNetProfit,
+        costReliability:
+          todaySales.length === 0 ? 'no_sales' : todayCostReliable ? 'reliable' : 'missing',
         topProductsToday: Array.from(todayProdMap.values())
           .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
           .slice(0, 5),
@@ -3437,7 +3481,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         grossProfit: gross7d,
         expenses: exp7d,
         netProfit: net7d,
-        profitMarginPct: rev7d > 0 ? round2Local((net7d / rev7d) * 100) : 0,
+        costReliability:
+          sales7d.length === 0 ? 'no_sales' : cost7dReliable ? 'reliable' : 'missing',
+        profitMarginPct: net7d !== null && rev7d > 0 ? round2Local((net7d / rev7d) * 100) : null,
         topProductsByUnits: Array.from(prod7dMap.values())
           .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
           .slice(0, 5),
@@ -5304,7 +5350,25 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             dateRangeLabel: businessContext.dateRangeLabel,
             todayMetrics: businessContext.todayMetrics,
             weeklyMetrics: businessContext.weeklyMetrics,
+            monthlyMetrics: businessContext.monthlyMetrics,
             weeklyCycle: businessContext.weeklyCycle,
+            ...(businessContext.businessBrain
+              ? {
+                  businessBrainSummary: {
+                    today: (businessContext.businessBrain as Record<string, unknown>).today,
+                    currentWeek: (businessContext.businessBrain as Record<string, unknown>).currentWeek,
+                    currentMonth: (businessContext.businessBrain as Record<string, unknown>).currentMonth,
+                    proactiveAlerts: Array.isArray(
+                      (businessContext.businessBrain as Record<string, unknown>).proactiveAlerts,
+                    )
+                      ? (
+                          (businessContext.businessBrain as Record<string, unknown>)
+                            .proactiveAlerts as unknown[]
+                        ).slice(0, 6)
+                      : [],
+                  },
+                }
+              : {}),
             totals: businessContext.totals,
             verifiedAllTimeTotals: businessContext.verifiedAllTimeTotals,
             debtSummary: businessContext.debtSummary,
@@ -5354,7 +5418,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               'STRICT BUSINESS DATA GROUNDING (WHEN ANSWERING ABOUT THIS BUSINESS):',
               `Fallback language setting is ${targetLanguage}. Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
               'Never fabricate missing sales, profits, expenses, stock, debts, ETAs, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step. If `dataAccessMeta.unavailableSections` lists any section, clearly state you could not read that section (permission or temporary load) instead of claiming its value is 0.',
-              'Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.',
+              'Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `monthlyMetrics` / `businessBrain.currentMonth` for monthly figures, `businessBrain.proactiveAlerts` and `businessBrain.debts.upcomingDeadlines` for proactive alerts and deadlines, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.',
+              'STRICT COST & PROFIT RELIABILITY RULE: Whenever `costReliability` is "missing" or `netProfit` is null inside `businessBrain` / `monthlyMetrics`, DO NOT calculate, guess, or report a profit number. State plainly that reliable product cost prices are missing and recommend adding cost prices in Inventory before reading net profit. Always distinguish actual recorded figures from estimates.',
               'For debt questions, clearly separate customer receivables (`MADENI YA WATEJA` in `debtSummary.customerDebts`) from business/supplier payables (`MADENI YA BIASHARA` in `debtSummary.businessDebts`), citing exact amounts and overdue counts.',
               'Distinguish actual recorded figures from directional forecasts, never accuse employees of fraud (note objective anomalies neutrally for review), and mention concisely when a financial or stock action requires owner confirmation.',
               '',
@@ -6106,6 +6171,226 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
     } catch (err) {
       console.error('Messaging Notify Error:', err);
       res.status(500).json({ error: 'Unable to relay messaging notification right now.' });
+    }
+  });
+
+  app.post('/api/ai/business-brain', async (req: Request, res: Response) => {
+    const reqStart = Date.now();
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const fetchBizContext = options?.aiDeps?.fetchBusinessContext ?? fetchAuthorizedBusinessAiContext;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({
+          ok: false,
+          errorCode: 'AUTH_REQUIRED',
+          error: 'Authentication required to access My Business Brain.',
+        });
+        return;
+      }
+
+      const idToken = authHeader.slice(7).trim();
+      const decoded = await verifyAiToken(idToken);
+      if (!decoded) {
+        res.status(401).json({
+          ok: false,
+          errorCode: 'INVALID_SESSION',
+          error: 'Session is invalid or expired. Please sign in again.',
+        });
+        return;
+      }
+      if (decoded.disabled) {
+        res.status(403).json({
+          ok: false,
+          errorCode: 'ACCOUNT_DISABLED',
+          error: 'This account is disabled.',
+        });
+        return;
+      }
+      if (!decoded.emailVerified) {
+        res.status(403).json({
+          ok: false,
+          errorCode: 'EMAIL_NOT_VERIFIED',
+          error: 'Verified email required to access My Business Brain.',
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        businessId?: string;
+        language?: string;
+        includeBriefing?: boolean;
+      };
+      const businessId = String(body.businessId || '').trim();
+      if (!businessId) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'MISSING_BUSINESS_ID',
+          error: 'A businessId is required for My Business Brain.',
+        });
+        return;
+      }
+
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId,
+      )}/databases/${dbId}`;
+
+      const access = await verifyAiBusiness(
+        firestoreBase,
+        idToken,
+        decoded.uid,
+        businessId,
+        'ai',
+      );
+      if (access.ok === false) {
+        res.status(access.status).json({
+          ok: false,
+          errorCode: 'BUSINESS_ACCESS_DENIED',
+          error: access.error,
+        });
+        return;
+      }
+
+      const prefetchedBizDoc =
+        'rawBizFields' in access && access.rawBizFields
+          ? { ...decodeFirestoreFields(access.rawBizFields), id: businessId }
+          : null;
+
+      const rawLang = String(body.language || '').trim().toLowerCase().slice(0, 2);
+      const langCode = rawLang && rawLang in LANGUAGE_NAMES ? rawLang : 'en';
+      const targetLanguage = LANGUAGE_NAMES[langCode] || 'English';
+
+      const context = await fetchBizContext({
+        firestoreBase,
+        token: idToken,
+        uid: decoded.uid,
+        ownerId: access.ownerId,
+        businessId,
+        clientContext: { businessId },
+        userMessage: 'business brain dashboard sales profit expenses inventory debts alerts',
+        prefetchedBizDoc,
+      });
+
+      const brain = context.businessBrain as Record<string, unknown> | undefined;
+      const includeBriefing = Boolean(body.includeBriefing);
+      const hasCustomGenerator = Boolean(options?.aiDeps?.generateContent);
+      const configuredKey = getResolvedGeminiApiKey();
+
+      if (!includeBriefing) {
+        res.json({
+          ok: true,
+          businessBrain: brain ?? null,
+          briefing: null,
+          model: null,
+          aiStatus: {
+            configured: Boolean(configuredKey || hasCustomGenerator),
+            errorCode: configuredKey || hasCustomGenerator ? null : 'AI_NOT_CONFIGURED',
+            message:
+              configuredKey || hasCustomGenerator
+                ? null
+                : 'Gemini AI is not configured on this server right now.',
+          },
+        });
+        return;
+      }
+
+      if (!configuredKey && !hasCustomGenerator) {
+        res.json({
+          ok: true,
+          businessBrain: brain ?? null,
+          briefing: null,
+          model: null,
+          aiStatus: {
+            configured: false,
+            errorCode: 'AI_NOT_CONFIGURED',
+            message: 'Gemini AI is not configured on this server right now.',
+          },
+        });
+        return;
+      }
+
+      const compactBrain = brain
+        ? {
+            businessName: brain.businessName,
+            currency: brain.currency,
+            todayDate: brain.todayDate,
+            today: brain.today,
+            currentWeek: brain.currentWeek,
+            currentMonth: brain.currentMonth,
+            inventory: brain.inventory,
+            debts: brain.debts,
+            proactiveAlerts: Array.isArray(brain.proactiveAlerts)
+              ? brain.proactiveAlerts.slice(0, 8)
+              : [],
+            growthAdvisor: Array.isArray(brain.growthAdvisor)
+              ? brain.growthAdvisor.slice(0, 5)
+              : [],
+          }
+        : {};
+
+      const systemInstruction = [
+        'You are MY BUSINESS BRAIN, the executive intelligence engine inside NEXORA MAX.',
+        `Write naturally in ${targetLanguage}. Plain text only — no Markdown, no headings (#), no bold (**), no bullet symbols.`,
+        'Deliver a crisp 3 to 5 sentence executive briefing using ONLY the verified business snapshot JSON below.',
+        'Mention today and current week/month sales, the highest-priority alert (stock, overdue/due-soon debt, or expense spike), and one concrete recommended next action.',
+        'STRICT COST & PROFIT RULE: If costReliability is "missing" or netProfit is null, DO NOT invent or quote a profit figure — state plainly that product cost prices are missing so net profit cannot be reliably calculated yet.',
+      ].join('\n');
+
+      try {
+        const aiResult = await generateAiContent(
+          {
+            model: 'gemini-4-hydrogen',
+            contents: `Generate an executive Business Brain briefing from this verified snapshot:\n${JSON.stringify(compactBrain).slice(0, 14_000)}`,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          },
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+        );
+
+        const cleaned = stripMarkdownForChat(String(aiResult.text || '').trim());
+        const modelVersion =
+          'modelVersion' in aiResult && aiResult.modelVersion
+            ? String(aiResult.modelVersion)
+            : 'gemini-4-hydrogen';
+
+        res.json({
+          ok: true,
+          businessBrain: brain ?? null,
+          briefing: cleaned || null,
+          model: modelVersion,
+          aiStatus: {
+            configured: true,
+            errorCode: null,
+            message: null,
+          },
+        });
+      } catch (aiErr) {
+        const formatted = formatGeminiErrorResponse(aiErr, langCode);
+        res.json({
+          ok: true,
+          businessBrain: brain ?? null,
+          briefing: null,
+          model: null,
+          aiStatus: {
+            configured: formatted.errorCode !== 'AI_NOT_CONFIGURED',
+            errorCode: formatted.errorCode,
+            message: formatted.message,
+          },
+        });
+      }
+    } catch (err) {
+      console.error('Business Brain Error:', err);
+      res.status(500).json({
+        ok: false,
+        errorCode: 'INTERNAL_ERROR',
+        error: 'Unable to load My Business Brain right now.',
+      });
     }
   });
 
