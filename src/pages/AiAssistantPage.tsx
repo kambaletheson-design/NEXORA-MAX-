@@ -13,12 +13,10 @@ import {
   Lightbulb,
   Loader2,
   MessageSquare,
-  RotateCcw,
   Send,
   ShieldAlert,
   Trash2,
   TrendingUp,
-  Volume2,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
@@ -48,11 +46,10 @@ import {
   subscribeSecurityAlerts,
   subscribeStockMovements,
 } from '../services/securityService';
-import { AiConversationHistoryPanel } from '../components/ai/AiConversationHistoryPanel';
+import { AiChatWorkspace } from '../components/ai/AiChatWorkspace';
+import { AiFormattedMessage } from '../components/ai/AiFormattedMessage';
 import { BusinessBrainDashboard } from '../components/ai/BusinessBrainDashboard';
 import {
-  VoiceMicButton,
-  VoiceReadAloudToggle,
   speakBusinessText,
   stopSpeakingBusinessText,
 } from '../components/ai/VoiceAssistantControls';
@@ -108,7 +105,7 @@ export function AiAssistantPage() {
     language,
     changeLanguage,
   } = useAuth();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const focusSection = searchParams.get('section');
   const aiStatus = useAiAvailability();
 
@@ -119,6 +116,13 @@ export function AiAssistantPage() {
         ? 'chat'
         : 'brain',
   );
+
+  const selectTab = (next: BiTab) => {
+    setActiveTab(next);
+    const params = new URLSearchParams(searchParams);
+    params.set('tab', next);
+    setSearchParams(params, { replace: true });
+  };
   const [range, setRange] = useState<DateRangePreset>('30d');
   const [envMode, setEnvMode] = useState<'production' | 'sandbox'>('production');
   const [customPrompt, setCustomPrompt] = useState('');
@@ -510,8 +514,8 @@ export function AiAssistantPage() {
 
   if (!activeBusiness) {
     return (
-      <div className="max-w-4xl mx-auto px-4 py-6 sm:py-8 space-y-5">
-        <div className="bg-[#101B35] text-white rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="max-w-5xl mx-auto px-3 sm:px-4 py-4 sm:py-6 space-y-4">
+        <div className="bg-[#101B35] text-white rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="flex items-start gap-3.5">
             <div className="w-11 h-11 rounded-xl bg-[#079B87] text-white flex items-center justify-center shrink-0">
               <Globe2 className="w-5 h-5" />
@@ -551,120 +555,41 @@ export function AiAssistantPage() {
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col lg:flex-row gap-4">
-          <AiConversationHistoryPanel
-            conversations={conversations}
-            activeConversationId={activeConversationId}
-            loadingList={loadingConversations}
-            savingState={chatSavingState}
-            saveErrorText={chatSaveError}
-            disabled={chatLoading}
-            onSelectConversation={(conv) => void handleSelectConversation(conv)}
-            onNewConversation={handleNewConversation}
-            onRenameConversation={handleRenameConversation}
-            onDeleteConversation={handleDeleteConversation}
-            formatDateTime={fmtDateTime}
-          />
-          <div className="flex-1 min-w-0 space-y-4">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-[#079B87]/15 text-[#079B87] flex items-center justify-center shrink-0">
-                <Bot className="w-4 h-4" />
-              </div>
-              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-                {t('nexoraBi.chatWelcome')}
-              </p>
-            </div>
-            {chatMessages.length > 0 && (
-              <button
-                type="button"
-                disabled={chatLoading}
-                onClick={handleNewConversation}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>{t('nexoraBi.newChat')}</span>
-              </button>
-            )}
-          </div>
-
-          {chatMessages.length === 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 py-2">
-              {globalStarterQuestions.map((q) => (
-                <button
-                  key={q}
-                  type="button"
-                  onClick={() => void handleSendChat(q)}
-                  className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-[#079B87] hover:bg-teal-50/40 dark:hover:bg-teal-950/20 text-start transition-colors"
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="space-y-3 max-h-[540px] overflow-y-auto pe-1">
-            {chatMessages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`p-3.5 rounded-xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                  msg.role === 'user'
-                    ? 'bg-[#101B35] text-white ms-8 sm:ms-16 shadow-xs'
-                    : msg.isError
-                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800 text-amber-950 dark:text-amber-100 me-8 sm:me-16'
-                      : 'bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-slate-800 dark:text-slate-100 me-8 sm:me-16'
-                }`}
-              >
-                <div>{msg.text}</div>
-                {msg.retryPrompt && (
-                  <div className="mt-2.5">
-                    <button
-                      type="button"
-                      disabled={chatLoading}
-                      onClick={() => void handleSendChat(msg.retryPrompt, true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>{t('nexoraBi.retry')}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
-            {chatLoading && (
-              <div className="flex items-center gap-2 text-xs text-[#079B87] px-2">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>{t('nexoraBi.chatThinking')}</span>
-              </div>
-            )}
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSendChat();
-            }}
-            className="flex flex-col sm:flex-row gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800"
-          >
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              maxLength={1500}
-              placeholder={t('nexoraBi.chatPlaceholder')}
-              className="flex-1 px-4 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#079B87]/30 focus:border-[#079B87]"
-            />
-            <button
-              type="submit"
-              disabled={chatLoading || !chatInput.trim()}
-              className="inline-flex items-center justify-center gap-1.5 px-5 min-h-[44px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-sm font-semibold shadow-xs disabled:opacity-50 whitespace-nowrap"
-            >
-              <Send className="w-4 h-4" />
-              <span>{t('nexoraBi.chatSend')}</span>
-            </button>
-          </form>
-          </div>
-        </div>
+        <AiChatWorkspace
+          title="MY BUSINESS BRAIN"
+          subtitle={t('nexoraBi.chatWelcome')}
+          language={language}
+          starterQuestions={globalStarterQuestions}
+          messages={chatMessages}
+          input={chatInput}
+          onInputChange={setChatInput}
+          loading={chatLoading}
+          thinkingLabel={t('nexoraBi.chatThinking')}
+          placeholder={t('nexoraBi.chatPlaceholder')}
+          sendLabel={t('nexoraBi.chatSend')}
+          newChatLabel={t('nexoraBi.newChat')}
+          retryLabel={t('nexoraBi.retry')}
+          voiceReadAloud={voiceReadAloud}
+          onToggleVoiceReadAloud={() => {
+            const next = !voiceReadAloud;
+            setVoiceReadAloud(next);
+            if (!next) stopSpeakingBusinessText();
+          }}
+          voiceNotice={voiceNotice}
+          onDismissVoiceNotice={() => setVoiceNotice(null)}
+          onVoiceError={(msg) => setVoiceNotice(msg)}
+          conversations={conversations}
+          activeConversationId={activeConversationId}
+          loadingConversations={loadingConversations}
+          savingState={chatSavingState}
+          saveErrorText={chatSaveError}
+          onSelectConversation={(conv) => void handleSelectConversation(conv)}
+          onNewConversation={handleNewConversation}
+          onRenameConversation={handleRenameConversation}
+          onDeleteConversation={handleDeleteConversation}
+          onSend={(promptText, isRetry) => void handleSendChat(promptText, isRetry)}
+          formatDateTime={fmtDateTime}
+        />
       </div>
     );
   }
@@ -901,11 +826,11 @@ export function AiAssistantPage() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              onClick={() => selectTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${
                 active
-                  ? 'bg-gradient-to-r from-[#0891B2] to-[#079B87] text-white border-transparent shadow-xs'
-                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-cyan-50/40 dark:hover:bg-slate-800'
+                  ? 'bg-[#101B35] dark:bg-[#079B87] text-white border-transparent shadow-xs'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#079B87]/60 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -927,7 +852,7 @@ export function AiAssistantPage() {
           fmtMoney={fmtMoney}
           fmtNum={fmtNum}
           onAskVoicePrompt={(prompt) => {
-            setActiveTab('chat');
+            selectTab('chat');
             void handleSendChat(prompt);
           }}
         />
@@ -935,180 +860,44 @@ export function AiAssistantPage() {
 
       {/* TAB 1: INTERACTIVE AI BUSINESS ASSISTANT CHAT */}
       {activeTab === 'chat' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row gap-4">
-          <AiConversationHistoryPanel
-            conversations={conversations}
-            activeConversationId={activeConversationId}
-            loadingList={loadingConversations}
-            savingState={chatSavingState}
-            saveErrorText={chatSaveError}
-            disabled={chatLoading}
-            onSelectConversation={(conv) => void handleSelectConversation(conv)}
-            onNewConversation={handleNewConversation}
-            onRenameConversation={handleRenameConversation}
-            onDeleteConversation={handleDeleteConversation}
-            formatDateTime={fmtDateTime}
-          />
-          <div className="flex-1 min-w-0 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#06B6D4] to-[#079B87] text-white flex items-center justify-center shrink-0">
-                <Bot className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-white">
-                  {t('nexoraBi.tabs.chat')}
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">{t('nexoraBi.chatWelcome')}</p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <VoiceReadAloudToggle
-                enabled={voiceReadAloud}
-                language={language}
-                onToggle={() => {
-                  const next = !voiceReadAloud;
-                  setVoiceReadAloud(next);
-                  if (!next) stopSpeakingBusinessText();
-                }}
-              />
-              {chatMessages.length > 0 && (
-                <button
-                  type="button"
-                  disabled={chatLoading}
-                  onClick={handleNewConversation}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{t('nexoraBi.newChat')}</span>
-                </button>
-              )}
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {t('nexoraBi.approvalNotice')}
-              </span>
-            </div>
-          </div>
-
-          {chatMessages.length === 0 && (
-            <div className="flex flex-wrap gap-2 py-2">
-              {starterQuestions.map((q) => (
-                <button
-                  key={q}
-                  type="button"
-                  onClick={() => void handleSendChat(q)}
-                  className="px-3 py-2 rounded-lg border border-cyan-200/80 dark:border-cyan-800/60 bg-cyan-50/50 dark:bg-cyan-950/25 text-xs font-medium text-cyan-900 dark:text-cyan-200 hover:bg-cyan-100/70 dark:hover:bg-cyan-950/50 text-start transition-colors"
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="space-y-3 max-h-[540px] overflow-y-auto pe-1">
-            {chatMessages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`p-3.5 rounded-xl text-xs leading-relaxed whitespace-pre-wrap break-words ${
-                  msg.role === 'user'
-                    ? 'bg-gradient-to-r from-[#0891B2] to-[#079B87] text-white ms-8 shadow-xs'
-                    : msg.isError
-                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800 text-amber-950 dark:text-amber-100 me-8'
-                      : 'bg-slate-50 dark:bg-slate-800/60 border border-cyan-200/60 dark:border-slate-700 text-slate-800 dark:text-slate-100 me-8'
-                }`}
-              >
-                <div>{msg.text}</div>
-                {msg.role === 'assistant' && !msg.isError && (
-                  <div className="mt-2 flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => speakBusinessText(msg.text, language)}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-700 dark:text-cyan-400 hover:underline"
-                    >
-                      <Volume2 className="w-3 h-3" />
-                      <span>Listen</span>
-                    </button>
-                  </div>
-                )}
-                {msg.retryPrompt && (
-                  <div className="mt-2.5 flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={chatLoading}
-                      onClick={() => void handleSendChat(msg.retryPrompt, true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold disabled:opacity-50"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>{t('nexoraBi.retry')}</span>
-                    </button>
-                  </div>
-                )}
-                {msg.note && (
-                  <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-700 text-[11px] text-slate-500 dark:text-slate-400">
-                    {msg.note}
-                  </div>
-                )}
-              </div>
-            ))}
-            {chatLoading && (
-              <div className="flex items-center gap-2 text-xs text-cyan-700 dark:text-cyan-400 px-2">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>{t('nexoraBi.chatThinking')}</span>
-              </div>
-            )}
-          </div>
-
-          {voiceNotice && (
-            <div className="px-3 py-2 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
-              <span>{voiceNotice}</span>
-              <button
-                type="button"
-                onClick={() => setVoiceNotice(null)}
-                className="font-semibold underline shrink-0"
-              >
-                OK
-              </button>
-            </div>
-          )}
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSendChat();
-            }}
-            className="flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800"
-          >
-            <VoiceMicButton
-              language={language}
-              disabled={chatLoading}
-              onTranscript={(spoken, isFinal) => {
-                setVoiceNotice(null);
-                if (isFinal && spoken.trim()) {
-                  setChatInput((prev) => (prev ? `${prev} ${spoken.trim()}` : spoken.trim()));
-                }
-              }}
-              onStatusChange={(status) => {
-                if (status.error) setVoiceNotice(status.error);
-              }}
-            />
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              maxLength={1500}
-              placeholder={t('nexoraBi.chatPlaceholder')}
-              className="flex-1 min-w-0 px-3.5 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs focus:outline-none focus:ring-2 focus:ring-[#06B6D4]/30 focus:border-[#06B6D4]"
-            />
-            <button
-              type="submit"
-              disabled={chatLoading || !chatInput.trim()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-gradient-to-r from-[#0891B2] to-[#079B87] hover:from-cyan-700 hover:to-[#067F6F] text-white text-xs font-semibold shadow-xs disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>{t('nexoraBi.chatSend')}</span>
-            </button>
-          </form>
-          </div>
-        </div>
+        <AiChatWorkspace
+          title="MY BUSINESS BRAIN"
+          subtitle={t('nexoraBi.chatWelcome')}
+          language={language}
+          businessName={activeBusiness.name}
+          currency={activeBusiness.currency}
+          starterQuestions={starterQuestions}
+          messages={chatMessages}
+          input={chatInput}
+          onInputChange={setChatInput}
+          loading={chatLoading}
+          thinkingLabel={t('nexoraBi.chatThinking')}
+          placeholder={t('nexoraBi.chatPlaceholder')}
+          sendLabel={t('nexoraBi.chatSend')}
+          newChatLabel={t('nexoraBi.newChat')}
+          retryLabel={t('nexoraBi.retry')}
+          approvalNotice={t('nexoraBi.approvalNotice')}
+          voiceReadAloud={voiceReadAloud}
+          onToggleVoiceReadAloud={() => {
+            const next = !voiceReadAloud;
+            setVoiceReadAloud(next);
+            if (!next) stopSpeakingBusinessText();
+          }}
+          voiceNotice={voiceNotice}
+          onDismissVoiceNotice={() => setVoiceNotice(null)}
+          onVoiceError={(msg) => setVoiceNotice(msg)}
+          conversations={conversations}
+          activeConversationId={activeConversationId}
+          loadingConversations={loadingConversations}
+          savingState={chatSavingState}
+          saveErrorText={chatSaveError}
+          onSelectConversation={(conv) => void handleSelectConversation(conv)}
+          onNewConversation={handleNewConversation}
+          onRenameConversation={handleRenameConversation}
+          onDeleteConversation={handleDeleteConversation}
+          onSend={(promptText, isRetry) => void handleSendChat(promptText, isRetry)}
+          formatDateTime={fmtDateTime}
+        />
       )}
 
       {/* TAB 2: SMART INVENTORY INTELLIGENCE */}
@@ -1436,9 +1225,7 @@ export function AiAssistantPage() {
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    <div className="text-xs text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                      {rep.summary}
-                    </div>
+                    <AiFormattedMessage text={rep.summary} />
                   </article>
                 ))}
               </div>

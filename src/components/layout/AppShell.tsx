@@ -179,8 +179,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const searchParams = new URLSearchParams(location.search);
   const dashView = searchParams.get('view');
   const isActiveMobileChatThread =
-    location.pathname.startsWith('/messages') &&
-    Boolean(searchParams.get('chat') || searchParams.get('group'));
+    (location.pathname.startsWith('/messages') &&
+      Boolean(searchParams.get('chat') || searchParams.get('group'))) ||
+    (location.pathname === '/ai' && searchParams.get('tab') === 'chat');
 
   const primarySidebarItems: Array<{
     id: string;

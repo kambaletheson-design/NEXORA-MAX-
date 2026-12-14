@@ -220,12 +220,24 @@ function getCopy(language: string) {
 
 function BasisPill({ basis, copy }: { basis: BrainDataBasis; copy: ReturnType<typeof getCopy> }) {
   if (basis === 'actual') {
-    return <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800 text-[10px] font-mono font-semibold">{copy.actualBadge}</span>;
+    return (
+      <span className="inline-flex items-center text-emerald-700 dark:text-emerald-400 text-[10px] font-mono font-semibold tracking-wider uppercase shrink-0">
+        {copy.actualBadge}
+      </span>
+    );
   }
   if (basis === 'estimated') {
-    return <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800 text-[10px] font-mono font-semibold">{copy.estimatedBadge}</span>;
+    return (
+      <span className="inline-flex items-center text-amber-700 dark:text-amber-400 text-[10px] font-mono font-semibold tracking-wider uppercase shrink-0">
+        {copy.estimatedBadge}
+      </span>
+    );
   }
-  return <span className="inline-flex items-center px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-800 text-[10px] font-mono font-semibold">{copy.incompleteBadge}</span>;
+  return (
+    <span className="inline-flex items-center text-rose-700 dark:text-rose-400 text-[10px] font-mono font-semibold tracking-wider uppercase shrink-0">
+      {copy.incompleteBadge}
+    </span>
+  );
 }
 
 function PeriodMetricCard({ title, period, fmtMoney, fmtNum, copy, accentClass }: { title: string; period: BrainPeriodMetrics; fmtMoney: (val: number) => string; fmtNum: (val: number) => string; copy: ReturnType<typeof getCopy>; accentClass: string; }) {
@@ -311,32 +323,37 @@ export function BusinessBrainDashboard({ user, businessId, businessName, currenc
 
   return (
     <div className="space-y-5">
-      <section className="rounded-2xl bg-[#101B35] text-white p-5 sm:p-6 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <section className="rounded-2xl bg-[#101B35] text-white p-4 sm:p-6 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-[#06B6D4] to-[#079B87] text-white flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-xl bg-[#079B87] text-white flex items-center justify-center shrink-0">
               <Brain className="w-5 h-5" />
             </div>
-            <div className="min-w-0 space-y-0.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base sm:text-lg font-display font-bold tracking-tight">{copy.heroTitle}</h2>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-mono text-teal-200">
-                  <CheckCircle2 className="w-3 h-3" />
+            <div className="min-w-0 space-y-1">
+              <h2 className="text-base sm:text-lg font-display font-bold tracking-tight leading-tight">{copy.heroTitle}</h2>
+              <p className="text-xs sm:text-[13px] text-slate-300 leading-relaxed">{copy.heroSubtitle}</p>
+              <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono text-slate-400">
+                <span>{businessName}</span>
+                <span aria-hidden="true">·</span>
+                <span>{currency}</span>
+                <span aria-hidden="true">·</span>
+                <span>{brain.todayDate}</span>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 text-teal-300 font-medium">
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
                   <span>{serverBrain ? copy.serverVerified : copy.deviceSynced}</span>
                 </span>
-              </div>
-              <p className="text-xs text-slate-300">{copy.heroSubtitle}</p>
-              <p className="text-[11px] font-mono text-slate-400">{businessName} · {currency} · {brain.todayDate}</p>
+              </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {briefing && (
-              <button type="button" onClick={toggleSpeakBriefing} className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap">
+              <button type="button" onClick={toggleSpeakBriefing} className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap">
                 <Volume2 className="w-3.5 h-3.5" />
                 <span>{isSpeaking ? copy.stopSpeaking : copy.speakBriefing}</span>
               </button>
             )}
-            <button type="button" disabled={loadingBriefing} onClick={() => void fetchBrain(true)} className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold transition-colors disabled:opacity-60 whitespace-nowrap">
+            <button type="button" disabled={loadingBriefing} onClick={() => void fetchBrain(true)} className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold transition-colors disabled:opacity-60 whitespace-nowrap">
               {loadingBriefing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
               <span>{loadingBriefing ? copy.refreshingBtn : copy.refreshBtn}</span>
             </button>
@@ -344,29 +361,29 @@ export function BusinessBrainDashboard({ user, businessId, businessName, currenc
         </div>
 
         {aiConfigured === false && (
-          <div className="rounded-xl bg-amber-500/15 border border-amber-400/40 p-3.5 flex items-start gap-2.5 text-xs text-amber-100">
+          <div className="rounded-xl bg-amber-500/12 border border-amber-400/35 p-3.5 flex items-start gap-2.5 text-xs text-amber-100">
             <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 min-w-0">
               <div className="font-semibold text-amber-200">{copy.aiNotConfiguredTitle}</div>
               <p className="text-amber-100/90 leading-relaxed">{copy.aiNotConfiguredBody}</p>
             </div>
           </div>
         )}
-        {aiNotice && <div className="rounded-xl bg-amber-500/15 border border-amber-400/40 p-3 text-xs text-amber-100">{aiNotice}</div>}
+        {aiNotice && <div className="rounded-xl bg-amber-500/12 border border-amber-400/35 p-3 text-xs text-amber-100">{aiNotice}</div>}
         {briefing && (
-          <div className="rounded-xl bg-white/10 border border-white/15 p-4 space-y-1.5">
-            <p className="text-sm leading-relaxed text-white">{briefing}</p>
+          <div className="rounded-xl bg-white/8 border border-white/12 p-4 space-y-2">
+            <p className="text-sm leading-[1.68] text-white whitespace-pre-line break-words [overflow-wrap:anywhere]">{briefing}</p>
             {briefingModel && <div className="text-[10px] font-mono text-teal-200/80">{briefingModel} · {brain.todayDate}</div>}
           </div>
         )}
-        <div className="space-y-2 pt-1">
+        <div className="space-y-2 pt-0.5">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-teal-200">
             <Mic className="w-3.5 h-3.5" />
             <span>{copy.voicePromptsTitle}</span>
           </div>
           <div className="flex flex-wrap gap-2">
             {copy.voicePrompts.map((q) => (
-              <button key={q} type="button" onClick={() => onAskVoicePrompt(q)} className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-xs text-white text-start transition-colors">{q}</button>
+              <button key={q} type="button" onClick={() => onAskVoicePrompt(q)} className="px-3.5 min-h-[42px] rounded-xl bg-white/8 hover:bg-white/16 border border-white/12 text-xs text-white text-start transition-colors">{q}</button>
             ))}
           </div>
         </div>
@@ -403,9 +420,9 @@ export function BusinessBrainDashboard({ user, businessId, businessName, currenc
                   <p className="text-[11px] text-amber-900/90 dark:text-amber-200 leading-relaxed">{copy.costMissingBody}</p>
                 </div>
               </div>
-              <button type="button" onClick={() => navigate('/inventory')} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold">
+              <button type="button" onClick={() => navigate('/inventory')} className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold transition-colors">
                 <span>{copy.addCostBtn}</span>
-                <ArrowRight className="w-3 h-3" />
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
           ) : (
@@ -502,15 +519,15 @@ export function BusinessBrainDashboard({ user, businessId, businessName, currenc
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {brain.debts.upcomingDeadlines.slice(0, 5).map((d) => {
-                const badgeClass = d.urgency === 'overdue' || d.urgency === 'due_today' ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-900' : d.urgency === 'due_soon' ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900' : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+                const urgencyColor = d.urgency === 'overdue' || d.urgency === 'due_today' ? 'text-rose-700 dark:text-rose-400' : d.urgency === 'due_soon' ? 'text-amber-700 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400';
                 const tag = d.urgency === 'overdue' ? copy.overdueTag : d.urgency === 'due_today' ? copy.dueTodayTag : d.urgency === 'due_soon' ? copy.dueSoonTag : d.dueDate || copy.noDueDateTag;
                 return (
-                  <div key={d.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                  <div key={d.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
                     <div className="min-w-0">
                       <div className="font-medium text-slate-800 dark:text-slate-100 truncate">{d.counterpartyName}</div>
-                      <div className="flex items-center gap-1.5 mt-0.5">
-                        <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${badgeClass}`}><CalendarClock className="w-2.5 h-2.5" />{tag}</span>
-                        {d.dueDate && d.urgency !== 'upcoming' && <span className="text-[10px] font-mono text-slate-400">{d.dueDate}</span>}
+                      <div className="flex items-center gap-1.5 mt-0.5 text-[10px]">
+                        <span className={`inline-flex items-center gap-1 font-semibold uppercase tracking-wide ${urgencyColor}`}><CalendarClock className="w-3 h-3 shrink-0" />{tag}</span>
+                        {d.dueDate && d.urgency !== 'upcoming' && <span className="font-mono text-slate-400">· {d.dueDate}</span>}
                       </div>
                     </div>
                     <span className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100 shrink-0">{fmtMoney(d.remainingBalance)}</span>
@@ -537,7 +554,7 @@ export function BusinessBrainDashboard({ user, businessId, businessName, currenc
                       <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">{alert.title}</div>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">{alert.detail}</p>
                     </div>
-                    <button type="button" onClick={() => navigate(alert.route)} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 self-start sm:self-center"><span>{copy.openModule}</span><ArrowRight className="w-3 h-3" /></button>
+                    <button type="button" onClick={() => navigate(alert.route)} className="inline-flex items-center gap-1 px-3 min-h-[38px] rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 self-start sm:self-center"><span>{copy.openModule}</span><ArrowRight className="w-3.5 h-3.5" /></button>
                   </div>
                 );
               })}

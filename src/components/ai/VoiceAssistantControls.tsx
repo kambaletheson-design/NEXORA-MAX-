@@ -148,10 +148,10 @@ export function VoiceMicButton({
       disabled={disabled}
       title={listening ? 'Stop listening' : 'Ask by voice'}
       aria-label={listening ? 'Stop listening' : 'Ask by voice'}
-      className={`inline-flex items-center justify-center w-11 h-11 rounded-xl border transition-colors shrink-0 disabled:opacity-50 ${
+      className={`inline-flex items-center justify-center w-11 h-11 rounded-xl border transition-colors shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${
         listening
-          ? 'bg-rose-600 border-rose-600 text-white shadow-sm animate-pulse'
-          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[#0891B2] hover:text-[#0891B2]'
+          ? 'bg-rose-600 border-rose-600 text-white animate-pulse motion-reduce:animate-none'
+          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[#079B87] hover:text-[#079B87]'
       }`}
     >
       {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -166,14 +166,15 @@ export function VoiceReadAloudToggle({ enabled, language, onToggle }: { enabled:
     <button
       type="button"
       onClick={() => { if (enabled) stopSpeakingBusinessText(); onToggle(); }}
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
-        enabled ? 'bg-cyan-50 dark:bg-cyan-950/40 border-[#0891B2]/50 text-[#0891B2] dark:text-cyan-300' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+      className={`inline-flex items-center justify-center gap-1.5 min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-[38px] px-2.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${
+        enabled ? 'bg-[#079B87]/10 dark:bg-teal-950/50 border-[#079B87]/50 text-[#079B87] dark:text-teal-300' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
       }`}
       title={label}
       aria-label={label}
+      aria-pressed={enabled}
     >
-      {enabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-      <span>{label}</span>
+      {enabled ? <Volume2 className="w-4 h-4 shrink-0" /> : <VolumeX className="w-4 h-4 shrink-0" />}
+      <span className="hidden sm:inline">{label}</span>
     </button>
   );
 }
