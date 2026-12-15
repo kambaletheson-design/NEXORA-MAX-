@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
@@ -15,6 +15,7 @@ import {
   Loader2,
   Package,
   PackagePlus,
+  ScanLine,
   Search,
   SlidersHorizontal,
   Trash2,
@@ -32,6 +33,7 @@ import {
 } from '../components/ui/ModuleChrome';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
+import { AiSmartScannerModal } from '../components/inventory/AiSmartScannerModal';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import {
@@ -93,6 +95,7 @@ export function InventoryPage() {
     pendingRecordIds,
   } = useAuth();
 
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const highlightId = searchParams.get('highlight') || '';
 
@@ -102,6 +105,7 @@ export function InventoryPage() {
   const [expiringOnly, setExpiringOnly] = useState(() => searchParams.get('filter') === 'expiring');
   const [inventoryPage, setInventoryPage] = useState(1);
 
+  const [scannerOpen, setScannerOpen] = useState(() => searchParams.get('scan') === '1');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [allowCodeEdit, setAllowCodeEdit] = useState(false);
@@ -672,6 +676,14 @@ export function InventoryPage() {
             >
               <Download className="w-4 h-4" />
               {t('common.exportCsv')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors shadow-xs"
+            >
+              <ScanLine className="w-4 h-4" />
+              {t('smartScanner.openButton')}
             </button>
             <button
               type="button"
@@ -1573,6 +1585,22 @@ export function InventoryPage() {
         busy={busy}
         onConfirm={() => void handleDelete()}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <AiSmartScannerModal
+        open={scannerOpen}
+        onClose={() => {
+          setScannerOpen(false);
+          if (searchParams.get('scan') === '1') {
+            const next = new URLSearchParams(searchParams);
+            next.delete('scan');
+            setSearchParams(next, { replace: true });
+          }
+        }}
+        onOpenBusinessBrainChat={() => {
+          setScannerOpen(false);
+          navigate('/ai?tab=chat');
+        }}
       />
     </div>
   );

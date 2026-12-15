@@ -51,6 +51,15 @@ import {
   WEEKLY_CYCLE_TIMEZONE,
 } from '../shared/weeklyCycleEngine.js';
 import { computeBusinessBrainSnapshot } from '../shared/businessBrainEngine.js';
+import {
+  cleanText,
+  normalizeScannedItem,
+  normalizeScannerDocumentType,
+  parseLocalizedNumber,
+  type RawScannedItemInput,
+  type ScannedDocumentSummary,
+  type ScannedProductDraft,
+} from '../shared/smartScannerEngine.js';
 import type {
   Business,
   BusinessNotification,
@@ -1467,6 +1476,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(securityHeadersMiddleware);
+  // Allow larger payloads strictly on the multimodal Smart Scanner route (client compresses images first)
+  app.use('/api/ai/scan-inventory', express.json({ limit: '5mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   const generalApiLimiter = new SlidingWindowRateLimiter({
@@ -6390,6 +6401,384 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         ok: false,
         errorCode: 'INTERNAL_ERROR',
         error: 'Unable to load My Business Brain right now.',
+      });
+    }
+  });
+
+  app.post('/api/ai/scan-inventory', async (req: Request, res: Response) => {
+    const reqStart = Date.now();
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({
+          ok: false,
+          errorCode: 'AUTH_REQUIRED',
+          error: 'Authentication required to use AI Smart Scanner.',
+        });
+        return;
+      }
+
+      const idToken = authHeader.slice(7).trim();
+      const decoded = await verifyAiToken(idToken);
+      if (!decoded) {
+        res.status(401).json({
+          ok: false,
+          errorCode: 'INVALID_SESSION',
+          error: 'Session is invalid or expired. Please sign in again.',
+        });
+        return;
+      }
+      if (decoded.disabled) {
+        res.status(403).json({
+          ok: false,
+          errorCode: 'ACCOUNT_DISABLED',
+          error: 'This account is disabled.',
+        });
+        return;
+      }
+      if (!decoded.emailVerified) {
+        res.status(403).json({
+          ok: false,
+          errorCode: 'EMAIL_NOT_VERIFIED',
+          error: 'A verified email address is required to use AI Smart Scanner.',
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        businessId?: unknown;
+        language?: unknown;
+        existingCurrency?: unknown;
+        documentTypeHint?: unknown;
+        images?: Array<{
+          mimeType?: unknown;
+          dataBase64?: unknown;
+          label?: unknown;
+        }>;
+      };
+
+      const businessId = cleanText(body.businessId, 128);
+      if (!businessId || !/^[a-zA-Z0-9_-]{3,128}$/.test(businessId)) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'MISSING_BUSINESS_ID',
+          error: 'A valid businessId is required to scan inventory documents.',
+        });
+        return;
+      }
+
+      const rawImages = Array.isArray(body.images) ? body.images : [];
+      if (rawImages.length === 0) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'MISSING_IMAGES',
+          error: 'Please capture or upload at least one image.',
+        });
+        return;
+      }
+      if (rawImages.length > 6) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'TOO_MANY_IMAGES',
+          error: 'Please scan up to 6 pages per request.',
+        });
+        return;
+      }
+
+      const allowedMime = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+      const validatedImages: Array<{ mimeType: string; data: string; label: string }> = [];
+      let totalBytes = 0;
+      const MAX_SINGLE_BYTES = 2 * 1024 * 1024;
+      const MAX_TOTAL_BYTES = 4.2 * 1024 * 1024;
+
+      for (let i = 0; i < rawImages.length; i += 1) {
+        const entry = rawImages[i] || {};
+        const rawMime = cleanText(entry.mimeType, 32).toLowerCase();
+        const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+        if (!allowedMime.has(mimeType)) {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'INVALID_IMAGE_TYPE',
+            error: 'Unsupported image format. Please use JPEG, PNG, or WebP photos.',
+          });
+          return;
+        }
+        const rawB64 = String(entry.dataBase64 || '').trim();
+        const strippedB64 = rawB64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '').replace(/\s+/g, '');
+        if (!strippedB64 || !/^[A-Za-z0-9+/=]+$/.test(strippedB64)) {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'INVALID_IMAGE_DATA',
+            error: `Image ${i + 1} is corrupted or unreadable. Please retake or re-upload.`,
+          });
+          return;
+        }
+        const decodedBytes = Math.floor((strippedB64.length * 3) / 4);
+        if (decodedBytes < 64) {
+          res.status(400).json({
+            ok: false,
+            errorCode: 'INVALID_IMAGE_DATA',
+            error: `Image ${i + 1} is empty or too small to analyze.`,
+          });
+          return;
+        }
+        if (decodedBytes > MAX_SINGLE_BYTES) {
+          res.status(413).json({
+            ok: false,
+            errorCode: 'IMAGE_TOO_LARGE',
+            error: `Image ${i + 1} exceeds the 2MB limit after compression. Please capture a clearer smaller photo.`,
+          });
+          return;
+        }
+        totalBytes += decodedBytes;
+        if (totalBytes > MAX_TOTAL_BYTES) {
+          res.status(413).json({
+            ok: false,
+            errorCode: 'PAYLOAD_TOO_LARGE',
+            error: 'Total uploaded image size is too large for one scan. Please scan fewer pages per batch.',
+          });
+          return;
+        }
+        validatedImages.push({
+          mimeType,
+          data: strippedB64,
+          label: cleanText(entry.label, 80) || `Page ${i + 1}`,
+        });
+      }
+
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId,
+      )}/databases/${dbId}`;
+
+      const access = await verifyAiBusiness(
+        firestoreBase,
+        idToken,
+        decoded.uid,
+        businessId,
+        'inventory',
+      );
+      if (access.ok === false) {
+        res.status(access.status).json({
+          ok: false,
+          errorCode: 'BUSINESS_ACCESS_DENIED',
+          error: access.error,
+        });
+        return;
+      }
+
+      const hasCustomGenerator = Boolean(options?.aiDeps?.generateContent);
+      const configuredKey = getResolvedGeminiApiKey();
+      if (!configuredKey && !hasCustomGenerator) {
+        res.status(503).json({
+          ok: false,
+          errorCode: 'AI_NOT_CONFIGURED',
+          error: 'Gemini AI is not configured on this server right now.',
+        });
+        return;
+      }
+
+      const rawLang = cleanText(body.language, 8).toLowerCase().slice(0, 2);
+      const langCode = rawLang && rawLang in LANGUAGE_NAMES ? rawLang : 'en';
+      const targetLanguage = LANGUAGE_NAMES[langCode] || 'English';
+      const existingCurrency = cleanText(body.existingCurrency, 8).toUpperCase() || 'TZS';
+      const docTypeHint = normalizeScannerDocumentType(body.documentTypeHint);
+
+      const imageParts = validatedImages.map((img) => ({
+        inlineData: {
+          mimeType: img.mimeType,
+          data: img.data,
+        },
+      }));
+
+      const promptLines = [
+        `Analyze ${validatedImages.length} uploaded business document image(s) (indexed 0 to ${validatedImages.length - 1}).`,
+        docTypeHint !== 'unknown'
+          ? `User document type hint: ${docTypeHint}.`
+          : 'Auto-detect document type: handwritten_list, printed_list, supplier_invoice, purchase_receipt, stock_count_sheet, or unknown.',
+        `Business default currency: ${existingCurrency}.`,
+        `Preferred language for warnings/notes: ${targetLanguage}.`,
+        'Return strict JSON following the responseSchema.',
+      ];
+
+      const systemInstruction = [
+        'You are NEXORA AI Smart Scanner, an expert OCR and structured inventory extraction engine for African and international businesses.',
+        'Extract every product line visible in the provided image(s), whether printed, handwritten, tabular, receipt, supplier invoice, or stock-count sheet.',
+        'CRITICAL ACCURACY RULES:',
+        '1. Preserve each product name verbatim in its original language (Swahili, English, French, Arabic, etc.). Do NOT translate product names.',
+        '2. NEVER invent, estimate, or default missing/unreadable quantities, purchase prices, selling prices, or totals to 0. ALWAYS use null when a value is missing, blank, cut off, or illegible.',
+        '3. Use 0 ONLY when an explicit zero is clearly written on the page.',
+        '4. Parse localized number and currency formats accurately (e.g., "15,000", "15.000", "12 500", "12,500/=", "TZS 8,500", "25k"). Output clean numeric values.',
+        '5. If the document is a supplier invoice or purchase receipt, unit price is typically costPrice (purchase price), NOT sellingPrice. Leave sellingPrice null unless explicitly listed.',
+        '6. Extract supplierName, supplierPhone, invoiceNumber, documentDate (YYYY-MM-DD if clear), currency, subtotal, taxAmount, and totalAmount when visible.',
+        '7. Mark confidence as "low", "medium", or "high" for every row. Put any questionable field names in uncertainFields from: ["name","quantity","costPrice","sellingPrice","lineTotal","unit","sku","math_mismatch"].',
+        '8. If a line is partially blurry, still include it with confidence="low" and note what is unclear so the user can review it before saving.',
+        '9. Extract SKU or barcode strictly when clearly printed/visible; otherwise empty string "".',
+        '10. Record sourcePageIndex (0-based) accurately matching which image each item came from.',
+        '11. If an image is totally unreadable, blurry, or contains no products, return items: [] and add a clear warning explaining why in ' + targetLanguage + '.',
+        '12. NEVER treat a receipt or invoice as a completed sale.',
+      ].join('\n');
+
+      const aiRes = await generateAiContent(
+        {
+          model: 'gemini-4-hydrogen',
+          contents: {
+            parts: [
+              ...imageParts,
+              { text: promptLines.join('\n') },
+            ],
+          },
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                documentType: { type: Type.STRING },
+                supplierName: { type: Type.STRING, nullable: true },
+                supplierPhone: { type: Type.STRING, nullable: true },
+                invoiceNumber: { type: Type.STRING, nullable: true },
+                documentDate: { type: Type.STRING, nullable: true },
+                currency: { type: Type.STRING, nullable: true },
+                subtotal: { type: Type.NUMBER, nullable: true },
+                taxAmount: { type: Type.NUMBER, nullable: true },
+                totalAmount: { type: Type.NUMBER, nullable: true },
+                languageDetected: { type: Type.STRING, nullable: true },
+                warnings: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      quantity: { type: Type.NUMBER, nullable: true },
+                      unit: { type: Type.STRING, nullable: true },
+                      costPrice: { type: Type.NUMBER, nullable: true },
+                      sellingPrice: { type: Type.NUMBER, nullable: true },
+                      lineTotal: { type: Type.NUMBER, nullable: true },
+                      category: { type: Type.STRING, nullable: true },
+                      sku: { type: Type.STRING, nullable: true },
+                      confidence: { type: Type.STRING },
+                      uncertainFields: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
+                      rawLine: { type: Type.STRING, nullable: true },
+                      note: { type: Type.STRING, nullable: true },
+                      sourcePageIndex: { type: Type.INTEGER, nullable: true },
+                    },
+                    required: ['name'],
+                  },
+                },
+              },
+              required: ['documentType', 'items', 'warnings'],
+            },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        },
+        { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+      );
+
+      const rawText = (aiRes.text || '').trim();
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        const cleanedJson = rawText
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        parsed = JSON.parse(cleanedJson) as Record<string, unknown>;
+      } catch {
+        res.status(502).json({
+          ok: false,
+          errorCode: 'AI_BAD_RESPONSE',
+          error: 'Could not read structured product data from the AI response. Please retry with a clearer photo.',
+        });
+        return;
+      }
+
+      const rawItems = Array.isArray(parsed?.items)
+        ? (parsed.items as Array<RawScannedItemInput & { sourcePageIndex?: unknown }>)
+        : [];
+      const scanNonce = crypto.randomBytes(4).toString('hex');
+
+      const items: ScannedProductDraft[] = rawItems.slice(0, 250).map((rawItem, idx) => {
+        const rawPageIdx = Number(rawItem?.sourcePageIndex);
+        const pageIdx =
+          Number.isFinite(rawPageIdx) && rawPageIdx >= 0 && rawPageIdx < validatedImages.length
+            ? Math.floor(rawPageIdx)
+            : 0;
+        const pageLabel = validatedImages[pageIdx]?.label || `Page ${pageIdx + 1}`;
+        return normalizeScannedItem({
+          raw: rawItem || {},
+          tempId: `scan_${scanNonce}_${idx}`,
+          businessId,
+          sourcePageIndex: pageIdx,
+          sourceLabel: pageLabel,
+        });
+      });
+
+      const warnings = Array.isArray(parsed?.warnings)
+        ? parsed.warnings
+            .map((w) => cleanText(w, 240))
+            .filter(Boolean)
+            .slice(0, 10)
+        : [];
+
+      if (items.length === 0 && warnings.length === 0) {
+        warnings.push(
+          langCode === 'sw'
+            ? 'Hakuna bidhaa zilizoonekana wazi kwenye picha. Tafadhali piga picha yenye mwanga mzuri na karibu zaidi.'
+            : langCode === 'fr'
+              ? 'Aucun produit lisible détecté sur la photo. Veuillez reprendre une photo plus nette.'
+              : 'No readable products were detected. Try taking a clearer, well-lit photo closer to the text.',
+        );
+      }
+
+      const documentSummary: ScannedDocumentSummary = {
+        documentType: normalizeScannerDocumentType(parsed?.documentType ?? docTypeHint),
+        supplierName: cleanText(parsed?.supplierName, 140),
+        supplierPhone: cleanText(parsed?.supplierPhone, 48),
+        invoiceNumber: cleanText(parsed?.invoiceNumber, 64),
+        documentDate: cleanText(parsed?.documentDate, 32),
+        currency: cleanText(parsed?.currency, 8).toUpperCase() || existingCurrency,
+        subtotal: parseLocalizedNumber(parsed?.subtotal),
+        taxAmount: parseLocalizedNumber(parsed?.taxAmount),
+        totalAmount: parseLocalizedNumber(parsed?.totalAmount),
+        pageCount: validatedImages.length,
+        warnings,
+        languageDetected: cleanText(parsed?.languageDetected, 24) || langCode,
+      };
+
+      const usedModel =
+        'modelVersion' in aiRes && aiRes.modelVersion
+          ? String(aiRes.modelVersion)
+          : 'gemini-4-hydrogen';
+
+      res.json({
+        ok: true,
+        businessId,
+        model: usedModel,
+        documentSummary,
+        items,
+      });
+    } catch (err) {
+      const formatted = formatGeminiErrorResponse(
+        err,
+        'Unable to analyze the uploaded image right now. Please retry.',
+      );
+      console.error('[AI Smart Scanner] scan failed:', formatted.statusCode, formatted.errorCode);
+      res.status(formatted.statusCode || 500).json({
+        ok: false,
+        errorCode: formatted.errorCode,
+        error: formatted.message,
       });
     }
   });

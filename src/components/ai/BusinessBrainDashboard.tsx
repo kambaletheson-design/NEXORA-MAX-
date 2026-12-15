@@ -13,6 +13,7 @@ import {
   Loader2,
   Mic,
   RefreshCw,
+  ScanLine,
   ShieldAlert,
   TrendingDown,
   TrendingUp,
@@ -31,6 +32,7 @@ interface BusinessBrainDashboardProps {
   fmtMoney: (val: number) => string;
   fmtNum: (val: number) => string;
   onAskVoicePrompt: (prompt: string) => void;
+  onOpenScanner?: () => void;
 }
 
 interface BrainApiResponse {
@@ -256,7 +258,7 @@ function PeriodMetricCard({ title, period, fmtMoney, fmtNum, copy, accentClass }
   );
 }
 
-export function BusinessBrainDashboard({ user, businessId, businessName, currency, language, localSnapshot, fmtMoney, fmtNum, onAskVoicePrompt }: BusinessBrainDashboardProps) {
+export function BusinessBrainDashboard({ user, businessId, businessName, currency, language, localSnapshot, fmtMoney, fmtNum, onAskVoicePrompt, onOpenScanner }: BusinessBrainDashboardProps) {
   const navigate = useNavigate();
   const copy = getCopy(language);
   const [serverBrain, setServerBrain] = useState<BusinessBrainSnapshot | null>(null);
@@ -347,6 +349,16 @@ export function BusinessBrainDashboard({ user, businessId, businessName, currenc
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenScanner && (
+              <button
+                type="button"
+                onClick={onOpenScanner}
+                className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <ScanLine className="w-3.5 h-3.5" />
+                <span>{(language || 'en').toLowerCase().startsWith('sw') ? 'Skani Stoo' : (language || 'en').toLowerCase().startsWith('fr') ? 'Scanner Stock' : 'AI Smart Scanner'}</span>
+              </button>
+            )}
             {briefing && (
               <button type="button" onClick={toggleSpeakBriefing} className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap">
                 <Volume2 className="w-3.5 h-3.5" />

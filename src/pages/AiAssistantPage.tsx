@@ -49,6 +49,7 @@ import {
 import { AiChatWorkspace } from '../components/ai/AiChatWorkspace';
 import { AiFormattedMessage } from '../components/ai/AiFormattedMessage';
 import { BusinessBrainDashboard } from '../components/ai/BusinessBrainDashboard';
+import { AiSmartScannerModal } from '../components/inventory/AiSmartScannerModal';
 import {
   speakBusinessText,
   stopSpeakingBusinessText,
@@ -109,6 +110,7 @@ export function AiAssistantPage() {
   const focusSection = searchParams.get('section');
   const aiStatus = useAiAvailability();
 
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<BiTab>(
     focusSection === 'reports'
       ? 'reports'
@@ -855,6 +857,7 @@ export function AiAssistantPage() {
             selectTab('chat');
             void handleSendChat(prompt);
           }}
+          onOpenScanner={() => setScannerOpen(true)}
         />
       )}
 
@@ -1233,6 +1236,16 @@ export function AiAssistantPage() {
           </div>
         </div>
       )}
+
+      <AiSmartScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onOpenBusinessBrainChat={(prompt, contextText) => {
+          setScannerOpen(false);
+          selectTab('chat');
+          void handleSendChat(`${prompt}\n\n${contextText}`);
+        }}
+      />
     </div>
   );
 }
