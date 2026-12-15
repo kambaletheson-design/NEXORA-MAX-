@@ -93,6 +93,9 @@ const MorePage = lazyWithRetry(() =>
 const FeedbackPage = lazyWithRetry(() =>
   import('./pages/FeedbackPage').then((m) => ({ default: m.FeedbackPage })),
 );
+const PrivacyPolicyPage = lazyWithRetry(() =>
+  import('./pages/PrivacyPolicyPage').then((m) => ({ default: m.PrivacyPolicyPage })),
+);
 const CommunityPage = lazyWithRetry(() =>
   import('./pages/CommunityPage').then((m) => ({ default: m.CommunityPage })),
 );
@@ -287,6 +290,7 @@ function AppRoutes() {
           <Route path="/auth" element={<AuthPage />} />
           <Route path="/track" element={<PublicTrackPage />} />
           <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
+          <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
           <Route path="/admin/login" element={<AdminLoginPage />} />
           <Route path="/admin" element={<Navigate to="/admin/login" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
@@ -301,6 +305,7 @@ function AppRoutes() {
         <Routes>
           <Route path="/track" element={<PublicTrackPage />} />
           <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
+          <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
           <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route path="*" element={<Navigate to="/verify-email" replace />} />
         </Routes>
@@ -335,6 +340,7 @@ function AppRoutes() {
           )}
           <Route path="/messages" element={<MessagesPage standalone />} />
           <Route path="/feedback" element={<FeedbackPage standalone />} />
+          <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
           <Route path="/track" element={<PublicTrackPage />} />
           <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
           <Route
@@ -665,6 +671,14 @@ function AppRoutes() {
         element={
           <AppShell>
             <FeedbackPage />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/privacy-policy"
+        element={
+          <AppShell>
+            <PrivacyPolicyPage embedded />
           </AppShell>
         }
       />

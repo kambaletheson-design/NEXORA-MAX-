@@ -955,7 +955,13 @@ export function AuthPage() {
         </div>
 
         <div className="text-xs text-slate-400 text-center lg:text-start">
-          © {new Date().getFullYear()} {t('brand')} · {t('tagline')}
+          © {new Date().getFullYear()} {t('brand')} · {t('tagline')} ·{' '}
+          <Link
+            to="/privacy-policy"
+            className="hover:text-[#079B87] hover:underline transition-colors"
+          >
+            {t('privacyPolicy.linkLabel')}
+          </Link>
         </div>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -1205,6 +1205,12 @@ export function ProfileSettingsPage() {
             <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1 max-w-xl">
               {t('securityPrivacy.backupNote')}
             </p>
+            <Link
+              to="/privacy-policy"
+              className="inline-block text-xs font-semibold text-[#079B87] hover:underline pt-1"
+            >
+              {t('privacyPolicy.linkLabel')}
+            </Link>
           </div>
 
           <button

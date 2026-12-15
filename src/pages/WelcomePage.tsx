@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowRight, ChevronLeft, ChevronRight, FastForward, Sparkles } from 'lucide-react';
@@ -420,6 +420,15 @@ export function WelcomePage() {
             </button>
           </div>
         </section>
+
+        <footer className="mt-10 pt-5 border-t border-white/10 text-center text-xs text-slate-400">
+          <Link
+            to="/privacy-policy"
+            className="text-slate-300 hover:text-teal-300 hover:underline transition-colors"
+          >
+            {t('privacyPolicy.linkLabel')}
+          </Link>
+        </footer>
       </main>
     </div>
   );

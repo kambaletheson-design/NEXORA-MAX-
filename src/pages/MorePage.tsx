@@ -197,6 +197,7 @@ export function MorePage() {
           { id: 'plansBilling', label: t('more.items.plansBilling'), to: '/plans', icon: CreditCard, module: 'finance', perm: 'finance' },
           { id: 'auditLog', label: t('more.items.auditLog'), to: '/audit', icon: ShieldCheck, module: 'reports', perm: 'reports' },
           { id: 'feedback', label: t('more.items.feedback'), to: '/feedback', icon: MessageSquareHeart, module: 'settings' },
+          { id: 'privacyPolicy', label: t('more.items.privacyPolicy'), to: '/privacy-policy', icon: ShieldCheck, module: 'settings' },
         ],
       },
     ],
