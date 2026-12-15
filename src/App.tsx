@@ -75,6 +75,9 @@ const MarketplacePage = lazyWithRetry(() =>
 const AiAssistantPage = lazyWithRetry(() =>
   import('./pages/AiAssistantPage').then((m) => ({ default: m.AiAssistantPage })),
 );
+const GrowthEnginePage = lazyWithRetry(() =>
+  import('./pages/GrowthEnginePage').then((m) => ({ default: m.GrowthEnginePage })),
+);
 const PlansPage = lazyWithRetry(() =>
   import('./pages/PlansPage').then((m) => ({ default: m.PlansPage })),
 );
@@ -238,6 +241,21 @@ function DebtsRouteGuard({ children }: { children: ReactNode }) {
     return <>{children}</>;
   }
   return <ModuleRouteGuard perm="sales">{children}</ModuleRouteGuard>;
+}
+
+function GrowthEngineRouteGuard({ children }: { children: ReactNode }) {
+  const { canAccessModule } = useAuth();
+  const hasGrowthAccess =
+    canAccessModule('reports') ||
+    canAccessModule('ai') ||
+    canAccessModule('sales') ||
+    canAccessModule('inventory') ||
+    canAccessModule('finance');
+
+  if (hasGrowthAccess) {
+    return <>{children}</>;
+  }
+  return <ModuleRouteGuard perm="reports">{children}</ModuleRouteGuard>;
 }
 
 function AppRoutes() {
@@ -553,6 +571,16 @@ function AppRoutes() {
             <ModuleRouteGuard perm="ai">
               <AiAssistantPage />
             </ModuleRouteGuard>
+          </AppShell>
+        }
+      />
+      <Route
+        path="/growth-engine"
+        element={
+          <AppShell>
+            <GrowthEngineRouteGuard>
+              <GrowthEnginePage />
+            </GrowthEngineRouteGuard>
           </AppShell>
         }
       />

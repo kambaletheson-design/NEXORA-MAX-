@@ -3291,10 +3291,10 @@ function formatMessagePreviewText(input, language) {
   if (input.isDeleted) {
     return lang === "sw" ? "Ujumbe umefutwa" : lang === "fr" ? "Message supprim\xE9" : "Message deleted";
   }
-  const cleanText = (input.text || "").trim();
+  const cleanText2 = (input.text || "").trim();
   if (input.messageType === "image") {
     const label = lang === "sw" ? "Picha" : lang === "fr" ? "Photo" : "Photo";
-    return cleanText ? `\u{1F4F7} ${label}: ${cleanText}`.slice(0, 140) : `\u{1F4F7} ${label}`;
+    return cleanText2 ? `\u{1F4F7} ${label}: ${cleanText2}`.slice(0, 140) : `\u{1F4F7} ${label}`;
   }
   if (input.messageType === "document") {
     const label = lang === "sw" ? "Nyaraka" : lang === "fr" ? "Document" : "Document";
@@ -3307,9 +3307,9 @@ function formatMessagePreviewText(input, language) {
   }
   if (input.messageType === "video") {
     const label = lang === "sw" ? "Video" : lang === "fr" ? "Vid\xE9o" : "Video";
-    return cleanText ? `\u{1F3A5} ${label}: ${cleanText}`.slice(0, 140) : `\u{1F3A5} ${label}`;
+    return cleanText2 ? `\u{1F3A5} ${label}: ${cleanText2}`.slice(0, 140) : `\u{1F3A5} ${label}`;
   }
-  return cleanText.slice(0, 140);
+  return cleanText2.slice(0, 140);
 }
 function buildMessagingFcmNotification(params) {
   const lang = normalizeMessagingLanguage(params.language);
@@ -4655,6 +4655,229 @@ function computeBusinessBrainSnapshot(params) {
     missingRecords,
     proactiveAlerts,
     growthAdvisor
+  };
+}
+
+// shared/smartScannerEngine.ts
+var VALID_DOC_TYPES = /* @__PURE__ */ new Set([
+  "handwritten_list",
+  "printed_list",
+  "supplier_invoice",
+  "purchase_receipt",
+  "stock_count_sheet",
+  "unknown"
+]);
+var VALID_UNCERTAIN_FIELDS = /* @__PURE__ */ new Set([
+  "name",
+  "quantity",
+  "costPrice",
+  "sellingPrice",
+  "lineTotal",
+  "unit",
+  "sku",
+  "math_mismatch"
+]);
+function round24(value) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+function cleanText(raw, maxLen = 160) {
+  if (raw === null || raw === void 0) return "";
+  return String(raw).replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+function parseLocalizedNumber(raw) {
+  if (raw === null || raw === void 0) return null;
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw < 0) return null;
+    return round24(raw);
+  }
+  const original = String(raw).trim();
+  if (!original) return null;
+  if (/^(\?+|-+|n\/a|none|null|unknown|missing|\.+)$/i.test(original)) {
+    return null;
+  }
+  if (/^-\s*\d/.test(original)) return null;
+  const compact = original.replace(/\/=|\b(tzs|tsh|kes|ksh|ugx|rwf|usd|eur|gbp|zar|ngn|ghs|xof|xaf|mad|egp|sar|aed)\b/gi, "").replace(/[$€£¥₹]/g, "").replace(/\s+/g, "").trim();
+  if (!compact) return null;
+  const suffixMatch = compact.match(/^(\d+(?:[.,]\d+)?)([kKmM])$/);
+  if (suffixMatch) {
+    const base = Number(suffixMatch[1].replace(",", "."));
+    if (!Number.isFinite(base)) return null;
+    const mult = suffixMatch[2].toLowerCase() === "m" ? 1e6 : 1e3;
+    return round24(base * mult);
+  }
+  const numericOnly = compact.replace(/[^\d.,]/g, "");
+  if (!numericOnly || !/\d/.test(numericOnly)) return null;
+  let normalized = numericOnly;
+  const commaCount = (normalized.match(/,/g) || []).length;
+  const dotCount = (normalized.match(/\./g) || []).length;
+  if (commaCount > 0 && dotCount > 0) {
+    const lastComma = normalized.lastIndexOf(",");
+    const lastDot = normalized.lastIndexOf(".");
+    if (lastComma > lastDot) {
+      normalized = normalized.replace(/\./g, "").replace(",", ".");
+    } else {
+      normalized = normalized.replace(/,/g, "");
+    }
+  } else if (commaCount > 0) {
+    if (commaCount === 1) {
+      const [intPart, fracPart] = normalized.split(",");
+      if (fracPart.length === 3 && intPart.length >= 1) {
+        normalized = intPart + fracPart;
+      } else {
+        normalized = `${intPart}.${fracPart}`;
+      }
+    } else {
+      normalized = normalized.replace(/,/g, "");
+    }
+  } else if (dotCount > 0) {
+    if (dotCount > 1) {
+      normalized = normalized.replace(/\./g, "");
+    } else {
+      const [intPart, fracPart] = normalized.split(".");
+      if (fracPart.length === 3 && intPart.length >= 1 && Number(intPart) >= 1) {
+        normalized = intPart + fracPart;
+      }
+    }
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  return round24(parsed);
+}
+function normalizeScannerDocumentType(raw) {
+  const s = cleanText(raw, 40).toLowerCase().replace(/[\s-]+/g, "_");
+  if (VALID_DOC_TYPES.has(s)) {
+    return s;
+  }
+  if (s.includes("hand")) return "handwritten_list";
+  if (s.includes("receipt")) return "purchase_receipt";
+  if (s.includes("invoice")) return "supplier_invoice";
+  if (s.includes("stock") || s.includes("count")) return "stock_count_sheet";
+  if (s.includes("print") || s.includes("list")) return "printed_list";
+  return "unknown";
+}
+function normalizeUnitLabel(raw) {
+  const s = cleanText(raw, 32).toLowerCase();
+  if (!s) return "pcs";
+  const map = {
+    pc: "pcs",
+    pcs: "pcs",
+    piece: "pcs",
+    pieces: "pcs",
+    kipande: "pcs",
+    vipande: "pcs",
+    pkg: "pack",
+    pkt: "pack",
+    pack: "pack",
+    packs: "pack",
+    paketi: "pack",
+    ctn: "carton",
+    carton: "carton",
+    cartons: "carton",
+    katoni: "carton",
+    bx: "box",
+    box: "box",
+    boxes: "box",
+    boksi: "box",
+    kg: "kg",
+    kgs: "kg",
+    kilo: "kg",
+    kilogram: "kg",
+    kilograms: "kg",
+    g: "g",
+    gm: "g",
+    gram: "g",
+    grams: "g",
+    l: "L",
+    ltr: "L",
+    liter: "L",
+    litre: "L",
+    liters: "L",
+    litres: "L",
+    lita: "L",
+    ml: "ml",
+    bag: "bag",
+    bags: "bag",
+    gunia: "bag",
+    mfuko: "bag",
+    mifuko: "bag",
+    btl: "bottle",
+    bottle: "bottle",
+    bottles: "bottle",
+    chupa: "bottle",
+    doz: "dozen",
+    dozen: "dozen",
+    dazeni: "dozen",
+    tray: "tray",
+    trei: "tray",
+    sack: "sack",
+    sacks: "sack",
+    roll: "roll",
+    rolls: "roll",
+    set: "set",
+    pair: "pair",
+    jozi: "pair"
+  };
+  return map[s] || cleanText(raw, 24);
+}
+function normalizeScannedItem(params) {
+  const { raw, tempId, businessId, sourcePageIndex, sourceLabel } = params;
+  const name = cleanText(raw.name, 140);
+  const quantity = parseLocalizedNumber(raw.quantity);
+  const costPrice = parseLocalizedNumber(raw.costPrice);
+  const sellingPrice = parseLocalizedNumber(raw.sellingPrice);
+  const lineTotal = parseLocalizedNumber(raw.lineTotal);
+  const unit = normalizeUnitLabel(raw.unit);
+  const category = cleanText(raw.category, 64) || "General";
+  const sku = cleanText(raw.sku, 48).toUpperCase();
+  const rawLine = cleanText(raw.rawLine, 240);
+  const note = cleanText(raw.note, 200);
+  const uncertainSet = /* @__PURE__ */ new Set();
+  if (Array.isArray(raw.uncertainFields)) {
+    for (const f of raw.uncertainFields) {
+      const cleaned = cleanText(f, 32);
+      if (VALID_UNCERTAIN_FIELDS.has(cleaned)) uncertainSet.add(cleaned);
+    }
+  }
+  if (!name || name.includes("?")) uncertainSet.add("name");
+  if (quantity === null) uncertainSet.add("quantity");
+  if (costPrice === null && sellingPrice === null) {
+    uncertainSet.add("costPrice");
+    uncertainSet.add("sellingPrice");
+  }
+  if (quantity !== null && costPrice !== null && lineTotal !== null && quantity > 0 && costPrice > 0 && lineTotal > 0) {
+    const expected = quantity * costPrice;
+    const diffRatio = Math.abs(expected - lineTotal) / Math.max(expected, lineTotal);
+    if (diffRatio > 0.08) {
+      uncertainSet.add("math_mismatch");
+    }
+  }
+  const rawConf = cleanText(raw.confidence, 16).toLowerCase();
+  let confidence = rawConf === "high" || rawConf === "medium" || rawConf === "low" ? rawConf : "medium";
+  if (uncertainSet.has("name") || uncertainSet.has("math_mismatch")) {
+    confidence = "low";
+  } else if (quantity === null || costPrice === null && sellingPrice === null) {
+    if (confidence === "high") confidence = "medium";
+  }
+  return {
+    tempId,
+    businessId,
+    name,
+    quantity,
+    unit,
+    costPrice,
+    sellingPrice,
+    lineTotal,
+    category,
+    sku,
+    confidence,
+    uncertainFields: Array.from(uncertainSet),
+    rawLine: rawLine || void 0,
+    note: note || void 0,
+    sourcePageIndex,
+    sourceLabel: cleanText(sourceLabel, 80) || `Page ${sourcePageIndex + 1}`,
+    mergeAction: "create",
+    userConfirmedMerge: false,
+    deleted: false
   };
 }
 
@@ -8394,6 +8617,7 @@ function createApiApp(options) {
   const app = express();
   app.disable("x-powered-by");
   app.use(securityHeadersMiddleware);
+  app.use("/api/ai/scan-inventory", express.json({ limit: "5mb" }));
   app.use(express.json({ limit: "2mb" }));
   const generalApiLimiter = new SlidingWindowRateLimiter({
     windowMs: 6e4,
@@ -11688,7 +11912,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
         })();
         const conversationalRules = [
           "RESPONSE STYLE (CRITICAL \u2014 FOLLOW EVERY RULE):",
-          `1. LANGUAGE DETECTION: Automatically detect the language the user wrote in (Swahili, English, French, Arabic, Spanish, Chinese, or any global language) and reply naturally in that exact language. If the message is ambiguous or very short, default to ${targetLanguage}.`,
+          `1. SYSTEM LANGUAGE LOCK: Always write your ENTIRE response strictly in natural, professional ${targetLanguage} (${langCode}), which is the user's selected system language. You MUST understand questions written in ANY language (Swahili, English, French, Arabic, Spanish, Chinese, or any other language), yet ALWAYS respond, explain insights, generate reports, and give recommendations in ${targetLanguage}. Maintain ${targetLanguage} consistently across the entire conversation. Do NOT translate product names, customer names, company names, SKU codes, or user-entered business records.`,
           "2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.",
           "3. PLAIN TEXT ONLY \u2014 NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.",
           '4. NO FILLER OR REPETITION: Answer straight away without robotic openers ("Sure!", "Great question!", "As an AI...") and never repeat points already stated.',
@@ -11701,11 +11925,11 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           "GLOBAL & BUSINESS CAPABILITIES:",
           "You can discuss any topic worldwide \u2014 business, technology, education, science, agriculture, finance, logistics \u2014 while also analyzing the selected business using strictly verified Firebase records.",
           "STRICT BUSINESS DATA GROUNDING (WHEN ANSWERING ABOUT THIS BUSINESS):",
-          `Fallback language setting is ${targetLanguage}. Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
+          `Required response language is ${targetLanguage} (${langCode}). Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
           "Never fabricate missing sales, profits, expenses, stock, debts, ETAs, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step. If `dataAccessMeta.unavailableSections` lists any section, clearly state you could not read that section (permission or temporary load) instead of claiming its value is 0.",
           "Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday\u2013Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `monthlyMetrics` / `businessBrain.currentMonth` for monthly figures, `businessBrain.proactiveAlerts` and `businessBrain.debts.upcomingDeadlines` for proactive alerts and deadlines, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.",
           'STRICT COST & PROFIT RELIABILITY RULE: Whenever `costReliability` is "missing" or `netProfit` is null inside `businessBrain` / `monthlyMetrics`, DO NOT calculate, guess, or report a profit number. State plainly that reliable product cost prices are missing and recommend adding cost prices in Inventory before reading net profit. Always distinguish actual recorded figures from estimates.',
-          "For debt questions, clearly separate customer receivables (`MADENI YA WATEJA` in `debtSummary.customerDebts`) from business/supplier payables (`MADENI YA BIASHARA` in `debtSummary.businessDebts`), citing exact amounts and overdue counts.",
+          "For debt questions, clearly separate customer receivables (`debtSummary.customerDebts`) from business/supplier payables (`debtSummary.businessDebts`), citing exact amounts and overdue counts in the user\u2019s selected language.",
           "Distinguish actual recorded figures from directional forecasts, never accuse employees of fraud (note objective anomalies neutrally for review), and mention concisely when a financial or stock action requires owner confirmation.",
           "",
           `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):
@@ -11714,24 +11938,24 @@ ${serializedContext}`
           "You are NEXORA AI, an intelligent global AI assistant inside NEXORA MAX (similar in warmth, speed, and natural clarity to ChatGPT).",
           ...conversationalRules,
           "GLOBAL KNOWLEDGE & SCOPE:",
-          `Default language preference is ${targetLanguage} when the user language is unclear.`,
+          `Required response language is ${targetLanguage} (${langCode}). Always reply in ${targetLanguage} even if the user writes in another language.`,
           "You help global users across business strategy, commerce, technology, education, science, agriculture, personal and corporate finance, logistics, and daily work.",
-          "If a user asks for their personal business sales, profit, stock, or debts when no business workspace is selected yet, explain briefly that no business workspace is linked to this chat yet and offer general guidance or invite them to open or create their business in BIASHARA YANGU."
+          "If a user asks for their personal business sales, profit, stock, or debts when no business workspace is selected yet, explain briefly in " + targetLanguage + " that no business workspace is linked to this chat yet and offer general guidance or invite them to open or create their business workspace."
         ].join("\n");
         const rawHistory = Array.isArray(body.history) ? body.history.slice(-10) : [];
         const turns = [];
         for (const item of rawHistory) {
-          const cleanText = String(item.text || "").trim().slice(0, 3e3);
-          if (!cleanText) continue;
+          const cleanText2 = String(item.text || "").trim().slice(0, 3e3);
+          if (!cleanText2) continue;
           const role = item.role === "assistant" ? "model" : "user";
           if (turns.length === 0 && role !== "user") continue;
           const prev = turns[turns.length - 1];
           if (prev && prev.role === role) {
             prev.parts[0].text = `${prev.parts[0].text}
 
-${cleanText}`;
+${cleanText2}`;
           } else {
-            turns.push({ role, parts: [{ text: cleanText }] });
+            turns.push({ role, parts: [{ text: cleanText2 }] });
           }
         }
         const lastTurn = turns[turns.length - 1];
@@ -12327,7 +12551,7 @@ ${JSON.stringify(body.report)}`,
         text: body.text,
         mediaName: body.mediaName,
         groupName: body.groupName,
-        language: body.language || "sw"
+        language: body.language || "en"
       });
       let sentCount = 0;
       let failedCount = 0;
@@ -12557,6 +12781,327 @@ ${JSON.stringify(compactBrain).slice(0, 14e3)}`,
         ok: false,
         errorCode: "INTERNAL_ERROR",
         error: "Unable to load My Business Brain right now."
+      });
+    }
+  });
+  app.post("/api/ai/scan-inventory", async (req, res) => {
+    const reqStart = Date.now();
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({
+          ok: false,
+          errorCode: "AUTH_REQUIRED",
+          error: "Authentication required to use AI Smart Scanner."
+        });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      const decoded = await verifyAiToken(idToken);
+      if (!decoded) {
+        res.status(401).json({
+          ok: false,
+          errorCode: "INVALID_SESSION",
+          error: "Session is invalid or expired. Please sign in again."
+        });
+        return;
+      }
+      if (decoded.disabled) {
+        res.status(403).json({
+          ok: false,
+          errorCode: "ACCOUNT_DISABLED",
+          error: "This account is disabled."
+        });
+        return;
+      }
+      if (!decoded.emailVerified) {
+        res.status(403).json({
+          ok: false,
+          errorCode: "EMAIL_NOT_VERIFIED",
+          error: "A verified email address is required to use AI Smart Scanner."
+        });
+        return;
+      }
+      const body = req.body || {};
+      const businessId = cleanText(body.businessId, 128);
+      if (!businessId || !/^[a-zA-Z0-9_-]{3,128}$/.test(businessId)) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "MISSING_BUSINESS_ID",
+          error: "A valid businessId is required to scan inventory documents."
+        });
+        return;
+      }
+      const rawImages = Array.isArray(body.images) ? body.images : [];
+      if (rawImages.length === 0) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "MISSING_IMAGES",
+          error: "Please capture or upload at least one image."
+        });
+        return;
+      }
+      if (rawImages.length > 6) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "TOO_MANY_IMAGES",
+          error: "Please scan up to 6 pages per request."
+        });
+        return;
+      }
+      const allowedMime = /* @__PURE__ */ new Set(["image/jpeg", "image/jpg", "image/png", "image/webp"]);
+      const validatedImages = [];
+      let totalBytes = 0;
+      const MAX_SINGLE_BYTES = 2 * 1024 * 1024;
+      const MAX_TOTAL_BYTES = 4.2 * 1024 * 1024;
+      for (let i = 0; i < rawImages.length; i += 1) {
+        const entry = rawImages[i] || {};
+        const rawMime = cleanText(entry.mimeType, 32).toLowerCase();
+        const mimeType = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+        if (!allowedMime.has(mimeType)) {
+          res.status(400).json({
+            ok: false,
+            errorCode: "INVALID_IMAGE_TYPE",
+            error: "Unsupported image format. Please use JPEG, PNG, or WebP photos."
+          });
+          return;
+        }
+        const rawB64 = String(entry.dataBase64 || "").trim();
+        const strippedB64 = rawB64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "").replace(/\s+/g, "");
+        if (!strippedB64 || !/^[A-Za-z0-9+/=]+$/.test(strippedB64)) {
+          res.status(400).json({
+            ok: false,
+            errorCode: "INVALID_IMAGE_DATA",
+            error: `Image ${i + 1} is corrupted or unreadable. Please retake or re-upload.`
+          });
+          return;
+        }
+        const decodedBytes = Math.floor(strippedB64.length * 3 / 4);
+        if (decodedBytes < 64) {
+          res.status(400).json({
+            ok: false,
+            errorCode: "INVALID_IMAGE_DATA",
+            error: `Image ${i + 1} is empty or too small to analyze.`
+          });
+          return;
+        }
+        if (decodedBytes > MAX_SINGLE_BYTES) {
+          res.status(413).json({
+            ok: false,
+            errorCode: "IMAGE_TOO_LARGE",
+            error: `Image ${i + 1} exceeds the 2MB limit after compression. Please capture a clearer smaller photo.`
+          });
+          return;
+        }
+        totalBytes += decodedBytes;
+        if (totalBytes > MAX_TOTAL_BYTES) {
+          res.status(413).json({
+            ok: false,
+            errorCode: "PAYLOAD_TOO_LARGE",
+            error: "Total uploaded image size is too large for one scan. Please scan fewer pages per batch."
+          });
+          return;
+        }
+        validatedImages.push({
+          mimeType,
+          data: strippedB64,
+          label: cleanText(entry.label, 80) || `Page ${i + 1}`
+        });
+      }
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId
+      )}/databases/${dbId}`;
+      const access = await verifyAiBusiness(
+        firestoreBase,
+        idToken,
+        decoded.uid,
+        businessId,
+        "inventory"
+      );
+      if (access.ok === false) {
+        res.status(access.status).json({
+          ok: false,
+          errorCode: "BUSINESS_ACCESS_DENIED",
+          error: access.error
+        });
+        return;
+      }
+      const hasCustomGenerator = Boolean(options?.aiDeps?.generateContent);
+      const configuredKey = getResolvedGeminiApiKey();
+      if (!configuredKey && !hasCustomGenerator) {
+        res.status(503).json({
+          ok: false,
+          errorCode: "AI_NOT_CONFIGURED",
+          error: "Gemini AI is not configured on this server right now."
+        });
+        return;
+      }
+      const rawLang = cleanText(body.language, 8).toLowerCase().slice(0, 2);
+      const langCode = rawLang && rawLang in LANGUAGE_NAMES ? rawLang : "en";
+      const targetLanguage = LANGUAGE_NAMES[langCode] || "English";
+      const existingCurrency = cleanText(body.existingCurrency, 8).toUpperCase() || "TZS";
+      const docTypeHint = normalizeScannerDocumentType(body.documentTypeHint);
+      const imageParts = validatedImages.map((img) => ({
+        inlineData: {
+          mimeType: img.mimeType,
+          data: img.data
+        }
+      }));
+      const promptLines = [
+        `Analyze ${validatedImages.length} uploaded business document image(s) (indexed 0 to ${validatedImages.length - 1}).`,
+        docTypeHint !== "unknown" ? `User document type hint: ${docTypeHint}.` : "Auto-detect document type: handwritten_list, printed_list, supplier_invoice, purchase_receipt, stock_count_sheet, or unknown.",
+        `Business default currency: ${existingCurrency}.`,
+        `Required language for ALL warnings/notes: ${targetLanguage} (${langCode}). Preserve product names verbatim in their original written language.`,
+        "Return strict JSON following the responseSchema."
+      ];
+      const systemInstruction = [
+        "You are NEXORA AI Smart Scanner, an expert OCR and structured inventory extraction engine for African and international businesses.",
+        "Extract every product line visible in the provided image(s), whether printed, handwritten, tabular, receipt, supplier invoice, or stock-count sheet.",
+        "CRITICAL ACCURACY RULES:",
+        "1. Preserve each product name verbatim in its original language (Swahili, English, French, Arabic, etc.). Do NOT translate product names.",
+        "2. NEVER invent, estimate, or default missing/unreadable quantities, purchase prices, selling prices, or totals to 0. ALWAYS use null when a value is missing, blank, cut off, or illegible.",
+        "3. Use 0 ONLY when an explicit zero is clearly written on the page.",
+        '4. Parse localized number and currency formats accurately (e.g., "15,000", "15.000", "12 500", "12,500/=", "TZS 8,500", "25k"). Output clean numeric values.',
+        "5. If the document is a supplier invoice or purchase receipt, unit price is typically costPrice (purchase price), NOT sellingPrice. Leave sellingPrice null unless explicitly listed.",
+        "6. Extract supplierName, supplierPhone, invoiceNumber, documentDate (YYYY-MM-DD if clear), currency, subtotal, taxAmount, and totalAmount when visible.",
+        '7. Mark confidence as "low", "medium", or "high" for every row. Put any questionable field names in uncertainFields from: ["name","quantity","costPrice","sellingPrice","lineTotal","unit","sku","math_mismatch"].',
+        '8. If a line is partially blurry, still include it with confidence="low" and note what is unclear so the user can review it before saving.',
+        '9. Extract SKU or barcode strictly when clearly printed/visible; otherwise empty string "".',
+        "10. Record sourcePageIndex (0-based) accurately matching which image each item came from.",
+        "11. If an image is totally unreadable, blurry, or contains no products, return items: [] and add a clear warning explaining why in " + targetLanguage + ".",
+        "12. NEVER treat a receipt or invoice as a completed sale."
+      ].join("\n");
+      const aiRes = await generateAiContent(
+        {
+          model: "gemini-4-hydrogen",
+          contents: {
+            parts: [
+              ...imageParts,
+              { text: promptLines.join("\n") }
+            ]
+          },
+          config: {
+            systemInstruction,
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                documentType: { type: Type.STRING },
+                supplierName: { type: Type.STRING, nullable: true },
+                supplierPhone: { type: Type.STRING, nullable: true },
+                invoiceNumber: { type: Type.STRING, nullable: true },
+                documentDate: { type: Type.STRING, nullable: true },
+                currency: { type: Type.STRING, nullable: true },
+                subtotal: { type: Type.NUMBER, nullable: true },
+                taxAmount: { type: Type.NUMBER, nullable: true },
+                totalAmount: { type: Type.NUMBER, nullable: true },
+                languageDetected: { type: Type.STRING, nullable: true },
+                warnings: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING }
+                },
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      quantity: { type: Type.NUMBER, nullable: true },
+                      unit: { type: Type.STRING, nullable: true },
+                      costPrice: { type: Type.NUMBER, nullable: true },
+                      sellingPrice: { type: Type.NUMBER, nullable: true },
+                      lineTotal: { type: Type.NUMBER, nullable: true },
+                      category: { type: Type.STRING, nullable: true },
+                      sku: { type: Type.STRING, nullable: true },
+                      confidence: { type: Type.STRING },
+                      uncertainFields: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING }
+                      },
+                      rawLine: { type: Type.STRING, nullable: true },
+                      note: { type: Type.STRING, nullable: true },
+                      sourcePageIndex: { type: Type.INTEGER, nullable: true }
+                    },
+                    required: ["name"]
+                  }
+                }
+              },
+              required: ["documentType", "items", "warnings"]
+            },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+          }
+        },
+        { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+      );
+      const rawText = (aiRes.text || "").trim();
+      let parsed = null;
+      try {
+        const cleanedJson = rawText.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/\s*```$/i, "").trim();
+        parsed = JSON.parse(cleanedJson);
+      } catch {
+        res.status(502).json({
+          ok: false,
+          errorCode: "AI_BAD_RESPONSE",
+          error: "Could not read structured product data from the AI response. Please retry with a clearer photo."
+        });
+        return;
+      }
+      const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
+      const scanNonce = crypto3.randomBytes(4).toString("hex");
+      const items = rawItems.slice(0, 250).map((rawItem, idx) => {
+        const rawPageIdx = Number(rawItem?.sourcePageIndex);
+        const pageIdx = Number.isFinite(rawPageIdx) && rawPageIdx >= 0 && rawPageIdx < validatedImages.length ? Math.floor(rawPageIdx) : 0;
+        const pageLabel = validatedImages[pageIdx]?.label || `Page ${pageIdx + 1}`;
+        return normalizeScannedItem({
+          raw: rawItem || {},
+          tempId: `scan_${scanNonce}_${idx}`,
+          businessId,
+          sourcePageIndex: pageIdx,
+          sourceLabel: pageLabel
+        });
+      });
+      const warnings = Array.isArray(parsed?.warnings) ? parsed.warnings.map((w) => cleanText(w, 240)).filter(Boolean).slice(0, 10) : [];
+      if (items.length === 0 && warnings.length === 0) {
+        warnings.push(
+          langCode === "sw" ? "Hakuna bidhaa zilizoonekana wazi kwenye picha. Tafadhali piga picha yenye mwanga mzuri na karibu zaidi." : langCode === "fr" ? "Aucun produit lisible d\xE9tect\xE9 sur la photo. Veuillez reprendre une photo plus nette." : "No readable products were detected. Try taking a clearer, well-lit photo closer to the text."
+        );
+      }
+      const documentSummary = {
+        documentType: normalizeScannerDocumentType(parsed?.documentType ?? docTypeHint),
+        supplierName: cleanText(parsed?.supplierName, 140),
+        supplierPhone: cleanText(parsed?.supplierPhone, 48),
+        invoiceNumber: cleanText(parsed?.invoiceNumber, 64),
+        documentDate: cleanText(parsed?.documentDate, 32),
+        currency: cleanText(parsed?.currency, 8).toUpperCase() || existingCurrency,
+        subtotal: parseLocalizedNumber(parsed?.subtotal),
+        taxAmount: parseLocalizedNumber(parsed?.taxAmount),
+        totalAmount: parseLocalizedNumber(parsed?.totalAmount),
+        pageCount: validatedImages.length,
+        warnings,
+        languageDetected: cleanText(parsed?.languageDetected, 24) || langCode
+      };
+      const usedModel = "modelVersion" in aiRes && aiRes.modelVersion ? String(aiRes.modelVersion) : "gemini-4-hydrogen";
+      res.json({
+        ok: true,
+        businessId,
+        model: usedModel,
+        documentSummary,
+        items
+      });
+    } catch (err) {
+      const formatted = formatGeminiErrorResponse(
+        err,
+        "Unable to analyze the uploaded image right now. Please retry."
+      );
+      console.error("[AI Smart Scanner] scan failed:", formatted.statusCode, formatted.errorCode);
+      res.status(formatted.statusCode || 500).json({
+        ok: false,
+        errorCode: formatted.errorCode,
+        error: formatted.message
       });
     }
   });

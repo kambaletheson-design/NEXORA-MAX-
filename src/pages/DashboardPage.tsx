@@ -50,6 +50,7 @@ import {
   type ActivityItemKind,
 } from '../../shared/dashboardFeed';
 import { BusinessInfoCenter } from '../components/dashboard/BusinessInfoCenter';
+import { GrowthEngineCard } from '../components/dashboard/GrowthEngineCard';
 import { WeeklyTopProductsCard } from '../components/dashboard/WeeklyTopProductsCard';
 import { RightInfoRail } from '../components/dashboard/RightInfoRail';
 import { QuickActionsFab } from '../components/dashboard/QuickActionsFab';
@@ -1038,6 +1039,9 @@ export function DashboardPage() {
               </div>
             </section>
 
+            {/* 3a. Compact NEXORA GROWTH ENGINE Card */}
+            <GrowthEngineCard />
+
             {/* 3b. Live Business Information Center (TAARIFA ZA BIASHARA) */}
             <BusinessInfoCenter />
 
@@ -1553,6 +1557,7 @@ export function DashboardPage() {
             />
           </div>
 
+          <GrowthEngineCard />
           <BusinessInfoCenter />
           <WeeklyTopProductsCard />
 
