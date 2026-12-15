@@ -28,6 +28,7 @@ import {
 } from '../services/businessMemberService';
 import { mergeSalesRecords } from '../../shared/salesAggregation';
 import { checkIsAdminUser } from '../services/communityService';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import {
   disablePushTokensForUser,
   generateAndPersistDailyReport,
@@ -1409,14 +1410,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         false,
         hasPerm('logistics', 'sales', 'reports'),
       );
-      listenBizCollection<MarketplaceOrder>(
-        'marketplace_orders',
-        setMarketplaceOrders,
-        (a, b) => b.orderDate.localeCompare(a.orderDate),
-        undefined,
-        false,
-        hasPerm('sales'),
-      );
+      if (FEATURE_FLAGS.ENABLE_MARKETPLACE) {
+        listenBizCollection<MarketplaceOrder>(
+          'marketplace_orders',
+          setMarketplaceOrders,
+          (a, b) => b.orderDate.localeCompare(a.orderDate),
+          undefined,
+          false,
+          hasPerm('sales'),
+        );
+      } else {
+        setMarketplaceOrders([]);
+      }
       listenBizCollection<AiReport>(
         'ai_reports',
         setAiReports,
@@ -1459,7 +1464,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         hasPerm('inventory', 'reports', 'ai'),
       );
 
-      if (hasPerm('sales')) {
+      if (FEATURE_FLAGS.ENABLE_MARKETPLACE && hasPerm('sales')) {
         unsubs.push(
           onSnapshot(
             query(collection(db, 'marketplace_listings'), where('businessId', '==', bizId), limit(100)),
@@ -1494,9 +1499,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, user?.uid, emailVerified, activeBusiness?.id, activeBusiness?.ownerId, activeBusinessRole, activeBusinessPermissions, isAdmin]);
 
-  // Public NEXORA MARKET discovery feed: accessible to every verified user (with or without an active business)
+  // Public NEXORA MARKET discovery feed (paused while ENABLE_MARKETPLACE is false)
   useEffect(() => {
-    if (!authReady || !user || !emailVerified) {
+    if (!FEATURE_FLAGS.ENABLE_MARKETPLACE || !authReady || !user || !emailVerified) {
       setActivePublicListings([]);
       return;
     }

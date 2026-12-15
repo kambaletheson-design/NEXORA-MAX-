@@ -5,8 +5,11 @@ import {
   buildBusinessMediaPath,
   buildUserProfilePicturePath,
   classifyStorageError,
+  createBucketNotFoundError,
   isStorageErrorRetryable,
   normalizeUploadMimeType,
+  probeStorageBucketMissing,
+  resetBucketProbeCacheForTests,
   sanitizeStorageSegment,
 } from '../src/lib/storageUpload.js';
 import {
@@ -152,6 +155,40 @@ async function runTests() {
       false,
       'storage.rules must not call firestore.get() because project uses named Firestore database',
     );
+  });
+
+  await test('probeStorageBucketMissing detects 404 missing bucket without misclassifying 403 or network errors', async () => {
+    resetBucketProbeCacheForTests();
+    const missing = await probeStorageBucketMissing(
+      'missing.firebasestorage.app',
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: 404, message: 'The specified bucket does not exist.' },
+          }),
+          { status: 404 },
+        ),
+    );
+    assert.equal(missing, true);
+
+    const err = createBucketNotFoundError('missing.firebasestorage.app');
+    assert.equal(classifyStorageError(err).kind, 'bucket_not_found');
+    assert.equal(isStorageErrorRetryable(err), false);
+    assert.equal(isNonRetryableMediaError(err), true);
+
+    resetBucketProbeCacheForTests();
+    const existingPrivate = await probeStorageBucketMissing(
+      'exists.firebasestorage.app',
+      async () => new Response('Forbidden', { status: 403 }),
+    );
+    assert.equal(existingPrivate, false);
+
+    resetBucketProbeCacheForTests();
+    const offline = await probeStorageBucketMissing('offline.firebasestorage.app', async () => {
+      throw new Error('Failed to fetch');
+    });
+    assert.equal(offline, false);
+    resetBucketProbeCacheForTests();
   });
 
   console.log(`\nAll ${passed} firebaseStorageUpload tests passed.`);

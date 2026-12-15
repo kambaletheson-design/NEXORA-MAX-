@@ -32,9 +32,10 @@ function test(name: string, fn: () => void) {
   }
 }
 
-test('feature flags enable NEXORA MARKET and keep Kilimo hidden', () => {
-  assert.equal(FEATURE_FLAGS.ENABLE_MARKETPLACE, true);
+test('feature flags temporarily pause NEXORA MARKET and keep Kilimo hidden while preserving module code', () => {
+  assert.equal(FEATURE_FLAGS.ENABLE_MARKETPLACE, false);
   assert.equal(FEATURE_FLAGS.ENABLE_AGRICULTURE_MODULE, false);
+  assert.equal(FEATURE_FLAGS.ENABLE_LIVE_TRACKING, true);
 });
 
 test('upload validation enforces MIME types, extensions, sizes, and safe filenames', () => {

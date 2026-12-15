@@ -301,7 +301,7 @@ export function DashboardPage() {
       buildRecentActivityFeed({
         sales,
         customers,
-        marketplaceOrders,
+        marketplaceOrders: FEATURE_FLAGS.ENABLE_MARKETPLACE ? marketplaceOrders : [],
         products,
         shipments,
         expenses,

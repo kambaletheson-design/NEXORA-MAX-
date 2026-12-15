@@ -45,6 +45,97 @@ export interface StorageErrorClassification {
 
 const activeUploadPromises = new Map<string, Promise<string>>();
 
+const BUCKET_PROBE_CACHE_TTL_MS = 60_000;
+let cachedBucketProbe: { bucket: string; missing: boolean; checkedAtMs: number } | null = null;
+let inFlightBucketProbe: Promise<boolean> | null = null;
+
+export function createBucketNotFoundError(bucket?: string): Error & {
+  code: string;
+  customData: { serverResponse: string };
+} {
+  const bucketLabel = bucket ? ` (${bucket})` : '';
+  const err = new Error(
+    `Firebase Storage bucket is not enabled yet${bucketLabel}.`,
+  ) as Error & {
+    code: string;
+    customData: { serverResponse: string };
+  };
+  err.code = 'storage/bucket-not-found';
+  err.customData = {
+    serverResponse: JSON.stringify({
+      error: {
+        code: 404,
+        message: 'The specified bucket does not exist.',
+      },
+    }),
+  };
+  return err;
+}
+
+/**
+ * Checks the GCS bucket metadata endpoint only when needed (e.g. after `storage/unknown`
+ * without a `serverResponse` payload). Returns `true` only when the endpoint definitively
+ * reports HTTP 404 ("The specified bucket does not exist.").
+ * Returns `false` on 401/403 (bucket exists, just private), 200, or network errors.
+ */
+export async function probeStorageBucketMissing(
+  bucket: string,
+  fetchImpl: typeof fetch | undefined = typeof fetch === 'function' ? fetch : undefined,
+): Promise<boolean> {
+  const cleanBucket = (bucket || '').trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
+  if (!cleanBucket || !fetchImpl) return false;
+
+  const now = Date.now();
+  if (
+    cachedBucketProbe &&
+    cachedBucketProbe.bucket === cleanBucket &&
+    now - cachedBucketProbe.checkedAtMs < BUCKET_PROBE_CACHE_TTL_MS
+  ) {
+    return cachedBucketProbe.missing;
+  }
+
+  if (inFlightBucketProbe) return inFlightBucketProbe;
+
+  const probePromise = (async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+    try {
+      const res = await fetchImpl(
+        `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(cleanBucket)}`,
+        {
+          method: 'GET',
+          signal: controller?.signal,
+        },
+      );
+      if (res.status === 404) {
+        const bodyText = await res.text().catch(() => '');
+        const confirmedMissing =
+          !bodyText || bodyText.toLowerCase().includes('does not exist') || bodyText.toLowerCase().includes('notfound');
+        cachedBucketProbe = { bucket: cleanBucket, missing: confirmedMissing, checkedAtMs: Date.now() };
+        return confirmedMissing;
+      }
+      // 401/403/200 all confirm the bucket exists in Google Cloud Storage
+      if (res.status === 200 || res.status === 401 || res.status === 403) {
+        cachedBucketProbe = { bucket: cleanBucket, missing: false, checkedAtMs: Date.now() };
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+      inFlightBucketProbe = null;
+    }
+  })();
+
+  inFlightBucketProbe = probePromise;
+  return probePromise;
+}
+
+export function resetBucketProbeCacheForTests(): void {
+  cachedBucketProbe = null;
+  inFlightBucketProbe = null;
+}
+
 /**
  * Strips MIME parameters like `;codecs=vp8,opus` and normalizes common mobile aliases
  * (`image/jpg`, `audio/x-m4a`, or missing MIME inferred from file extension).
@@ -368,22 +459,25 @@ function attachStorageDiagnostics(
     err instanceof Error
       ? err
       : new Error(typeof err === 'string' ? err : 'Firebase Storage upload failed.');
-  const code =
-    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
-      ? (err as { code: string }).code
-      : '';
+  const classification = classifyStorageError(err);
   const serverResponse = extractServerResponse(err);
 
   if (isDevLoggingEnabled()) {
-    logDevError('firebaseStorageUpload', {
-      code: code || 'unknown',
+    const payload = {
+      code: classification.code || 'unknown',
+      kind: classification.kind,
       message: baseErr.message,
       bucket: firebaseStorageInfo.bucket,
       path: context.path,
       contentType: context.contentType,
       sizeBytes: context.sizeBytes,
       ...(serverResponse ? { serverResponse } : {}),
-    });
+    };
+    if (classification.kind === 'bucket_not_found' || classification.kind === 'canceled') {
+      logDevWarn('firebaseStorageUpload', payload);
+    } else {
+      logDevError('firebaseStorageUpload', payload);
+    }
   }
 
   return baseErr;
@@ -455,6 +549,19 @@ export function createResumableStorageUploadTask(options: {
     }
 
     const { uid } = await ensureVerifiedUploadSession(options.expectedUid, options.forceTokenRefresh);
+
+    if (
+      cachedBucketProbe &&
+      cachedBucketProbe.bucket === firebaseStorageInfo.bucket &&
+      cachedBucketProbe.missing &&
+      Date.now() - cachedBucketProbe.checkedAtMs < BUCKET_PROBE_CACHE_TTL_MS
+    ) {
+      throw attachStorageDiagnostics(createBucketNotFoundError(firebaseStorageInfo.bucket), {
+        path: options.path,
+        contentType: normalizedContentType,
+        sizeBytes: options.blob.size,
+      });
+    }
 
     if (cancelled) {
       throw new DOMException('Upload cancelled', 'AbortError');
@@ -545,6 +652,27 @@ export function createResumableStorageUploadTask(options: {
         },
         (error) => {
           cleanup();
+          const initialClass = classifyStorageError(error);
+          if (
+            initialClass.kind === 'interrupted' &&
+            initialClass.code === 'storage/unknown' &&
+            !initialClass.httpStatus &&
+            firebaseStorageInfo.bucket
+          ) {
+            void probeStorageBucketMissing(firebaseStorageInfo.bucket).then((isMissing) => {
+              const finalErr = isMissing
+                ? createBucketNotFoundError(firebaseStorageInfo.bucket)
+                : error;
+              reject(
+                attachStorageDiagnostics(finalErr, {
+                  path: options.path,
+                  contentType: normalizedContentType,
+                  sizeBytes: options.blob.size,
+                }),
+              );
+            });
+            return;
+          }
           reject(
             attachStorageDiagnostics(error, {
               path: options.path,

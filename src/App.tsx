@@ -90,6 +90,9 @@ const ProfileSettingsPage = lazyWithRetry(() =>
 const MorePage = lazyWithRetry(() =>
   import('./pages/MorePage').then((m) => ({ default: m.MorePage })),
 );
+const FeedbackPage = lazyWithRetry(() =>
+  import('./pages/FeedbackPage').then((m) => ({ default: m.FeedbackPage })),
+);
 const CommunityPage = lazyWithRetry(() =>
   import('./pages/CommunityPage').then((m) => ({ default: m.CommunityPage })),
 );
@@ -331,6 +334,7 @@ function AppRoutes() {
             <Route path="/marketplace" element={<Navigate to="/hub" replace />} />
           )}
           <Route path="/messages" element={<MessagesPage standalone />} />
+          <Route path="/feedback" element={<FeedbackPage standalone />} />
           <Route path="/track" element={<PublicTrackPage />} />
           <Route path="/track/:trackingNumber" element={<PublicTrackPage />} />
           <Route
@@ -653,6 +657,14 @@ function AppRoutes() {
         element={
           <AppShell>
             <MorePage />
+          </AppShell>
+        }
+      />
+      <Route
+        path="/feedback"
+        element={
+          <AppShell>
+            <FeedbackPage />
           </AppShell>
         }
       />

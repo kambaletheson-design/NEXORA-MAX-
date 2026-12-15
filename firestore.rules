@@ -2093,5 +2093,31 @@ service cloud.firestore {
         && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId));
       allow update, delete: if false;
     }
+
+    // Strictly private early-user feedback (readable only by submitter or admin)
+    match /user_feedback/{feedbackId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminCore());
+      allow create: if isVerifiedUser() && isNotSuspended()
+        && incoming().id == feedbackId && isValidId(feedbackId)
+        && incoming().keys().hasAll(['id', 'userId', 'category', 'rating', 'message', 'language', 'status', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'userId', 'businessId', 'category', 'rating', 'mostHelpfulFeatures', 'message', 'language', 'appRoute', 'status', 'createdAt'])
+        && incoming().userId == request.auth.uid
+        && (!('businessId' in incoming()) || isValidId(incoming().businessId))
+        && incoming().category in ['general', 'bug', 'improvement', 'praise']
+        && incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5
+        && (!('mostHelpfulFeatures' in incoming()) || (incoming().mostHelpfulFeatures is list && incoming().mostHelpfulFeatures.size() <= 10))
+        && incoming().message is string && incoming().message.size() >= 1 && incoming().message.size() <= 2000
+        && incoming().language is string && incoming().language.size() >= 2 && incoming().language.size() <= 10
+        && (!('appRoute' in incoming()) || (incoming().appRoute is string && incoming().appRoute.size() <= 120))
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time;
+      allow update: if isAdminCore()
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['new', 'reviewed', 'resolved']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isAdminCore() || (isVerifiedUser() && existing().userId == request.auth.uid);
+    }
   }
 }
