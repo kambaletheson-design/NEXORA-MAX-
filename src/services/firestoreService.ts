@@ -23,7 +23,11 @@ import {
 import { prepareProductImageBlob } from './productMediaService';
 import { uploadBlobWithProgress } from '../lib/mediaOptimizer';
 import { optimizeImageForUpload } from '../lib/imageOptimizer';
-import { buildUserProfilePicturePath, sanitizeStorageSegment } from '../lib/storageUpload';
+import {
+  buildUserProfilePicturePath,
+  deleteStorageMediaUrls,
+  sanitizeStorageSegment,
+} from '../lib/storageUpload';
 import { validateSocialImageFile } from '../../shared/nexoraSocialEngine';
 import { reconcileDebtNotificationsAfterMutation } from './smartAlertsService';
 import {
@@ -3280,6 +3284,13 @@ export async function deleteMarketplaceListing(listing: MarketplaceListing, acto
 
   try {
     await batch.commit();
+    // Clean up permanent Firebase Storage assets safely after Firestore delete commits
+    void deleteStorageMediaUrls([
+      ...(listing.imageUrls || []),
+      listing.thumbnailUrl,
+      listing.videoUrl,
+      listing.videoPosterUrl,
+    ]);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `marketplace_listings/${listing.id}`);
   }

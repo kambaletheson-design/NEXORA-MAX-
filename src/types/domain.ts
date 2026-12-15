@@ -2710,11 +2710,16 @@ export interface SocialBusinessProfile {
   ownerId: string;
   businessName: string;
   logoUrl?: string;
+  coverUrl?: string;
   bio: string;
   category: string;
   location: string;
   country: string;
   currency: SupportedCurrency;
+  contactPhone?: string;
+  contactWhatsApp?: string;
+  contactEmail?: string;
+  showContactPublicly?: boolean;
   followerCount: number;
   postCount: number;
   videoCount: number;

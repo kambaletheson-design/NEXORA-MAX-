@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowLeft, Bookmark, Film, Globe, Plus, Search, ShoppingBag, Sparkles, Store, Trash2, Users, X } from 'lucide-react';
+import { ArrowLeft, Bookmark, Film, Globe, LayoutDashboard, MapPin, Plus, Search, ShoppingBag, Sparkles, Store, Trash2, Users, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createMarketplaceListing,
@@ -36,6 +36,7 @@ import {
 import { ListingCard } from '../components/marketplace/ListingCard';
 import { ListingFormModal } from '../components/marketplace/ListingFormModal';
 import { ListingDetailModal } from '../components/marketplace/ListingDetailModal';
+import { SellerDashboardPanel } from '../components/marketplace/SellerDashboardPanel';
 import {
   computeRecommendedListings,
   DEFAULT_MARKETPLACE_CATEGORIES,
@@ -76,7 +77,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
     changeLanguage,
   } = useAuth();
 
-  type MarketplaceTab = 'feed' | 'videos' | 'listings' | 'orders' | 'sellers' | 'buyers' | 'saved';
+  type MarketplaceTab = 'feed' | 'videos' | 'listings' | 'orders' | 'seller' | 'sellers' | 'buyers' | 'saved';
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get('tab');
   const isValidTab = (v: string | null): v is MarketplaceTab =>
@@ -84,6 +85,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
     v === 'videos' ||
     v === 'listings' ||
     v === 'orders' ||
+    v === 'seller' ||
     v === 'sellers' ||
     v === 'buyers' ||
     v === 'saved';
@@ -113,6 +115,8 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
   const [minPriceFilter, setMinPriceFilter] = useState('');
   const [maxPriceFilter, setMaxPriceFilter] = useState('');
   const [sortOption, setSortOption] = useState<MarketplaceSortOption>('newest');
+  const [nearbyActive, setNearbyActive] = useState(false);
+  const [nearbyNotice, setNearbyNotice] = useState('');
   const [listingsVisibleCount, setListingsVisibleCount] = useState(LISTINGS_BATCH_SIZE);
   const [categories, setCategories] = useState<CategoryLike[]>(DEFAULT_MARKETPLACE_CATEGORIES);
   const [savedListingIds, setSavedListingIds] = useState<Set<string>>(() => {
@@ -159,6 +163,42 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg((cur) => (cur === msg ? '' : cur)), 3500);
+  };
+
+  const handleToggleNearby = () => {
+    if (nearbyActive) {
+      setNearbyActive(false);
+      setNearbyNotice('');
+      if (activeBusiness?.country && countryFilter === activeBusiness.country) {
+        setCountryFilter('all');
+      }
+      return;
+    }
+
+    const applyRegionFallback = (message: string) => {
+      if (activeBusiness?.country) {
+        setCountryFilter(activeBusiness.country);
+      }
+      setNearbyActive(true);
+      setNearbyNotice(message);
+    };
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      applyRegionFallback(t('marketplace.nearbyDeniedHint'));
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      () => {
+        // Listings store city/country rather than exact seller coordinates,
+        // so match against the user's business country cleanly without fabricating distances.
+        applyRegionFallback(t('marketplace.nearbyActiveHint'));
+      },
+      () => {
+        applyRegionFallback(t('marketplace.nearbyDeniedHint'));
+      },
+      { enableHighAccuracy: false, timeout: 6000, maximumAge: 300000 },
+    );
   };
 
   const toggleSaveListing = (item: MarketplaceListing) => {
@@ -758,6 +798,18 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
             <Bookmark className="w-3.5 h-3.5" />
             Saved{socialCounts.saved > 0 ? ` (${fmtNum(socialCounts.saved)})` : ''}
           </button>
+          <button
+            type="button"
+            onClick={() => selectTab('seller')}
+            className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors ${
+              tab === 'seller'
+                ? mktTheme.activeTab
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <LayoutDashboard className="w-3.5 h-3.5" />
+            {t('marketplace.sellerTab')}
+          </button>
         </div>
 
         {(tab === 'listings' || tab === 'buyers') && (
@@ -874,6 +926,23 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
               <option value="rating_desc">Top Rated</option>
               <option value="qty_desc">Highest Stock</option>
             </select>
+            <button
+              type="button"
+              onClick={handleToggleNearby}
+              className={`min-h-[42px] px-3 text-xs font-semibold rounded-lg border inline-flex items-center justify-center gap-1.5 transition-colors sm:col-span-2 lg:col-span-6 ${
+                nearbyActive
+                  ? 'border-[#079B87] bg-[#079B87]/10 text-[#079B87]'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:border-[#079B87]/60'
+              }`}
+            >
+              <MapPin className="w-3.5 h-3.5" />
+              <span>{t('marketplace.nearbyBtn')}</span>
+              {nearbyNotice && (
+                <span className="font-normal text-slate-500 dark:text-slate-400">
+                  — {nearbyNotice}
+                </span>
+              )}
+            </button>
           </div>
 
           {filteredListings.length === 0 ? (
@@ -1060,7 +1129,22 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
             </div>
           )}
         </div>
-      )) : null}
+      )) : tab === 'seller' ? (
+        <SellerDashboardPanel
+          listings={marketplaceListings}
+          orders={marketplaceOrders}
+          onCreateListing={openNewListing}
+          onEditListing={openEditListing}
+          onToggleListingStatus={(item) => void handleToggleListing(item)}
+          onDeleteListing={(item) => setDeleteTarget({ kind: 'listing', item })}
+          onCreateAd={(type) => {
+            selectTab('feed');
+            window.setTimeout(() => openSocialComposerRef.current?.(type), 60);
+          }}
+          onOpenOrdersTab={() => selectTab('orders')}
+          onOpenBusinessProfile={() => selectTab('sellers')}
+        />
+      ) : null}
 
       {!workspaceDataLoading && tab === 'buyers' && (
         buyersDirectory.length === 0 ? (

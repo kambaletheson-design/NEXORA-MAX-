@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   Bookmark,
   Edit2,
@@ -58,11 +59,13 @@ export function ListingCard({
   onDelete,
   onReport,
 }: ListingCardProps) {
-  const previewImg =
-    (isSafeHttpUrl(listing.thumbnailUrl) && listing.thumbnailUrl) ||
-    (listing.imageUrls || []).find((u) => isSafeHttpUrl(u)) ||
-    (isSafeHttpUrl(listing.videoPosterUrl) && listing.videoPosterUrl) ||
-    '';
+  const [imgFailed, setImgFailed] = useState(false);
+  const previewImg = !imgFailed
+    ? ((isSafeHttpUrl(listing.thumbnailUrl) && listing.thumbnailUrl) ||
+        (listing.imageUrls || []).find((u) => isSafeHttpUrl(u)) ||
+        (isSafeHttpUrl(listing.videoPosterUrl) && listing.videoPosterUrl) ||
+        '')
+    : '';
   const hasVideo = isSafeHttpUrl(listing.videoUrl);
   const avail = deriveListingAvailability(listing);
   const availMeta = AVAILABILITY_LABEL[avail];
@@ -85,6 +88,8 @@ export function ListingCard({
             alt={listing.title}
             loading="lazy"
             decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
             className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
           />
         ) : (

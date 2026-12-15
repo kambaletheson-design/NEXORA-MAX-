@@ -1046,7 +1046,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setVehicles([]);
       setDrivers([]);
       setShipments([]);
-      setActivePublicListings([]);
       setOwnListings([]);
       setMarketplaceOrders([]);
       setAiReports([]);
@@ -1460,19 +1459,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         hasPerm('inventory', 'reports', 'ai'),
       );
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'marketplace_listings'), where('status', '==', 'active'), limit(120)),
-          (snap) => {
-            if (initializedStreams.has('mkt_active') && snap.docChanges().length === 0) return;
-            initializedStreams.add('mkt_active');
-            setActivePublicListings(dedupeRecordsById(snap.docs.map((d) => d.data() as MarketplaceListing)).items);
-          },
-          (error) => {
-            logDevWarn('Firestore read fallback for active marketplace_listings', error);
-          },
-        ),
-      );
       if (hasPerm('sales')) {
         unsubs.push(
           onSnapshot(
@@ -1507,6 +1493,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       unsubs.forEach((fn) => fn());
     };
   }, [authReady, user?.uid, emailVerified, activeBusiness?.id, activeBusiness?.ownerId, activeBusinessRole, activeBusinessPermissions, isAdmin]);
+
+  // Public NEXORA MARKET discovery feed: accessible to every verified user (with or without an active business)
+  useEffect(() => {
+    if (!authReady || !user || !emailVerified) {
+      setActivePublicListings([]);
+      return;
+    }
+    let initialized = false;
+    const unsub = onSnapshot(
+      query(collection(db, 'marketplace_listings'), where('status', '==', 'active'), limit(120)),
+      (snap) => {
+        if (initialized && snap.docChanges().length === 0) return;
+        initialized = true;
+        setActivePublicListings(
+          dedupeRecordsById(snap.docs.map((d) => d.data() as MarketplaceListing)).items,
+        );
+      },
+      (error) => {
+        logDevWarn('Firestore read fallback for active marketplace_listings', error);
+      },
+    );
+    return () => unsub();
+  }, [authReady, user?.uid, emailVerified]);
 
   // Keep queued offline operations loaded & reactive for instant UI overlay
   useEffect(() => {

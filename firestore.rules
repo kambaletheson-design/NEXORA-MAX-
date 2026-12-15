@@ -1526,7 +1526,12 @@ service cloud.firestore {
       allow list: if isSignedIn();
       allow create: if isVerifiedUser() && isNotSuspended()
         && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'businessName', 'bio', 'category', 'location', 'country', 'currency', 'followerCount', 'postCount', 'videoCount', 'verified', 'inquiryEnabled', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'businessName', 'logoUrl', 'bio', 'category', 'location', 'country', 'currency', 'followerCount', 'postCount', 'videoCount', 'verified', 'inquiryEnabled', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'businessName', 'logoUrl', 'coverUrl', 'bio', 'category', 'location', 'country', 'currency', 'contactPhone', 'contactWhatsApp', 'contactEmail', 'showContactPublicly', 'followerCount', 'postCount', 'videoCount', 'verified', 'inquiryEnabled', 'createdAt', 'updatedAt'])
+        && (!('coverUrl' in incoming()) || (incoming().coverUrl is string && incoming().coverUrl.size() <= 1500))
+        && (!('contactPhone' in incoming()) || (incoming().contactPhone is string && incoming().contactPhone.size() <= 40))
+        && (!('contactWhatsApp' in incoming()) || (incoming().contactWhatsApp is string && incoming().contactWhatsApp.size() <= 40))
+        && (!('contactEmail' in incoming()) || (incoming().contactEmail is string && incoming().contactEmail.size() <= 160))
+        && (!('showContactPublicly' in incoming()) || incoming().showContactPublicly is bool)
         && incoming().id == businessId && incoming().businessId == businessId
         && incoming().ownerId == request.auth.uid && isBusinessOwner(businessId)
         && incoming().verified == false && incoming().followerCount == 0 && incoming().postCount == 0 && incoming().videoCount == 0
@@ -1536,7 +1541,12 @@ service cloud.firestore {
           existing().ownerId == request.auth.uid
           && incoming().verified == existing().verified && incoming().followerCount == existing().followerCount
           && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'logoUrl', 'bio', 'category', 'location', 'country', 'currency', 'inquiryEnabled', 'postCount', 'videoCount', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'logoUrl', 'coverUrl', 'bio', 'category', 'location', 'country', 'currency', 'contactPhone', 'contactWhatsApp', 'contactEmail', 'showContactPublicly', 'inquiryEnabled', 'postCount', 'videoCount', 'updatedAt'])
+          && (!('coverUrl' in incoming()) || (incoming().coverUrl is string && incoming().coverUrl.size() <= 1500))
+          && (!('contactPhone' in incoming()) || (incoming().contactPhone is string && incoming().contactPhone.size() <= 40))
+          && (!('contactWhatsApp' in incoming()) || (incoming().contactWhatsApp is string && incoming().contactWhatsApp.size() <= 40))
+          && (!('contactEmail' in incoming()) || (incoming().contactEmail is string && incoming().contactEmail.size() <= 160))
+          && (!('showContactPublicly' in incoming()) || incoming().showContactPublicly is bool)
         ) || (
           isNotSuspended() && incoming().diff(existing()).affectedKeys().hasOnly(['followerCount']) && (
             (incoming().followerCount == existing().followerCount + 1 && existsAfter(/databases/$(database)/documents/social_follows/$(businessId + '_' + request.auth.uid)))

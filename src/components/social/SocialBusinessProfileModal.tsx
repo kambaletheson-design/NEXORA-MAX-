@@ -19,7 +19,9 @@ import {
   isSafeHttpUrl,
   SOCIAL_CATEGORIES,
 } from '../../../shared/nexoraSocialEngine';
-import { uploadSocialImage } from '../../lib/mediaOptimizer';
+import { uploadSocialImage, uploadBlobWithProgress } from '../../lib/mediaOptimizer';
+import { optimizeImageForUpload } from '../../lib/imageOptimizer';
+import { buildBusinessMediaPath } from '../../lib/storageUpload';
 import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
   adminSetSocialBusinessVerified,
@@ -89,12 +91,21 @@ export function SocialBusinessProfileModal({
   );
   const [country, setCountry] = useState(profile?.country || activeBusiness?.country || '');
   const [logoUrl, setLogoUrl] = useState(profile?.logoUrl || '');
+  const [coverUrl, setCoverUrl] = useState(profile?.coverUrl || '');
+  const [contactPhone, setContactPhone] = useState(profile?.contactPhone || '');
+  const [contactWhatsApp, setContactWhatsApp] = useState(profile?.contactWhatsApp || '');
+  const [contactEmail, setContactEmail] = useState(profile?.contactEmail || '');
+  const [showContactPublicly, setShowContactPublicly] = useState(
+    profile?.showContactPublicly ?? false,
+  );
   const [inquiryEnabled, setInquiryEnabled] = useState(profile?.inquiryEnabled ?? true);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
   const [saving, setSaving] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [logoFailed, setLogoFailed] = useState(false);
+  const [coverFailed, setCoverFailed] = useState(false);
   const [followDrawer, setFollowDrawer] = useState<'followers' | 'following' | null>(null);
   const [followList, setFollowList] = useState<SocialFollow[]>([]);
   const [followLoading, setFollowLoading] = useState(false);
@@ -133,6 +144,9 @@ export function SocialBusinessProfileModal({
   const safeLogo = !logoFailed && isSafeHttpUrl(profile?.logoUrl || logoUrl)
     ? (profile?.logoUrl || logoUrl)!.trim()
     : '';
+  const safeCover = !coverFailed && isSafeHttpUrl(coverUrl || profile?.coverUrl)
+    ? (coverUrl || profile?.coverUrl)!.trim()
+    : '';
 
   const handleLogoUpload = async (file: File | null) => {
     if (!file) return;
@@ -149,6 +163,38 @@ export function SocialBusinessProfileModal({
     }
   };
 
+  const handleCoverUpload = async (file: File | null) => {
+    if (!file || !activeBusiness) return;
+    setUploadingCover(true);
+    setErrorMsg('');
+    try {
+      const optimized = await optimizeImageForUpload(file, {
+        maxDimension: 1440,
+        quality: 0.82,
+        preferWebp: true,
+      });
+      const path = buildBusinessMediaPath(
+        currentUid,
+        activeBusiness.id,
+        'covers',
+        optimized.fileName || 'cover.webp',
+      );
+      const url = await uploadBlobWithProgress(
+        path,
+        optimized.blob,
+        optimized.mimeType || 'image/webp',
+        undefined,
+        { expectedUid: currentUid },
+      );
+      setCoverUrl(url);
+      setCoverFailed(false);
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err));
+    } finally {
+      setUploadingCover(false);
+    }
+  };
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeBusiness) return;
@@ -160,11 +206,16 @@ export function SocialBusinessProfileModal({
         ownerId: currentUid,
         businessName: businessName || activeBusiness.name,
         logoUrl,
+        coverUrl,
         bio,
         category,
         location: location || activeBusiness.country,
         country: country || activeBusiness.country,
         currency: activeBusiness.currency,
+        contactPhone,
+        contactWhatsApp,
+        contactEmail,
+        showContactPublicly,
         inquiryEnabled,
       });
       onProfileSaved(saved);
@@ -229,6 +280,35 @@ export function SocialBusinessProfileModal({
 
           {editMode && isOwner ? (
             <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-3.5">
+              {/* Cover Photo Upload */}
+              <div className="space-y-2">
+                <div className="relative h-28 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  {safeCover ? (
+                    <img
+                      src={safeCover}
+                      alt={businessName}
+                      referrerPolicy="no-referrer"
+                      onError={() => setCoverFailed(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-xs text-slate-400">
+                      {t('marketplace.coverPhotoLabel', 'Business Cover Photo')}
+                    </div>
+                  )}
+                  <label className="absolute bottom-2 end-2 inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg bg-slate-950/75 text-white text-xs font-semibold cursor-pointer hover:bg-slate-900">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingCover ? '...' : t('marketplace.uploadCoverBtn', 'Upload Cover')}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(e) => void handleCoverUpload(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
               <div className="flex items-center gap-4">
                 <div className="w-16 h-16 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 overflow-hidden flex items-center justify-center shrink-0">
                   {safeLogo ? (
@@ -323,7 +403,59 @@ export function SocialBusinessProfileModal({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {t('marketplace.phoneLabel', 'Phone')}
+                  </label>
+                  <input
+                    type="tel"
+                    maxLength={40}
+                    value={contactPhone}
+                    onChange={(e) => setContactPhone(e.target.value)}
+                    placeholder="+255..."
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    WhatsApp
+                  </label>
+                  <input
+                    type="tel"
+                    maxLength={40}
+                    value={contactWhatsApp}
+                    onChange={(e) => setContactWhatsApp(e.target.value)}
+                    placeholder="+255..."
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Email
+                  </label>
+                  <input
+                    type="email"
+                    maxLength={160}
+                    value={contactEmail}
+                    onChange={(e) => setContactEmail(e.target.value)}
+                    placeholder="sales@business.com"
+                    className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+              </div>
+
               <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={showContactPublicly}
+                  onChange={(e) => setShowContactPublicly(e.target.checked)}
+                  className="rounded border-slate-300 text-teal-600"
+                />
+                <span>{t('marketplace.showContactPrivacy', 'Show contact info publicly on business profile')}</span>
+              </label>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={inquiryEnabled}
@@ -352,6 +484,19 @@ export function SocialBusinessProfileModal({
             </form>
           ) : (
             <>
+              {/* Cover Banner */}
+              {safeCover && (
+                <div className="h-32 sm:h-40 w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 -mt-1">
+                  <img
+                    src={safeCover}
+                    alt={displayName}
+                    referrerPolicy="no-referrer"
+                    onError={() => setCoverFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
+
               {/* Profile Overview */}
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
                 <div className="flex items-start gap-3.5 min-w-0">
@@ -416,6 +561,42 @@ export function SocialBusinessProfileModal({
                       <span>·</span>
                       <span>{bizPosts.length} posts</span>
                     </div>
+                    {(profile?.showContactPublicly || isOwner) &&
+                      (profile?.contactPhone || profile?.contactWhatsApp || profile?.contactEmail) && (
+                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                          {profile.contactPhone && (
+                            <a
+                              href={`tel:${profile.contactPhone.replace(/[^\d+]/g, '')}`}
+                              className="hover:text-teal-700 dark:hover:text-teal-400 underline decoration-dotted underline-offset-2"
+                            >
+                              {profile.contactPhone}
+                            </a>
+                          )}
+                          {profile.contactWhatsApp && (
+                            <a
+                              href={`https://wa.me/${profile.contactWhatsApp.replace(/[^\d]/g, '')}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="hover:text-emerald-700 dark:hover:text-emerald-400 underline decoration-dotted underline-offset-2"
+                            >
+                              WhatsApp
+                            </a>
+                          )}
+                          {profile.contactEmail && (
+                            <a
+                              href={`mailto:${profile.contactEmail.trim()}`}
+                              className="hover:text-teal-700 dark:hover:text-teal-400 underline decoration-dotted underline-offset-2 truncate max-w-[220px]"
+                            >
+                              {profile.contactEmail}
+                            </a>
+                          )}
+                          {isOwner && !profile.showContactPublicly && (
+                            <span className="text-[11px] text-slate-400">
+                              ({t('marketplace.privateContactHint', 'Hidden from public')})
+                            </span>
+                          )}
+                        </div>
+                      )}
                     {followDrawer && (
                       <div className="mt-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 space-y-2">
                         <div className="flex items-center justify-between gap-2">

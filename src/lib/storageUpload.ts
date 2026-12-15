@@ -1,4 +1,5 @@
 import {
+  deleteObject,
   getDownloadURL,
   ref,
   uploadBytesResumable,
@@ -653,4 +654,53 @@ export async function uploadBlobWithRetry(
     }
   }
   throw lastError instanceof Error ? lastError : new Error('Storage upload failed.');
+}
+
+function isFirebaseStorageDownloadUrl(url: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url.trim());
+    return (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'firebasestorage.googleapis.com' ||
+        parsed.hostname.endsWith('.firebasestorage.app') ||
+        parsed.hostname === 'storage.googleapis.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Safely deletes an uploaded media object from Firebase Storage by its download URL
+ * (or storage path). Ignores missing objects and non-Firebase URLs so Firestore
+ * deletes never fail due to an already-removed file.
+ */
+export async function deleteStorageMediaByUrl(urlOrPath?: string | null): Promise<boolean> {
+  const target = (urlOrPath || '').trim();
+  if (!target) return false;
+  if (target.startsWith('http') && !isFirebaseStorageDownloadUrl(target)) {
+    return false;
+  }
+  try {
+    const storageRef = ref(storage, target);
+    await deleteObject(storageRef);
+    return true;
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code.toLowerCase()
+        : '';
+    if (code === 'storage/object-not-found') {
+      return false;
+    }
+    logDevWarn('deleteStorageMediaByUrl skipped', { code, target: target.slice(0, 120) });
+    return false;
+  }
+}
+
+export async function deleteStorageMediaUrls(urls: Array<string | undefined | null>): Promise<void> {
+  const unique = Array.from(new Set(urls.map((u) => (u || '').trim()).filter(Boolean)));
+  if (unique.length === 0) return;
+  await Promise.allSettled(unique.map((u) => deleteStorageMediaByUrl(u)));
 }

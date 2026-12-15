@@ -17,6 +17,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { deleteStorageMediaUrls } from '../lib/storageUpload';
 import {
   compute24HourExpiryIso,
   isSafeHttpUrl,
@@ -146,11 +147,16 @@ export async function upsertSocialBusinessProfile(params: {
   ownerId: string;
   businessName: string;
   logoUrl?: string;
+  coverUrl?: string;
   bio: string;
   category: string;
   location: string;
   country: string;
   currency: SupportedCurrency;
+  contactPhone?: string;
+  contactWhatsApp?: string;
+  contactEmail?: string;
+  showContactPublicly?: boolean;
   inquiryEnabled: boolean;
 }): Promise<SocialBusinessProfile> {
   const path = `social_business_profiles/${params.businessId}`;
@@ -162,6 +168,11 @@ export async function upsertSocialBusinessProfile(params: {
   const location = sanitizePublicText(params.location, 120) || 'Main Hub';
   const country = sanitizePublicText(params.country, 80) || 'Global';
   const safeLogo = isSafeHttpUrl(params.logoUrl) ? params.logoUrl!.trim() : undefined;
+  const safeCover = isSafeHttpUrl(params.coverUrl) ? params.coverUrl!.trim() : undefined;
+  const contactPhone = (params.contactPhone || '').trim().slice(0, 40);
+  const contactWhatsApp = (params.contactWhatsApp || '').trim().slice(0, 40);
+  const contactEmail = (params.contactEmail || '').trim().slice(0, 160);
+  const showContactPublicly = Boolean(params.showContactPublicly);
 
   try {
     const existing = await getDoc(ref);
@@ -172,11 +183,16 @@ export async function upsertSocialBusinessProfile(params: {
         ownerId: params.ownerId,
         businessName,
         ...(safeLogo ? { logoUrl: safeLogo } : {}),
+        ...(safeCover ? { coverUrl: safeCover } : {}),
         bio,
         category,
         location,
         country,
         currency: params.currency,
+        ...(contactPhone ? { contactPhone } : {}),
+        ...(contactWhatsApp ? { contactWhatsApp } : {}),
+        ...(contactEmail ? { contactEmail } : {}),
+        showContactPublicly,
         followerCount: 0,
         postCount: 0,
         videoCount: 0,
@@ -194,11 +210,16 @@ export async function upsertSocialBusinessProfile(params: {
     const updatePayload = clean({
       businessName,
       ...(safeLogo ? { logoUrl: safeLogo } : {}),
+      ...(safeCover ? { coverUrl: safeCover } : {}),
       bio,
       category,
       location,
       country,
       currency: params.currency,
+      contactPhone,
+      contactWhatsApp,
+      contactEmail,
+      showContactPublicly,
       inquiryEnabled: params.inquiryEnabled,
       updatedAt: serverTimestamp(),
     });
@@ -490,8 +511,17 @@ export async function updateSocialPost(
 export async function deleteSocialPost(postId: string): Promise<void> {
   const path = `social_posts/${postId}`;
   try {
+    const existingSnap = await getDoc(doc(db, 'social_posts', postId)).catch(() => null);
+    const existingData = existingSnap?.exists() ? (existingSnap.data() as SocialPost) : null;
     await deleteDoc(doc(db, 'social_posts', postId));
     invalidateSocialCaches();
+    if (existingData) {
+      void deleteStorageMediaUrls([
+        existingData.mediaUrl,
+        ...(existingData.mediaUrls || []),
+        existingData.posterUrl,
+      ]);
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
