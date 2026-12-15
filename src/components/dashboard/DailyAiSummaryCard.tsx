@@ -36,7 +36,7 @@ const AREA_ROUTES: Record<DailyAiOperationalSuggestion['area'], string> = {
   cashflow: '/reports',
   expenses: '/expenses',
   logistics: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? '/logistics' : '/track',
-  agriculture: '/agriculture',
+  agriculture: FEATURE_FLAGS.ENABLE_AGRICULTURE_MODULE ? '/agriculture' : '/inventory',
 };
 
 const FOCUS_AREAS: DailyAiFocusArea[] = ['all', 'cashflow', 'inventory', 'operations'];

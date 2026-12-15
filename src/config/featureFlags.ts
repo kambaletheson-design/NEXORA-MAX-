@@ -14,6 +14,7 @@ export const FEATURE_FLAGS = {
   ENABLE_NEXORA_SOCIAL: false,
   ENABLE_MARKETPLACE: false,
   ENABLE_COMMUNITY: false,
+  ENABLE_AGRICULTURE_MODULE: false,
 } as const;
 
 export function isLiveTrackingOnlyMode(): boolean {

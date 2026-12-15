@@ -473,11 +473,15 @@ function AppRoutes() {
       <Route
         path="/agriculture"
         element={
-          <AppShell>
-            <ModuleRouteGuard perm="inventory">
-              <AgriculturePage />
-            </ModuleRouteGuard>
-          </AppShell>
+          FEATURE_FLAGS.ENABLE_AGRICULTURE_MODULE ? (
+            <AppShell>
+              <ModuleRouteGuard perm="inventory">
+                <AgriculturePage />
+              </ModuleRouteGuard>
+            </AppShell>
+          ) : (
+            <Navigate to="/dashboard" replace />
+          )
         }
       />
       <Route

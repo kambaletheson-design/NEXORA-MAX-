@@ -96,16 +96,20 @@ export function MorePage() {
           { id: 'debtManagement', label: t('more.items.debtManagement'), to: '/debts', icon: Wallet, module: 'debts', anyPerm: ['sales', 'finance', 'reports', 'customers'] },
         ],
       },
-      {
-        id: 'agriculture',
-        title: t('more.categories.agriculture'),
-        items: [
-          { id: 'farmManagement', label: t('more.items.farmManagement'), to: '/agriculture?tab=farms', icon: MapPin, module: 'agriculture', perm: 'inventory' },
-          { id: 'crops', label: t('more.items.crops'), to: '/agriculture?tab=crops', icon: Sprout, module: 'agriculture', perm: 'inventory' },
-          { id: 'harvests', label: t('more.items.harvests'), to: '/agriculture?tab=harvests', icon: Wheat, module: 'agriculture', perm: 'inventory' },
-          { id: 'agroInventory', label: t('more.items.agroInventory'), to: '/agriculture?tab=stock', icon: Boxes, module: 'agriculture', perm: 'inventory' },
-        ],
-      },
+      ...(FEATURE_FLAGS.ENABLE_AGRICULTURE_MODULE
+        ? [
+            {
+              id: 'agriculture',
+              title: t('more.categories.agriculture'),
+              items: [
+                { id: 'farmManagement', label: t('more.items.farmManagement'), to: '/agriculture?tab=farms', icon: MapPin, module: 'agriculture' as ModuleKey, perm: 'inventory' as const },
+                { id: 'crops', label: t('more.items.crops'), to: '/agriculture?tab=crops', icon: Sprout, module: 'agriculture' as ModuleKey, perm: 'inventory' as const },
+                { id: 'harvests', label: t('more.items.harvests'), to: '/agriculture?tab=harvests', icon: Wheat, module: 'agriculture' as ModuleKey, perm: 'inventory' as const },
+                { id: 'agroInventory', label: t('more.items.agroInventory'), to: '/agriculture?tab=stock', icon: Boxes, module: 'agriculture' as ModuleKey, perm: 'inventory' as const },
+              ],
+            },
+          ]
+        : []),
       FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ||
       FEATURE_FLAGS.ENABLE_DELIVERY_MODULE ||
       FEATURE_FLAGS.ENABLE_TRANSPORTATION_MODULE

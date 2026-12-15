@@ -357,7 +357,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { to: '/income', label: t('nav.income'), icon: TrendingUp, module: 'finance', perm: 'finance' },
     { to: '/expenses', label: t('nav.expenses'), icon: Wallet, module: 'finance', perm: 'finance' },
     { to: '/partners', label: t('nav.partners'), icon: Users, module: 'customers', perm: 'customers' },
-    { to: '/agriculture', label: t('nav.agriculture'), icon: Sprout, module: 'agriculture', perm: 'inventory' },
+    ...(FEATURE_FLAGS.ENABLE_AGRICULTURE_MODULE
+      ? [{ to: '/agriculture', label: t('nav.agriculture'), icon: Sprout, module: 'agriculture' as ModuleKey, perm: 'inventory' as BusinessModulePermission }]
+      : []),
     ...(FEATURE_FLAGS.ENABLE_COMMUNITY
       ? [{ to: '/community', label: t('nav.community'), icon: Globe, module: 'social' as ModuleKey }]
       : []),
