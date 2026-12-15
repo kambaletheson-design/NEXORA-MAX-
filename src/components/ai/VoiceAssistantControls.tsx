@@ -130,24 +130,53 @@ export function VoiceMicButton({
       setListening(false);
       const code = String(ev?.error || '');
       const msg = code === 'not-allowed' || code === 'service-not-allowed'
-        ? (baseLang === 'sw' ? 'Ruhusa ya kipaza sauti imekataliwa.' : 'Microphone permission denied. Please enable it in browser settings.')
+        ? (baseLang === 'sw'
+            ? 'Ruhusa ya kipaza sauti imekataliwa.'
+            : baseLang === 'fr'
+              ? 'Autorisation du microphone refusée. Veuillez l’activer dans les paramètres du navigateur.'
+              : 'Microphone permission denied. Please enable it in browser settings.')
         : code === 'no-speech'
-          ? (baseLang === 'sw' ? 'Hakuna sauti iliyosikika. Jaribu tena.' : 'No speech detected. Please try again.')
-          : (baseLang === 'sw' ? 'Imeshindwa kusikiliza sauti. Jaribu tena au andika.' : 'Voice recognition failed. Please retry or type your question.');
+          ? (baseLang === 'sw'
+              ? 'Hakuna sauti iliyosikika. Jaribu tena.'
+              : baseLang === 'fr'
+                ? 'Aucune voix détectée. Veuillez réessayer.'
+                : 'No speech detected. Please try again.')
+          : (baseLang === 'sw'
+              ? 'Imeshindwa kusikiliza sauti. Jaribu tena au andika.'
+              : baseLang === 'fr'
+                ? 'Échec de la reconnaissance vocale. Réessayez ou saisissez votre question.'
+                : 'Voice recognition failed. Please retry or type your question.');
       onStatusChange?.({ listening: false, error: msg });
     };
     rec.onend = () => { setListening(false); recognitionRef.current = null; onStatusChange?.({ listening: false, error: null }); };
     recognitionRef.current = rec;
-    try { rec.start(); } catch { setListening(false); onStatusChange?.({ listening: false, error: 'Unable to start microphone.' }); }
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+      onStatusChange?.({
+        listening: false,
+        error:
+          baseLang === 'sw'
+            ? 'Imeshindwa kuwasha kipaza sauti.'
+            : baseLang === 'fr'
+              ? 'Impossible de démarrer le microphone.'
+              : 'Unable to start microphone.',
+      });
+    }
   };
+
+  const micLabel = listening
+    ? (baseLang === 'sw' ? 'Acha kusikiliza' : baseLang === 'fr' ? 'Arrêter l’écoute' : 'Stop listening')
+    : (baseLang === 'sw' ? 'Uliza kwa sauti' : baseLang === 'fr' ? 'Demander par la voix' : 'Ask by voice');
 
   return (
     <button
       type="button"
       onClick={toggleListening}
       disabled={disabled}
-      title={listening ? 'Stop listening' : 'Ask by voice'}
-      aria-label={listening ? 'Stop listening' : 'Ask by voice'}
+      title={micLabel}
+      aria-label={micLabel}
       className={`inline-flex items-center justify-center w-11 h-11 rounded-xl border transition-colors shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${
         listening
           ? 'bg-rose-600 border-rose-600 text-white animate-pulse motion-reduce:animate-none'

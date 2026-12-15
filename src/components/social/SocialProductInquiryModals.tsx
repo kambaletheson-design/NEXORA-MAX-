@@ -688,11 +688,11 @@ export function ReportModal({
               onChange={(e) => setReason(e.target.value as CommunityReportReason)}
               className="w-full px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium"
             >
-              <option value="spam">Spam or repetitive ads</option>
-              <option value="misleading">Misleading product / pricing claim</option>
-              <option value="scam">Suspected fraud or scam</option>
-              <option value="harassment">Harassment or abusive behavior</option>
-              <option value="other">Other policy violation</option>
+              <option value="spam">{t('uiLabels.socialSpam')}</option>
+              <option value="misleading">{t('uiLabels.socialMisleading')}</option>
+              <option value="scam">{t('uiLabels.socialScam')}</option>
+              <option value="harassment">{t('uiLabels.socialHarassment')}</option>
+              <option value="other">{t('uiLabels.socialOther')}</option>
             </select>
           </div>
 

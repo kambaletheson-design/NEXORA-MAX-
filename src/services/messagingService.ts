@@ -508,7 +508,7 @@ async function relayMessagingPushNotification(params: {
         groupName: params.groupName ? clampStr(params.groupName, 120) : undefined,
         recipientUid: params.recipientUid,
         targetUids: params.targetUids?.slice(0, 50),
-        language: params.language || 'sw',
+        language: params.language || 'en',
       }),
     });
   } catch {
@@ -1702,7 +1702,7 @@ export async function flushMessagingOutbox(
             skipPrepareAttachment: true,
             replyTo: item.replyTo,
             sharedBusinessRef: item.sharedBusinessRef,
-            language: (item.language as SupportedLanguage) || 'sw',
+            language: (item.language as SupportedLanguage) || 'en',
             clientMessageId: item.clientMessageId,
           });
           syncResultMode = res.mode;
@@ -1735,7 +1735,7 @@ export async function flushMessagingOutbox(
             skipPrepareAttachment: true,
             replyTo: item.replyTo,
             sharedBusinessRef: item.sharedBusinessRef,
-            language: (item.language as SupportedLanguage) || 'sw',
+            language: (item.language as SupportedLanguage) || 'en',
             clientMessageId: item.clientMessageId,
           });
           syncResultMode = res.mode;

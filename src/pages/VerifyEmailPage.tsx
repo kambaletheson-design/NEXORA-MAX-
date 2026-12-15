@@ -84,6 +84,7 @@ export function VerifyEmailPage() {
     setNotice(null);
     setBusy(true);
     try {
+      auth.languageCode = language;
       await sendEmailVerification(targetUser);
       setNotice(t('auth.verifySent'));
       setResendCooldownSec(45);

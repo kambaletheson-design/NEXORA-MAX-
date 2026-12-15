@@ -5412,7 +5412,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
         const conversationalRules = [
           'RESPONSE STYLE (CRITICAL — FOLLOW EVERY RULE):',
-          `1. LANGUAGE DETECTION: Automatically detect the language the user wrote in (Swahili, English, French, Arabic, Spanish, Chinese, or any global language) and reply naturally in that exact language. If the message is ambiguous or very short, default to ${targetLanguage}.`,
+          `1. SYSTEM LANGUAGE LOCK: Always write your ENTIRE response strictly in natural, professional ${targetLanguage} (${langCode}), which is the user's selected system language. You MUST understand questions written in ANY language (Swahili, English, French, Arabic, Spanish, Chinese, or any other language), yet ALWAYS respond, explain insights, generate reports, and give recommendations in ${targetLanguage}. Maintain ${targetLanguage} consistently across the entire conversation. Do NOT translate product names, customer names, company names, SKU codes, or user-entered business records.`,
           '2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.',
           '3. PLAIN TEXT ONLY — NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.',
           '4. NO FILLER OR REPETITION: Answer straight away without robotic openers ("Sure!", "Great question!", "As an AI...") and never repeat points already stated.',
@@ -5427,11 +5427,11 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               'GLOBAL & BUSINESS CAPABILITIES:',
               'You can discuss any topic worldwide — business, technology, education, science, agriculture, finance, logistics — while also analyzing the selected business using strictly verified Firebase records.',
               'STRICT BUSINESS DATA GROUNDING (WHEN ANSWERING ABOUT THIS BUSINESS):',
-              `Fallback language setting is ${targetLanguage}. Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
+              `Required response language is ${targetLanguage} (${langCode}). Only cite exact numbers, dates, product names, customer names, creditor names, debt balances, shipment tracking codes, vehicle statuses, and geofences from the AUTHORIZED BUSINESS DATA SNAPSHOT below.`,
               'Never fabricate missing sales, profits, expenses, stock, debts, ETAs, or GPS positions. If a metric is 0 or not yet recorded, state 0 or unavailable plainly and offer a practical next step. If `dataAccessMeta.unavailableSections` lists any section, clearly state you could not read that section (permission or temporary load) instead of claiming its value is 0.',
               'Use `todayMetrics` for today, `weeklyCycle.currentWeek` (Monday–Sunday in Africa/Dar_es_Salaam) and `weeklyCycle.recentClosedWeeks` for weekly figures, `weeklyMetrics` for rolling 7-day metrics, `monthlyMetrics` / `businessBrain.currentMonth` for monthly figures, `businessBrain.proactiveAlerts` and `businessBrain.debts.upcomingDeadlines` for proactive alerts and deadlines, `totals` or `verifiedAllTimeTotals` for cumulative results, `customersSummary` for customer counts/balances, and `logisticsSummary` for shipments, fleet vehicles, active trips, GPS health, geofences, and security alerts.',
               'STRICT COST & PROFIT RELIABILITY RULE: Whenever `costReliability` is "missing" or `netProfit` is null inside `businessBrain` / `monthlyMetrics`, DO NOT calculate, guess, or report a profit number. State plainly that reliable product cost prices are missing and recommend adding cost prices in Inventory before reading net profit. Always distinguish actual recorded figures from estimates.',
-              'For debt questions, clearly separate customer receivables (`MADENI YA WATEJA` in `debtSummary.customerDebts`) from business/supplier payables (`MADENI YA BIASHARA` in `debtSummary.businessDebts`), citing exact amounts and overdue counts.',
+              'For debt questions, clearly separate customer receivables (`debtSummary.customerDebts`) from business/supplier payables (`debtSummary.businessDebts`), citing exact amounts and overdue counts in the user’s selected language.',
               'Distinguish actual recorded figures from directional forecasts, never accuse employees of fraud (note objective anomalies neutrally for review), and mention concisely when a financial or stock action requires owner confirmation.',
               '',
               `AUTHORIZED BUSINESS DATA SNAPSHOT (JSON):\n${serializedContext}`,
@@ -5440,9 +5440,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               'You are NEXORA AI, an intelligent global AI assistant inside NEXORA MAX (similar in warmth, speed, and natural clarity to ChatGPT).',
               ...conversationalRules,
               'GLOBAL KNOWLEDGE & SCOPE:',
-              `Default language preference is ${targetLanguage} when the user language is unclear.`,
+              `Required response language is ${targetLanguage} (${langCode}). Always reply in ${targetLanguage} even if the user writes in another language.`,
               'You help global users across business strategy, commerce, technology, education, science, agriculture, personal and corporate finance, logistics, and daily work.',
-              'If a user asks for their personal business sales, profit, stock, or debts when no business workspace is selected yet, explain briefly that no business workspace is linked to this chat yet and offer general guidance or invite them to open or create their business in BIASHARA YANGU.',
+              'If a user asks for their personal business sales, profit, stock, or debts when no business workspace is selected yet, explain briefly in ' + targetLanguage + ' that no business workspace is linked to this chat yet and offer general guidance or invite them to open or create their business workspace.',
             ].join('\n');
 
         const rawHistory = Array.isArray(body.history) ? body.history.slice(-10) : [];
@@ -6134,7 +6134,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         text: body.text,
         mediaName: body.mediaName,
         groupName: body.groupName,
-        language: (body.language as SupportedLanguage) || 'sw',
+        language: (body.language as SupportedLanguage) || 'en',
       });
 
       let sentCount = 0;
@@ -6601,7 +6601,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           ? `User document type hint: ${docTypeHint}.`
           : 'Auto-detect document type: handwritten_list, printed_list, supplier_invoice, purchase_receipt, stock_count_sheet, or unknown.',
         `Business default currency: ${existingCurrency}.`,
-        `Preferred language for warnings/notes: ${targetLanguage}.`,
+        `Required language for ALL warnings/notes: ${targetLanguage} (${langCode}). Preserve product names verbatim in their original written language.`,
         'Return strict JSON following the responseSchema.',
       ];
 

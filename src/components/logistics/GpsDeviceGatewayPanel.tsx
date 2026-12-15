@@ -220,7 +220,7 @@ export function GpsDeviceGatewayPanel({
       !Number.isFinite(radiusMeters) ||
       radiusMeters < 50
     ) {
-      setError('Valid geofence name, coordinates, and radius (>= 50 m) are required.');
+      setError(t('uiLabels.geofenceInvalid'));
       return;
     }
     setError(null);

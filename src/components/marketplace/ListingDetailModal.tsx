@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   Bookmark,
   Flag,
@@ -53,6 +54,7 @@ export function ListingDetailModal({
   onOpenSeller,
   onReport,
 }: ListingDetailModalProps) {
+  const { t } = useTranslation();
   const [selectedMediaIdx, setSelectedMediaIdx] = useState(0);
 
   const recommended = useMemo(() => {
@@ -127,7 +129,7 @@ export function ListingDetailModal({
                 ) : (
                   <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 gap-2">
                     <Package className="w-10 h-10" />
-                    <span className="text-xs">No media attached</span>
+                    <span className="text-xs">{t('uiLabels.noMediaAttached')}</span>
                   </div>
                 )}
               </div>

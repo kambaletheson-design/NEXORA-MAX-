@@ -327,7 +327,9 @@ export function ProfileSettingsPage() {
     setBizError(null);
     setInstantMsg(null);
     bizForm.setValue('language', lang, { shouldDirty: true });
+    profileForm.setValue('language', lang, { shouldDirty: true });
     try {
+      await changeLanguage(lang);
       await updateActiveBusinessSettings({ language: lang });
       setInstantMsg(t('settings.instantSaved'));
     } catch (err) {

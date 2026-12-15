@@ -351,11 +351,14 @@ export function AuthPage() {
     setBusy(true);
     try {
       await authPersistencePromise;
-      await changeLanguage(values.language as SupportedLanguage);
+      const chosenLang = values.language as SupportedLanguage;
+      await changeLanguage(chosenLang);
+      auth.languageCode = chosenLang;
 
       const cred = await createUserWithEmailAndPassword(auth, email, values.password);
       localStorage.setItem('nexora_pending_role', values.role);
       localStorage.setItem('nexora_pending_name', trimmedName);
+      localStorage.setItem('nexora_pending_lang', chosenLang);
 
       try {
         await updateProfile(cred.user, { displayName: trimmedName });
@@ -380,15 +383,17 @@ export function AuthPage() {
           displayName: trimmedName,
           email: (cred.user.email || email).toLowerCase(),
           role: values.role as UserRole,
-          language: values.language as SupportedLanguage,
+          language: chosenLang,
           isNewUser: true,
         });
         localStorage.removeItem('nexora_pending_role');
         localStorage.removeItem('nexora_pending_name');
+        localStorage.removeItem('nexora_pending_lang');
       }
     } catch (err) {
       localStorage.removeItem('nexora_pending_role');
       localStorage.removeItem('nexora_pending_name');
+      localStorage.removeItem('nexora_pending_lang');
       setAuthError(mapFirebaseAuthError(err, t('common.errorOccurred'), email));
     } finally {
       setBusy(false);
@@ -402,6 +407,7 @@ export function AuthPage() {
     setAuthNotice(null);
     setBusy(true);
     try {
+      auth.languageCode = language;
       await sendPasswordResetEmail(auth, email);
       setAuthNotice(t('auth.resetSent'));
       setResetCooldownSec(45);

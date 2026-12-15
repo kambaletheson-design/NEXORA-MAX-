@@ -2669,12 +2669,12 @@ export function LogisticsPage() {
                     onChange={(e) => setAssignStatus(e.target.value as DeliveryAssignmentStatus)}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
                   >
-                    <option value="scheduled">Scheduled</option>
-                    <option value="dispatched">Dispatched</option>
-                    <option value="out_for_delivery">Out for Delivery</option>
-                    <option value="attempted">Attempted</option>
-                    <option value="delivered">Delivered</option>
-                    <option value="failed">Failed</option>
+                    <option value="scheduled">{t('uiLabels.statusScheduled')}</option>
+                    <option value="dispatched">{t('uiLabels.statusDispatched')}</option>
+                    <option value="out_for_delivery">{t('uiLabels.statusOutForDelivery')}</option>
+                    <option value="attempted">{t('uiLabels.statusAttempted')}</option>
+                    <option value="delivered">{t('uiLabels.statusDelivered')}</option>
+                    <option value="failed">{t('uiLabels.statusFailed')}</option>
                   </select>
                 </div>
               </div>

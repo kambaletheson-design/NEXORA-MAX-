@@ -44,6 +44,7 @@ interface AiSmartScannerModalProps {
   open: boolean;
   onClose: () => void;
   onImported?: (result: ScannerCommitResult) => void;
+  onViewInventory?: () => void;
   onOpenBusinessBrainChat?: (prompt: string, contextText: string) => void;
 }
 
@@ -68,6 +69,7 @@ export function AiSmartScannerModal({
   open,
   onClose,
   onImported,
+  onViewInventory,
   onOpenBusinessBrainChat,
 }: AiSmartScannerModalProps) {
   const { t } = useTranslation();
@@ -1210,7 +1212,7 @@ export function AiSmartScannerModal({
                                 onChange={(e) =>
                                   updateItem(item.tempId, { category: e.target.value })
                                 }
-                                placeholder="Category"
+                                placeholder={t('smartScanner.fields.category')}
                                 className="w-full min-h-[40px] px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#079B87]"
                               />
                               <input
@@ -1385,7 +1387,7 @@ export function AiSmartScannerModal({
                 </button>
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={onViewInventory ?? onClose}
                   className="px-5 min-h-[44px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-sm font-semibold"
                 >
                   {t('smartScanner.done.viewInventory')}

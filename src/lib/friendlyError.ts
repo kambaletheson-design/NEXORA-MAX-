@@ -51,7 +51,7 @@ function resolveActiveLanguage(explicit?: string): string {
       // Ignore storage access restrictions
     }
   }
-  return 'sw';
+  return 'en';
 }
 
 function extractRawErrorDetails(error: unknown): {
@@ -334,6 +334,7 @@ export function getFriendlyErrorMessage(
 ): string {
   const lang = resolveActiveLanguage(options.language);
   const isSw = lang.startsWith('sw');
+  const isFr = lang.startsWith('fr');
   const { code, rawMessage } = extractRawErrorDetails(error);
 
   if (options.context === 'storage' || code.startsWith('storage/') || code === 'auth/email-not-verified') {
@@ -350,28 +351,38 @@ export function getFriendlyErrorMessage(
     if (options.operation === 'write') {
       return isSw
         ? 'Huna ruhusa ya kuhifadhi au kubadilisha taarifa hizi.'
-        : 'You do not have permission to save or update this information.';
+        : isFr
+          ? 'Vous n’avez pas l’autorisation d’enregistrer ou de modifier ces informations.'
+          : 'You do not have permission to save or update this information.';
     }
     return isSw
       ? 'Huna ruhusa ya kuona taarifa hizi.'
-      : 'You do not have permission to view this information.';
+      : isFr
+        ? 'Vous n’avez pas l’autorisation de consulter ces informations.'
+        : 'You do not have permission to view this information.';
   }
 
   if (kind === 'auth_required') {
     return isSw
       ? 'Tafadhali ingia tena kwenye akaunti yako.'
-      : 'Please sign in again to your account.';
+      : isFr
+        ? 'Veuillez vous reconnecter à votre compte.'
+        : 'Please sign in again to your account.';
   }
 
   if (kind === 'not_found') {
     if (options.context === 'report') {
       return isSw
         ? 'Hakuna ripoti iliyopatikana kwa tarehe hii.'
-        : 'No report was found for this date.';
+        : isFr
+          ? 'Aucun rapport trouvé pour cette date.'
+          : 'No report was found for this date.';
     }
     return isSw
       ? 'Taarifa iliyoombwa haikupatikana.'
-      : 'The requested information could not be found.';
+      : isFr
+        ? 'Les informations demandées sont introuvables.'
+        : 'The requested information could not be found.';
   }
 
   if (
@@ -390,7 +401,9 @@ export function getFriendlyErrorMessage(
 
   return isSw
     ? 'Tatizo la kupata taarifa. Jaribu tena.'
-    : 'Unable to load or save information. Please try again.';
+    : isFr
+      ? 'Impossible de charger ou d’enregistrer les informations. Veuillez réessayer.'
+      : 'Unable to load or save information. Please try again.';
 }
 
 export function getFriendlyAuthErrorMessage(
@@ -399,6 +412,7 @@ export function getFriendlyAuthErrorMessage(
 ): { code?: string; message: string } {
   const lang = resolveActiveLanguage(language);
   const isSw = lang.startsWith('sw');
+  const isFr = lang.startsWith('fr');
   const { code } = extractRawErrorDetails(error);
 
   if (
@@ -411,7 +425,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Barua pepe au nenosiri si sahihi. Tafadhali hakikisha na ujaribu tena.'
-        : 'Incorrect email or password. Please check your details and try again.',
+        : isFr
+          ? 'Adresse e-mail ou mot de passe incorrect. Veuillez vérifier et réessayer.'
+          : 'Incorrect email or password. Please check your details and try again.',
     };
   }
 
@@ -420,7 +436,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Tafadhali weka anwani sahihi ya barua pepe.'
-        : 'Please enter a valid email address.',
+        : isFr
+          ? 'Veuillez saisir une adresse e-mail valide.'
+          : 'Please enter a valid email address.',
     };
   }
 
@@ -429,7 +447,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Akaunti yenye barua pepe hii tayari ipo. Tafadhali ingia.'
-        : 'An account with this email already exists. Please sign in instead.',
+        : isFr
+          ? 'Un compte avec cette adresse e-mail existe déjà. Veuillez vous connecter.'
+          : 'An account with this email already exists. Please sign in instead.',
     };
   }
 
@@ -438,7 +458,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Nenosiri lazima liwe na angalau herufi 6.'
-        : 'Password must be at least 6 characters long.',
+        : isFr
+          ? 'Le mot de passe doit contenir au moins 6 caractères.'
+          : 'Password must be at least 6 characters long.',
     };
   }
 
@@ -447,7 +469,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Majaribio mengi yamefanyika. Tafadhali subiri dakika chache kisha ujaribu tena.'
-        : 'Too many attempts. Please wait a minute and try again.',
+        : isFr
+          ? 'Trop de tentatives. Veuillez patienter un instant puis réessayer.'
+          : 'Too many attempts. Please wait a minute and try again.',
     };
   }
 
@@ -456,7 +480,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Akaunti hii imezimwa kwa muda. Wasiliana na msimamizi.'
-        : 'This account has been disabled. Please contact support.',
+        : isFr
+          ? 'Ce compte a été désactivé. Veuillez contacter le support.'
+          : 'This account has been disabled. Please contact support.',
     };
   }
 
@@ -465,7 +491,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Dirisha la kuingia lilifungwa kabla ya kukamilika.'
-        : 'Sign-in window was closed before completing.',
+        : isFr
+          ? 'La fenêtre de connexion a été fermée avant la fin.'
+          : 'Sign-in window was closed before completing.',
     };
   }
 
@@ -474,7 +502,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Dirisha la kuingia na Google limezuiwa na kivinjari. Tafadhali ruhusu madirisha ibukizi kisha ujaribu tena.'
-        : 'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.',
+        : isFr
+          ? 'La fenêtre contextuelle de connexion a été bloquée par votre navigateur. Veuillez autoriser les pop-ups puis réessayer.'
+          : 'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.',
     };
   }
 
@@ -483,7 +513,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Ombi la kuingia lilifutwa. Tafadhali bofya tena kuendelea.'
-        : 'Sign-in request was interrupted. Please tap again to continue.',
+        : isFr
+          ? 'La demande de connexion a été interrompue. Veuillez cliquer à nouveau.'
+          : 'Sign-in request was interrupted. Please tap again to continue.',
     };
   }
 
@@ -492,7 +524,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Njia hii ya kuingia haipatikani kwenye kivinjari hiki. Tafadhali tumia barua pepe na nenosiri.'
-        : 'This sign-in method is not supported in this browser mode. Please sign in with email and password.',
+        : isFr
+          ? 'Ce mode de connexion n’est pas pris en charge dans ce navigateur. Utilisez votre e-mail et mot de passe.'
+          : 'This sign-in method is not supported in this browser mode. Please sign in with email and password.',
     };
   }
 
@@ -501,7 +535,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Kiungo hiki cha uthibitisho kimeisha muda au kimekwishatumika. Tafadhali omba kiungo kipya.'
-        : 'This verification or reset link has expired or already been used. Please request a new link.',
+        : isFr
+          ? 'Ce lien de vérification ou de réinitialisation a expiré ou a déjà été utilisé. Veuillez en demander un nouveau.'
+          : 'This verification or reset link has expired or already been used. Please request a new link.',
     };
   }
 
@@ -510,7 +546,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Tafadhali weka nenosiri lako.'
-        : 'Please enter your password.',
+        : isFr
+          ? 'Veuillez saisir votre mot de passe.'
+          : 'Please enter your password.',
     };
   }
 
@@ -519,7 +557,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Akaunti ya barua pepe hii tayari inatumia njia nyingine ya kuingia.'
-        : 'An account already exists for this email using another sign-in method.',
+        : isFr
+          ? 'Un compte existe déjà pour cette adresse e-mail avec un autre mode de connexion.'
+          : 'An account already exists for this email using another sign-in method.',
     };
   }
 
@@ -528,7 +568,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Huduma ya kuingia haijaidhinishwa kwa anwani hii ya tovuti.'
-        : 'Sign-in is not currently authorized for this site address.',
+        : isFr
+          ? 'La connexion n’est pas autorisée pour cette adresse web.'
+          : 'Sign-in is not currently authorized for this site address.',
     };
   }
 
@@ -537,7 +579,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Tatizo la mtandao. Hakikisha intaneti yako na ujaribu tena.'
-        : 'Network error. Please check your internet connection and try again.',
+        : isFr
+          ? 'Erreur réseau. Vérifiez votre connexion Internet et réessayez.'
+          : 'Network error. Please check your internet connection and try again.',
     };
   }
 
@@ -546,7 +590,9 @@ export function getFriendlyAuthErrorMessage(
       code,
       message: isSw
         ? 'Tafadhali ingia tena kwenye akaunti yako.'
-        : 'Please sign in again to your account.',
+        : isFr
+          ? 'Veuillez vous reconnecter à votre compte.'
+          : 'Please sign in again to your account.',
     };
   }
 

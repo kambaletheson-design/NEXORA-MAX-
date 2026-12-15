@@ -549,7 +549,7 @@ export function buildBusinessAiSnapshot(
     },
     debtSummary: {
       customerDebts: {
-        label: 'MADENI YA WATEJA',
+        label: 'Customer Receivables',
         totalAmount: customerDebtsTotal,
         openCount: smartEval?.unifiedDebtMetrics?.openCustomerDebtsCount ?? openCustomerDebts.length,
         overdueAmount:
@@ -573,7 +573,7 @@ export function buildBusinessAiSnapshot(
           })),
       },
       businessDebts: {
-        label: 'MADENI YA BIASHARA',
+        label: 'Business Payables',
         totalAmount: businessDebtsTotal,
         openCount: smartEval?.unifiedDebtMetrics?.openBusinessDebtsCount ?? openBusinessDebts.length,
         overdueAmount: safeSumMoney(

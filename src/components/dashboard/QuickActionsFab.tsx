@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Boxes,
+  Camera,
   MapPin,
   PackagePlus,
   Plus,
@@ -17,7 +18,11 @@ import { FEATURE_FLAGS } from '../../config/featureFlags';
 
 import { getModuleTheme, type ModuleKey } from '../../lib/moduleTheme';
 
-export function QuickActionsFab() {
+interface QuickActionsFabProps {
+  onScanOrodha?: () => void;
+}
+
+export function QuickActionsFab({ onScanOrodha }: QuickActionsFabProps = {}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { products, fmtNum } = useAuth();
@@ -81,6 +86,13 @@ export function QuickActionsFab() {
       to: '/sales?new=1',
       module: 'sales',
       accent: true,
+    },
+    {
+      id: 'scan-orodha',
+      label: t('smartScanner.scanOrodha'),
+      icon: Camera,
+      to: '/inventory?scan=1',
+      module: 'inventory',
     },
     {
       id: 'check-stock',
@@ -150,7 +162,14 @@ export function QuickActionsFab() {
                   key={action.id}
                   type="button"
                   role="menuitem"
-                  onClick={() => runAction(action.to)}
+                  onClick={() => {
+                    if (action.id === 'scan-orodha' && onScanOrodha) {
+                      setOpen(false);
+                      onScanOrodha();
+                    } else {
+                      runAction(action.to);
+                    }
+                  }}
                   className={`w-full flex items-center justify-between gap-2.5 px-2 min-h-[42px] rounded-lg text-xs font-medium transition-colors duration-150 motion-reduce:transition-none whitespace-nowrap focus:outline-none focus-visible:ring-2 ${modTheme.focusRing} ${
                     action.accent
                       ? 'text-emerald-900 dark:text-emerald-300 bg-emerald-50/80 dark:bg-emerald-950/40 hover:bg-emerald-100/80 dark:hover:bg-emerald-950/70 font-semibold'

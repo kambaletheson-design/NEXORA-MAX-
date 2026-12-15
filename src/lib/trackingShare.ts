@@ -41,11 +41,14 @@ export async function shareTrackingDetails(params: {
 }): Promise<'shared' | 'copied' | 'cancelled' | 'failed'> {
   const cleanCode = params.trackingCode.trim().toUpperCase();
   const url = buildPublicTrackingUrl(cleanCode);
-  const isSw = params.language === 'sw';
+  const baseLang = (params.language || 'en').trim().toLowerCase().split(/[-_]/)[0];
   const title = `NEXORA TRACK · ${cleanCode}`;
-  const text = isSw
-    ? `Fuatilia mzigo wako (${cleanCode})${params.routeLabel ? ` — ${params.routeLabel}` : ''}: ${url}`
-    : `Track your shipment (${cleanCode})${params.routeLabel ? ` — ${params.routeLabel}` : ''}: ${url}`;
+  const text =
+    baseLang === 'sw'
+      ? `Fuatilia mzigo wako (${cleanCode})${params.routeLabel ? ` — ${params.routeLabel}` : ''}: ${url}`
+      : baseLang === 'fr'
+        ? `Suivez votre expédition (${cleanCode})${params.routeLabel ? ` — ${params.routeLabel}` : ''} : ${url}`
+        : `Track your shipment (${cleanCode})${params.routeLabel ? ` — ${params.routeLabel}` : ''}: ${url}`;
 
   if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
     try {

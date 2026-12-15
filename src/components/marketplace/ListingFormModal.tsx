@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
   CheckCircle2,
@@ -80,6 +81,7 @@ export function ListingFormModal({
   categories,
   onSaved,
 }: ListingFormModalProps) {
+  const { t } = useTranslation();
   const { user, activeBusiness } = useAuth();
   const { registerExternalJob, updateExternalJob } = useSocialUpload();
 
@@ -912,10 +914,10 @@ export function ListingFormModal({
                 onChange={(e) => setAvailability(e.target.value as MarketplaceAvailability)}
                 className="w-full min-h-[44px] px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
-                <option value="in_stock">In Stock</option>
-                <option value="low_stock">Low Stock</option>
-                <option value="made_to_order">Made to Order</option>
-                <option value="out_of_stock">Out of Stock</option>
+                <option value="in_stock">{t('uiLabels.inStock')}</option>
+                <option value="low_stock">{t('uiLabels.lowStock')}</option>
+                <option value="made_to_order">{t('uiLabels.madeToOrder')}</option>
+                <option value="out_of_stock">{t('uiLabels.outOfStock')}</option>
               </select>
             </div>
 

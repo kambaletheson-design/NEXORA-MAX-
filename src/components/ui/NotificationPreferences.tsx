@@ -364,9 +364,7 @@ export function NotificationPreferences({ highlighted = false }: NotificationPre
           <Bell className="w-4 h-4 text-teal-600 dark:text-teal-400 mt-1 shrink-0" />
           <div className="min-w-0">
             <div className="text-[11px] font-semibold tracking-wider uppercase text-teal-700 dark:text-teal-400">
-              {t('settings.notificationPreferences.mipangilioTitle', {
-                defaultValue: 'MIPANGILIO YA TAARIFA',
-              })}
+              {t('settings.notificationPreferences.mipangilioTitle')}
             </div>
             <h2
               id="notification-preferences-heading"

@@ -1141,7 +1141,7 @@ export function SecurityDashboardPage() {
                 type="text"
                 value={empName}
                 onChange={(e) => setEmpName(e.target.value)}
-                placeholder="Employee full name"
+                placeholder={t('uiLabels.employeeFullName')}
                 required
                 className="px-3 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               />
@@ -1149,7 +1149,7 @@ export function SecurityDashboardPage() {
                 type="email"
                 value={empEmail}
                 onChange={(e) => setEmpEmail(e.target.value)}
-                placeholder="Employee email address"
+                placeholder={t('uiLabels.employeeEmailAddress')}
                 required
                 className="px-3 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               />
@@ -1297,7 +1297,7 @@ export function SecurityDashboardPage() {
                 onChange={(e) => setTrkShipmentId(e.target.value)}
                 className="px-3 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               >
-                <option value="">Manual Delivery Reference</option>
+                <option value="">{t('uiLabels.manualDeliveryRef')}</option>
                 {shipments.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.trackingCode} ({s.origin} → {s.destination})
@@ -1309,7 +1309,7 @@ export function SecurityDashboardPage() {
                 type="text"
                 value={trkDriverName}
                 onChange={(e) => setTrkDriverName(e.target.value)}
-                placeholder="Authorized Driver Name"
+                placeholder={t('uiLabels.authorizedDriverName')}
                 required
                 className="px-3 min-h-[42px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
               />

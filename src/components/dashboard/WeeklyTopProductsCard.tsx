@@ -42,7 +42,7 @@ function getCopy(language: string) {
       chartTitle: 'Mauzo ya kila siku (Jumatatu – Jumapili)',
       legendCurrent: 'Wiki iliyochaguliwa',
       legendPrev: 'Wiki iliyopita',
-      days: ['Jt', 'Jn', 'Jt', 'Al', 'Ij', 'Jm', 'Jp'],
+      days: ['Jtt', 'Jnn', 'Jtn', 'Al', 'Ij', 'Jm', 'Jp'],
       rankNew: 'MPYA',
       soldLabel: 'zimeuzwa',
       stockLabel: 'Stoo',
@@ -59,6 +59,7 @@ function getCopy(language: string) {
       aiRetry: 'Jaribu tena',
       openChat: 'Endelea kwenye gumzo',
       vsPrev: 'vs wiki iliyopita',
+      aiErrorFallback: 'Imeshindwa kufikia MY BUSINESS BRAIN kwa sasa. Jaribu tena.',
     };
   }
   if (base === 'fr') {
@@ -96,6 +97,7 @@ function getCopy(language: string) {
       aiRetry: 'Réessayer',
       openChat: 'Ouvrir le chat IA',
       vsPrev: 'vs sem. préc.',
+      aiErrorFallback: 'Impossible de joindre MY BUSINESS BRAIN pour le moment. Réessayez.',
     };
   }
   return {
@@ -132,6 +134,7 @@ function getCopy(language: string) {
     aiRetry: 'Retry',
     openChat: 'Continue in chat',
     vsPrev: 'vs prev. week',
+    aiErrorFallback: 'Unable to reach MY BUSINESS BRAIN right now. Please try again.',
   };
 }
 
@@ -250,7 +253,7 @@ export function WeeklyTopProductsCard() {
         setAiError(result.errorMessage);
       }
     } catch {
-      setAiError('Unable to reach MY BUSINESS BRAIN right now.');
+      setAiError(copy.aiErrorFallback);
     } finally {
       setAiBusy(false);
     }

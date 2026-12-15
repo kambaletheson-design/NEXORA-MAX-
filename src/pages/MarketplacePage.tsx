@@ -840,18 +840,18 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
               onChange={(e) => setAvailabilityFilter(e.target.value as typeof availabilityFilter)}
               className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
             >
-              <option value="all">Any Availability</option>
-              <option value="in_stock">In Stock</option>
-              <option value="low_stock">Low Stock</option>
-              <option value="made_to_order">Made to Order</option>
-              <option value="out_of_stock">Out of Stock</option>
+              <option value="all">{t('uiLabels.anyAvailability')}</option>
+              <option value="in_stock">{t('uiLabels.inStock')}</option>
+              <option value="low_stock">{t('uiLabels.lowStock')}</option>
+              <option value="made_to_order">{t('uiLabels.madeToOrder')}</option>
+              <option value="out_of_stock">{t('uiLabels.outOfStock')}</option>
             </select>
             <input
               type="number"
               min="0"
               value={minPriceFilter}
               onChange={(e) => setMinPriceFilter(e.target.value)}
-              placeholder="Min price"
+              placeholder={t('uiLabels.minPrice')}
               className="min-h-[42px] px-3 text-xs font-mono-tabular rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
             />
             <input
@@ -859,11 +859,11 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
               min="0"
               value={maxPriceFilter}
               onChange={(e) => setMaxPriceFilter(e.target.value)}
-              placeholder="Max price"
+              placeholder={t('uiLabels.maxPrice')}
               className="min-h-[42px] px-3 text-xs font-mono-tabular rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
             />
             <select
-              aria-label="Sort listings"
+              aria-label={t('uiLabels.sortListings')}
               value={sortOption}
               onChange={(e) => setSortOption(e.target.value as MarketplaceSortOption)}
               className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
@@ -1205,10 +1205,10 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
               onChange={(e) => setReportReason(e.target.value as typeof reportReason)}
               className="w-full min-h-[42px] px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              <option value="fraud">Fraud or scam</option>
-              <option value="spam">Spam or duplicate</option>
-              <option value="inappropriate">Prohibited or inappropriate item</option>
-              <option value="misinformation">Misleading price or description</option>
+              <option value="fraud">{t('uiLabels.reportFraud')}</option>
+              <option value="spam">{t('uiLabels.reportSpam')}</option>
+              <option value="inappropriate">{t('uiLabels.reportInappropriate')}</option>
+              <option value="misinformation">{t('uiLabels.reportMisinformation')}</option>
             </select>
             <textarea
               value={reportDetails}

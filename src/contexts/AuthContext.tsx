@@ -461,6 +461,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     syncDocumentDirection(language);
+    try {
+      auth.languageCode = language;
+    } catch {
+      // Ignore if auth instance is not writable in tests
+    }
   }, [language]);
 
   useEffect(() => {
@@ -618,6 +623,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const pendingRoleRaw = localStorage.getItem('nexora_pending_role') as UserRole | null;
         const role: UserRole =
           pendingRoleRaw && USER_ROLES.includes(pendingRoleRaw) ? pendingRoleRaw : 'business_owner';
+        const pendingLangRaw = localStorage.getItem('nexora_pending_lang');
+        const resolvedRegLanguage: SupportedLanguage =
+          pendingLangRaw && isSupportedLanguage(pendingLangRaw) ? pendingLangRaw : language;
         const displayName =
           localStorage.getItem('nexora_pending_name') ||
           user.displayName ||
@@ -628,11 +636,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           displayName,
           email: user.email || '',
           role,
-          language,
+          language: resolvedRegLanguage,
           isNewUser: true,
         });
+        if (resolvedRegLanguage !== language) {
+          setLanguage(resolvedRegLanguage);
+          localStorage.setItem('nexora_lang', resolvedRegLanguage);
+          void setAppLanguage(resolvedRegLanguage);
+        }
         localStorage.removeItem('nexora_pending_role');
         localStorage.removeItem('nexora_pending_name');
+        localStorage.removeItem('nexora_pending_lang');
       };
 
       void ensureProfileExists().catch(() => {
@@ -705,9 +719,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             localStorage.setItem('nexora_idle_timeout_min', String(data.idleTimeoutMinutes));
           }
           if (data.language && isSupportedLanguage(data.language)) {
-            setLanguage(data.language);
-            void setAppLanguage(data.language);
-            localStorage.setItem('nexora_lang', data.language);
+            setLanguage((prev) => {
+              if (prev !== data.language) {
+                localStorage.setItem('nexora_lang', data.language);
+                void setAppLanguage(data.language);
+                return data.language;
+              }
+              return prev;
+            });
           }
         } else {
           setProfile(null);
@@ -2478,10 +2497,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       logDevWarn('switchBusiness persisted locally, cloud update skipped', err);
     }
-    const targetBiz = businesses.find((b) => b.id === businessId);
-    if (targetBiz?.language && isSupportedLanguage(targetBiz.language) && targetBiz.language !== language) {
-      await changeLanguage(targetBiz.language);
-    }
   };
 
   // Auto-switch business when opening a deep-linked push URL (?businessId=...) or receiving SW postMessage
@@ -2672,9 +2687,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         categories: notificationPreferences.categories || DEFAULT_NOTIFICATION_CATEGORIES,
         lastSentDate: notificationPreferences.lastSentDate,
       });
-    }
-    if (patch.language && isSupportedLanguage(patch.language) && patch.language !== language) {
-      await changeLanguage(patch.language);
     }
   };
 

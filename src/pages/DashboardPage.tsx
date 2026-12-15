@@ -12,6 +12,7 @@ import {
   Bot,
   Boxes,
   Calendar,
+  Camera,
   CheckCircle2,
   ChevronDown,
   Circle,
@@ -56,6 +57,7 @@ import { BusinessAvatar } from '../components/business/BusinessAvatar';
 import { BusinessSwitcherModal } from '../components/business/BusinessSwitcherModal';
 import { CreateBusinessModal } from '../components/business/CreateBusinessModal';
 import { MultiBusinessOverviewModal } from '../components/business/MultiBusinessOverviewModal';
+import { AiSmartScannerModal } from '../components/inventory/AiSmartScannerModal';
 import { InvoiceModal } from '../components/ui/InvoiceModal';
 import { DashboardSkeleton } from '../components/ui/LoadingSkeleton';
 import { DataFreshnessBar } from '../components/offline/DataFreshnessBar';
@@ -165,6 +167,7 @@ export function DashboardPage() {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [createBizOpen, setCreateBizOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   useEffect(() => {
     if (!activeBusiness?.id) return;
@@ -380,6 +383,14 @@ export function DashboardPage() {
       module: 'sales',
       perm: 'sales',
       primary: true,
+    },
+    {
+      id: 'scan_orodha',
+      label: t('smartScanner.scanOrodha'),
+      icon: Camera,
+      to: '/inventory?scan=1',
+      module: 'inventory',
+      perm: 'inventory',
     },
     {
       id: 'add_product',
@@ -767,18 +778,28 @@ export function DashboardPage() {
                   {quickActions.map((act) => {
                     const Icon = act.icon;
                     const modTheme = getModuleTheme(act.module);
+                    const isScanOrodha = act.id === 'scan_orodha';
                     return (
                       <button
                         key={act.id}
                         type="button"
-                        onClick={() => navigate(act.to)}
-                        className={`inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl text-xs font-semibold transition-all duration-150 whitespace-nowrap active:scale-[0.99] border ${
-                          act.primary
-                            ? `${modTheme.primaryBtn} border-transparent`
-                            : `${modTheme.softBtn}`
+                        onClick={() => {
+                          if (isScanOrodha) {
+                            setScannerOpen(true);
+                          } else {
+                            navigate(act.to);
+                          }
+                        }}
+                        title={isScanOrodha ? t('smartScanner.scanOrodhaHint') : undefined}
+                        className={`inline-flex items-center gap-1.5 px-3.5 min-h-[44px] sm:min-h-[42px] rounded-xl text-xs font-semibold transition-all duration-150 whitespace-nowrap active:scale-[0.99] border ${
+                          isScanOrodha
+                            ? 'bg-[#079B87] hover:bg-[#068271] text-white border-transparent shadow-xs font-bold tracking-wide focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] focus-visible:ring-offset-2'
+                            : act.primary
+                              ? `${modTheme.primaryBtn} border-transparent`
+                              : `${modTheme.softBtn}`
                         }`}
                       >
-                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
                         <span>{act.label}</span>
                       </button>
                     );
@@ -1792,7 +1813,22 @@ export function DashboardPage() {
         onClose={() => setOverviewOpen(false)}
       />
 
-      <QuickActionsFab />
+      <AiSmartScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onViewInventory={() => {
+          setScannerOpen(false);
+          navigate('/inventory');
+        }}
+        onOpenBusinessBrainChat={() => {
+          setScannerOpen(false);
+          navigate('/ai?tab=chat');
+        }}
+      />
+
+      <QuickActionsFab
+        onScanOrodha={canAccessModule('inventory') ? () => setScannerOpen(true) : undefined}
+      />
     </div>
   );
 }
