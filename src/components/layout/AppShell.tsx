@@ -53,6 +53,7 @@ import { GlobalSearchBar } from './GlobalSearchBar';
 import { HeaderLanguageToggle } from './HeaderLanguageToggle';
 import { ConnectionStatusBadge } from '../offline/ConnectionStatusBadge';
 import { OfflineSyncDrawer } from '../offline/OfflineSyncDrawer';
+import { FloatingAiChat } from '../ai/FloatingAiChat';
 import { PWAInstallButton } from '../offline/PWAInstallButton';
 import { NexoraBrandLockup } from './NexoraLogo';
 import { NexoraConnectButton, NexoraConnectIcon } from '../messaging/NexoraConnectButton';
@@ -1267,6 +1268,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           })}
         </div>
       </nav>
+      )}
+
+      {!isActiveMobileChatThread && !location.pathname.startsWith('/ai') && (
+        <FloatingAiChat />
       )}
 
       <OfflineSyncDrawer />

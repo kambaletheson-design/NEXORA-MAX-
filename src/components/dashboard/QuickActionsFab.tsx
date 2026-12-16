@@ -138,7 +138,7 @@ export function QuickActionsFab({ onScanOrodha }: QuickActionsFabProps = {}) {
   return (
     <div
       ref={containerRef}
-      className="no-print fixed bottom-20 lg:bottom-6 end-4 sm:end-6 z-30 flex flex-col items-end"
+      className="no-print fixed bottom-[calc(4rem+108px+env(safe-area-inset-bottom,0px))] lg:bottom-28 end-4 sm:end-6 z-30 flex flex-col items-end"
     >
       {open && (
         <div
