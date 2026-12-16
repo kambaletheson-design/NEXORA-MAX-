@@ -34,6 +34,7 @@ import { formatLiveTimezoneClock } from '../lib/format';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
   removeUserProfilePhoto,
+  updateBusinessSettingsPartial,
   updateBusinessWorkspace,
   uploadBusinessLogoFile,
   uploadUserProfilePhoto,
@@ -45,6 +46,12 @@ import {
   exportOwnerWorkspaceData,
   getEnrolledMfaInfo,
 } from '../services/privacyService';
+import { ProfilePhotoPicker } from '../components/profile/ProfilePhotoPicker';
+import { ProfileWelcomeCard } from '../components/profile/ProfileWelcomeCard';
+import {
+  PROFILE_LIMITS,
+  resolveProfileWelcomeDisplay,
+} from '../lib/profileCustomization';
 import {
   DATE_FORMATS,
   DEFAULT_BUSINESS_NOTIFICATIONS,
@@ -60,6 +67,8 @@ import {
 
 const profileSchema = z.object({
   displayName: z.string().trim().min(2).max(100),
+  businessName: z.string().trim().max(120).optional(),
+  tagline: z.string().trim().max(160).optional(),
   phone: z.string().max(40).optional(),
   language: z.enum([
     'en',
@@ -134,6 +143,7 @@ const businessSchema = z.object({
 
 type SettingsSection =
   | 'all'
+  | 'profile'
   | 'business'
   | 'currency'
   | 'timezone'
@@ -143,7 +153,7 @@ type SettingsSection =
   | 'security';
 
 export function ProfileSettingsPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
@@ -174,10 +184,9 @@ export function ProfileSettingsPage() {
   const [logoUploading, setLogoUploading] = useState(false);
   const [logoUploadPct, setLogoUploadPct] = useState(0);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
-  const [avatarUrl, setAvatarUrl] = useState<string>(user?.photoURL || '');
+  const [avatarUrl, setAvatarUrl] = useState<string>(profile?.photoUrl || user?.photoURL || '');
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [avatarUploadPct, setAvatarUploadPct] = useState(0);
-  const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [privacyMsg, setPrivacyMsg] = useState<string | null>(null);
   const [privacyError, setPrivacyError] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState<'json' | 'csv' | null>(null);
@@ -191,6 +200,8 @@ export function ProfileSettingsPage() {
     resolver: zodResolver(profileSchema),
     defaultValues: {
       displayName: profile?.displayName || user?.displayName || '',
+      businessName: activeBusiness?.name || profile?.businessName || '',
+      tagline: profile?.tagline || '',
       phone: privateInfo?.phone || '',
       language,
     },
@@ -217,12 +228,27 @@ export function ProfileSettingsPage() {
   });
 
   useEffect(() => {
+    setAvatarUrl(profile?.photoUrl || user?.photoURL || '');
+  }, [profile?.photoUrl, user?.photoURL]);
+
+  useEffect(() => {
     profileForm.reset({
       displayName: profile?.displayName || user?.displayName || '',
+      businessName: activeBusiness?.name || profile?.businessName || '',
+      tagline: profile?.tagline || '',
       phone: privateInfo?.phone || '',
       language,
     });
-  }, [profile?.displayName, privateInfo?.phone, language, user?.displayName, profileForm]);
+  }, [
+    profile?.displayName,
+    profile?.businessName,
+    profile?.tagline,
+    activeBusiness?.name,
+    privateInfo?.phone,
+    language,
+    user?.displayName,
+    profileForm,
+  ]);
 
   useEffect(() => {
     if (!activeBusiness) return;
@@ -366,16 +392,43 @@ export function ProfileSettingsPage() {
     setProfileError(null);
     setProfileBusy(true);
     try {
+      const cleanName = values.displayName.trim();
+      const cleanBizName = values.businessName?.trim() || '';
+      const cleanTagline = values.tagline?.trim() ?? '';
       await changeLanguage(values.language as SupportedLanguage);
       await upsertUserProfile({
         uid: user.uid,
-        displayName: values.displayName.trim(),
+        displayName: cleanName,
         email: user.email || privateInfo?.email || '',
         role: profile.role,
         language: values.language as SupportedLanguage,
         phone: values.phone?.trim(),
+        tagline: cleanTagline,
+        businessName: cleanBizName,
         isNewUser: false,
       });
+      if (
+        cleanBizName.length >= 2 &&
+        activeBusiness &&
+        (isActiveBusinessOwner || canAccessModule('settings')) &&
+        cleanBizName !== activeBusiness.name
+      ) {
+        await updateBusinessSettingsPartial(
+          activeBusiness,
+          { name: cleanBizName },
+          user.uid,
+        );
+        bizForm.setValue('name', cleanBizName);
+      }
+      await syncMessagingProfilePresence({
+        uid: user.uid,
+        displayName: cleanName,
+        photoUrl: avatarUrl || profile?.photoUrl || user.photoURL || undefined,
+        role: profile.role,
+        businessName: cleanBizName || activeBusiness?.name,
+        country: activeBusiness?.country,
+        isOnline: true,
+      }).catch(() => undefined);
       setProfileSaved(true);
     } catch (err) {
       setProfileError(getFriendlyErrorMessage(err));
@@ -384,9 +437,8 @@ export function ProfileSettingsPage() {
     }
   };
 
-  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !user) return;
+  const handleAvatarFileSelected = async (file: File) => {
+    if (!user) return;
     setProfileSaved(false);
     setProfileError(null);
     setAvatarUploading(true);
@@ -414,7 +466,6 @@ export function ProfileSettingsPage() {
       setProfileError(getFriendlyErrorMessage(err));
     } finally {
       setAvatarUploading(false);
-      if (avatarInputRef.current) avatarInputRef.current.value = '';
     }
   };
 
@@ -507,6 +558,7 @@ export function ProfileSettingsPage() {
 
   const sectionTabs: Array<{ id: SettingsSection; label: string }> = [
     { id: 'all', label: t('common.all') },
+    { id: 'profile', label: t('settings.myProfileTab') },
     { id: 'business', label: t('more.items.businessProfile') },
     { id: 'currency', label: t('more.items.currency') },
     { id: 'timezone', label: t('more.items.timezone') },
@@ -519,6 +571,27 @@ export function ProfileSettingsPage() {
 
   const highlightSection = (keys: SettingsSection[]) =>
     keys.includes(sectionParam) ? 'ring-2 ring-[#64748B]/70' : '';
+
+  const watchedProfileName = profileForm.watch('displayName');
+  const watchedProfileBiz = profileForm.watch('businessName');
+  const watchedProfileTagline = profileForm.watch('tagline') || '';
+  const watchedProfileLang = profileForm.watch('language') || language;
+  const previewTranslator = i18n.getFixedT(watchedProfileLang);
+  const resolvedProfilePreview = resolveProfileWelcomeDisplay({
+    draftDisplayName: watchedProfileName,
+    profileDisplayName: profile?.displayName,
+    authDisplayName: user?.displayName,
+    draftBusinessName: watchedProfileBiz,
+    activeBusinessName: activeBusiness?.name,
+    profileBusinessName: profile?.businessName,
+    draftTagline: watchedProfileTagline,
+    profileTagline: profile?.tagline,
+    draftPhotoUrl: avatarUrl,
+    profilePhotoUrl: profile?.photoUrl,
+    authPhotoUrl: user?.photoURL,
+    defaultDisplayName: previewTranslator('homeFeed.defaultUser'),
+    defaultTagline: previewTranslator('homeFeed.defaultTagline'),
+  });
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -546,6 +619,191 @@ export function ProfileSettingsPage() {
             {tab.label}
           </button>
         ))}
+      </div>
+
+      {/* My Profile Section */}
+      <div
+        id="section-profile"
+        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 space-y-5 scroll-mt-20 ${highlightSection([
+          'profile',
+          'account',
+        ])}`}
+      >
+        <div id="section-account" className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4 scroll-mt-20">
+          <div>
+            <h2 className="text-base font-display font-semibold text-[#101B35] dark:text-white">
+              {t('settings.profileSection')}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {t('settings.myProfileSubtitle')}
+            </p>
+            {user.email && (
+              <p className="text-[11px] font-mono text-slate-400 mt-1">{user.email}</p>
+            )}
+          </div>
+          <StatusBadge tone="neutral">
+            <Shield className="w-3.5 h-3.5" />
+            <span>{t(`roles.${profile.role}`)}</span>
+          </StatusBadge>
+        </div>
+
+        <form onSubmit={profileForm.handleSubmit(handleSaveProfile)} className="space-y-4">
+          {profileError && (
+            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{profileError}</span>
+            </div>
+          )}
+
+          {/* Profile Picture (Phone Gallery + Camera) */}
+          <ProfilePhotoPicker
+            displayName={resolvedProfilePreview.displayName}
+            photoUrl={avatarUrl}
+            uploading={avatarUploading}
+            uploadProgress={avatarUploadPct}
+            label={t('settings.avatarLabel')}
+            helperText={t('settings.avatarHelper')}
+            galleryLabel={t('settings.uploadAvatar')}
+            cameraLabel={t('settings.takePhotoCamera')}
+            removeLabel={t('settings.removeAvatar')}
+            onSelectFile={handleAvatarFileSelected}
+            onRemovePhoto={handleRemoveAvatar}
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium mb-1">{t('auth.fullName')}</label>
+              <input
+                type="text"
+                maxLength={PROFILE_LIMITS.DISPLAY_NAME_MAX}
+                {...profileForm.register('displayName')}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              />
+              {profileForm.formState.errors.displayName && (
+                <p className="text-xs text-red-600 mt-1">
+                  {profileForm.formState.errors.displayName.message || t('common.required')}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                {t('settings.businessNameLabel')}
+              </label>
+              <input
+                type="text"
+                maxLength={PROFILE_LIMITS.BUSINESS_NAME_MAX}
+                placeholder={t('settings.businessNamePlaceholder')}
+                {...profileForm.register('businessName')}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              />
+              {profileForm.formState.errors.businessName && (
+                <p className="text-xs text-red-600 mt-1">
+                  {profileForm.formState.errors.businessName.message || t('common.errorOccurred')}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                {t('sales.customerPhone')} ({t('common.optional')})
+              </label>
+              <input
+                type="tel"
+                {...profileForm.register('phone')}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                {t('settings.preferredLanguageLabel')}
+              </label>
+              <select
+                {...profileForm.register('language')}
+                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+              >
+                {LANGUAGE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.nativeName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium mb-1">
+              {t('settings.taglineLabel')} ({t('common.optional')})
+            </label>
+            <textarea
+              rows={2}
+              maxLength={PROFILE_LIMITS.TAGLINE_MAX}
+              placeholder={t('settings.taglinePlaceholder')}
+              {...profileForm.register('tagline')}
+              className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm resize-none"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              {t('settings.taglineHint', {
+                count: watchedProfileTagline.length,
+                max: PROFILE_LIMITS.TAGLINE_MAX,
+              })}
+            </p>
+          </div>
+
+          {/* Live Dashboard Welcome Card Preview */}
+          <div className="space-y-2 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                {t('settings.previewTitle')}
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t('settings.previewHint')}
+              </span>
+            </div>
+            <ProfileWelcomeCard
+              displayName={resolvedProfilePreview.displayName}
+              businessName={resolvedProfilePreview.businessName}
+              tagline={
+                resolvedProfilePreview.hasCustomTagline
+                  ? resolvedProfilePreview.tagline
+                  : undefined
+              }
+              photoUrl={resolvedProfilePreview.photoUrl}
+              greetingText={previewTranslator('homeFeed.welcomeUser', {
+                name: resolvedProfilePreview.displayName,
+              })}
+              defaultTaglineText={previewTranslator('homeFeed.defaultTagline')}
+              securityBadgeText={previewTranslator('homeFeed.securityBadge')}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <div className="flex items-center gap-3">
+              {profileSaved && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+                  <CheckCircle2 className="w-4 h-4" />
+                  {t('settings.profileSavedNotice')}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[44px] rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                {t('common.signOut')}
+              </button>
+            </div>
+            <button
+              type="submit"
+              disabled={profileBusy || avatarUploading}
+              className={`px-5 min-h-[44px] rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${settingsTheme.primaryBtn}`}
+            >
+              {profileBusy ? '...' : t('settings.saveProfileBtn')}
+            </button>
+          </div>
+        </form>
       </div>
 
       {/* Business & Regional Settings */}
@@ -849,151 +1107,6 @@ export function ProfileSettingsPage() {
 
       {/* Notification Preferences Component */}
       <NotificationPreferences highlighted={sectionParam === 'notifications'} />
-
-      {/* User Profile & Account Settings */}
-      <div
-        id="section-account"
-        className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 space-y-5 scroll-mt-20 ${highlightSection([
-          'account',
-        ])}`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
-          <div>
-            <h2 className="text-base font-display font-semibold text-[#101B35] dark:text-white">{t('settings.profileSection')}</h2>
-            <p className="text-xs text-slate-500 mt-0.5">{user.email}</p>
-          </div>
-          <StatusBadge tone="neutral">
-            <Shield className="w-3.5 h-3.5" />
-            <span>{t(`roles.${profile.role}`)}</span>
-          </StatusBadge>
-        </div>
-
-        <form onSubmit={profileForm.handleSubmit(handleSaveProfile)} className="space-y-4">
-          {profileError && (
-            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{profileError}</span>
-            </div>
-          )}
-
-          {/* User Profile Picture */}
-          <div className="flex flex-wrap items-center gap-3.5 p-3.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
-            <BusinessAvatar
-              name={profile?.displayName || user.displayName || user.email || 'U'}
-              logoUrl={avatarUrl || undefined}
-              size="lg"
-            />
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                {t('settings.avatarLabel')}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={avatarInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/gif"
-                  onChange={(e) => void handleAvatarUpload(e)}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  disabled={avatarUploading}
-                  onClick={() => avatarInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {avatarUploading ? (
-                    <Upload className="w-3.5 h-3.5 animate-pulse text-[#079B87]" />
-                  ) : (
-                    <ImagePlus className="w-3.5 h-3.5 text-[#079B87]" />
-                  )}
-                  <span>
-                    {avatarUploading
-                      ? `${avatarUploadPct}%`
-                      : avatarUrl
-                        ? t('settings.changeAvatar')
-                        : t('settings.uploadAvatar')}
-                  </span>
-                </button>
-                {avatarUrl && (
-                  <button
-                    type="button"
-                    disabled={avatarUploading}
-                    onClick={() => void handleRemoveAvatar()}
-                    className="px-2.5 min-h-[38px] rounded-lg text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
-                  >
-                    {t('settings.removeAvatar')}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium mb-1">{t('auth.fullName')}</label>
-              <input
-                type="text"
-                {...profileForm.register('displayName')}
-                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-              />
-              {profileForm.formState.errors.displayName && (
-                <p className="text-xs text-red-600 mt-1">
-                  {profileForm.formState.errors.displayName.message || t('common.required')}
-                </p>
-              )}
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">
-                {t('sales.customerPhone')} ({t('common.optional')})
-              </label>
-              <input
-                type="text"
-                {...profileForm.register('phone')}
-                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">{t('common.language')}</label>
-              <select
-                {...profileForm.register('language')}
-                className="w-full px-3 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
-              >
-                {LANGUAGE_OPTIONS.map((opt) => (
-                  <option key={opt.code} value={opt.code}>
-                    {opt.nativeName}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-            <div className="flex items-center gap-3">
-              {profileSaved && (
-                <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
-                  <CheckCircle2 className="w-4 h-4" />
-                  {t('common.savedSuccess')}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => void logout()}
-                className="inline-flex items-center gap-1.5 px-3 min-h-[44px] rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                {t('common.signOut')}
-              </button>
-            </div>
-            <button
-              type="submit"
-              disabled={profileBusy}
-              className={`px-5 min-h-[44px] rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${settingsTheme.primaryBtn}`}
-            >
-              {profileBusy ? '...' : t('common.save')}
-            </button>
-          </div>
-        </form>
-      </div>
 
       {/* Security, Sessions & Data Privacy */}
       <div

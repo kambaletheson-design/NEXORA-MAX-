@@ -2866,7 +2866,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         uid: user.uid,
         displayName:
           profile.displayName || user.displayName || user.email?.split('@')[0] || 'NEXORA User',
-        photoUrl: user.photoURL || undefined,
+        photoUrl: profile.photoUrl || user.photoURL || undefined,
         role: profile.role,
         businessName: activeBusiness?.name,
         country: activeBusiness?.country,
@@ -2927,6 +2927,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     user?.uid,
     emailVerified,
     profile?.displayName,
+    profile?.photoUrl,
     profile?.role,
     user?.photoURL,
     activeBusiness?.name,
@@ -2940,7 +2941,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await syncMessagingProfilePresence({
         uid: signingOutUid,
         displayName: profile.displayName || 'NEXORA User',
-        photoUrl: user?.photoURL || undefined,
+        photoUrl: profile.photoUrl || user?.photoURL || undefined,
         role: profile.role,
         businessName: activeBusiness?.name,
         country: activeBusiness?.country,

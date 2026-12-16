@@ -361,6 +361,9 @@ export interface UserPublic {
   displayName: string;
   role: UserRole;
   language: SupportedLanguage;
+  photoUrl?: string;
+  tagline?: string;
+  businessName?: string;
   activeBusinessId?: string;
   accountStatus?: UserAccountStatus;
   idleTimeoutMinutes?: number;

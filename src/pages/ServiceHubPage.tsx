@@ -221,9 +221,9 @@ export function ServiceHubPage() {
                 aria-label={displayName || 'Account menu'}
                 className="flex items-center justify-center md:justify-start gap-2 w-8 h-8 min-[360px]:w-9 min-[360px]:h-9 md:w-auto md:h-10 md:ps-1.5 md:pe-2.5 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
               >
-                {user?.photoURL ? (
+                {profile?.photoUrl || user?.photoURL ? (
                   <img
-                    src={user.photoURL}
+                    src={profile?.photoUrl || user?.photoURL || ''}
                     alt={displayName || 'User avatar'}
                     className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg object-cover shrink-0"
                   />
@@ -245,9 +245,9 @@ export function ServiceHubPage() {
               {profileMenuOpen && (
                 <div className="absolute end-0 top-full mt-2 w-72 max-w-[calc(100vw-1rem)] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl py-2">
                   <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center gap-2.5">
-                    {user?.photoURL ? (
+                    {profile?.photoUrl || user?.photoURL ? (
                       <img
-                        src={user.photoURL}
+                        src={profile?.photoUrl || user?.photoURL || ''}
                         alt={displayName || 'User avatar'}
                         className="w-9 h-9 rounded-xl object-cover shrink-0 border border-slate-200 dark:border-slate-700"
                       />
@@ -374,9 +374,9 @@ export function ServiceHubPage() {
             </div>
 
             <div className="flex items-center gap-3 min-w-0">
-              {user?.photoURL ? (
+              {profile?.photoUrl || user?.photoURL ? (
                 <img
-                  src={user.photoURL}
+                  src={profile?.photoUrl || user?.photoURL || ''}
                   alt={displayName || 'User avatar'}
                   className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                 />

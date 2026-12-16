@@ -107,6 +107,9 @@ export async function upsertUserProfile(params: {
   role: UserRole;
   language: SupportedLanguage;
   phone?: string;
+  tagline?: string;
+  businessName?: string;
+  photoUrl?: string;
   isNewUser: boolean;
 }) {
   const userRef = doc(db, 'users', params.uid);
@@ -116,6 +119,10 @@ export async function upsertUserProfile(params: {
   const safeEmail = clampStr(params.email, 254).toLowerCase();
   const safePhone =
     params.phone !== undefined ? clampStr(params.phone, FIELD_LIMITS.PHONE_MAX) : undefined;
+  const safeTagline = params.tagline !== undefined ? clampStr(params.tagline, 160) : undefined;
+  const safeBusinessName =
+    params.businessName !== undefined ? clampStr(params.businessName, 120) : undefined;
+  const safePhotoUrl = params.photoUrl !== undefined ? clampStr(params.photoUrl, 1500) : undefined;
 
   if (params.isNewUser) {
     try {
@@ -124,7 +131,7 @@ export async function upsertUserProfile(params: {
         const privateSnap = safeEmail.length >= 3 ? await tx.get(privateRef) : null;
 
         if (!userSnap.exists()) {
-          tx.set(userRef, {
+          const newDoc: Record<string, unknown> = {
             uid: params.uid,
             displayName: safeName,
             role: params.role,
@@ -133,14 +140,22 @@ export async function upsertUserProfile(params: {
             lastLoginAt: serverTimestamp(),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (safePhotoUrl) newDoc.photoUrl = safePhotoUrl;
+          if (safeTagline) newDoc.tagline = safeTagline;
+          if (safeBusinessName) newDoc.businessName = safeBusinessName;
+          tx.set(userRef, newDoc);
         } else {
-          tx.update(userRef, {
+          const existingUpdate: Record<string, unknown> = {
             displayName: safeName,
             language: params.language,
             lastLoginAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (safePhotoUrl !== undefined) existingUpdate.photoUrl = safePhotoUrl;
+          if (safeTagline !== undefined) existingUpdate.tagline = safeTagline;
+          if (safeBusinessName !== undefined) existingUpdate.businessName = safeBusinessName;
+          tx.update(userRef, existingUpdate);
         }
 
         if (safeEmail.length >= 3) {
@@ -169,15 +184,31 @@ export async function upsertUserProfile(params: {
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `users/${params.uid}`);
     }
+    if (auth.currentUser && auth.currentUser.uid === params.uid) {
+      await updateProfile(auth.currentUser, {
+        displayName: safeName,
+        ...(safePhotoUrl !== undefined ? { photoURL: safePhotoUrl } : {}),
+      }).catch(() => undefined);
+    }
     return;
   }
 
   const batch = writeBatch(db);
-  batch.update(userRef, {
+  const publicUpdate: Record<string, unknown> = {
     displayName: safeName,
     language: params.language,
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (safeTagline !== undefined) {
+    publicUpdate.tagline = safeTagline;
+  }
+  if (safeBusinessName !== undefined) {
+    publicUpdate.businessName = safeBusinessName;
+  }
+  if (safePhotoUrl !== undefined) {
+    publicUpdate.photoUrl = safePhotoUrl;
+  }
+  batch.update(userRef, publicUpdate);
   if (safeEmail.length >= 3 || safePhone !== undefined) {
     const privateUpdate: Record<string, unknown> = {
       uid: params.uid,
@@ -196,6 +227,13 @@ export async function upsertUserProfile(params: {
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${params.uid}`);
+  }
+
+  if (auth.currentUser && auth.currentUser.uid === params.uid) {
+    await updateProfile(auth.currentUser, {
+      displayName: safeName,
+      ...(safePhotoUrl !== undefined ? { photoURL: safePhotoUrl } : {}),
+    }).catch(() => undefined);
   }
 }
 
@@ -268,12 +306,35 @@ export async function uploadUserProfilePhoto(params: {
   if (auth.currentUser && auth.currentUser.uid === params.uid) {
     await updateProfile(auth.currentUser, { photoURL });
   }
+  // Persist to Firestore users/{uid} so real-time listeners across Dashboard & Settings update immediately
+  try {
+    await updateDoc(doc(db, 'users', params.uid), {
+      photoUrl: clampStr(photoURL, 1500),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code !== 'not-found') {
+      throw err;
+    }
+  }
   return photoURL;
 }
 
 export async function removeUserProfilePhoto(uid: string): Promise<void> {
   if (auth.currentUser && auth.currentUser.uid === uid) {
     await updateProfile(auth.currentUser, { photoURL: '' });
+  }
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      photoUrl: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code !== 'not-found') {
+      throw err;
+    }
   }
 }
 

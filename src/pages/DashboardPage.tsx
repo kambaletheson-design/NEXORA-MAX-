@@ -18,14 +18,12 @@ import {
   Package,
   Plus,
   Receipt,
-  ShieldCheck,
   ShoppingCart,
   Store,
   TrendingUp,
   Truck,
   Wallet,
 } from 'lucide-react';
-import heroWomanImg from '../assets/images/hero_african_businesswoman_1797426616234.jpg';
 import aiRobotImg from '../assets/images/nexora_ai_robot_1797426615247.jpg';
 import { useAuth } from '../contexts/AuthContext';
 import { FEATURE_FLAGS } from '../config/featureFlags';
@@ -39,6 +37,8 @@ import { BusinessInfoCenter } from '../components/dashboard/BusinessInfoCenter';
 import { GrowthEngineCard } from '../components/dashboard/GrowthEngineCard';
 import { WeeklyTopProductsCard } from '../components/dashboard/WeeklyTopProductsCard';
 import { QuickActionsFab } from '../components/dashboard/QuickActionsFab';
+import { ProfileWelcomeCard } from '../components/profile/ProfileWelcomeCard';
+import { resolveProfileWelcomeDisplay } from '../lib/profileCustomization';
 import { BusinessAvatar } from '../components/business/BusinessAvatar';
 import { BusinessSwitcherModal } from '../components/business/BusinessSwitcherModal';
 import { CreateBusinessModal } from '../components/business/CreateBusinessModal';
@@ -106,7 +106,6 @@ export function DashboardPage() {
   const [createBizOpen, setCreateBizOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [heroImgFallback, setHeroImgFallback] = useState(false);
 
   useEffect(() => {
     if (!activeBusiness?.id) return;
@@ -238,15 +237,20 @@ export function DashboardPage() {
 
   const bizStatus = activeBusiness.status || 'active';
 
-  const displayName =
-    profile?.displayName?.trim() ||
-    user?.displayName?.trim() ||
-    t('homeFeed.defaultUser');
+  const resolvedProfile = resolveProfileWelcomeDisplay({
+    profileDisplayName: profile?.displayName,
+    authDisplayName: user?.displayName,
+    activeBusinessName: activeBusiness?.name,
+    profileBusinessName: profile?.businessName,
+    profileTagline: profile?.tagline,
+    profilePhotoUrl: profile?.photoUrl,
+    authPhotoUrl: user?.photoURL,
+    defaultDisplayName: t('homeFeed.defaultUser'),
+    defaultTagline: t('homeFeed.defaultTagline'),
+  });
+  const displayName = resolvedProfile.displayName;
 
   const trackingRoute = FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? '/logistics' : '/track';
-
-  const heroPhotoSrc =
-    !heroImgFallback && user?.photoURL ? user.photoURL : heroWomanImg;
 
   const mobileHeroCards: Array<{
     id: string;
@@ -317,59 +321,18 @@ export function DashboardPage() {
     <div className="space-y-4 sm:space-y-5">
       {viewMode === 'home' ? (
         <div className="space-y-4 pb-4 max-w-3xl mx-auto lg:max-w-none">
-          {/* HERO CARD (Blue gradient + portrait + faint SVG chart/arrow graphic) */}
-          <section
-            aria-label="Karibu NexoraMax"
-            className="relative overflow-hidden rounded-[22px] bg-gradient-to-br from-[#1D4ED8] via-[#2563EB] to-[#0EA5E9] p-4 sm:p-6 text-white shadow-[0_12px_30px_rgba(29,78,216,0.3)]"
-          >
-            {/* Faint Chart & Growth Arrow Background Graphic on Right */}
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 180 120"
-              fill="none"
-              className="pointer-events-none absolute -end-2 -bottom-2 w-44 h-32 opacity-20"
-            >
-              <rect x="20" y="76" width="18" height="44" rx="4" fill="white" />
-              <rect x="50" y="56" width="18" height="64" rx="4" fill="white" />
-              <rect x="80" y="64" width="18" height="56" rx="4" fill="white" />
-              <rect x="110" y="34" width="18" height="86" rx="4" fill="white" />
-              <rect x="140" y="18" width="18" height="102" rx="4" fill="white" />
-              <path
-                d="M16 68 L58 44 L92 52 L148 12 M132 10 L150 10 L148 28"
-                stroke="white"
-                strokeWidth="5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-
-            <div className="relative flex items-center gap-3.5 sm:gap-5 min-w-0">
-              <div className="shrink-0">
-                <img
-                  src={heroPhotoSrc}
-                  alt={displayName}
-                  referrerPolicy="no-referrer"
-                  onError={() => setHeroImgFallback(true)}
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover object-top ring-[3px] ring-white/85 shadow-md bg-blue-900"
-                />
-              </div>
-
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <h1 className="text-[20px] sm:text-2xl font-display font-extrabold text-white leading-tight tracking-tight">
-                  Karibu NexoraMax
-                </h1>
-                <p className="text-xs sm:text-sm font-medium text-blue-50/95 leading-snug max-w-md">
-                  Jukwaa Moja. Huduma Nyingi. Fursa Zisizo na Kikomo.
-                </p>
-                <div className="pt-1">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#16A34A] text-white text-[11px] font-bold shadow-xs">
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>Usalama Kwanza</span>
-                  </span>
-                </div>
-              </div>
-            </div>
-          </section>
+          {/* HERO CARD (Connected to User Profile) */}
+          <ProfileWelcomeCard
+            displayName={displayName}
+            businessName={resolvedProfile.businessName}
+            tagline={resolvedProfile.hasCustomTagline ? resolvedProfile.tagline : undefined}
+            photoUrl={resolvedProfile.photoUrl}
+            greetingText={t('homeFeed.welcomeUser', { name: displayName })}
+            defaultTaglineText={t('homeFeed.defaultTagline')}
+            securityBadgeText={t('homeFeed.securityBadge')}
+            editProfileLabel={t('homeFeed.editProfileBtn')}
+            onEditProfile={() => navigate('/settings?section=profile')}
+          />
 
           {/* MAIN 6 CARDS (2 rows x 3 columns, rounded 20px) */}
           <section

@@ -213,7 +213,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     () => ({
       uid: myUid,
       displayName: profile?.displayName || user?.displayName || user?.email || 'NEXORA User',
-      photoUrl: user?.photoURL || undefined,
+      photoUrl: profile?.photoUrl || user?.photoURL || undefined,
       businessName: activeBusiness?.name || undefined,
       role: profile?.role || 'business_owner',
     }),

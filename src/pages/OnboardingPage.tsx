@@ -13,9 +13,17 @@ import { CurrencySelector } from '../components/ui/CurrencySelector';
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
 import {
   createBusinessWorkspace,
+  removeUserProfilePhoto,
   uploadBusinessLogoFile,
+  uploadUserProfilePhoto,
   upsertUserProfile,
 } from '../services/firestoreService';
+import { ProfilePhotoPicker } from '../components/profile/ProfilePhotoPicker';
+import { ProfileWelcomeCard } from '../components/profile/ProfileWelcomeCard';
+import {
+  PROFILE_LIMITS,
+  resolveProfileWelcomeDisplay,
+} from '../lib/profileCustomization';
 import { suggestCurrencyForCountry } from '../../shared/securityHardening';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
@@ -74,6 +82,8 @@ const onboardingSchema = z.object({
   phone: z.string().max(40).optional(),
   location: z.string().max(140).optional(),
   logoUrl: z.string().max(1500).optional(),
+  photoUrl: z.string().max(1500).optional(),
+  tagline: z.string().max(160).optional(),
 });
 
 type OnboardingFormValues = z.infer<typeof onboardingSchema>;
@@ -95,6 +105,8 @@ export function OnboardingPage() {
   const [busy, setBusy] = useState(false);
   const [logoUploading, setLogoUploading] = useState(false);
   const [logoUploadPct, setLogoUploadPct] = useState(0);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoUploadPct, setPhotoUploadPct] = useState(0);
   const [acceptingInviteId, setAcceptingInviteId] = useState<string | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -134,11 +146,31 @@ export function OnboardingPage() {
       phone: savedDraft?.data?.phone || '',
       location: savedDraft?.data?.location || '',
       logoUrl: savedDraft?.data?.logoUrl || '',
+      photoUrl: savedDraft?.data?.photoUrl || profile?.photoUrl || user?.photoURL || '',
+      tagline: savedDraft?.data?.tagline || profile?.tagline || '',
     },
   });
 
   const watchedCountry = form.watch('country');
   const watchedCurrency = form.watch('currency');
+  const watchedDisplayName = form.watch('displayName');
+  const watchedBusinessName = form.watch('businessName');
+  const watchedPhotoUrl = form.watch('photoUrl');
+  const watchedTagline = form.watch('tagline') || '';
+  const onboardingPreview = resolveProfileWelcomeDisplay({
+    draftDisplayName: watchedDisplayName,
+    profileDisplayName: profile?.displayName,
+    authDisplayName: user?.displayName,
+    draftBusinessName: watchedBusinessName,
+    profileBusinessName: profile?.businessName,
+    draftTagline: watchedTagline,
+    profileTagline: profile?.tagline,
+    draftPhotoUrl: watchedPhotoUrl,
+    profilePhotoUrl: profile?.photoUrl,
+    authPhotoUrl: user?.photoURL,
+    defaultDisplayName: t('homeFeed.defaultUser'),
+    defaultTagline: t('homeFeed.defaultTagline'),
+  });
   const suggestedCurrency = suggestCurrencyForCountry(watchedCountry || '');
 
   useEffect(() => {
@@ -175,6 +207,36 @@ export function OnboardingPage() {
     }
   };
 
+  const handleProfilePhotoSelected = async (file: File) => {
+    if (!user) return;
+    setError(null);
+    setPhotoUploading(true);
+    setPhotoUploadPct(0);
+    try {
+      const url = await uploadUserProfilePhoto({
+        uid: user.uid,
+        file,
+        onProgress: setPhotoUploadPct,
+      });
+      form.setValue('photoUrl', url);
+    } catch (err) {
+      setError(getFriendlyErrorMessage(err));
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
+  const handleProfilePhotoRemove = async () => {
+    if (!user) return;
+    setError(null);
+    try {
+      await removeUserProfilePhoto(user.uid);
+      form.setValue('photoUrl', '');
+    } catch (err) {
+      setError(getFriendlyErrorMessage(err));
+    }
+  };
+
   const handleAcceptInviteOnOnboarding = async (inv: (typeof pendingBusinessInvites)[number]) => {
     if (!user) return;
     setError(null);
@@ -187,6 +249,8 @@ export function OnboardingPage() {
           email: user.email || '',
           role: 'employee',
           language,
+          tagline: form.getValues('tagline')?.trim() || undefined,
+          photoUrl: form.getValues('photoUrl')?.trim() || undefined,
           isNewUser: true,
         });
       }
@@ -212,10 +276,25 @@ export function OnboardingPage() {
           email: user.email || '',
           role: values.role as UserRole,
           language,
+          tagline: values.tagline?.trim() || undefined,
+          businessName: values.businessName.trim(),
+          photoUrl: values.photoUrl?.trim() || undefined,
           isNewUser: true,
         });
         localStorage.removeItem('nexora_pending_role');
         localStorage.removeItem('nexora_pending_name');
+      } else {
+        await upsertUserProfile({
+          uid: user.uid,
+          displayName: values.displayName || profile.displayName,
+          email: user.email || '',
+          role: profile.role,
+          language,
+          tagline: values.tagline?.trim(),
+          businessName: values.businessName.trim(),
+          photoUrl: values.photoUrl?.trim() || undefined,
+          isNewUser: false,
+        });
       }
 
       await createBusinessWorkspace({
@@ -364,14 +443,30 @@ export function OnboardingPage() {
         )}
 
         <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
-          {!profile && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+          {/* Personal Profile Setup (Photo via Gallery/Camera + Name + Tagline) */}
+          <div className="space-y-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+            <ProfilePhotoPicker
+              displayName={onboardingPreview.displayName}
+              photoUrl={watchedPhotoUrl || ''}
+              uploading={photoUploading}
+              uploadProgress={photoUploadPct}
+              label={t('settings.avatarLabel')}
+              helperText={t('settings.avatarHelper')}
+              galleryLabel={t('settings.uploadAvatar')}
+              cameraLabel={t('settings.takePhotoCamera')}
+              removeLabel={t('settings.removeAvatar')}
+              onSelectFile={handleProfilePhotoSelected}
+              onRemovePhoto={handleProfilePhotoRemove}
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                   {t('auth.fullName')}
                 </label>
                 <input
                   type="text"
+                  maxLength={PROFILE_LIMITS.DISPLAY_NAME_MAX}
                   {...form.register('displayName')}
                   className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                 />
@@ -379,23 +474,44 @@ export function OnboardingPage() {
                   <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
                 )}
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  {t('auth.role')}
-                </label>
-                <select
-                  {...form.register('role')}
-                  className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
-                >
-                  {VISIBLE_SIGNUP_ROLES.map((r) => (
-                    <option key={r} value={r}>
-                      {t(`roles.${r}`)}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {!profile && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    {t('auth.role')}
+                  </label>
+                  <select
+                    {...form.register('role')}
+                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    {VISIBLE_SIGNUP_ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {t(`roles.${r}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
-          )}
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                {t('settings.taglineLabel')} ({t('common.optional')})
+              </label>
+              <input
+                type="text"
+                maxLength={PROFILE_LIMITS.TAGLINE_MAX}
+                placeholder={t('settings.taglinePlaceholder')}
+                {...form.register('tagline')}
+                className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                {t('settings.taglineHint', {
+                  count: watchedTagline.length,
+                  max: PROFILE_LIMITS.TAGLINE_MAX,
+                })}
+              </p>
+            </div>
+          </div>
 
           {/* Optional Logo Picker */}
           <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
@@ -625,10 +741,31 @@ export function OnboardingPage() {
             </div>
           </div>
 
+          {/* Live Welcome Card Preview before saving */}
+          <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                {t('settings.previewTitle')}
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t('settings.previewHint')}
+              </span>
+            </div>
+            <ProfileWelcomeCard
+              displayName={onboardingPreview.displayName}
+              businessName={onboardingPreview.businessName}
+              tagline={onboardingPreview.hasCustomTagline ? onboardingPreview.tagline : undefined}
+              photoUrl={onboardingPreview.photoUrl}
+              greetingText={t('homeFeed.welcomeUser', { name: onboardingPreview.displayName })}
+              defaultTaglineText={t('homeFeed.defaultTagline')}
+              securityBadgeText={t('homeFeed.securityBadge')}
+            />
+          </div>
+
           <div className="pt-2 flex justify-end">
             <button
               type="submit"
-              disabled={busy || logoUploading}
+              disabled={busy || logoUploading || photoUploading}
               className="px-6 py-2.5 rounded-xl bg-[#101B35] hover:bg-slate-800 dark:bg-[#079B87] dark:hover:bg-[#067F6F] text-white text-sm font-semibold transition-colors disabled:opacity-50"
             >
               {busy ? '...' : t('onboarding.createWorkspace')}
