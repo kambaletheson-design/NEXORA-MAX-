@@ -16,6 +16,23 @@ async function startServer() {
   const app = createApiApp();
   const httpServer = http.createServer(app);
 
+  // Serve Android Digital Asset Links directly in both dev and production without exposing other dotfiles.
+  const assetLinksPath = path.resolve(
+    __dirname,
+    isProduction ? 'dist' : 'public',
+    '.well-known',
+    'assetlinks.json',
+  );
+  app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.sendFile(assetLinksPath, (err) => {
+      if (err && !res.headersSent) {
+        res.status(404).json({ error: 'assetlinks.json not found' });
+      }
+    });
+  });
+
   if (!isProduction) {
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
     if (hmrDisabled) {
@@ -64,15 +81,6 @@ export const injectQuery = (url) => url;
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
-      res.setHeader('Content-Type', 'application/json');
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.sendFile(path.join(distPath, '.well-known', 'assetlinks.json'), (err) => {
-        if (err && !res.headersSent) {
-          res.status(404).json({ error: 'assetlinks.json not configured yet' });
-        }
-      });
-    });
     app.use(
       express.static(distPath, {
         setHeaders: (res, filePath) => {
