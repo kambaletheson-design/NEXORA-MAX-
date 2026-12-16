@@ -1296,7 +1296,7 @@ service cloud.firestore {
         && incoming().keys().hasAll(['id', 'ownerId', 'businessId', 'reportId', 'reportDate', 'category', 'severity', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'ownerId', 'businessId', 'shipmentId', 'reportId', 'reportDate', 'reportPeriod', 'category', 'severity', 'priority', 'status', 'resolvedAtIso', 'resolvedBy', 'relatedEntityType', 'relatedEntityId', 'businessName', 'recommendedAction', 'aiExplanation', 'fingerprint', 'metricValue', 'currency', 'dueDate', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
         && incoming().id == notificationId && isValidCompositeId(notificationId)
-        && incoming().category in ['daily_summary', 'sales_report', 'low_stock', 'stock_forecast', 'expense_alert', 'payment_alert', 'debt_alert', 'shipment_update', 'customer_debt', 'payable_debt', 'expiring_stock', 'sales_performance', 'expense_budget', 'upcoming_payment', 'business_report', 'key_activity']
+        && incoming().category in ['daily_summary', 'sales_report', 'low_stock', 'stock_forecast', 'expense_alert', 'payment_alert', 'debt_alert', 'shipment_update', 'customer_debt', 'payable_debt', 'expiring_stock', 'sales_performance', 'expense_budget', 'upcoming_payment', 'business_report', 'key_activity', 'ai_insight', 'system_announcement']
         && incoming().severity in ['critical', 'warning', 'upcoming', 'info', 'success']
         && incoming().isRead is bool && incoming().pushDelivered is bool
         && incoming().createdAt == request.time && incoming().updatedAt == request.time

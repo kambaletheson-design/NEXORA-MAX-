@@ -175,13 +175,44 @@ export function resolvePushCategoryPrefix(
     case 'expense_alert':
     case 'key_activity':
     case 'shipment_update':
+      return lang === 'sw' ? '🚚 MZIGO:' : lang === 'fr' ? '🚚 LIVRAISON:' : '🚚 TRACKING:';
+    case 'system_announcement':
+      return lang === 'sw' ? '📢 MFUMO:' : lang === 'fr' ? '📢 SYSTÈME:' : '📢 SYSTEM:';
+    case 'ai_insight':
     default:
       return '🔵 AI:';
   }
 }
 
+export type AccuratePushStatus = 'ENABLED' | 'DISABLED' | 'DENIED' | 'NOT CONFIGURED';
+
+export function resolveAccuratePushStatus(params: {
+  permission: NotificationPermission | 'unsupported';
+  vapidConfigured: boolean;
+  vapidValidFormat?: boolean;
+  isSupportedEnvironment?: boolean;
+  pushEnabled: boolean;
+  activeTokenCount: number;
+  serverConfigured?: boolean | null;
+}): AccuratePushStatus {
+  const envOk = params.isSupportedEnvironment !== false && params.permission !== 'unsupported';
+  const vapidOk = params.vapidConfigured && params.vapidValidFormat !== false;
+  const serverOk = params.serverConfigured !== false;
+
+  if (!envOk || !vapidOk || !serverOk) {
+    return 'NOT CONFIGURED';
+  }
+  if (params.permission === 'denied') {
+    return 'DENIED';
+  }
+  if (params.permission === 'granted' && params.pushEnabled && params.activeTokenCount > 0) {
+    return 'ENABLED';
+  }
+  return 'DISABLED';
+}
+
 export function isNotificationCategoryEnabled(
-  category: BusinessNotificationCategory,
+  category: BusinessNotificationCategory | string,
   categories?: Partial<NotificationCategoriesConfig> | null,
 ): boolean {
   if (!categories) return true;
@@ -194,6 +225,7 @@ export function isNotificationCategoryEnabled(
       return categories.salesReports !== false && categories.salesPerformance !== false;
     case 'low_stock':
     case 'stock_forecast':
+    case 'inventory':
       return categories.lowStock !== false;
     case 'expiring_stock':
       return categories.expiringStock !== false && categories.lowStock !== false;
@@ -205,9 +237,17 @@ export function isNotificationCategoryEnabled(
     case 'payable_debt':
     case 'customer_debt':
     case 'debt_alert':
+    case 'customers':
       return categories.payments !== false;
-    case 'key_activity':
     case 'shipment_update':
+    case 'live_tracking':
+      return categories.liveTracking !== false;
+    case 'ai_insight':
+      return categories.aiInsights !== false;
+    case 'system_announcement':
+    case 'system':
+      return categories.systemAnnouncements !== false;
+    case 'key_activity':
       return categories.keyActivities !== false;
     default:
       return true;

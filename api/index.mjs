@@ -1507,6 +1507,10 @@ function resolvePushCategoryPrefix(category, language) {
     case "expense_alert":
     case "key_activity":
     case "shipment_update":
+      return lang === "sw" ? "\u{1F69A} MZIGO:" : lang === "fr" ? "\u{1F69A} LIVRAISON:" : "\u{1F69A} TRACKING:";
+    case "system_announcement":
+      return lang === "sw" ? "\u{1F4E2} MFUMO:" : lang === "fr" ? "\u{1F4E2} SYST\xC8ME:" : "\u{1F4E2} SYSTEM:";
+    case "ai_insight":
     default:
       return "\u{1F535} AI:";
   }
@@ -1522,6 +1526,7 @@ function isNotificationCategoryEnabled(category, categories) {
       return categories.salesReports !== false && categories.salesPerformance !== false;
     case "low_stock":
     case "stock_forecast":
+    case "inventory":
       return categories.lowStock !== false;
     case "expiring_stock":
       return categories.expiringStock !== false && categories.lowStock !== false;
@@ -1533,9 +1538,17 @@ function isNotificationCategoryEnabled(category, categories) {
     case "payable_debt":
     case "customer_debt":
     case "debt_alert":
+    case "customers":
       return categories.payments !== false;
-    case "key_activity":
     case "shipment_update":
+    case "live_tracking":
+      return categories.liveTracking !== false;
+    case "ai_insight":
+      return categories.aiInsights !== false;
+    case "system_announcement":
+    case "system":
+      return categories.systemAnnouncements !== false;
+    case "key_activity":
       return categories.keyActivities !== false;
     default:
       return true;
@@ -5660,6 +5673,7 @@ var sendPushRequestSchema = z.object({
   category: z.string().max(64).optional(),
   businessId: z.string().max(128).optional(),
   notificationId: z.string().max(260).optional(),
+  isTest: z.boolean().optional(),
   tokens: z.array(z.union([z.string().trim().min(10).max(512), pushTokenObjectSchema])).max(100).optional()
 });
 var messagingNotifyRequestSchema = z.object({
@@ -11494,16 +11508,31 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
       const messageBody = body.body.trim().slice(0, 500);
       const category = [
         "business",
+        "business_report",
+        "daily_summary",
         "inventory",
         "customers",
         "marketplace",
         "system",
+        "system_announcement",
         "shipment_update",
+        "live_tracking",
         "sales_report",
+        "sales_performance",
+        "expense_alert",
+        "expense_budget",
+        "payment_alert",
+        "upcoming_payment",
+        "expiring_stock",
         "debt_alert",
+        "customer_debt",
+        "payable_debt",
         "low_stock",
+        "stock_forecast",
+        "key_activity",
         "ai_insight"
       ].includes(String(body.category || "")) ? String(body.category) : "business";
+      const isTestPush = body.isTest === true;
       const rawRoute = typeof body.route === "string" ? body.route.trim() : "";
       const route = rawRoute.startsWith("/") && !rawRoute.startsWith("//") && !rawRoute.includes("://") ? rawRoute.slice(0, 180) : "/notifications";
       const businessId = typeof body.businessId === "string" ? body.businessId.trim().slice(0, 128) : "";
@@ -11527,6 +11556,70 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
       const callerIdToken = authHeader.slice(7).trim();
       const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
       const baseDocPath = `projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents`;
+      if (businessId && !/^[a-zA-Z0-9_-]{1,128}$/.test(businessId)) {
+        res.status(400).json({ error: "Invalid businessId." });
+        return;
+      }
+      if (businessId) {
+        const bizCheckRes = await fetch(
+          `https://firestore.googleapis.com/v1/${baseDocPath}/businesses/${encodeURIComponent(businessId)}`,
+          {
+            method: "GET",
+            headers: { Authorization: `Bearer ${callerIdToken}` }
+          }
+        ).catch(() => null);
+        if (bizCheckRes && !bizCheckRes.ok && bizCheckRes.status !== 404) {
+          res.status(403).json({ error: "You do not have access to this business." });
+          return;
+        }
+        if (bizCheckRes && bizCheckRes.status === 404) {
+          const trCheckRes = await fetch(
+            `https://firestore.googleapis.com/v1/${baseDocPath}/transporters/${encodeURIComponent(businessId)}`,
+            {
+              method: "GET",
+              headers: { Authorization: `Bearer ${callerIdToken}` }
+            }
+          ).catch(() => null);
+          if (!trCheckRes || !trCheckRes.ok) {
+            res.status(403).json({ error: "Business workspace not found or access denied." });
+            return;
+          }
+        }
+        if (!isTestPush) {
+          const prefId = `${verified.uid}_${businessId}`;
+          const prefRes = await fetch(
+            `https://firestore.googleapis.com/v1/${baseDocPath}/notification_preferences/${encodeURIComponent(prefId)}`,
+            {
+              method: "GET",
+              headers: { Authorization: `Bearer ${callerIdToken}` }
+            }
+          ).catch(() => null);
+          if (prefRes && prefRes.ok) {
+            const prefDoc = await prefRes.json().catch(() => null);
+            const fields = prefDoc?.fields;
+            const pushEnabledVal = fields?.pushEnabled?.booleanValue;
+            const catFields = fields?.categories?.mapValue?.fields || {};
+            const parsedCats = {};
+            for (const [k, v] of Object.entries(catFields)) {
+              if (typeof v?.booleanValue === "boolean") {
+                parsedCats[k] = v.booleanValue;
+              }
+            }
+            if (pushEnabledVal === false || !isNotificationCategoryEnabled(category, parsedCats)) {
+              res.json({
+                ok: true,
+                skipped: true,
+                reason: "disabled_by_preference",
+                sentCount: 0,
+                successCount: 0,
+                failedCount: 0,
+                invalidTokenIds: []
+              });
+              return;
+            }
+          }
+        }
+      }
       let ownedTokens = [];
       try {
         const qRes = await fetch(`https://firestore.googleapis.com/v1/${baseDocPath}:runQuery`, {

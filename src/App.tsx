@@ -108,6 +108,9 @@ const AdminDashboardPage = lazyWithRetry(() =>
 const DailyNotificationsPage = lazyWithRetry(() =>
   import('./pages/DailyNotificationsPage').then((m) => ({ default: m.DailyNotificationsPage })),
 );
+const NotificationSettingsPage = lazyWithRetry(() =>
+  import('./pages/NotificationSettingsPage').then((m) => ({ default: m.NotificationSettingsPage })),
+);
 const SecurityDashboardPage = lazyWithRetry(() =>
   import('./pages/SecurityDashboardPage').then((m) => ({ default: m.SecurityDashboardPage })),
 );
@@ -595,6 +598,16 @@ function AppRoutes() {
             <GrowthEngineRouteGuard>
               <GrowthEnginePage />
             </GrowthEngineRouteGuard>
+          </AppShell>
+        }
+      />
+      <Route
+        path="/notifications/settings"
+        element={
+          <AppShell>
+            <AlertsRouteGuard>
+              <NotificationSettingsPage />
+            </AlertsRouteGuard>
           </AppShell>
         }
       />

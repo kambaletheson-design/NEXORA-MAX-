@@ -1739,6 +1739,9 @@ export interface NotificationCategoriesConfig {
   salesPerformance?: boolean;
   expenseBudget?: boolean;
   keyActivities?: boolean;
+  aiInsights?: boolean;
+  liveTracking?: boolean;
+  systemAnnouncements?: boolean;
 }
 
 export const DEFAULT_NOTIFICATION_CATEGORIES: NotificationCategoriesConfig = {
@@ -1751,6 +1754,9 @@ export const DEFAULT_NOTIFICATION_CATEGORIES: NotificationCategoriesConfig = {
   salesPerformance: true,
   expenseBudget: true,
   keyActivities: true,
+  aiInsights: true,
+  liveTracking: true,
+  systemAnnouncements: true,
 };
 
 export interface NotificationPreferences {
@@ -1952,7 +1958,9 @@ export type BusinessNotificationCategory =
   | 'expense_alert'
   | 'payment_alert'
   | 'debt_alert'
-  | 'shipment_update';
+  | 'shipment_update'
+  | 'ai_insight'
+  | 'system_announcement';
 
 export type BusinessNotificationSeverity =
   | 'critical'

@@ -57,7 +57,11 @@ import {
 import {
   DEFAULT_DAILY_NOTIFICATION_TIME,
 } from '../../shared/dailyReportCalculator';
-import { DEFAULT_TIMEZONE } from '../../shared/pushNotificationEngine';
+import {
+  DEFAULT_TIMEZONE,
+  resolveAccuratePushStatus,
+} from '../../shared/pushNotificationEngine';
+import { groupNotificationsByDate } from '../../shared/notificationGrouping';
 import {
   classifySimpleAlertGroup,
   DEFAULT_EXPIRY_ALERT_DAYS,
@@ -148,7 +152,7 @@ function getSimpleGroupVisual(group: SimpleAlertCategory) {
 }
 
 export function DailyNotificationsPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
   const {
@@ -533,6 +537,17 @@ export function DailyNotificationsPage() {
     unreadOnly,
   ]);
 
+  const groupedHistoryNotifications = useMemo(
+    () =>
+      groupNotificationsByDate(filteredNotifications, {
+        todayLabel: t('dailyNotifications.dateToday'),
+        yesterdayLabel: t('dailyNotifications.dateYesterday'),
+        unknownLabel: t('dailyNotifications.dateEarlier'),
+        locale: i18n.language || 'en',
+      }),
+    [filteredNotifications, t, i18n.language],
+  );
+
   const currentPrefs = {
     enabled: notificationPreferences?.enabled ?? true,
     preferredTime: notificationPreferences?.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME,
@@ -821,8 +836,9 @@ export function DailyNotificationsPage() {
           title: testTitle,
           body: testBody,
           category: 'system',
-          route: '/alerts?tab=settings',
+          route: '/notifications/settings',
           businessId: activeBusiness.id,
+          isTest: true,
         }),
       });
       const json = (await res.json().catch(() => ({}))) as {
@@ -929,6 +945,19 @@ export function DailyNotificationsPage() {
   const resolvedVapidKey = getResolvedVapidPublicKey();
   const vapidConfigured = Boolean(resolvedVapidKey);
   const activeTokens = fcmTokens.filter((tok) => tok.enabled);
+  const accuratePushStatus = resolveAccuratePushStatus({
+    permission: pushPermissionState,
+    vapidConfigured: pushDiagnostics ? pushDiagnostics.vapidConfigured : vapidConfigured,
+    vapidValidFormat: pushDiagnostics ? pushDiagnostics.vapidValidFormat : vapidConfigured,
+    isSupportedEnvironment: pushDiagnostics
+      ? pushDiagnostics.isSecureContext &&
+        !pushDiagnostics.isIframe &&
+        !pushDiagnostics.isWebView &&
+        pushDiagnostics.hasPushManager
+      : pushPermissionState !== 'unsupported',
+    pushEnabled: Boolean(draftPush && notificationPreferences?.pushEnabled !== false),
+    activeTokenCount: activeTokens.length,
+  });
 
   if (!activeBusiness) return null;
 
@@ -3020,131 +3049,145 @@ export function DailyNotificationsPage() {
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-slate-200 dark:divide-slate-800">
-              {filteredNotifications.map((notif) => {
-                const simpleGroup = classifySimpleAlertGroup(notif);
-                const vis = getSimpleGroupVisual(simpleGroup);
-                const GroupIcon = vis.icon;
-                const normCat = normalizeSmartAlertCategory(notif.category);
-                const catLabel = t(`dailyNotifications.categoryLabels.${notif.category}`, {
-                  defaultValue: t(`smartAlerts.categories.${normCat}`),
-                });
-
-                return (
-                  <div
-                    key={notif.id}
-                    className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                      notif.isRead
-                        ? 'bg-white dark:bg-slate-900'
-                        : 'bg-indigo-50/45 dark:bg-indigo-950/20'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!notif.isRead) {
-                          void markBusinessNotificationRead(notif);
-                        }
-                        if (notif.businessId && notif.businessId !== activeBusiness.id) {
-                          void switchBusiness(notif.businessId);
-                        }
-                        navigate(
-                          notif.reportId && !notif.route
-                            ? `/alerts?tab=reports&report=${notif.reportId}`
-                            : notif.route || '/alerts',
-                        );
-                      }}
-                      className="flex-1 text-start flex items-start gap-3 min-w-0"
-                    >
-                      <div
-                        className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${vis.iconBox}`}
-                      >
-                        <GroupIcon className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span
-                            className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${vis.badge}`}
-                          >
-                            {t(`smartAlerts.simpleGroups.${simpleGroup}`)}
-                          </span>
-                          <span className="font-semibold text-[#101B35] dark:text-slate-100 text-sm">
-                            {notif.title}
-                          </span>
-                          {notif.status && notif.status !== 'active' && (
-                            <StatusBadge tone={notif.status === 'resolved' ? 'success' : 'neutral'}>
-                              {notif.status === 'resolved'
-                                ? t('smartAlerts.actions.resolve')
-                                : t('smartAlerts.actions.dismiss')}
-                            </StatusBadge>
-                          )}
-                          {!notif.isRead && (
-                            <span className="text-[11px] font-semibold text-[#079B87] dark:text-teal-400">
-                              · {t('notificationCenter.unreadLabel')}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                          {notif.message}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
-                          {notif.businessName && (
-                            <span className="font-sans font-semibold text-slate-700 dark:text-slate-200">
-                              {notif.businessName}
-                            </span>
-                          )}
-                          <span>{catLabel}</span>
-                          <span>· {notif.reportPeriod || fmtDate(notif.reportDate)}</span>
-                          {Boolean(notif.updatedAt || notif.createdAt) && (
-                            <span>· {fmtDateTime(notif.updatedAt || notif.createdAt)}</span>
-                          )}
-                        </div>
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
-                      {notif.route && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!notif.isRead) {
-                              void markBusinessNotificationRead(notif);
-                            }
-                            if (notif.businessId && notif.businessId !== activeBusiness.id) {
-                              void switchBusiness(notif.businessId);
-                            }
-                            navigate(notif.route);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800"
-                        >
-                          <span>{t('dailyNotifications.openRecord')}</span>
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {!notif.isRead && (
-                        <button
-                          type="button"
-                          onClick={() => void markBusinessNotificationRead(notif)}
-                          className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>{t('notificationCenter.markRead')}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={alertBusyId === notif.id}
-                        onClick={() => void handleDeleteAlert(notif)}
-                        aria-label={t('notificationCenter.deleteLabel')}
-                        title={t('notificationCenter.deleteLabel')}
-                        className="inline-flex items-center justify-center w-9 min-h-[38px] rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+            <div>
+              {groupedHistoryNotifications.map((dateGroup) => (
+                <div key={dateGroup.dateKey}>
+                  <div className="px-4 sm:px-5 py-2 bg-slate-50 dark:bg-slate-800/70 border-y border-slate-200 dark:border-slate-800 first:border-t-0">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      {dateGroup.label}
+                    </span>
+                    <span className="ml-2 text-[11px] font-mono-tabular text-slate-400">
+                      ({dateGroup.items.length})
+                    </span>
                   </div>
-                );
-              })}
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {dateGroup.items.map((notif) => {
+                      const simpleGroup = classifySimpleAlertGroup(notif);
+                      const vis = getSimpleGroupVisual(simpleGroup);
+                      const GroupIcon = vis.icon;
+                      const normCat = normalizeSmartAlertCategory(notif.category);
+                      const catLabel = t(`dailyNotifications.categoryLabels.${notif.category}`, {
+                        defaultValue: t(`smartAlerts.categories.${normCat}`),
+                      });
+
+                      return (
+                        <div
+                          key={notif.id}
+                          className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                            notif.isRead
+                              ? 'bg-white dark:bg-slate-900'
+                              : 'bg-indigo-50/45 dark:bg-indigo-950/20'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!notif.isRead) {
+                                void markBusinessNotificationRead(notif);
+                              }
+                              if (notif.businessId && notif.businessId !== activeBusiness.id) {
+                                void switchBusiness(notif.businessId);
+                              }
+                              navigate(
+                                notif.reportId && !notif.route
+                                  ? `/alerts?tab=reports&report=${notif.reportId}`
+                                  : notif.route || '/alerts',
+                              );
+                            }}
+                            className="flex-1 text-start flex items-start gap-3 min-w-0"
+                          >
+                            <div
+                              className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${vis.iconBox}`}
+                            >
+                              <GroupIcon className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${vis.badge}`}
+                                >
+                                  {t(`smartAlerts.simpleGroups.${simpleGroup}`)}
+                                </span>
+                                <span className="font-semibold text-[#101B35] dark:text-slate-100 text-sm">
+                                  {notif.title}
+                                </span>
+                                {notif.status && notif.status !== 'active' && (
+                                  <StatusBadge tone={notif.status === 'resolved' ? 'success' : 'neutral'}>
+                                    {notif.status === 'resolved'
+                                      ? t('smartAlerts.actions.resolve')
+                                      : t('smartAlerts.actions.dismiss')}
+                                  </StatusBadge>
+                                )}
+                                {!notif.isRead && (
+                                  <span className="text-[11px] font-semibold text-[#079B87] dark:text-teal-400">
+                                    · {t('notificationCenter.unreadLabel')}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                                {notif.message}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular">
+                                {notif.businessName && (
+                                  <span className="font-sans font-semibold text-slate-700 dark:text-slate-200">
+                                    {notif.businessName}
+                                  </span>
+                                )}
+                                <span>{catLabel}</span>
+                                <span>· {notif.reportPeriod || fmtDate(notif.reportDate)}</span>
+                                {Boolean(notif.updatedAt || notif.createdAt) && (
+                                  <span>· {fmtDateTime(notif.updatedAt || notif.createdAt)}</span>
+                                )}
+                              </div>
+                            </div>
+                          </button>
+
+                          <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+                            {notif.route && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!notif.isRead) {
+                                    void markBusinessNotificationRead(notif);
+                                  }
+                                  if (notif.businessId && notif.businessId !== activeBusiness.id) {
+                                    void switchBusiness(notif.businessId);
+                                  }
+                                  navigate(notif.route);
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-teal-700 dark:text-teal-400 hover:bg-slate-50 dark:hover:bg-slate-800"
+                              >
+                                <span>{t('dailyNotifications.openRecord')}</span>
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {!notif.isRead && (
+                              <button
+                                type="button"
+                                onClick={() => void markBusinessNotificationRead(notif)}
+                                className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{t('notificationCenter.markRead')}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={alertBusyId === notif.id}
+                              onClick={() => void handleDeleteAlert(notif)}
+                              aria-label={t('notificationCenter.deleteLabel')}
+                              title={t('notificationCenter.deleteLabel')}
+                              className="inline-flex items-center justify-center w-9 min-h-[38px] rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>
@@ -3167,12 +3210,22 @@ export function DailyNotificationsPage() {
                   {t('dailyNotifications.settingsSubtitle')}
                 </p>
               </div>
-              {prefSavedNotice && (
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{t('dailyNotifications.savedPrefsToast')}</span>
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {prefSavedNotice && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{t('dailyNotifications.savedPrefsToast')}</span>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigate('/notifications/settings')}
+                  className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>{t('dailyNotifications.openDedicatedSettingsBtn')}</span>
+                </button>
+              </div>
             </div>
 
             {/* Master Enable Switch */}
@@ -3417,6 +3470,21 @@ export function DailyNotificationsPage() {
                       label: t('smartAlerts.settings.catKeyActivities'),
                       desc: t('smartAlerts.settings.catKeyActivitiesDesc'),
                     },
+                    {
+                      key: 'aiInsights',
+                      label: t('dailyNotifications.catAiInsights'),
+                      desc: t('dailyNotifications.catAiInsightsDesc'),
+                    },
+                    {
+                      key: 'liveTracking',
+                      label: t('dailyNotifications.catLiveTracking'),
+                      desc: t('dailyNotifications.catLiveTrackingDesc'),
+                    },
+                    {
+                      key: 'systemAnnouncements',
+                      label: t('dailyNotifications.catSystemAnnouncements'),
+                      desc: t('dailyNotifications.catSystemAnnouncementsDesc'),
+                    },
                   ] as Array<{
                     key: keyof NotificationCategoriesConfig;
                     label: string;
@@ -3488,11 +3556,26 @@ export function DailyNotificationsPage() {
                 </div>
               </div>
 
-              <div className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-                {t('dailyNotifications.permissionStatus')}:{' '}
-                <span className="font-semibold text-slate-900 dark:text-slate-100 uppercase">
-                  {pushPermissionState}
+              <div className="flex flex-col items-end gap-1">
+                <span
+                  className={`inline-flex items-center px-2.5 py-1 rounded-md text-[11px] font-bold tracking-wide border ${
+                    accuratePushStatus === 'ENABLED'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                      : accuratePushStatus === 'DENIED'
+                        ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                        : accuratePushStatus === 'NOT CONFIGURED'
+                          ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                          : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {accuratePushStatus}
                 </span>
+                <div className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                  {t('dailyNotifications.permissionStatus')}:{' '}
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 uppercase">
+                    {pushPermissionState}
+                  </span>
+                </div>
               </div>
             </div>
 

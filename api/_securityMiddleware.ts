@@ -317,6 +317,7 @@ export const sendPushRequestSchema = z.object({
   category: z.string().max(64).optional(),
   businessId: z.string().max(128).optional(),
   notificationId: z.string().max(260).optional(),
+  isTest: z.boolean().optional(),
   tokens: z.array(z.union([z.string().trim().min(10).max(512), pushTokenObjectSchema])).max(100).optional(),
 });
 

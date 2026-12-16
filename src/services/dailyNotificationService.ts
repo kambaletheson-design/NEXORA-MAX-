@@ -236,6 +236,9 @@ export async function upsertNotificationPreferences(params: {
     salesPerformance: params.categories.salesPerformance !== false,
     expenseBudget: params.categories.expenseBudget !== false,
     keyActivities: params.categories.keyActivities !== false,
+    aiInsights: params.categories.aiInsights !== false,
+    liveTracking: params.categories.liveTracking !== false,
+    systemAnnouncements: params.categories.systemAnnouncements !== false,
   };
 
   const basePayload: Record<string, unknown> = {
