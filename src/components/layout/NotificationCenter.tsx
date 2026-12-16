@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { ChromeSiteSettingsButton } from '../notifications/ChromeSiteSettingsButton';
 import { classifySimpleAlertGroup } from '../../../shared/smartAlertsEngine';
 import type {
   BusinessNotification,
@@ -344,6 +345,7 @@ export function NotificationCenter() {
 
           {/* Appropriate opt-in push prompt (only on user tap, never auto-prompted on load) */}
           {(pushPermissionState === 'default' ||
+            pushPermissionState === 'denied' ||
             (pushPermissionState === 'granted' && !notificationPreferences?.pushEnabled) ||
             pushInlineMsg !== null) && (
             <div className="border-b border-teal-200/80 dark:border-teal-900/60 bg-teal-50/70 dark:bg-teal-950/35">
@@ -364,6 +366,17 @@ export function NotificationCenter() {
                   >
                     {pushEnabling ? '...' : t('notificationCenter.enablePushBannerBtn')}
                   </button>
+                </div>
+              )}
+              {pushPermissionState === 'denied' && (
+                <div className="px-3.5 py-2.5 space-y-2">
+                  <div className="flex items-center gap-2 text-[11px] font-medium text-rose-800 dark:text-rose-200 leading-tight">
+                    <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                    <span>
+                      Arifa zimezuiwa kwa tovuti hii. Ruhusu kupitia mipangilio ya Chrome.
+                    </span>
+                  </div>
+                  <ChromeSiteSettingsButton compact />
                 </div>
               )}
               {pushInlineMsg && (

@@ -1,0 +1,47 @@
+{
+  "packageId": "app.vercel.nexora_max_ebon.twa",
+  "host": "nexora-max-ebon.vercel.app",
+  "name": "NEXORA MAX",
+  "launcherName": "NEXORA MAX",
+  "display": "standalone",
+  "themeColor": "#0f172a",
+  "themeColorDark": "#0f172a",
+  "navigationColor": "#0f172a",
+  "navigationColorDark": "#0f172a",
+  "navigationDividerColor": "#0f172a",
+  "navigationDividerColorDark": "#0f172a",
+  "backgroundColor": "#f8fafc",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://nexora-max-ebon.vercel.app/pwa-512x512.png",
+  "maskableIconUrl": "https://nexora-max-ebon.vercel.app/pwa-maskable-512x512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "android"
+  },
+  "appVersionName": "1",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://nexora-max-ebon.vercel.app/manifest.json",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://nexora-max-ebon.vercel.app/",
+  "minSdkVersion": 21,
+  "orientation": "default",
+  "fingerprints": [
+    {
+      "value": "0B:93:11:B2:98:B2:79:81:27:55:E0:99:43:F5:7B:5F:F8:B3:1A:0E:60:88:95:10:FA:0D:31:51:61:28:22:9A"
+    }
+  ],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "appVersion": "1"
+}

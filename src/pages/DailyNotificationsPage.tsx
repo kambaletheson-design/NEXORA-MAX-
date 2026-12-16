@@ -39,6 +39,7 @@ import {
 } from '../components/ui/ModuleChrome';
 import { CurrencyInput } from '../components/ui/CurrencyInput';
 import { MoneyText } from '../components/ui/MoneyText';
+import { ChromeSiteSettingsButton } from '../components/notifications/ChromeSiteSettingsButton';
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { db, getResolvedVapidPublicKey } from '../lib/firebase';
 import { formatLiveTimezoneClock, MAX_FINANCIAL_AMOUNT } from '../lib/format';
@@ -3522,6 +3523,14 @@ export function DailyNotificationsPage() {
               <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200">
                 {t('dailyNotifications.vapidHint')}
               </div>
+            )}
+
+            {(pushPermissionState === 'denied' ||
+              pushDiagnostics?.notificationPermission === 'denied') && (
+              <ChromeSiteSettingsButton
+                origin={pushDiagnostics?.origin}
+                onRecheck={() => void refreshPushDiagnostics()}
+              />
             )}
 
             <div className="flex flex-wrap items-center gap-3">

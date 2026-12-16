@@ -810,6 +810,54 @@ export async function queryPermissionsApiNotifications(): Promise<
   }
 }
 
+export function getChromeSiteSettingsUrl(origin?: string): string {
+  const resolvedOrigin =
+    origin?.trim() ||
+    (typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://nexora-max-ebon.vercel.app');
+  return `chrome://settings/content/siteDetails?site=${encodeURIComponent(resolvedOrigin)}`;
+}
+
+export async function copyChromeSiteSettingsUrl(
+  origin?: string,
+): Promise<{ url: string; copied: boolean; origin: string }> {
+  const resolvedOrigin =
+    origin?.trim() ||
+    (typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://nexora-max-ebon.vercel.app');
+  const url = getChromeSiteSettingsUrl(resolvedOrigin);
+  let copied = false;
+
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  }
+
+  if (!copied && typeof document !== 'undefined') {
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = url;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+    } catch {
+      copied = false;
+    }
+  }
+
+  return { url, copied, origin: resolvedOrigin };
+}
+
 export async function getPushEnvironmentDiagnostics(): Promise<PushEnvironmentDiagnostics> {
   const hasWindow = typeof window !== 'undefined';
   const hasNav = typeof navigator !== 'undefined';
