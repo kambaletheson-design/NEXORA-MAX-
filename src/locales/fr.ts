@@ -1553,6 +1553,8 @@ export const fr = {
     pushDisabledNotice: 'Notifications push désactivées pour cet espace.',
     deviceActiveLabel: 'Actif',
     deviceRemoveLabel: 'Retirer',
+    pushDiagnosticsTitle: 'Diagnostic Push & TWA',
+    pushDiagnosticsRefresh: 'Actualiser',
   },
   guard: {
     brand: 'NEXORA GUARD',
@@ -1879,6 +1881,51 @@ export const fr = {
     hideDailyBrief: 'Masquer le résumé',
     showDailyBrief: 'Résumé IA du jour',
     openAiAdvisor: 'Ouvrir Conseiller IA',
+    mainFeatures: {
+      heading: 'Fonctionnalités principales',
+      subtitle: 'Accès rapide à tous les outils essentiels de votre entreprise.',
+      aiLabel: 'MY BUSINESS BRAIN',
+      aiBadge: 'Conseiller IA',
+      aiCta: 'Ouvrir l’IA',
+      items: {
+        businessDashboard: {
+          title: 'Tableau de bord',
+          desc: 'Graphiques, tendances et analyses',
+        },
+        sales: {
+          title: 'Ventes',
+          desc: 'Enregistrez ventes et reçus vite',
+        },
+        inventory: {
+          title: 'Stock (Stoo)',
+          desc: 'Produits, niveaux et alertes de stock',
+        },
+        debts: {
+          title: 'Dettes',
+          desc: 'Suivez les dettes clients et pro',
+        },
+        myBusinessBrain: {
+          title: 'MY BUSINESS BRAIN',
+          desc: 'Conseils et réponses basés sur les vraies données de votre entreprise.',
+        },
+        scanOrodha: {
+          title: 'SCAN ORODHA',
+          desc: 'Scannez une liste pour ajouter du stock',
+        },
+        growthEngine: {
+          title: 'NEXORA GROWTH ENGINE',
+          desc: 'Score de croissance et priorités',
+        },
+        liveTracking: {
+          title: 'Suivi en direct',
+          desc: 'Carte temps réel de vos livraisons',
+        },
+        nexoraConnect: {
+          title: 'NEXORA CONNECT',
+          desc: 'Messages directs avec votre réseau',
+        },
+      },
+    },
     recentActivityTitle: 'Activité Récente',
     recentActivitySubtitle: 'Flux en temps réel des ventes, clients, stocks, commandes et livraisons.',
     filters: {

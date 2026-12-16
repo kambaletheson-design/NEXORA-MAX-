@@ -14,6 +14,14 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 
+self.addEventListener('install', function () {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', function (event) {
+  event.waitUntil(self.clients.claim());
+});
+
 function buildRouteWithBusiness(rawRoute, businessId) {
   const clean = (rawRoute || '/notifications').trim() || '/notifications';
   const safeBase =

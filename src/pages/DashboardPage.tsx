@@ -19,11 +19,13 @@ import {
   FileText,
   Home,
   Layers,
+  LayoutDashboard,
   MapPin,
   MessageSquare,
   Package,
   Plus,
   Receipt,
+  Rocket,
   ShoppingCart,
   Sparkles,
   TrendingUp,
@@ -58,6 +60,7 @@ import { BusinessAvatar } from '../components/business/BusinessAvatar';
 import { BusinessSwitcherModal } from '../components/business/BusinessSwitcherModal';
 import { CreateBusinessModal } from '../components/business/CreateBusinessModal';
 import { MultiBusinessOverviewModal } from '../components/business/MultiBusinessOverviewModal';
+import { NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
 import { AiSmartScannerModal } from '../components/inventory/AiSmartScannerModal';
 import { InvoiceModal } from '../components/ui/InvoiceModal';
 import { DashboardSkeleton } from '../components/ui/LoadingSkeleton';
@@ -152,6 +155,7 @@ export function DashboardPage() {
     businessNotifications,
     verifiedWorkspace,
     workspaceDataLoading,
+    messagingUnreadCount,
     language,
   } = useAuth();
 
@@ -475,15 +479,121 @@ export function DashboardPage() {
     return canAccessModule(act.perm);
   });
 
-  const dashTheme = getModuleTheme('dashboard');
   const bizStatus = activeBusiness.status || 'active';
 
+  const canAccessDebts =
+    canAccessModule('sales') ||
+    canAccessModule('finance') ||
+    canAccessModule('reports') ||
+    canAccessModule('customers');
+
+  const canAccessGrowthEngine =
+    canAccessModule('reports') ||
+    canAccessModule('ai') ||
+    canAccessModule('sales') ||
+    canAccessModule('inventory') ||
+    canAccessModule('finance');
+
+  const mainFeatureCards: Array<{
+    id: string;
+    title: string;
+    desc: string;
+    icon: typeof LayoutDashboard;
+    iconCls: string;
+    badgeCount?: number;
+    onClick: () => void;
+    visible: boolean;
+  }> = [
+    {
+      id: 'business_dashboard',
+      title: t('homeFeed.mainFeatures.items.businessDashboard.title'),
+      desc: t('homeFeed.mainFeatures.items.businessDashboard.desc'),
+      icon: LayoutDashboard,
+      iconCls:
+        'bg-slate-100 dark:bg-slate-800 text-[#101B35] dark:text-slate-100 border-slate-200/90 dark:border-slate-700',
+      onClick: () => switchDashboardView('analytics'),
+      visible: true,
+    },
+    {
+      id: 'sales',
+      title: t('homeFeed.mainFeatures.items.sales.title'),
+      desc: t('homeFeed.mainFeatures.items.sales.desc'),
+      icon: Receipt,
+      iconCls:
+        'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/80',
+      onClick: () => navigate('/sales'),
+      visible: canAccessModule('sales'),
+    },
+    {
+      id: 'inventory',
+      title: t('homeFeed.mainFeatures.items.inventory.title'),
+      desc: t('homeFeed.mainFeatures.items.inventory.desc'),
+      icon: Boxes,
+      iconCls:
+        'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-200/80 dark:border-blue-800/80',
+      onClick: () => navigate('/inventory'),
+      visible: canAccessModule('inventory'),
+    },
+    {
+      id: 'debts',
+      title: t('homeFeed.mainFeatures.items.debts.title'),
+      desc: t('homeFeed.mainFeatures.items.debts.desc'),
+      icon: Wallet,
+      iconCls:
+        'bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 border-violet-200/80 dark:border-violet-800/80',
+      onClick: () => navigate('/debts'),
+      visible: canAccessDebts,
+    },
+    {
+      id: 'scan_orodha',
+      title: t('homeFeed.mainFeatures.items.scanOrodha.title'),
+      desc: t('homeFeed.mainFeatures.items.scanOrodha.desc'),
+      icon: Camera,
+      iconCls:
+        'bg-teal-50 dark:bg-teal-950/60 text-[#079B87] dark:text-teal-300 border-teal-200/80 dark:border-teal-800/80',
+      onClick: () => setScannerOpen(true),
+      visible: canAccessModule('inventory'),
+    },
+    {
+      id: 'growth_engine',
+      title: t('homeFeed.mainFeatures.items.growthEngine.title'),
+      desc: t('homeFeed.mainFeatures.items.growthEngine.desc'),
+      icon: Rocket,
+      iconCls:
+        'bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-300 border-cyan-200/80 dark:border-cyan-800/80',
+      onClick: () => navigate('/growth-engine'),
+      visible: canAccessGrowthEngine,
+    },
+    {
+      id: 'live_tracking',
+      title: t('homeFeed.mainFeatures.items.liveTracking.title'),
+      desc: t('homeFeed.mainFeatures.items.liveTracking.desc'),
+      icon: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? Truck : MapPin,
+      iconCls:
+        'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-800/80',
+      onClick: () =>
+        navigate(FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? '/logistics' : '/track'),
+      visible: FEATURE_FLAGS.ENABLE_LIVE_TRACKING || FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE,
+    },
+    {
+      id: 'nexora_connect',
+      title: t('homeFeed.mainFeatures.items.nexoraConnect.title'),
+      desc: t('homeFeed.mainFeatures.items.nexoraConnect.desc'),
+      icon: NexoraConnectIcon as unknown as typeof LayoutDashboard,
+      iconCls:
+        'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200/80 dark:border-indigo-800/80',
+      badgeCount: messagingUnreadCount > 0 ? messagingUnreadCount : undefined,
+      onClick: () => navigate('/messages'),
+      visible: true,
+    },
+  ].filter((card) => card.visible);
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 sm:space-y-5">
       {/* Multi-Business Switcher Header Card */}
       <section
         aria-label={t('multiBusiness.switchBtn')}
-        className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-[0_1px_3px_rgba(16,27,53,0.04)] flex flex-col lg:flex-row lg:items-center justify-between gap-3.5"
+        className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-[0_2px_10px_rgba(16,27,53,0.04)] flex flex-col lg:flex-row lg:items-center justify-between gap-3.5"
       >
         <div className="flex items-center gap-3.5 min-w-0">
           <BusinessAvatar
@@ -643,57 +753,65 @@ export function DashboardPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* CENTRAL HOME FEED */}
           <div className="lg:col-span-7 xl:col-span-8 space-y-4 min-w-0">
-            {/* 1. Welcome, Daily Business Summary & Quick Actions Card */}
-            <section className="relative overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-[0_1px_3px_rgba(16,27,53,0.05)]">
-              <div aria-hidden="true" className={`h-1 w-full ${dashTheme.topBarClass}`} />
-              <div className={`p-4 sm:p-5 space-y-4 ${dashTheme.headerGradient}`}>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#079B87] dark:text-teal-400">
-                      <span>{activeBusiness.name}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono">{activeBusiness.currency}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+            {/* 1. Premium NEXORA MAX Welcome Hero, Daily Business Summary & Quick Actions */}
+            <section className="relative overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-[0_4px_18px_rgba(16,27,53,0.06)]">
+              {/* Deep Navy Branded Welcome Banner */}
+              <div className="relative overflow-hidden bg-gradient-to-br from-[#101B35] via-[#132245] to-[#0E3148] text-white p-4 sm:p-6">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-14 -end-12 w-56 h-56 rounded-full bg-[#079B87]/25 blur-3xl"
+                />
+                <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="min-w-0 space-y-1">
+                    <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold text-teal-300">
+                      <span className="tracking-wider uppercase text-white/90">NEXORA MAX</span>
+                      <span aria-hidden="true" className="text-white/40">·</span>
+                      <span className="truncate max-w-[180px] sm:max-w-none">{activeBusiness.name}</span>
+                      <span aria-hidden="true" className="text-white/40">·</span>
+                      <span className="font-mono text-teal-200">{activeBusiness.currency}</span>
+                      <span aria-hidden="true" className="text-white/40 hidden sm:inline">·</span>
+                      <span className="font-mono-tabular text-slate-300 hidden sm:inline">
                         {todayBizDate}
                       </span>
                     </div>
-                    <h1 className="text-xl sm:text-2xl font-display font-bold tracking-tight text-[#101B35] dark:text-white mt-0.5 truncate">
+                    <h1 className="text-xl sm:text-2xl lg:text-[26px] font-display font-bold tracking-tight text-white leading-tight">
                       {t(`homeFeed.greeting.${greetingKey}`, {
                         name: profile?.displayName?.split(' ')[0] || t('homeFeed.defaultUser'),
                       })}
                     </h1>
-                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
+                    <p className="text-xs sm:text-sm text-slate-300 max-w-xl leading-relaxed">
                       {t('homeFeed.welcomeSubtitle')}
                     </p>
                   </div>
 
-                  {/* Today's Performance Inline Strip (Live from Saved Sales Records) */}
-                  <div className="flex items-center gap-4 sm:gap-5 px-3.5 py-2.5 rounded-xl bg-white/95 dark:bg-slate-800/80 border border-teal-200/80 dark:border-teal-800/60 shadow-xs shrink-0 max-w-full">
+                  {/* Today's Performance Inline KPI Box (Live from Saved Sales Records) */}
+                  <div className="flex items-center gap-4 sm:gap-5 px-4 py-3 rounded-2xl bg-white/10 backdrop-blur-md border border-white/15 shrink-0 max-w-full">
                     <div className="min-w-0">
-                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <div className="text-[11px] font-medium text-slate-300">
                         {t('salesSummary.todayTotal')}
                       </div>
                       <MoneyText
                         value={fmtMoney(salesAgg.todaySalesTotal)}
                         size="card"
-                        className="text-[#101B35] dark:text-slate-100"
+                        className="text-white mt-0.5"
                       />
                     </div>
-                    <div className="h-7 w-px bg-slate-200 dark:bg-slate-700 shrink-0" aria-hidden="true" />
+                    <div className="h-8 w-px bg-white/20 shrink-0" aria-hidden="true" />
                     <div className="shrink-0">
-                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      <div className="text-[11px] font-medium text-slate-300">
                         {t('salesSummary.transactionsShort')}
                       </div>
-                      <div className="text-sm sm:text-base font-display font-bold font-mono-tabular text-[#079B87] dark:text-teal-400">
+                      <div className="text-base sm:text-lg font-display font-bold font-mono-tabular text-teal-300 mt-0.5">
                         {fmtNum(salesAgg.todayTransactionsCount)}
                       </div>
                     </div>
                   </div>
                 </div>
+              </div>
 
+              <div className="p-4 sm:p-5 space-y-4">
                 {/* Daily Business Summary 4-Tile Band */}
-                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-2">
+                <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {t('settings.notificationPreferences.dailySummaryLabel')} · {todayBizDate}
@@ -710,7 +828,7 @@ export function DashboardPage() {
                     <button
                       type="button"
                       onClick={() => navigate('/sales')}
-                      className="p-3 rounded-xl bg-white/95 dark:bg-slate-800/80 border border-emerald-200/80 dark:border-emerald-900/60 text-start hover:border-emerald-400 transition-colors"
+                      className="p-3.5 rounded-2xl bg-slate-50/80 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 text-start hover:border-emerald-400 dark:hover:border-emerald-600 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/25 active:scale-[0.99] transition-all"
                     >
                       <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
                         {t('homeFeed.todaySales')}
@@ -718,13 +836,13 @@ export function DashboardPage() {
                       <MoneyText
                         value={fmtMoney(todaySummary.todaySalesRevenue)}
                         size="card"
-                        className="text-emerald-700 dark:text-emerald-400 mt-0.5"
+                        className="text-emerald-700 dark:text-emerald-400 mt-1"
                       />
                     </button>
                     <button
                       type="button"
                       onClick={() => navigate('/expenses')}
-                      className="p-3 rounded-xl bg-white/95 dark:bg-slate-800/80 border border-violet-200/80 dark:border-violet-900/60 text-start hover:border-violet-400 transition-colors"
+                      className="p-3.5 rounded-2xl bg-slate-50/80 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 text-start hover:border-violet-400 dark:hover:border-violet-600 hover:bg-violet-50/40 dark:hover:bg-violet-950/25 active:scale-[0.99] transition-all"
                     >
                       <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
                         {t('homeFeed.cards.expenses')}
@@ -732,13 +850,13 @@ export function DashboardPage() {
                       <MoneyText
                         value={fmtMoney(todaySummary.todayExpensesTotal)}
                         size="card"
-                        className="text-violet-700 dark:text-violet-400 mt-0.5"
+                        className="text-violet-700 dark:text-violet-400 mt-1"
                       />
                     </button>
                     <button
                       type="button"
                       onClick={() => navigate('/reports')}
-                      className="p-3 rounded-xl bg-white/95 dark:bg-slate-800/80 border border-teal-200/80 dark:border-teal-900/60 text-start hover:border-[#079B87] transition-colors"
+                      className="p-3.5 rounded-2xl bg-slate-50/80 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 text-start hover:border-[#079B87] hover:bg-teal-50/40 dark:hover:bg-teal-950/25 active:scale-[0.99] transition-all"
                     >
                       <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
                         {t('homeFeed.cards.estimatedProfit')}
@@ -748,20 +866,20 @@ export function DashboardPage() {
                         size="card"
                         className={
                           todaySummary.todayEstimatedProfit >= 0
-                            ? 'text-[#079B87] dark:text-teal-400 mt-0.5'
-                            : 'text-rose-600 dark:text-rose-400 mt-0.5'
+                            ? 'text-[#079B87] dark:text-teal-400 mt-1'
+                            : 'text-rose-600 dark:text-rose-400 mt-1'
                         }
                       />
                     </button>
                     <button
                       type="button"
                       onClick={() => navigate('/inventory')}
-                      className="p-3 rounded-xl bg-white/95 dark:bg-slate-800/80 border border-blue-200/80 dark:border-blue-900/60 text-start hover:border-blue-400 transition-colors"
+                      className="p-3.5 rounded-2xl bg-slate-50/80 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 text-start hover:border-blue-400 dark:hover:border-blue-600 hover:bg-blue-50/40 dark:hover:bg-blue-950/25 active:scale-[0.99] transition-all"
                     >
                       <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
                         {t('homeFeed.cards.availableStock')}
                       </div>
-                      <div className="text-sm sm:text-base font-display font-bold font-mono-tabular text-[#2563EB] dark:text-blue-400 mt-0.5">
+                      <div className="text-sm sm:text-base font-display font-bold font-mono-tabular text-[#2563EB] dark:text-blue-400 mt-1">
                         {fmtNum(todaySummary.availableStockUnits)}
                       </div>
                     </button>
@@ -775,7 +893,7 @@ export function DashboardPage() {
                 )}
 
                 {/* Module-Colored Quick Action Buttons */}
-                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap gap-2">
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-2">
                   {quickActions.map((act) => {
                     const Icon = act.icon;
                     const modTheme = getModuleTheme(act.module);
@@ -792,11 +910,11 @@ export function DashboardPage() {
                           }
                         }}
                         title={isScanOrodha ? t('smartScanner.scanOrodhaHint') : undefined}
-                        className={`inline-flex items-center gap-1.5 px-3.5 min-h-[44px] sm:min-h-[42px] rounded-xl text-xs font-semibold transition-all duration-150 whitespace-nowrap active:scale-[0.99] border ${
+                        className={`inline-flex items-center gap-1.5 px-3.5 min-h-[44px] sm:min-h-[42px] rounded-xl text-xs font-semibold transition-all duration-150 whitespace-nowrap active:scale-[0.98] border ${
                           isScanOrodha
                             ? 'bg-[#079B87] hover:bg-[#068271] text-white border-transparent shadow-xs font-bold tracking-wide focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] focus-visible:ring-offset-2'
                             : act.primary
-                              ? `${modTheme.primaryBtn} border-transparent`
+                              ? `${modTheme.primaryBtn} border-transparent shadow-xs`
                               : `${modTheme.softBtn}`
                         }`}
                       >
@@ -809,9 +927,102 @@ export function DashboardPage() {
               </div>
             </section>
 
+            {/* 1b. Main Features Visual Launcher (9 Core Sections + Featured MY BUSINESS BRAIN Card) */}
+            <section aria-label={t('homeFeed.mainFeatures.heading')} className="space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
+                <div>
+                  <h2 className="text-sm sm:text-base font-display font-bold tracking-tight text-[#101B35] dark:text-white">
+                    {t('homeFeed.mainFeatures.heading')}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {t('homeFeed.mainFeatures.subtitle')}
+                  </p>
+                </div>
+              </div>
+
+              {/* Distinctive Flagship MY BUSINESS BRAIN Entry Card */}
+              {canAccessModule('ai') && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/ai')}
+                  className="group relative w-full overflow-hidden rounded-2xl bg-gradient-to-br from-[#101B35] via-[#13254B] to-[#0B3C49] border border-teal-500/30 p-4 sm:p-5 text-start text-white shadow-[0_6px_22px_rgba(16,27,53,0.14)] hover:shadow-[0_10px_28px_rgba(7,155,135,0.22)] active:scale-[0.99] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] focus-visible:ring-offset-2"
+                >
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-10 -end-10 w-44 h-44 rounded-full bg-[#079B87]/30 blur-2xl group-hover:bg-[#079B87]/40 transition-colors"
+                  />
+                  <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                      <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#079B87] to-[#06B6D4] text-white flex items-center justify-center shrink-0 shadow-[0_4px_14px_rgba(7,155,135,0.4)]">
+                        <Bot className="w-6 h-6" />
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="text-base sm:text-lg font-display font-bold tracking-tight text-white">
+                            {t('homeFeed.mainFeatures.items.myBusinessBrain.title')}
+                          </span>
+                          <span aria-hidden="true" className="text-teal-300/70">·</span>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-300">
+                            <Sparkles className="w-3 h-3" />
+                            {t('homeFeed.mainFeatures.aiBadge')}
+                          </span>
+                        </div>
+                        <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-xl">
+                          {t('homeFeed.mainFeatures.items.myBusinessBrain.desc')}
+                        </p>
+                      </div>
+                    </div>
+
+                    <span className="inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl bg-[#079B87] group-hover:bg-[#068A78] text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 shadow-sm transition-colors">
+                      <span>{t('homeFeed.mainFeatures.aiCta')}</span>
+                      <ArrowRight className="w-4 h-4 rtl:rotate-180 group-hover:translate-x-0.5 transition-transform" />
+                    </span>
+                  </div>
+                </button>
+              )}
+
+              {/* 8 Core Feature Cards (2-col mobile touch-friendly grid -> 4-col desktop) */}
+              <div className="grid grid-cols-2 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                {mainFeatureCards.map((card) => {
+                  const CardIcon = card.icon;
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      onClick={card.onClick}
+                      className="group relative flex flex-col justify-between p-3.5 sm:p-4 min-h-[116px] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_2px_10px_rgba(16,27,53,0.04)] hover:shadow-[0_6px_18px_rgba(16,27,53,0.08)] hover:border-slate-300 dark:hover:border-slate-700 text-start active:scale-[0.98] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
+                    >
+                      <div className="flex items-start justify-between gap-2 w-full">
+                        <div
+                          className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 transition-transform duration-150 group-hover:scale-105 ${card.iconCls}`}
+                        >
+                          <CardIcon className="w-5 h-5" />
+                        </div>
+                        {card.badgeCount && card.badgeCount > 0 ? (
+                          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-indigo-600 text-white text-[10px] font-mono-tabular font-bold leading-5 text-center shrink-0">
+                            {card.badgeCount > 99 ? '99+' : card.badgeCount}
+                          </span>
+                        ) : (
+                          <ArrowRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 group-hover:text-[#079B87] group-hover:translate-x-0.5 rtl:rotate-180 transition-all shrink-0 mt-1" />
+                        )}
+                      </div>
+                      <div className="mt-3 min-w-0">
+                        <div className="text-xs sm:text-[13px] font-display font-bold text-[#101B35] dark:text-white leading-snug line-clamp-2">
+                          {card.title}
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2 leading-snug">
+                          {card.desc}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
             {/* Dismissible 6-Step Getting Started Checklist */}
             {!checklistDismissed && !checklist.allDone && (
-              <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3">
+              <section className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-[0_2px_10px_rgba(16,27,53,0.04)] space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2">
@@ -1049,9 +1260,9 @@ export function DashboardPage() {
             <WeeklyTopProductsCard />
 
             {/* 4. AI Business Insights Card (Cyan & Teal #06B6D4 / #079B87) */}
-            <section className="relative bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(16,27,53,0.03)]">
+            <section className="relative bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden shadow-[0_2px_10px_rgba(16,27,53,0.04)]">
               <div aria-hidden="true" className="h-1 w-full bg-gradient-to-r from-[#06B6D4] to-[#079B87]" />
-              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-cyan-50/50 via-white to-teal-50/40 dark:from-cyan-950/20 dark:via-slate-900 dark:to-teal-950/15 flex flex-wrap items-center justify-between gap-2">
+              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200/90 dark:border-slate-800 bg-gradient-to-r from-cyan-50/50 via-white to-teal-50/40 dark:from-cyan-950/20 dark:via-slate-900 dark:to-teal-950/15 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                   <div className="w-7 h-7 rounded-lg bg-cyan-50 dark:bg-cyan-950/60 border border-cyan-200 dark:border-cyan-800 text-cyan-800 dark:text-cyan-300 flex items-center justify-center shrink-0">
                     <Sparkles className="w-3.5 h-3.5" />
@@ -1124,7 +1335,7 @@ export function DashboardPage() {
             )}
 
             {/* 4. Recent Activity Feed */}
-            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <section className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden shadow-[0_2px_10px_rgba(16,27,53,0.04)]">
               <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>

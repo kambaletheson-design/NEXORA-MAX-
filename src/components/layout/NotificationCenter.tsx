@@ -80,6 +80,10 @@ export function NotificationCenter() {
 
   const [open, setOpen] = useState(false);
   const [pushEnabling, setPushEnabling] = useState(false);
+  const [pushInlineMsg, setPushInlineMsg] = useState<{
+    tone: 'ok' | 'warn' | 'err';
+    text: string;
+  } | null>(null);
   const [filterTab, setFilterTab] = useState<AlertFilterTab>('all');
   const [localReadIds, setLocalReadIds] = useState<string[]>([]);
   const [localDismissedIds, setLocalDismissedIds] = useState<string[]>([]);
@@ -249,8 +253,20 @@ export function NotificationCenter() {
   const handleEnablePushInline = async () => {
     if (pushEnabling) return;
     setPushEnabling(true);
+    setPushInlineMsg(null);
     try {
-      await enablePushNotifications();
+      const res = await enablePushNotifications();
+      const suffix = res.errorCode ? ` [${res.errorCode}]` : '';
+      if (res.permission === 'granted' && res.fcmToken && !res.errorCode) {
+        setPushInlineMsg({ tone: 'ok', text: res.message });
+      } else if (res.permission === 'granted') {
+        setPushInlineMsg({ tone: 'warn', text: `${res.message}${suffix}` });
+      } else {
+        setPushInlineMsg({ tone: 'err', text: `${res.message}${suffix}` });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setPushInlineMsg({ tone: 'err', text: msg });
     } finally {
       setPushEnabling(false);
     }
@@ -264,14 +280,18 @@ export function NotificationCenter() {
         aria-label={t('smartAlerts.headerTitle')}
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="relative w-8 h-8 min-[360px]:w-9 min-[360px]:h-9 sm:w-10 sm:h-10 flex items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+        className={`relative w-9 h-9 min-[360px]:w-10 min-[360px]:h-10 flex items-center justify-center rounded-xl border transition-all duration-150 shrink-0 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] ${
+          open
+            ? 'border-[#101B35] bg-[#101B35] text-white dark:border-[#079B87] dark:bg-[#079B87] shadow-sm'
+            : 'border-slate-200/90 dark:border-slate-700/80 bg-white dark:bg-slate-800/80 text-[#101B35] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-[0_1px_2px_rgba(16,27,53,0.05)]'
+        }`}
       >
-        <Bell className="w-4 h-4" />
+        <Bell className="w-[18px] h-[18px]" />
         {unreadCount > 0 && (
           <span
             aria-label={`${unreadCount} ${t('notificationCenter.unreadLabel')}`}
-            className={`absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-mono-tabular font-semibold leading-[18px] text-center ring-2 ring-white dark:ring-slate-900 ${
-              unreadAttentionCount > 0 ? 'bg-red-600' : 'bg-orange-500'
+            className={`absolute -top-1 -end-1 min-w-[19px] h-[19px] px-1 rounded-full text-white text-[10px] font-mono-tabular font-bold leading-[19px] text-center ring-2 ring-white dark:ring-slate-900 shadow-xs ${
+              unreadAttentionCount > 0 ? 'bg-red-600' : 'bg-[#079B87]'
             }`}
           >
             {unreadCount > 99 ? '99+' : unreadCount}
@@ -283,17 +303,22 @@ export function NotificationCenter() {
         <div
           role="dialog"
           aria-label={t('smartAlerts.headerTitle')}
-          className="fixed inset-x-3 top-[60px] sm:absolute sm:inset-auto sm:end-0 sm:top-full sm:mt-2 sm:w-[430px] z-50 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-xl overflow-hidden"
+          className="fixed inset-x-3 top-[62px] sm:absolute sm:inset-auto sm:end-0 sm:top-full sm:mt-2.5 sm:w-[430px] z-50 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700/90 rounded-2xl shadow-[0_18px_48px_rgba(16,27,53,0.18)] overflow-hidden"
         >
           {/* Header */}
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-[#101B35] text-white">
-            <div className="min-w-0">
-              <h2 className="text-xs font-display font-bold tracking-wide truncate">
-                {t('smartAlerts.headerTitle')}
-              </h2>
-              <div className="mt-0.5 text-[11px] text-slate-300 font-mono-tabular">
-                {fmtNum(unreadCount)} {t('notificationCenter.unreadLabel')} ·{' '}
-                {fmtNum(mergedAlerts.length)} {t('notificationCenter.activeLabel')}
+          <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-2 bg-gradient-to-r from-[#101B35] to-[#13294B] text-white">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center text-teal-300 shrink-0">
+                <Bell className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-xs sm:text-[13px] font-display font-bold tracking-wide truncate">
+                  {t('smartAlerts.headerTitle')}
+                </h2>
+                <div className="mt-0.5 text-[11px] text-slate-300 font-mono-tabular">
+                  {fmtNum(unreadCount)} {t('notificationCenter.unreadLabel')} ·{' '}
+                  {fmtNum(mergedAlerts.length)} {t('notificationCenter.activeLabel')}
+                </div>
               </div>
             </div>
 
@@ -325,22 +350,41 @@ export function NotificationCenter() {
 
           {/* Appropriate opt-in push prompt (only on user tap, never auto-prompted on load) */}
           {(pushPermissionState === 'default' ||
-            (pushPermissionState === 'granted' && !notificationPreferences?.pushEnabled)) && (
-            <div className="px-3.5 py-2.5 border-b border-teal-200/80 dark:border-teal-900/60 bg-teal-50/70 dark:bg-teal-950/35 flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <BellRing className="w-4 h-4 text-[#079B87] shrink-0" />
-                <span className="text-[11px] font-medium text-slate-800 dark:text-slate-100 leading-tight">
-                  {t('notificationCenter.enablePushBannerTitle')}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={pushEnabling}
-                onClick={() => void handleEnablePushInline()}
-                className="px-2.5 py-1 rounded-lg bg-[#079B87] hover:bg-[#067F6F] text-white text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
-              >
-                {pushEnabling ? '...' : t('notificationCenter.enablePushBannerBtn')}
-              </button>
+            (pushPermissionState === 'granted' && !notificationPreferences?.pushEnabled) ||
+            pushInlineMsg !== null) && (
+            <div className="border-b border-teal-200/80 dark:border-teal-900/60 bg-teal-50/70 dark:bg-teal-950/35">
+              {(pushPermissionState === 'default' ||
+                (pushPermissionState === 'granted' && !notificationPreferences?.pushEnabled)) && (
+                <div className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <BellRing className="w-4 h-4 text-[#079B87] shrink-0" />
+                    <span className="text-[11px] font-medium text-slate-800 dark:text-slate-100 leading-tight">
+                      {t('notificationCenter.enablePushBannerTitle')}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pushEnabling}
+                    onClick={() => void handleEnablePushInline()}
+                    className="px-2.5 py-1 rounded-lg bg-[#079B87] hover:bg-[#067F6F] text-white text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    {pushEnabling ? '...' : t('notificationCenter.enablePushBannerBtn')}
+                  </button>
+                </div>
+              )}
+              {pushInlineMsg && (
+                <div
+                  className={`px-3.5 pb-2.5 pt-1 text-[11px] leading-snug break-words ${
+                    pushInlineMsg.tone === 'ok'
+                      ? 'text-emerald-800 dark:text-emerald-300'
+                      : pushInlineMsg.tone === 'warn'
+                        ? 'text-amber-800 dark:text-amber-300'
+                        : 'text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {pushInlineMsg.text}
+                </div>
+              )}
             </div>
           )}
 

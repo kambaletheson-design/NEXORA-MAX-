@@ -43,7 +43,11 @@ import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { db, getResolvedVapidPublicKey } from '../lib/firebase';
 import { formatLiveTimezoneClock, MAX_FINANCIAL_AMOUNT } from '../lib/format';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
-import { removePushToken } from '../services/dailyNotificationService';
+import {
+  getPushEnvironmentDiagnostics,
+  removePushToken,
+  type PushEnvironmentDiagnostics,
+} from '../services/dailyNotificationService';
 import {
   fetchAllBusinessesSmartAlertsPortfolio,
   requestSmartAlertAiAdvice,
@@ -246,6 +250,12 @@ export function DailyNotificationsPage() {
   const [prefSavedNotice, setPrefSavedNotice] = useState(false);
   const [reportSavedNotice, setReportSavedNotice] = useState(false);
   const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
+  const [pushStatusTone, setPushStatusTone] = useState<'info' | 'ok' | 'warn' | 'err'>('info');
+  const [pushErrorMeta, setPushErrorMeta] = useState<{ code?: string; detail?: string } | null>(
+    null,
+  );
+  const [pushDiagnostics, setPushDiagnostics] = useState<PushEnvironmentDiagnostics | null>(null);
+  const [pushDiagBusy, setPushDiagBusy] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [liveClock, setLiveClock] = useState<string>(() =>
@@ -638,17 +648,54 @@ export function DailyNotificationsPage() {
     }
   };
 
+  const refreshPushDiagnostics = async () => {
+    setPushDiagBusy(true);
+    try {
+      const diag = await getPushEnvironmentDiagnostics();
+      setPushDiagnostics(diag);
+    } finally {
+      setPushDiagBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'settings') return;
+    void refreshPushDiagnostics();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshPushDiagnostics();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [activeTab]);
+
   const handleEnablePush = async () => {
     setPushBusy(true);
     setPushStatusMsg(null);
+    setPushErrorMeta(null);
     setActionError(null);
     try {
       const res = await enablePushNotifications();
       setPushStatusMsg(res.message);
-      if (res.permission === 'granted') {
+      if (res.diagnostics) {
+        setPushDiagnostics(res.diagnostics);
+      } else {
+        void refreshPushDiagnostics();
+      }
+      if (res.errorCode || res.errorDetail) {
+        setPushErrorMeta({ code: res.errorCode, detail: res.errorDetail });
+      }
+      if (res.permission === 'granted' && res.fcmToken && !res.errorCode) {
+        setPushStatusTone('ok');
         setDraftPush(true);
+      } else if (res.permission === 'granted') {
+        setPushStatusTone('warn');
+      } else {
+        setPushStatusTone('err');
       }
     } catch (err) {
+      setPushStatusTone('err');
       setActionError(getFriendlyErrorMessage(err));
     } finally {
       setPushBusy(false);
@@ -658,12 +705,16 @@ export function DailyNotificationsPage() {
   const handleDisablePush = async () => {
     setPushBusy(true);
     setPushStatusMsg(null);
+    setPushErrorMeta(null);
     setActionError(null);
     try {
       await disablePushNotifications();
       setDraftPush(false);
+      setPushStatusTone('info');
       setPushStatusMsg(t('dailyNotifications.pushDisabledNotice'));
+      void refreshPushDiagnostics();
     } catch (err) {
+      setPushStatusTone('err');
       setActionError(getFriendlyErrorMessage(err));
     } finally {
       setPushBusy(false);
@@ -3445,8 +3496,25 @@ export function DailyNotificationsPage() {
             </div>
 
             {pushStatusMsg && (
-              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200">
-                {pushStatusMsg}
+              <div
+                className={`p-3.5 rounded-xl border text-xs leading-relaxed space-y-1 break-words ${
+                  pushStatusTone === 'ok'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                    : pushStatusTone === 'warn'
+                      ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                      : pushStatusTone === 'err'
+                        ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                        : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <div>{pushStatusMsg}</div>
+                {pushErrorMeta && (pushErrorMeta.code || pushErrorMeta.detail) && (
+                  <div className="font-mono text-[11px] opacity-85 pt-0.5 break-all">
+                    {pushErrorMeta.code ? `code=${pushErrorMeta.code}` : ''}
+                    {pushErrorMeta.code && pushErrorMeta.detail ? ' · ' : ''}
+                    {pushErrorMeta.detail || ''}
+                  </div>
+                )}
               </div>
             )}
 
@@ -3528,6 +3596,75 @@ export function DailyNotificationsPage() {
                       </div>
                     </div>
                   ))}
+                </div>
+              </div>
+            )}
+            {pushDiagnostics && (
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    {t('dailyNotifications.pushDiagnosticsTitle')}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pushDiagBusy}
+                    onClick={() => void refreshPushDiagnostics()}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#079B87] dark:text-teal-400 hover:underline disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${pushDiagBusy ? 'animate-spin' : ''}`} />
+                    <span>{t('dailyNotifications.pushDiagnosticsRefresh')}</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px] font-mono">
+                  <div className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 truncate">
+                    <span className="text-slate-500 dark:text-slate-400">origin: </span>
+                    <span className="text-slate-800 dark:text-slate-100">{pushDiagnostics.origin}</span>
+                  </div>
+                  <div className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 truncate">
+                    <span className="text-slate-500 dark:text-slate-400">runtime: </span>
+                    <span className="text-slate-800 dark:text-slate-100">
+                      {pushDiagnostics.isTwa
+                        ? `TWA (${pushDiagnostics.twaPackage})`
+                        : pushDiagnostics.isWebView
+                          ? 'Android WebView'
+                          : pushDiagnostics.isIframe
+                            ? 'Iframe'
+                            : pushDiagnostics.isStandalone
+                              ? 'Standalone PWA'
+                              : pushDiagnostics.isAndroid
+                                ? 'Android Browser'
+                                : 'Browser'}
+                    </span>
+                  </div>
+                  <div className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 truncate">
+                    <span className="text-slate-500 dark:text-slate-400">Notification.permission: </span>
+                    <span className="text-slate-800 dark:text-slate-100 font-semibold">
+                      {pushDiagnostics.notificationPermission}
+                    </span>
+                  </div>
+                  <div className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 truncate">
+                    <span className="text-slate-500 dark:text-slate-400">Permissions API: </span>
+                    <span className="text-slate-800 dark:text-slate-100 font-semibold">
+                      {pushDiagnostics.permissionsApiState}
+                    </span>
+                  </div>
+                  <div className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 truncate">
+                    <span className="text-slate-500 dark:text-slate-400">SW / PushManager: </span>
+                    <span className="text-slate-800 dark:text-slate-100">
+                      {pushDiagnostics.swState} / {pushDiagnostics.hasPushManager ? 'yes' : 'no'}
+                    </span>
+                  </div>
+                  <div className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 truncate">
+                    <span className="text-slate-500 dark:text-slate-400">HTTPS / VAPID: </span>
+                    <span className="text-slate-800 dark:text-slate-100">
+                      {pushDiagnostics.isSecureContext ? 'yes' : 'no'} /{' '}
+                      {pushDiagnostics.vapidConfigured
+                        ? pushDiagnostics.vapidValidFormat
+                          ? 'valid'
+                          : 'invalid'
+                        : 'missing'}
+                    </span>
+                  </div>
                 </div>
               </div>
             )}

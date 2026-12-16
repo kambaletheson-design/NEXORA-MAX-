@@ -736,7 +736,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen flex flex-col overflow-x-clip bg-[#F1F5F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Official Responsive NEXORA MAX Header */}
-      <header className="no-print h-14 sm:h-[60px] lg:h-16 px-2 min-[360px]:px-3 sm:px-5 lg:px-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-800/90 flex items-center justify-between gap-1.5 sm:gap-4 sticky top-0 z-40 shadow-[0_1px_2px_rgba(16,27,53,0.04)]">
+      <header className="no-print h-14 sm:h-[60px] lg:h-16 px-2.5 min-[360px]:px-3 sm:px-5 lg:px-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/90 flex items-center justify-between gap-1.5 sm:gap-4 sticky top-0 z-40 shadow-[0_2px_10px_rgba(16,27,53,0.05)]">
         {/* Left Zone: Mobile Drawer Trigger + Brand Logo + Desktop Search */}
         <div className="flex items-center gap-1.5 min-[360px]:gap-2 sm:gap-3 flex-1 min-w-0">
           <button
@@ -1267,9 +1267,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {!isActiveMobileChatThread && (
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 shadow-[0_-2px_10px_rgba(16,27,53,0.05)] pb-safe"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800 shadow-[0_-4px_20px_rgba(16,27,53,0.07)] pb-safe"
       >
-        <div className={`grid ${mobileGridClass} items-center h-14 max-w-xl mx-auto px-1`}>
+        <div className={`grid ${mobileGridClass} items-center h-16 max-w-xl mx-auto px-1.5`}>
           {visibleMobileBottomItems.map((item) => {
             const Icon = item.icon;
             const themeCfg = getModuleTheme(item.module);
@@ -1279,20 +1279,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={() => navigate(item.to)}
                 aria-current={item.active ? 'page' : undefined}
-                className={`relative flex flex-col items-center justify-center min-h-[48px] px-0.5 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] ${
+                className={`relative flex flex-col items-center justify-center min-h-[50px] px-0.5 rounded-xl transition-all duration-150 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] ${
                   item.active
                     ? themeCfg.navIconActive + ' font-semibold'
                     : 'text-slate-500 dark:text-slate-400 hover:text-[#101B35] dark:hover:text-slate-200'
                 }`}
               >
-                {item.active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-0.5 w-6 h-0.5 rounded-full"
-                    style={{ backgroundColor: themeCfg.hex }}
-                  />
-                )}
-                <Icon className="w-5 h-5 shrink-0" />
+                <span
+                  className={`flex items-center justify-center w-11 h-7 rounded-full transition-colors duration-150 ${
+                    item.active ? 'bg-slate-100 dark:bg-slate-800' : ''
+                  }`}
+                >
+                  <Icon className="w-[19px] h-[19px] shrink-0" />
+                </span>
                 <span className="text-[10px] min-[360px]:text-[11px] font-medium tracking-tight mt-0.5 truncate max-w-full">
                   {item.label}
                 </span>

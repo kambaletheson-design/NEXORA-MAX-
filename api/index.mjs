@@ -5658,7 +5658,9 @@ var sendPushRequestSchema = z.object({
   body: z.string().trim().min(1).max(1e3),
   route: z.string().max(300).optional(),
   category: z.string().max(64).optional(),
-  tokens: z.array(z.union([z.string().trim().min(10).max(512), pushTokenObjectSchema])).min(1).max(100)
+  businessId: z.string().max(128).optional(),
+  notificationId: z.string().max(260).optional(),
+  tokens: z.array(z.union([z.string().trim().min(10).max(512), pushTokenObjectSchema])).max(100).optional()
 });
 var messagingNotifyRequestSchema = z.object({
   eventType: z.enum(["direct_message", "group_message", "group_invite"]),
@@ -11490,19 +11492,24 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
       const body = parsedBody.data;
       const title = body.title.trim().slice(0, 140);
       const messageBody = body.body.trim().slice(0, 500);
-      const category = ["business", "inventory", "customers", "marketplace", "system", "shipment_update"].includes(
-        String(body.category || "")
-      ) ? String(body.category) : "business";
-      const route = typeof body.route === "string" && body.route.startsWith("/") ? body.route.slice(0, 140) : "/notifications";
-      const tokens = body.tokens.map(
-        (entry, idx) => typeof entry === "string" ? { id: `tok_${idx}`, token: entry.trim() } : { id: (entry.id || `tok_${idx}`).trim(), token: entry.token.trim() }
-      ).filter((t) => t.token.length >= 10).slice(0, 20);
+      const category = [
+        "business",
+        "inventory",
+        "customers",
+        "marketplace",
+        "system",
+        "shipment_update",
+        "sales_report",
+        "debt_alert",
+        "low_stock",
+        "ai_insight"
+      ].includes(String(body.category || "")) ? String(body.category) : "business";
+      const rawRoute = typeof body.route === "string" ? body.route.trim() : "";
+      const route = rawRoute.startsWith("/") && !rawRoute.startsWith("//") && !rawRoute.includes("://") ? rawRoute.slice(0, 180) : "/notifications";
+      const businessId = typeof body.businessId === "string" ? body.businessId.trim().slice(0, 128) : "";
+      const notificationId = typeof body.notificationId === "string" ? body.notificationId.trim().slice(0, 260) : "";
       if (!title || !messageBody) {
         res.status(400).json({ error: "Notification title and body are required." });
-        return;
-      }
-      if (tokens.length === 0) {
-        res.status(400).json({ error: "No active FCM device tokens provided for delivery." });
         return;
       }
       const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
@@ -11510,9 +11517,75 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
         res.status(503).json({
           sentCount: 0,
           successCount: 0,
-          failedCount: tokens.length,
+          failedCount: 0,
           invalidTokenIds: [],
+          mode: "missing_service_account",
           error: "Server-side FCM delivery is not configured yet. Set FIREBASE_SERVICE_ACCOUNT_JSON in server environment variables."
+        });
+        return;
+      }
+      const callerIdToken = authHeader.slice(7).trim();
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const baseDocPath = `projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents`;
+      let ownedTokens = [];
+      try {
+        const qRes = await fetch(`https://firestore.googleapis.com/v1/${baseDocPath}:runQuery`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${callerIdToken}`
+          },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: "fcm_tokens" }],
+              where: {
+                compositeFilter: {
+                  op: "AND",
+                  filters: [
+                    {
+                      fieldFilter: {
+                        field: { fieldPath: "ownerId" },
+                        op: "EQUAL",
+                        value: { stringValue: verified.uid }
+                      }
+                    },
+                    {
+                      fieldFilter: {
+                        field: { fieldPath: "enabled" },
+                        op: "EQUAL",
+                        value: { booleanValue: true }
+                      }
+                    }
+                  ]
+                }
+              },
+              limit: 25
+            }
+          })
+        });
+        if (qRes.ok) {
+          const rows = await qRes.json().catch(() => []);
+          ownedTokens = rows.map((row) => {
+            const nameParts = String(row.document?.name || "").split("/");
+            const docId = nameParts[nameParts.length - 1] || "";
+            const tok = String(row.document?.fields?.token?.stringValue || "").trim();
+            return { id: docId, token: tok };
+          }).filter((t) => t.id && t.token.length >= 10);
+        }
+      } catch {
+      }
+      const ownedByToken = new Map(ownedTokens.map((t) => [t.token, t]));
+      const requestedTokens = Array.isArray(body.tokens) ? body.tokens.map(
+        (entry, idx) => typeof entry === "string" ? { id: `tok_${idx}`, token: entry.trim() } : { id: (entry.id || `tok_${idx}`).trim(), token: entry.token.trim() }
+      ).filter((t) => t.token.length >= 10).slice(0, 20) : [];
+      const tokens = requestedTokens.length > 0 ? requestedTokens.map((reqTok) => ownedByToken.get(reqTok.token) || null).filter((t) => Boolean(t)) : ownedTokens.slice(0, 20);
+      if (tokens.length === 0) {
+        res.status(requestedTokens.length > 0 ? 403 : 400).json({
+          sentCount: 0,
+          successCount: 0,
+          failedCount: 0,
+          invalidTokenIds: [],
+          error: requestedTokens.length > 0 ? "Provided push tokens do not match any active device registered to your account." : "No active FCM device tokens registered for your account."
         });
         return;
       }
@@ -11580,9 +11653,19 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
                   body: messageBody,
                   category,
                   route,
-                  notificationId: `push_${Date.now()}_${entry.id.slice(-6)}`
+                  businessId,
+                  icon: "/pwa-192x192.png",
+                  notificationId: notificationId || `push_${Date.now()}_${entry.id.slice(-6)}`
+                },
+                android: {
+                  priority: "HIGH",
+                  ttl: "86400s"
                 },
                 webpush: {
+                  headers: {
+                    Urgency: "high",
+                    TTL: "86400"
+                  },
                   fcm_options: {
                     link: route
                   }

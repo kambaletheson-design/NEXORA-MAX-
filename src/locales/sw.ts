@@ -1553,6 +1553,8 @@ export const sw = {
     pushDisabledNotice: 'Arifa za push zimezimwa kwa eneo hili la kazi.',
     deviceActiveLabel: 'Inatumika',
     deviceRemoveLabel: 'Ondoa',
+    pushDiagnosticsTitle: 'Uchunguzi wa Push & TWA',
+    pushDiagnosticsRefresh: 'Sasisha',
   },
   guard: {
     brand: 'NEXORA GUARD',
@@ -1879,6 +1881,51 @@ export const sw = {
     hideDailyBrief: 'Ficha Muhtasari',
     showDailyBrief: 'Muhtasari wa AI',
     openAiAdvisor: 'Fungua Mshauri wa AI',
+    mainFeatures: {
+      heading: 'Huduma Kuu',
+      subtitle: 'Fikia haraka zana zote muhimu za biashara yako.',
+      aiLabel: 'MY BUSINESS BRAIN',
+      aiBadge: 'Mshauri wa AI',
+      aiCta: 'Fungua AI',
+      items: {
+        businessDashboard: {
+          title: 'Dashibodi ya Biashara',
+          desc: 'Chati, mwenendo na takwimu kamili',
+        },
+        sales: {
+          title: 'Mauzo',
+          desc: 'Rekodi mauzo na risiti haraka',
+        },
+        inventory: {
+          title: 'Stoo (Inventory)',
+          desc: 'Bidhaa, idadi na tahadhari za stoo',
+        },
+        debts: {
+          title: 'Madeni',
+          desc: 'Fuatilia madeni ya wateja na biashara',
+        },
+        myBusinessBrain: {
+          title: 'MY BUSINESS BRAIN',
+          desc: 'Ushauri na majibu sahihi kutoka kwenye data halisi za biashara yako.',
+        },
+        scanOrodha: {
+          title: 'SCAN ORODHA',
+          desc: 'Piga picha orodha kuongeza stoo haraka',
+        },
+        growthEngine: {
+          title: 'NEXORA GROWTH ENGINE',
+          desc: 'Alama ya ukuaji na vipaumbele vya wiki',
+        },
+        liveTracking: {
+          title: 'Ufuatiliaji wa Moja kwa Moja',
+          desc: 'Ramani ya mizigo na usafirishaji',
+        },
+        nexoraConnect: {
+          title: 'NEXORA CONNECT',
+          desc: 'Ujumbe wa moja kwa moja na mtandao wako',
+        },
+      },
+    },
     recentActivityTitle: 'Shughuli za Hivi Karibuni',
     recentActivitySubtitle: 'Rekodi za moja kwa moja za mauzo, wateja, stoo, oda, na mizigo.',
     filters: {

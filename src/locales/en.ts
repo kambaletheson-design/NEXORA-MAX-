@@ -1553,6 +1553,8 @@ export const en = {
     pushDisabledNotice: 'Push notifications disabled for this workspace.',
     deviceActiveLabel: 'Active',
     deviceRemoveLabel: 'Remove',
+    pushDiagnosticsTitle: 'Push & TWA Diagnostics',
+    pushDiagnosticsRefresh: 'Refresh',
   },
   guard: {
     brand: 'NEXORA GUARD',
@@ -1879,6 +1881,51 @@ export const en = {
     hideDailyBrief: 'Hide Daily Brief',
     showDailyBrief: 'Daily AI Brief',
     openAiAdvisor: 'Open AI Advisor',
+    mainFeatures: {
+      heading: 'Main Features',
+      subtitle: 'Quick access to every core tool for your business.',
+      aiLabel: 'MY BUSINESS BRAIN',
+      aiBadge: 'AI Advisor',
+      aiCta: 'Open AI',
+      items: {
+        businessDashboard: {
+          title: 'Business Dashboard',
+          desc: 'Charts, trends, and full analytics',
+        },
+        sales: {
+          title: 'Sales',
+          desc: 'Record sales and receipts fast',
+        },
+        inventory: {
+          title: 'Inventory (Stoo)',
+          desc: 'Products, stock levels, and alerts',
+        },
+        debts: {
+          title: 'Debts',
+          desc: 'Track customer and business debts',
+        },
+        myBusinessBrain: {
+          title: 'MY BUSINESS BRAIN',
+          desc: 'Smart insights and answers powered by your real business data.',
+        },
+        scanOrodha: {
+          title: 'SCAN ORODHA',
+          desc: 'Snap a list to add stock faster',
+        },
+        growthEngine: {
+          title: 'NEXORA GROWTH ENGINE',
+          desc: 'Growth score and weekly priorities',
+        },
+        liveTracking: {
+          title: 'Live Tracking',
+          desc: 'Real-time shipment and delivery map',
+        },
+        nexoraConnect: {
+          title: 'NEXORA CONNECT',
+          desc: 'Direct messages with your network',
+        },
+      },
+    },
     recentActivityTitle: 'Recent Business Activity',
     recentActivitySubtitle: 'Real-time ledger, customer, stock, order, and shipment feed.',
     filters: {

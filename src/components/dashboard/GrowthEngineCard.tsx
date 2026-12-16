@@ -97,25 +97,30 @@ export function GrowthEngineCard() {
   return (
     <section
       aria-label={t('growthEngine.title')}
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5"
+      className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-[0_2px_10px_rgba(16,27,53,0.04)]"
     >
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="min-w-0 flex-1 space-y-2">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h2 className="text-sm sm:text-base font-display font-bold tracking-tight text-[#101B35] dark:text-white">
-              {t('growthEngine.title')}
-            </h2>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              {t('growthEngine.subtitle')}
-            </span>
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-950/60 border border-teal-200/80 dark:border-teal-800/80 text-[#079B87] dark:text-teal-300 flex items-center justify-center shrink-0">
+              <TrendingUp className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-display font-bold tracking-tight text-[#101B35] dark:text-white leading-tight">
+                {t('growthEngine.title')}
+              </h2>
+              <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                {t('growthEngine.subtitle')}
+              </span>
+            </div>
           </div>
 
-          <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed max-w-3xl">
+          <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed max-w-3xl">
             {headlineInsight.text}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between md:justify-end gap-4 shrink-0 pt-2 md:pt-0 border-t md:border-t-0 border-slate-100 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between md:justify-end gap-4 shrink-0 pt-3 md:pt-0 border-t md:border-t-0 border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <div className={`text-end ${indicatorColor}`}>
               <div className="flex items-baseline gap-1 font-mono tabular-nums">
@@ -140,7 +145,7 @@ export function GrowthEngineCard() {
           <button
             type="button"
             onClick={() => navigate('/growth-engine')}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-lg bg-[#079B87] hover:bg-[#068271] text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 shadow-xs active:scale-[0.98] transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40"
           >
             <span>{t('growthEngine.ctaButton')}</span>
             <ArrowRight className="w-4 h-4 shrink-0" />

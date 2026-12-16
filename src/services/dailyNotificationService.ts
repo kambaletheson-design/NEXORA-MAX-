@@ -727,11 +727,276 @@ export async function markAllBusinessNotificationsAsRead(
   }
 }
 
+export type PushErrorCode =
+  | 'unsupported_browser'
+  | 'insecure_context'
+  | 'iframe_blocked'
+  | 'webview_unsupported'
+  | 'push_manager_missing'
+  | 'permission_denied_preexisting'
+  | 'permission_denied_prompt'
+  | 'permission_dismissed_or_suppressed'
+  | 'permission_exception'
+  | 'vapid_missing'
+  | 'vapid_invalid'
+  | 'sw_register_failed'
+  | 'sw_activation_timeout'
+  | 'fcm_unsupported'
+  | 'fcm_get_token_failed'
+  | 'no_token_returned'
+  | 'firestore_save_failed';
+
+export interface PushEnvironmentDiagnostics {
+  origin: string;
+  isSecureContext: boolean;
+  isIframe: boolean;
+  isAndroid: boolean;
+  isWebView: boolean;
+  isStandalone: boolean;
+  isTwa: boolean;
+  twaPackage: string | null;
+  hasNotificationApi: boolean;
+  hasServiceWorker: boolean;
+  hasPushManager: boolean;
+  notificationPermission: NotificationPermission | 'unsupported';
+  permissionsApiState: 'granted' | 'denied' | 'prompt' | 'unavailable';
+  vapidConfigured: boolean;
+  vapidValidFormat: boolean;
+  swState: 'activated' | 'installing' | 'waiting' | 'unregistered' | 'unsupported';
+}
+
 export interface EnablePushResult {
   permission: NotificationPermission | 'unsupported';
   fcmToken: string | null;
   vapidConfigured: boolean;
   message: string;
+  errorCode?: PushErrorCode;
+  errorDetail?: string;
+  diagnostics?: PushEnvironmentDiagnostics;
+}
+
+const FCM_SW_URL = '/firebase-messaging-sw.js';
+const FCM_SW_SCOPE = '/firebase-cloud-messaging-push-scope';
+
+function isValidVapidPublicKeyFormat(key: string): boolean {
+  const clean = key.trim();
+  if (!clean || clean.length < 80 || clean.length > 100) return false;
+  try {
+    const padded = clean.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (padded.length % 4)) % 4;
+    const raw = atob(padded + '='.repeat(padLen));
+    return raw.length === 65 && raw.charCodeAt(0) === 4;
+  } catch {
+    return false;
+  }
+}
+
+export async function queryPermissionsApiNotifications(): Promise<
+  'granted' | 'denied' | 'prompt' | 'unavailable'
+> {
+  if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
+    return 'unavailable';
+  }
+  try {
+    const status = await navigator.permissions.query({
+      name: 'notifications' as PermissionName,
+    });
+    if (status.state === 'granted' || status.state === 'denied' || status.state === 'prompt') {
+      return status.state;
+    }
+    return 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+export async function getPushEnvironmentDiagnostics(): Promise<PushEnvironmentDiagnostics> {
+  const hasWindow = typeof window !== 'undefined';
+  const hasNav = typeof navigator !== 'undefined';
+  const ua = hasNav ? navigator.userAgent || '' : '';
+  const origin = hasWindow ? window.location.origin : '';
+  const isSecureContext = hasWindow ? Boolean(window.isSecureContext) : false;
+
+  let isIframe = false;
+  if (hasWindow) {
+    try {
+      isIframe = window.self !== window.top;
+    } catch {
+      isIframe = true;
+    }
+  }
+
+  const referrer = typeof document !== 'undefined' ? document.referrer || '' : '';
+  const twaMatch = referrer.match(/^android-app:\/\/([^/?#]+)/i);
+  const twaPackage = twaMatch ? twaMatch[1] : null;
+  const isTwa = Boolean(twaPackage);
+  const isAndroid = /Android/i.test(ua);
+  const isWebView =
+    isAndroid &&
+    (/; wv\)/i.test(ua) || (/\bVersion\/\d+\.\d+/i.test(ua) && !/Chrome\/\d+/i.test(ua)));
+
+  let isStandalone = false;
+  if (hasWindow && typeof window.matchMedia === 'function') {
+    try {
+      isStandalone =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches;
+    } catch {
+      isStandalone = false;
+    }
+  }
+
+  const hasNotificationApi = hasWindow && typeof Notification !== 'undefined';
+  const hasServiceWorker = hasNav && 'serviceWorker' in navigator;
+  const hasPushManager = hasWindow && 'PushManager' in window;
+  const notificationPermission: NotificationPermission | 'unsupported' = hasNotificationApi
+    ? Notification.permission
+    : 'unsupported';
+
+  const permissionsApiState = await queryPermissionsApiNotifications();
+  const vapidKey = getResolvedVapidPublicKey();
+  const vapidConfigured = Boolean(vapidKey);
+  const vapidValidFormat = vapidConfigured ? isValidVapidPublicKeyFormat(vapidKey) : false;
+
+  let swState: PushEnvironmentDiagnostics['swState'] = hasServiceWorker
+    ? 'unregistered'
+    : 'unsupported';
+  if (hasServiceWorker) {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration(FCM_SW_SCOPE);
+      if (reg?.active?.state === 'activated') {
+        swState = 'activated';
+      } else if (reg?.waiting) {
+        swState = 'waiting';
+      } else if (reg?.installing) {
+        swState = 'installing';
+      } else if (reg?.active) {
+        swState = 'activated';
+      }
+    } catch {
+      swState = 'unregistered';
+    }
+  }
+
+  return {
+    origin,
+    isSecureContext,
+    isIframe,
+    isAndroid,
+    isWebView,
+    isStandalone,
+    isTwa,
+    twaPackage,
+    hasNotificationApi,
+    hasServiceWorker,
+    hasPushManager,
+    notificationPermission,
+    permissionsApiState,
+    vapidConfigured,
+    vapidValidFormat,
+    swState,
+  };
+}
+
+/**
+ * Calls Notification.requestPermission() synchronously inside the caller's user gesture
+ * (no preceding awaits!) with support for both Promise and legacy callback signatures.
+ */
+function requestNotificationPermissionSafe(): Promise<NotificationPermission> {
+  return new Promise<NotificationPermission>((resolve, reject) => {
+    try {
+      const maybePromise = Notification.requestPermission((cbResult) => {
+        resolve(cbResult);
+      });
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(resolve, reject);
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+async function waitForServiceWorkerActive(
+  registration: ServiceWorkerRegistration,
+  timeoutMs = 10_000,
+): Promise<ServiceWorkerRegistration> {
+  if (registration.active?.state === 'activated') {
+    return registration;
+  }
+
+  const pendingWorker = registration.installing || registration.waiting || registration.active;
+  if (!pendingWorker) {
+    return registration;
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      pendingWorker.removeEventListener('statechange', onStateChange);
+      if (err) reject(err);
+      else resolve();
+    };
+
+    const onStateChange = () => {
+      if (pendingWorker.state === 'activated') {
+        finish();
+      } else if (pendingWorker.state === 'redundant') {
+        finish(new Error('Service worker became redundant before activation.'));
+      }
+    };
+
+    const timer = window.setTimeout(() => {
+      if (registration.active?.state === 'activated') {
+        finish();
+      } else {
+        finish(new Error(`Service worker activation timed out (state=${pendingWorker.state}).`));
+      }
+    }, timeoutMs);
+
+    pendingWorker.addEventListener('statechange', onStateChange);
+    onStateChange();
+  });
+
+  return registration;
+}
+
+function buildPermissionDeniedMessage(diag: PushEnvironmentDiagnostics, preExisting: boolean): string {
+  const ctx = diag.isTwa
+    ? `Android TWA (${diag.twaPackage || 'verified app'})`
+    : diag.isStandalone
+      ? 'installed app'
+      : 'browser';
+  const permPair =
+    diag.permissionsApiState !== 'unavailable'
+      ? `Notification.permission="${diag.notificationPermission}", Permissions API="${diag.permissionsApiState}"`
+      : `Notification.permission="${diag.notificationPermission}"`;
+
+  if (diag.isTwa) {
+    return preExisting
+      ? `Notifications are blocked for ${diag.origin} inside ${ctx} (${permPair}). Open App Info > Permissions > Notifications AND Chrome Site Settings for this domain to allow notifications. If already enabled in Android, verify the installed APK signing SHA-256 matches assetlinks.json (Play App Signing key) and Notification Delegation is enabled in the TWA build.`
+      : `Permission was denied inside ${ctx} (${permPair}). Enable notifications for ${diag.origin} in Chrome Site Settings and verify Digital Asset Links / Notification Delegation for this APK signing certificate.`;
+  }
+
+  return preExisting
+    ? `Browser notifications are blocked for ${diag.origin} (${permPair}). Enable notifications in your browser site settings and tap Enable again.`
+    : `Notification permission was denied by the ${ctx} (${permPair}). Please allow notifications for ${diag.origin} in site settings.`;
+}
+
+function buildPermissionSuppressedMessage(diag: PushEnvironmentDiagnostics): string {
+  const permPair =
+    diag.permissionsApiState !== 'unavailable'
+      ? `Notification.permission="${diag.notificationPermission}", Permissions API="${diag.permissionsApiState}"`
+      : `Notification.permission="${diag.notificationPermission}"`;
+
+  if (diag.isTwa) {
+    return `The notification prompt did not grant permission in Android TWA (${permPair}) on ${diag.origin}. Even when Android App Notifications are enabled, Chrome requires either (1) TWA Notification Delegation enabled in the APK build with matching Play App Signing SHA-256 in assetlinks.json, or (2) Chrome Site Settings permission for ${diag.origin} set to Allow.`;
+  }
+
+  return `The browser did not grant notification permission (${permPair}) on ${diag.origin}. The prompt may have been dismissed, ignored, or suppressed by browser/site settings. Tap Enable again and choose Allow.`;
 }
 
 export async function registerWebPushDevice(params: {
@@ -743,150 +1008,339 @@ export async function registerWebPushDevice(params: {
       permission: 'unsupported',
       fcmToken: null,
       vapidConfigured: false,
-      message: 'Browser notifications are not supported in this environment.',
+      errorCode: 'unsupported_browser',
+      message: 'The Notification API is not available in this browser or runtime.',
     };
   }
 
   const vapidKey = getResolvedVapidPublicKey();
+  const vapidConfigured = Boolean(vapidKey);
+  const vapidValidFormat = vapidConfigured ? isValidVapidPublicKeyFormat(vapidKey) : false;
+
+  // Synchronous pre-checks BEFORE calling Notification.requestPermission()
+  // so we never break the user gesture token required by Chrome / Android TWA.
+  let isIframe = false;
+  try {
+    isIframe = window.self !== window.top;
+  } catch {
+    isIframe = true;
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isAndroid = /Android/i.test(ua);
+  const isWebView =
+    isAndroid &&
+    (/; wv\)/i.test(ua) || (/\bVersion\/\d+\.\d+/i.test(ua) && !/Chrome\/\d+/i.test(ua)));
+
+  if (!window.isSecureContext) {
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    return {
+      permission: Notification.permission,
+      fcmToken: null,
+      vapidConfigured,
+      errorCode: 'insecure_context',
+      errorDetail: `origin=${window.location.origin}`,
+      diagnostics,
+      message: `Push notifications require HTTPS (secure context). Current origin: ${window.location.origin}.`,
+    };
+  }
+
+  if (isIframe) {
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    return {
+      permission: Notification.permission,
+      fcmToken: null,
+      vapidConfigured,
+      errorCode: 'iframe_blocked',
+      errorDetail: `origin=${window.location.origin}`,
+      diagnostics,
+      message: `Browsers block notification prompts inside embedded preview iframes. Open ${window.location.origin} directly in Chrome or the installed NexoraMax app.`,
+    };
+  }
+
+  if (isWebView || !('PushManager' in window)) {
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    return {
+      permission: Notification.permission,
+      fcmToken: null,
+      vapidConfigured,
+      errorCode: isWebView ? 'webview_unsupported' : 'push_manager_missing',
+      errorDetail: `isWebView=${isWebView}, hasPushManager=${'PushManager' in window}`,
+      diagnostics,
+      message: isWebView
+        ? 'This app is currently running inside an Android WebView, which does not support Web Push / FCM. Open via Google Chrome or a verified Chrome Trusted Web Activity (TWA).'
+        : 'This browser does not expose PushManager, which is required for Firebase Cloud Messaging web push.',
+    };
+  }
 
   let permission: NotificationPermission = Notification.permission;
   if (permission === 'denied') {
+    const diagnostics = await getPushEnvironmentDiagnostics();
     return {
       permission: 'denied',
       fcmToken: null,
-      vapidConfigured: Boolean(vapidKey),
-      message:
-        'Browser notifications are blocked for this site. Please enable notifications in your browser site settings.',
+      vapidConfigured,
+      errorCode: 'permission_denied_preexisting',
+      errorDetail: `Notification.permission=denied, permissionsApi=${diagnostics.permissionsApiState}`,
+      diagnostics,
+      message: buildPermissionDeniedMessage(diagnostics, true),
     };
   }
+
   if (permission === 'default') {
-    permission = await Notification.requestPermission();
-  }
-
-  if (permission !== 'granted') {
-    return {
-      permission,
-      fcmToken: null,
-      vapidConfigured: Boolean(vapidKey),
-      message: 'Notification permission was not granted by the browser.',
-    };
-  }
-
-  let swRegistration: ServiceWorkerRegistration | undefined;
-  if ('serviceWorker' in navigator) {
     try {
-      swRegistration = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
-        scope: '/firebase-cloud-messaging-push-scope',
-      });
-    } catch (swErr) {
-      logDevWarn('FCM Service Worker registration', swErr);
+      // Called immediately with zero preceding awaits to keep the user gesture active!
+      permission = await requestNotificationPermissionSafe();
+    } catch (permErr) {
+      const errMsg = permErr instanceof Error ? permErr.message : String(permErr);
+      const diagnostics = await getPushEnvironmentDiagnostics();
+      return {
+        permission: Notification.permission,
+        fcmToken: null,
+        vapidConfigured,
+        errorCode: 'permission_exception',
+        errorDetail: errMsg,
+        diagnostics,
+        message: `Failed while requesting notification permission: ${errMsg}`,
+      };
     }
   }
 
-  const messagingSupported = await isMessagingSupported().catch(() => false);
-  if (!messagingSupported || !vapidKey) {
+  if (permission !== 'granted') {
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    const isDenied = permission === 'denied';
+    return {
+      permission,
+      fcmToken: null,
+      vapidConfigured,
+      errorCode: isDenied ? 'permission_denied_prompt' : 'permission_dismissed_or_suppressed',
+      errorDetail: `returned=${permission}, Notification.permission=${diagnostics.notificationPermission}, permissionsApi=${diagnostics.permissionsApiState}`,
+      diagnostics,
+      message: isDenied
+        ? buildPermissionDeniedMessage(diagnostics, false)
+        : buildPermissionSuppressedMessage(diagnostics),
+    };
+  }
+
+  if (!vapidConfigured || !vapidValidFormat) {
+    const diagnostics = await getPushEnvironmentDiagnostics();
     return {
       permission: 'granted',
       fcmToken: null,
-      vapidConfigured: Boolean(vapidKey),
-      message: vapidKey
-        ? 'Permission granted; browser messaging fallback active.'
-        : 'Browser notifications enabled.',
+      vapidConfigured,
+      errorCode: vapidConfigured ? 'vapid_invalid' : 'vapid_missing',
+      errorDetail: vapidConfigured
+        ? `length=${vapidKey.length} (expected 65-byte uncompressed P-256 base64url key)`
+        : 'VITE_FIREBASE_VAPID_KEY is empty',
+      diagnostics,
+      message: vapidConfigured
+        ? 'The configured Firebase VAPID public key has an invalid format. Check VITE_FIREBASE_VAPID_KEY.'
+        : 'Firebase VAPID public key (VITE_FIREBASE_VAPID_KEY) is missing.',
+    };
+  }
+
+  if (!('serviceWorker' in navigator)) {
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    return {
+      permission: 'granted',
+      fcmToken: null,
+      vapidConfigured: true,
+      errorCode: 'sw_register_failed',
+      errorDetail: 'navigator.serviceWorker unavailable',
+      diagnostics,
+      message: 'Service workers are not available in this browser, so FCM push tokens cannot be created.',
+    };
+  }
+
+  let swRegistration: ServiceWorkerRegistration;
+  try {
+    swRegistration = await navigator.serviceWorker.register(FCM_SW_URL, {
+      scope: FCM_SW_SCOPE,
+      updateViaCache: 'none',
+    });
+  } catch (swErr) {
+    const errMsg = swErr instanceof Error ? swErr.message : String(swErr);
+    logDevWarn('FCM Service Worker registration', swErr);
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    return {
+      permission: 'granted',
+      fcmToken: null,
+      vapidConfigured: true,
+      errorCode: 'sw_register_failed',
+      errorDetail: errMsg,
+      diagnostics,
+      message: `Failed to register Firebase Messaging Service Worker (${FCM_SW_URL}): ${errMsg}`,
     };
   }
 
   try {
-    const messaging = getMessaging(getApp());
-    const token = await getToken(messaging, {
-      vapidKey,
-      ...(swRegistration ? { serviceWorkerRegistration: swRegistration } : {}),
-    });
-
-    if (token && token.length >= 10) {
-      const tokenOwnerUid = auth.currentUser?.uid || params.ownerId;
-      const tokenId = `fcm_${tokenOwnerUid}_${hashTokenShort(token)}`;
-      const tokenRef = doc(db, 'fcm_tokens', tokenId);
-      const existing = await safeGetExistingDoc(tokenRef);
-      const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
-
-      const payload: Record<string, unknown> = {
-        id: tokenId,
-        ownerId: tokenOwnerUid,
-        businessId: params.businessId,
-        token: clampStr(token, 1024),
-        platform: isMobile ? 'mobile_web' : 'web',
-        userAgent: clampStr(navigator.userAgent || '', 300),
-        enabled: true,
-        updatedAt: serverTimestamp(),
-      };
-
-      const tokenUpdate = {
-        businessId: payload.businessId,
-        token: payload.token,
-        platform: payload.platform,
-        userAgent: payload.userAgent,
-        enabled: true,
-        updatedAt: serverTimestamp(),
-      };
-      if (existing?.exists()) {
-        const existingTokenData = existing.data() as Record<string, unknown> | undefined;
-        const cleanUpdate = buildCleanUpdatePayload(
-          existingTokenData,
-          tokenUpdate,
-          ALLOWED_FCM_TOKEN_KEYS,
-        );
-        await updateDoc(tokenRef, cleanUpdate);
-      } else {
-        try {
-          await setDoc(tokenRef, {
-            ...payload,
-            createdAt: serverTimestamp(),
-          });
-        } catch (tokenCreateErr) {
-          const serverCheck = await safeGetExistingDocFromServer(tokenRef);
-          if (serverCheck?.exists()) {
-            const serverData = serverCheck.data() as Record<string, unknown> | undefined;
-            const cleanUpdate = buildCleanUpdatePayload(
-              serverData,
-              tokenUpdate,
-              ALLOWED_FCM_TOKEN_KEYS,
-            );
-            await updateDoc(tokenRef, cleanUpdate);
-          } else {
-            throw tokenCreateErr;
-          }
-        }
-      }
-
-      // Remove previous rotated token document for this browser device if token changed
-      try {
-        const storageKey = `nexora_last_fcm_token_id_${tokenOwnerUid}`;
-        const prevTokenId = window.localStorage.getItem(storageKey);
-        if (prevTokenId && prevTokenId !== tokenId) {
-          await deleteDoc(doc(db, 'fcm_tokens', prevTokenId)).catch(() => {});
-        }
-        window.localStorage.setItem(storageKey, tokenId);
-      } catch {
-        // Ignore storage / cleanup failures
-      }
-
-      return {
-        permission: 'granted',
-        fcmToken: token,
-        vapidConfigured: true,
-        message: 'Firebase Cloud Messaging push notifications activated for this device.',
-      };
-    }
-  } catch (err) {
-    logDevWarn('FCM getToken failed, using browser Notification fallback', err);
+    swRegistration = await waitForServiceWorkerActive(swRegistration, 12_000);
+  } catch (activeErr) {
+    const errMsg = activeErr instanceof Error ? activeErr.message : String(activeErr);
+    logDevWarn('FCM Service Worker activation', activeErr);
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    return {
+      permission: 'granted',
+      fcmToken: null,
+      vapidConfigured: true,
+      errorCode: 'sw_activation_timeout',
+      errorDetail: errMsg,
+      diagnostics,
+      message: `Firebase Messaging Service Worker did not finish activating: ${errMsg}`,
+    };
   }
 
-  return {
-    permission: 'granted',
-    fcmToken: null,
-    vapidConfigured: Boolean(vapidKey),
-    message: 'Browser notification permission granted.',
-  };
+  const messagingSupported = await isMessagingSupported().catch(() => false);
+  if (!messagingSupported) {
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    return {
+      permission: 'granted',
+      fcmToken: null,
+      vapidConfigured: true,
+      errorCode: 'fcm_unsupported',
+      errorDetail: 'firebase/messaging isSupported() returned false',
+      diagnostics,
+      message: 'Permission granted, but Firebase Cloud Messaging is not supported by this browser engine.',
+    };
+  }
+
+  let token = '';
+  try {
+    const messaging = getMessaging(getApp());
+    token = await getToken(messaging, {
+      vapidKey,
+      serviceWorkerRegistration: swRegistration,
+    });
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+        ? (err as { code: string }).code
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    const detail = code ? `${code}: ${msg}` : msg;
+    logDevWarn('FCM getToken failed', err);
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    return {
+      permission: 'granted',
+      fcmToken: null,
+      vapidConfigured: true,
+      errorCode: 'fcm_get_token_failed',
+      errorDetail: detail,
+      diagnostics,
+      message: `Permission granted, but FCM token registration failed (${detail}).`,
+    };
+  }
+
+  if (!token || token.length < 10) {
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    return {
+      permission: 'granted',
+      fcmToken: null,
+      vapidConfigured: true,
+      errorCode: 'no_token_returned',
+      errorDetail: 'getToken() returned an empty token string',
+      diagnostics,
+      message: 'Permission granted, but Firebase returned an empty FCM registration token.',
+    };
+  }
+
+  try {
+    const tokenOwnerUid = auth.currentUser?.uid || params.ownerId;
+    const tokenId = `fcm_${tokenOwnerUid}_${hashTokenShort(token)}`;
+    const tokenRef = doc(db, 'fcm_tokens', tokenId);
+    const existing = await safeGetExistingDoc(tokenRef);
+    const platform = diagnosticsPlatformTag();
+
+    const payload: Record<string, unknown> = {
+      id: tokenId,
+      ownerId: tokenOwnerUid,
+      businessId: params.businessId,
+      token: clampStr(token, 1024),
+      platform,
+      userAgent: clampStr(navigator.userAgent || '', 300),
+      enabled: true,
+      updatedAt: serverTimestamp(),
+    };
+
+    const tokenUpdate = {
+      businessId: payload.businessId,
+      token: payload.token,
+      platform: payload.platform,
+      userAgent: payload.userAgent,
+      enabled: true,
+      updatedAt: serverTimestamp(),
+    };
+    if (existing?.exists()) {
+      const existingTokenData = existing.data() as Record<string, unknown> | undefined;
+      const cleanUpdate = buildCleanUpdatePayload(
+        existingTokenData,
+        tokenUpdate,
+        ALLOWED_FCM_TOKEN_KEYS,
+      );
+      await updateDoc(tokenRef, cleanUpdate);
+    } else {
+      try {
+        await setDoc(tokenRef, {
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+      } catch (tokenCreateErr) {
+        const serverCheck = await safeGetExistingDocFromServer(tokenRef);
+        if (serverCheck?.exists()) {
+          const serverData = serverCheck.data() as Record<string, unknown> | undefined;
+          const cleanUpdate = buildCleanUpdatePayload(
+            serverData,
+            tokenUpdate,
+            ALLOWED_FCM_TOKEN_KEYS,
+          );
+          await updateDoc(tokenRef, cleanUpdate);
+        } else {
+          throw tokenCreateErr;
+        }
+      }
+    }
+
+    // Remove previous rotated token document for this browser device if token changed
+    try {
+      const storageKey = `nexora_last_fcm_token_id_${tokenOwnerUid}`;
+      const prevTokenId = window.localStorage.getItem(storageKey);
+      if (prevTokenId && prevTokenId !== tokenId) {
+        await deleteDoc(doc(db, 'fcm_tokens', prevTokenId)).catch(() => {});
+      }
+      window.localStorage.setItem(storageKey, tokenId);
+    } catch {
+      // Ignore storage / cleanup failures
+    }
+
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    return {
+      permission: 'granted',
+      fcmToken: token,
+      vapidConfigured: true,
+      diagnostics,
+      message: 'Firebase Cloud Messaging push notifications activated for this device.',
+    };
+  } catch (saveErr) {
+    const errMsg = saveErr instanceof Error ? saveErr.message : String(saveErr);
+    logDevWarn('FCM token Firestore save failed', saveErr);
+    const diagnostics = await getPushEnvironmentDiagnostics();
+    return {
+      permission: 'granted',
+      fcmToken: token,
+      vapidConfigured: true,
+      errorCode: 'firestore_save_failed',
+      errorDetail: errMsg,
+      diagnostics,
+      message: `FCM token was generated, but saving it to Firestore failed: ${errMsg}`,
+    };
+  }
+}
+
+function diagnosticsPlatformTag(): string {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const ref = typeof document !== 'undefined' ? document.referrer || '' : '';
+  if (ref.startsWith('android-app://')) return 'android_twa';
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return 'mobile_web';
+  return 'web';
 }
 
 export async function refreshPushTokenIfGranted(params: {

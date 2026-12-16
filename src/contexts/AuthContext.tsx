@@ -400,6 +400,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (typeof window === 'undefined' || typeof Notification === 'undefined') return 'unsupported';
     return Notification.permission;
   });
+
+  // Keep notification permission state accurate in Android TWA when user returns from OS settings
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncPermission = () => {
+      if (typeof Notification === 'undefined') {
+        setPushPermissionState('unsupported');
+        return;
+      }
+      setPushPermissionState(Notification.permission);
+    };
+    syncPermission();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncPermission();
+    };
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    let permStatus: PermissionStatus | null = null;
+    let cancelled = false;
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      void navigator.permissions
+        .query({ name: 'notifications' as PermissionName })
+        .then((status) => {
+          if (cancelled) return;
+          permStatus = status;
+          syncPermission();
+          status.onchange = syncPermission;
+        })
+        .catch(() => {
+          // Permissions API unavailable in some runtimes
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (permStatus) {
+        permStatus.onchange = null;
+      }
+    };
+  }, []);
   const [foregroundPushToast, setForegroundPushToast] = useState<{
     title: string;
     body: string;
@@ -2435,7 +2478,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       businessId: activeBusiness.id,
     });
     setPushPermissionState(res.permission);
-    if (res.permission === 'granted' && canAccessModule('reports')) {
+    if (
+      res.permission === 'granted' &&
+      Boolean(res.fcmToken) &&
+      res.errorCode !== 'firestore_save_failed' &&
+      canAccessModule('reports')
+    ) {
       await upsertNotificationPreferences({
         ownerId: activeBusiness.ownerId,
         business: activeBusiness,

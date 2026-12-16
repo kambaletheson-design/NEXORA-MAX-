@@ -99,7 +99,7 @@ export function ModuleStatCard({
   return (
     <Tag
       {...(interactive ? { type: 'button' as const, onClick } : {})}
-      className={`group relative overflow-hidden text-start w-full p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 nx-card-hover ${theme.cardHoverBorder} ${
+      className={`group relative overflow-hidden text-start w-full p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_2px_10px_rgba(16,27,53,0.04)] nx-card-hover ${theme.cardHoverBorder} ${
         interactive ? 'cursor-pointer focus:outline-none focus-visible:ring-2 ' + theme.focusRing : ''
       } ${className}`}
     >
