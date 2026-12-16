@@ -27,6 +27,7 @@ import {
   ShieldAlert,
   Smartphone,
   Sparkles,
+  Trash2,
   TrendingUp,
   Wallet,
   X,
@@ -170,6 +171,7 @@ export function DailyNotificationsPage() {
     markAllBusinessNotificationsRead,
     resolveAlert,
     dismissAlert,
+    deleteAlert,
     enablePushNotifications,
     disablePushNotifications,
   } = useAuth();
@@ -217,6 +219,7 @@ export function DailyNotificationsPage() {
   const [aiAdviceByAlertId, setAiAdviceByAlertId] = useState<Record<string, SmartAlertAiAdviceResult>>({});
   const [aiAlertBusyId, setAiAlertBusyId] = useState<string | null>(null);
   const [aiErrorMsg, setAiErrorMsg] = useState<string | null>(null);
+  const [pushTestBusy, setPushTestBusy] = useState(false);
 
   // Multi-business portfolio state
   const [multiPortfolio, setMultiPortfolio] = useState<MultiBusinessSmartAlertPortfolio | null>(null);
@@ -715,6 +718,86 @@ export function DailyNotificationsPage() {
       setActionError(getFriendlyErrorMessage(err));
     } finally {
       setAlertBusyId(null);
+    }
+  };
+
+  const handleDeleteAlert = async (alert: BusinessNotification) => {
+    setAlertBusyId(alert.id);
+    setActionError(null);
+    setLocalClosedIds((prev) => ({ ...prev, [alert.id]: 'dismissed' }));
+    try {
+      if (persistedById.has(alert.id)) {
+        await deleteAlert(alert.id);
+      }
+    } catch (err) {
+      setLocalClosedIds((prev) => {
+        const copy = { ...prev };
+        delete copy[alert.id];
+        return copy;
+      });
+      setActionError(getFriendlyErrorMessage(err));
+    } finally {
+      setAlertBusyId(null);
+    }
+  };
+
+  const handleSendPushTest = async () => {
+    if (!user || !activeBusiness || pushTestBusy) return;
+    if (activeTokens.length === 0) {
+      setPushStatusMsg(t('dailyNotifications.pushTestNoDevices'));
+      return;
+    }
+    setPushTestBusy(true);
+    setPushStatusMsg(null);
+    setActionError(null);
+    try {
+      const idToken = await user.getIdToken();
+      const testTitle = `NEXORA MAX · ${activeBusiness.name}`;
+      const testBody =
+        language === 'sw'
+          ? 'Jaribio la arifa za push limefika kwa mafanikio.'
+          : language === 'fr'
+            ? 'Notification push de test reçue avec succès.'
+            : 'Push notification test delivered successfully.';
+      const res = await fetch('/api/notifications/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          title: testTitle,
+          body: testBody,
+          category: 'system',
+          route: '/alerts?tab=settings',
+          businessId: activeBusiness.id,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        sentCount?: number;
+        successCount?: number;
+        invalidTokenIds?: string[];
+        mode?: string;
+        error?: string;
+      };
+      if (Array.isArray(json.invalidTokenIds) && json.invalidTokenIds.length > 0) {
+        await Promise.allSettled(json.invalidTokenIds.map((tokId) => removePushToken(tokId)));
+      }
+      if (res.status === 503 || json.mode === 'missing_service_account') {
+        setPushStatusMsg(t('dailyNotifications.pushTestUnconfigured'));
+      } else if (res.ok && Number(json.sentCount || json.successCount || 0) > 0) {
+        setPushStatusMsg(
+          t('dailyNotifications.pushTestSuccess', {
+            count: Number(json.sentCount || json.successCount || 0),
+          }),
+        );
+      } else {
+        setPushStatusMsg(json.error || t('dailyNotifications.pushTestFailed'));
+      }
+    } catch {
+      setPushStatusMsg(t('dailyNotifications.pushTestFailed'));
+    } finally {
+      setPushTestBusy(false);
     }
   };
 
@@ -1357,6 +1440,18 @@ export function DailyNotificationsPage() {
                         <X className="w-3.5 h-3.5" />
                         <span>{t('smartAlerts.actions.dismiss')}</span>
                       </button>
+
+                      {persistedById.has(alert.id) && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleDeleteAlert(alert)}
+                          className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/60 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t('smartAlerts.actions.delete')}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -2984,6 +3079,16 @@ export function DailyNotificationsPage() {
                           <span>{t('notificationCenter.markRead')}</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        disabled={alertBusyId === notif.id}
+                        onClick={() => void handleDeleteAlert(notif)}
+                        aria-label={t('notificationCenter.deleteLabel')}
+                        title={t('notificationCenter.deleteLabel')}
+                        className="inline-flex items-center justify-center w-9 min-h-[38px] rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
                 );
@@ -3382,6 +3487,16 @@ export function DailyNotificationsPage() {
               >
                 <RefreshCw className={`w-4 h-4 ${generatingDailyReport ? 'animate-spin' : ''}`} />
                 <span>{t('dailyNotifications.sendTestBtn')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleSendPushTest()}
+                disabled={pushTestBusy || activeTokens.length === 0}
+                className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-950/70 disabled:opacity-50"
+              >
+                <BellRing className={`w-4 h-4 ${pushTestBusy ? 'animate-pulse' : ''}`} />
+                <span>{t('dailyNotifications.sendPushTestBtn')}</span>
               </button>
             </div>
 

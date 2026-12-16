@@ -1,10 +1,12 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDocs,
   limit,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -206,6 +208,110 @@ export async function dismissBusinessNotification(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `business_notifications/${notifId}`);
+  }
+}
+
+export async function deleteBusinessNotification(notifId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'business_notifications', notifId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `business_notifications/${notifId}`);
+  }
+}
+
+export async function emitNewSaleNotification(params: {
+  businessId: string;
+  businessName: string;
+  ownerId: string;
+  saleId: string;
+  invoiceNumber?: string;
+  customerName: string;
+  totalAmountFormatted: string;
+  totalAmount: number;
+  currency: string;
+  reportDate: string;
+  language: SupportedLanguage;
+  preferences?: NotificationPreferences | null;
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (params.preferences && params.preferences.categories?.salesReports === false) return;
+
+  const invoiceLabel = clampStr(params.invoiceNumber || params.saleId.slice(-6), 40);
+  const cust = clampStr(params.customerName || 'Customer', 80);
+  const amt = clampStr(params.totalAmountFormatted, 48);
+
+  const title =
+    params.language === 'sw'
+      ? `Mauzo mapya · ${invoiceLabel}`
+      : params.language === 'fr'
+        ? `Nouvelle vente · ${invoiceLabel}`
+        : `New sale · ${invoiceLabel}`;
+  const message =
+    params.language === 'sw'
+      ? `${cust} amenunua kwa ${amt} (${params.businessName}).`
+      : params.language === 'fr'
+        ? `${cust} a effectué un achat de ${amt} (${params.businessName}).`
+        : `${cust} completed a purchase of ${amt} (${params.businessName}).`;
+
+  const notifId = `sale_${params.businessId}_${params.saleId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  const route = `/sales?view=receipts&search=${encodeURIComponent(invoiceLabel)}`;
+
+  let pushDelivered = false;
+  if (params.preferences?.pushEnabled) {
+    try {
+      const idToken = await user.getIdToken();
+      const pushRes = await fetch('/api/notifications/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          title,
+          body: message,
+          category: 'sales_report',
+          route,
+          businessId: params.businessId,
+          notificationId: notifId,
+        }),
+      });
+      if (pushRes.ok) {
+        const json = (await pushRes.json().catch(() => ({}))) as { successCount?: number };
+        pushDelivered = Number(json.successCount || 0) > 0;
+      }
+    } catch {
+      // Push backend is optional; in-app Firestore notification still persists cleanly
+    }
+  }
+
+  try {
+    await setDoc(doc(db, 'business_notifications', notifId), {
+      id: notifId,
+      ownerId: params.ownerId,
+      businessId: params.businessId,
+      businessName: clampStr(params.businessName, 120),
+      reportId: `sale_${params.saleId}`.slice(0, 120),
+      reportDate: clampStr(params.reportDate, 10),
+      category: 'sales_report',
+      severity: 'success',
+      priority: 'low',
+      status: 'active',
+      relatedEntityType: 'sale',
+      relatedEntityId: clampStr(params.saleId, 160),
+      metricValue: Number.isFinite(params.totalAmount) ? Math.max(0, Math.min(1e12, params.totalAmount)) : 0,
+      currency: params.currency,
+      title: clampStr(title, 180),
+      message: clampStr(message, 600),
+      route: clampStr(route, 200),
+      isRead: false,
+      pushDelivered,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    logDevWarn('New sale notification skipped', err);
   }
 }
 

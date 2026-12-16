@@ -5,12 +5,14 @@ import {
   AlertCircle,
   ArrowRight,
   Bell,
+  BellRing,
   Check,
   CheckCheck,
   CheckCircle2,
   Clock,
   Info,
   Settings,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
@@ -70,9 +72,14 @@ export function NotificationCenter() {
     markAllBusinessNotificationsRead,
     resolveAlert,
     dismissAlert,
+    deleteAlert,
+    pushPermissionState,
+    notificationPreferences,
+    enablePushNotifications,
   } = useAuth();
 
   const [open, setOpen] = useState(false);
+  const [pushEnabling, setPushEnabling] = useState(false);
   const [filterTab, setFilterTab] = useState<AlertFilterTab>('all');
   const [localReadIds, setLocalReadIds] = useState<string[]>([]);
   const [localDismissedIds, setLocalDismissedIds] = useState<string[]>([]);
@@ -226,6 +233,29 @@ export function NotificationCenter() {
     void markAllBusinessNotificationsRead();
   };
 
+  const handleDelete = (alert: BusinessNotification) => {
+    const nextRead = Array.from(new Set([...localReadIds, alert.id]));
+    const nextDismissed = Array.from(new Set([...localDismissedIds, alert.id]));
+    setLocalReadIds(nextRead);
+    setLocalDismissedIds(nextDismissed);
+    persistLocalState(nextRead, nextDismissed);
+    if (persistedMap.has(alert.id)) {
+      void deleteAlert(alert.id).catch(() => {
+        // Error surfaced by Firestore handler; keep UI consistent
+      });
+    }
+  };
+
+  const handleEnablePushInline = async () => {
+    if (pushEnabling) return;
+    setPushEnabling(true);
+    try {
+      await enablePushNotifications();
+    } finally {
+      setPushEnabling(false);
+    }
+  };
+
   return (
     <div ref={containerRef} className="relative">
       <button
@@ -292,6 +322,27 @@ export function NotificationCenter() {
               </button>
             </div>
           </div>
+
+          {/* Appropriate opt-in push prompt (only on user tap, never auto-prompted on load) */}
+          {(pushPermissionState === 'default' ||
+            (pushPermissionState === 'granted' && !notificationPreferences?.pushEnabled)) && (
+            <div className="px-3.5 py-2.5 border-b border-teal-200/80 dark:border-teal-900/60 bg-teal-50/70 dark:bg-teal-950/35 flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <BellRing className="w-4 h-4 text-[#079B87] shrink-0" />
+                <span className="text-[11px] font-medium text-slate-800 dark:text-slate-100 leading-tight">
+                  {t('notificationCenter.enablePushBannerTitle')}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={pushEnabling}
+                onClick={() => void handleEnablePushInline()}
+                className="px-2.5 py-1 rounded-lg bg-[#079B87] hover:bg-[#067F6F] text-white text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                {pushEnabling ? '...' : t('notificationCenter.enablePushBannerBtn')}
+              </button>
+            </div>
+          )}
 
           {/* Simplified Filter Tabs */}
           <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
@@ -417,10 +468,21 @@ export function NotificationCenter() {
                           onClick={() => handleDismiss(alert)}
                           aria-label={t('smartAlerts.actions.dismiss')}
                           title={t('smartAlerts.actions.dismiss')}
-                          className="p-1 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-white/70 dark:hover:bg-slate-800"
+                          className="p-1 rounded-md text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-white/70 dark:hover:bg-slate-800"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
+                        {persistedMap.has(alert.id) && (
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(alert)}
+                            aria-label={t('notificationCenter.deleteLabel')}
+                            title={t('notificationCenter.deleteLabel')}
+                            className="p-1 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-white/70 dark:hover:bg-slate-800"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>

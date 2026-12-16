@@ -315,7 +315,9 @@ export const sendPushRequestSchema = z.object({
   body: z.string().trim().min(1).max(1000),
   route: z.string().max(300).optional(),
   category: z.string().max(64).optional(),
-  tokens: z.array(z.union([z.string().trim().min(10).max(512), pushTokenObjectSchema])).min(1).max(100),
+  businessId: z.string().max(128).optional(),
+  notificationId: z.string().max(260).optional(),
+  tokens: z.array(z.union([z.string().trim().min(10).max(512), pushTokenObjectSchema])).max(100).optional(),
 });
 
 export const messagingNotifyRequestSchema = z.object({

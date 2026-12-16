@@ -49,6 +49,7 @@ import {
 } from '../../shared/pushNotificationEngine';
 import { evaluateSmartBusinessAlerts } from '../../shared/smartAlertsEngine';
 import {
+  deleteBusinessNotification,
   dismissBusinessNotification,
   markNotificationPushDelivered,
   reconcileAndPersistSmartAlerts,
@@ -278,6 +279,7 @@ interface AuthContextValue {
   markAllBusinessNotificationsRead: () => Promise<void>;
   resolveAlert: (notifId: string) => Promise<void>;
   dismissAlert: (notifId: string) => Promise<void>;
+  deleteAlert: (notifId: string) => Promise<void>;
   enablePushNotifications: () => Promise<EnablePushResult>;
   disablePushNotifications: () => Promise<void>;
   dismissForegroundPushToast: () => void;
@@ -2415,6 +2417,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await dismissBusinessNotification(notifId, user?.uid);
   };
 
+  const deleteAlert = async (notifId: string) => {
+    await deleteBusinessNotification(notifId);
+  };
+
   const enablePushNotifications = async () => {
     if (!user || !activeBusiness) {
       return {
@@ -2533,7 +2539,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const handleSwMessage = (event: MessageEvent) => {
       const msg = event.data;
-      if (!msg || msg.type !== 'NEXORA_PUSH_NAVIGATE') return;
+      if (!msg) return;
+      if (msg.type === 'NEXORA_PUSH_TOKEN_REFRESH') {
+        if (
+          user &&
+          activeBusiness &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted' &&
+          notificationPreferences?.pushEnabled
+        ) {
+          void refreshPushTokenIfGranted({
+            ownerId: user.uid,
+            businessId: activeBusiness.id,
+          });
+        }
+        return;
+      }
+      if (msg.type !== 'NEXORA_PUSH_NAVIGATE') return;
       if (
         typeof msg.businessId === 'string' &&
         msg.businessId &&
@@ -2542,7 +2564,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ) {
         void switchBusiness(msg.businessId);
       }
-      if (typeof msg.route === 'string' && msg.route.startsWith('/')) {
+      if (typeof msg.route === 'string' && msg.route.startsWith('/') && !msg.route.startsWith('//')) {
         window.history.pushState({}, '', msg.route);
         window.dispatchEvent(new PopStateEvent('popstate'));
       }
@@ -3038,6 +3060,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       markAllBusinessNotificationsRead,
       resolveAlert,
       dismissAlert,
+      deleteAlert,
       enablePushNotifications,
       disablePushNotifications,
       dismissForegroundPushToast,

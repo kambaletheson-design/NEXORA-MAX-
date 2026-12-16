@@ -47,6 +47,7 @@ import {
 import { computeSalesAggregation } from '../../shared/salesAggregation';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
 import { recordDebtPaymentAtomic, recordSaleAtomic } from '../services/firestoreService';
+import { emitNewSaleNotification } from '../services/smartAlertsService';
 import type { PaymentMethod, Product, Sale } from '../types/domain';
 
 const SALES_PAGE_SIZE = 20;
@@ -95,6 +96,8 @@ export function SalesPage() {
     customers,
     workspaceDataLoading,
     pendingRecordIds,
+    language,
+    notificationPreferences,
   } = useAuth();
   const canEditSellingPrice =
     isActiveBusinessOwner ||
@@ -711,6 +714,22 @@ export function SalesPage() {
       const invoiceLabel = res.invoiceNumber
         ? `${res.invoiceNumber} — ${confirmingSale.effectiveCustomerName} (${fmtMoney(confirmingSale.totalAmount)})`
         : `${confirmingSale.effectiveCustomerName} (${fmtMoney(confirmingSale.totalAmount)})`;
+      if (res.mode === 'synced') {
+        void emitNewSaleNotification({
+          businessId: activeBusiness.id,
+          businessName: activeBusiness.name,
+          ownerId: activeBusiness.ownerId,
+          saleId: res.entityId,
+          invoiceNumber: res.invoiceNumber,
+          customerName: confirmingSale.effectiveCustomerName,
+          totalAmountFormatted: fmtMoney(confirmingSale.totalAmount),
+          totalAmount: confirmingSale.totalAmount,
+          currency: activeBusiness.currency,
+          reportDate: confirmingSale.saleDate || todayBizDate,
+          language,
+          preferences: notificationPreferences,
+        });
+      }
       mutation.applyOutcome(
         res.mode,
         {

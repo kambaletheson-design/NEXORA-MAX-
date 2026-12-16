@@ -16,16 +16,20 @@ const messaging = firebase.messaging();
 
 function buildRouteWithBusiness(rawRoute, businessId) {
   const clean = (rawRoute || '/notifications').trim() || '/notifications';
-  const normalized = clean.startsWith('/') ? clean : '/' + clean;
-  if (!businessId) return normalized;
+  const safeBase =
+    clean.startsWith('/') && !clean.startsWith('//') && !clean.includes('://')
+      ? clean
+      : '/notifications';
+  if (!businessId) return safeBase;
   try {
-    const u = new URL(normalized, self.location.origin);
+    const u = new URL(safeBase, self.location.origin);
+    if (u.origin !== self.location.origin) return '/notifications';
     if (!u.searchParams.get('businessId')) {
       u.searchParams.set('businessId', businessId);
     }
     return u.pathname + u.search + u.hash;
   } catch {
-    return normalized;
+    return '/notifications';
   }
 }
 
@@ -113,6 +117,19 @@ self.addEventListener('notificationclick', function (event) {
         return clients.openWindow(route);
       }
       return undefined;
+    }),
+  );
+});
+
+self.addEventListener('pushsubscriptionchange', function (event) {
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (clientList) {
+      for (let i = 0; i < clientList.length; i += 1) {
+        const client = clientList[i];
+        if (typeof client.postMessage === 'function') {
+          client.postMessage({ type: 'NEXORA_PUSH_TOKEN_REFRESH' });
+        }
+      }
     }),
   );
 });
