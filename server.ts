@@ -64,10 +64,24 @@ export const injectQuery = (url) => url;
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
+    app.get('/.well-known/assetlinks.json', (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.sendFile(path.join(distPath, '.well-known', 'assetlinks.json'), (err) => {
+        if (err && !res.headersSent) {
+          res.status(404).json({ error: 'assetlinks.json not configured yet' });
+        }
+      });
+    });
     app.use(
       express.static(distPath, {
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith(`${path.sep}index.html`) || filePath.endsWith('/index.html')) {
+          if (
+            filePath.endsWith(`${path.sep}index.html`) ||
+            filePath.endsWith('/index.html') ||
+            /(?:sw|registerSW|firebase-messaging-sw)\.js$/.test(filePath) ||
+            /manifest\.(?:json|webmanifest)$/.test(filePath)
+          ) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
             res.setHeader('Pragma', 'no-cache');
             res.setHeader('Expires', '0');

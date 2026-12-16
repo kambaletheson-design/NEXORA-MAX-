@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.nexora_max_ebon.twa",
+        "sha256_cert_fingerprints": ["0B:93:11:B2:98:B2:79:81:27:55:E0:99:43:F5:7B:5F:F8:B3:1A:0E:60:88:95:10:FA:0D:31:51:61:28:22:9A"]
+      }
+    }]

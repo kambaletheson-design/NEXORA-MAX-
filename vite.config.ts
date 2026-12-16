@@ -11,6 +11,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        manifestFilename: 'manifest.json',
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -23,10 +24,12 @@ export default defineConfig(() => {
         },
         manifest: {
           id: '/',
-          name: 'NEXORA MAX — Global Business OS',
+          name: 'NEXORA MAX',
           short_name: 'NEXORA MAX',
           description:
-            'Offline-ready global business operating system for inventory, POS sales, logistics tracking, and social commerce.',
+            'Offline-ready global business operating system for inventory, POS sales, logistics tracking, and AI decision support.',
+          lang: 'en',
+          categories: ['business', 'productivity', 'finance'],
           theme_color: '#0f172a',
           background_color: '#f8fafc',
           display: 'standalone',
@@ -35,19 +38,19 @@ export default defineConfig(() => {
           scope: '/',
           icons: [
             {
-              src: 'pwa-192x192.png',
+              src: '/pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-512x512.png',
+              src: '/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-maskable-512x512.png',
+              src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',

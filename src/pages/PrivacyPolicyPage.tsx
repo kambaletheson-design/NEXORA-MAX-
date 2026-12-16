@@ -15,7 +15,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 import { HeaderLanguageToggle } from '../components/layout/HeaderLanguageToggle';
 
-const CONTACT_EMAIL = 'nexora.apphq@gmail.com';
+const CONTACT_EMAIL = 'nexora.apphp@gmail.com';
 const LAST_UPDATED_DATE = '2026-12-15';
 
 export function PrivacyPolicyPage({ embedded = false }: { embedded?: boolean }) {
