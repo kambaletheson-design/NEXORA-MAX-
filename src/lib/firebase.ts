@@ -29,6 +29,35 @@ import { isDevLoggingEnabled, logDevError, logDevWarn } from './friendlyError';
 const EXPECTED_PROJECT_ID = firebaseConfig.projectId;
 const EXPECTED_AUTH_DOMAIN = firebaseConfig.authDomain;
 
+function normalizeBucketName(raw?: string | null): string {
+  return (raw || '').trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
+}
+
+function isValidStorageBucketName(bucket: string): boolean {
+  return /^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/i.test(bucket);
+}
+
+function resolveConfiguredStorageBucket(): string {
+  const defaultBucket = normalizeBucketName(firebaseConfig.storageBucket);
+  let envBucket: string | undefined;
+  try {
+    envBucket = normalizeBucketName(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET);
+  } catch {
+    // Non-Vite runtime
+  }
+  if (!envBucket) return defaultBucket;
+  if (!isValidStorageBucketName(envBucket)) {
+    logDevWarn(
+      'firebaseConfig',
+      `Ignoring invalid VITE_FIREBASE_STORAGE_BUCKET ("${envBucket}"). Using "${defaultBucket}".`,
+    );
+    return defaultBucket;
+  }
+  return envBucket;
+}
+
+const RESOLVED_STORAGE_BUCKET = resolveConfiguredStorageBucket();
+
 function resolveFirebaseConfig(): FirebaseOptions {
   let envProjectId: string | undefined;
   let envAuthDomain: string | undefined;
@@ -65,7 +94,7 @@ function resolveFirebaseConfig(): FirebaseOptions {
     authDomain: EXPECTED_AUTH_DOMAIN,
     ...(firebaseConfig.databaseURL ? { databaseURL: firebaseConfig.databaseURL } : {}),
     projectId: EXPECTED_PROJECT_ID,
-    storageBucket: firebaseConfig.storageBucket,
+    storageBucket: RESOLVED_STORAGE_BUCKET,
     messagingSenderId: firebaseConfig.messagingSenderId,
     appId: firebaseConfig.appId,
     ...(firebaseConfig.measurementId ? { measurementId: firebaseConfig.measurementId } : {}),
@@ -182,7 +211,7 @@ function initResilientFirestore(): Firestore {
   return getFirestore(app, firebaseConfig.firestoreDatabaseId);
 }
 
-const RAW_STORAGE_BUCKET = (firebaseConfig.storageBucket || '').trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
+const RAW_STORAGE_BUCKET = RESOLVED_STORAGE_BUCKET;
 const STORAGE_BUCKET_URL = RAW_STORAGE_BUCKET ? `gs://${RAW_STORAGE_BUCKET}` : undefined;
 
 function initResilientAuth(): Auth {
@@ -213,6 +242,28 @@ export const firebaseStorageInfo = {
   bucket: RAW_STORAGE_BUCKET,
   bucketUrl: STORAGE_BUCKET_URL || '',
 } as const;
+
+export function getCandidateStorageBuckets(): string[] {
+  const candidates = [
+    RAW_STORAGE_BUCKET,
+    `${EXPECTED_PROJECT_ID}.firebasestorage.app`,
+    `${EXPECTED_PROJECT_ID}.appspot.com`,
+  ]
+    .map((b) => normalizeBucketName(b))
+    .filter((b) => Boolean(b) && isValidStorageBucketName(b));
+  return Array.from(new Set(candidates));
+}
+
+export function getStorageForBucket(bucketName?: string) {
+  const clean = normalizeBucketName(bucketName);
+  if (!clean || clean === RAW_STORAGE_BUCKET) {
+    return storage;
+  }
+  const instance = getStorage(app, `gs://${clean}`);
+  instance.maxUploadRetryTime = 120_000;
+  instance.maxOperationRetryTime = 45_000;
+  return instance;
+}
 export let analytics: Analytics | null = null;
 export const analyticsPromise: Promise<Analytics | null> =
   typeof window !== 'undefined' && firebaseConfig.measurementId

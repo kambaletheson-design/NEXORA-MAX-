@@ -28,7 +28,7 @@ import {
   deleteStorageMediaUrls,
   sanitizeStorageSegment,
 } from '../lib/storageUpload';
-import { validateSocialImageFile } from '../../shared/nexoraSocialEngine';
+import { isSafeHttpUrl, validateSocialImageFile } from '../../shared/nexoraSocialEngine';
 import { reconcileDebtNotificationsAfterMutation } from './smartAlertsService';
 import {
   generateNxTrackingNumber,
@@ -292,7 +292,14 @@ export async function uploadUserProfilePhoto(params: {
 }): Promise<string> {
   const validation = validateSocialImageFile(params.file);
   if (!validation.valid) {
-    throw new Error(validation.message || 'Please select a valid JPG, PNG, WebP, or GIF image (max 8 MB).');
+    const err = new Error(
+      validation.message || 'Please select a valid JPG, PNG, WebP, or GIF image (max 8 MB).',
+    ) as Error & { code: string };
+    err.code =
+      validation.errorCode === 'file_too_large'
+        ? 'storage/quota-exceeded'
+        : 'storage/invalid-argument';
+    throw err;
   }
   const optimized = await optimizeImageForUpload(params.file, {
     maxDimension: 512,
@@ -303,6 +310,9 @@ export async function uploadUserProfilePhoto(params: {
   const photoURL = await uploadBlobWithProgress(path, optimized.blob, optimized.mimeType, params.onProgress, {
     expectedUid: params.uid,
   });
+  if (!isSafeHttpUrl(photoURL)) {
+    throw new Error('Profile picture upload did not return a valid storage URL.');
+  }
   if (auth.currentUser && auth.currentUser.uid === params.uid) {
     await updateProfile(auth.currentUser, { photoURL });
   }

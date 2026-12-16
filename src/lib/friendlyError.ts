@@ -4,6 +4,7 @@ export type FriendlyErrorKind =
   | 'not_found'
   | 'network'
   | 'storage_config'
+  | 'storage_config_mismatch'
   | 'storage_size'
   | 'storage_type'
   | 'storage_canceled'
@@ -140,12 +141,17 @@ export function classifyErrorKind(error: unknown): FriendlyErrorKind {
   }
 
   if (
-    code === 'storage/bucket-not-found' ||
-    code === 'storage/project-not-found' ||
     code === 'storage/app-not-authorized' ||
+    code === 'storage/project-not-found' ||
     code === 'storage/no-default-bucket' ||
+    combined.includes('storage bucket is not configured')
+  ) {
+    return 'storage_config_mismatch';
+  }
+
+  if (
+    code === 'storage/bucket-not-found' ||
     combined.includes('specified bucket does not exist') ||
-    combined.includes('storage bucket is not configured') ||
     (code === 'storage/unknown' &&
       (combined.includes('"code": 404') || combined.includes('404') || combined.includes('not found')))
   ) {
@@ -244,12 +250,20 @@ export function getFriendlyStorageErrorMessage(
         : 'No internet connection. Please reconnect and try uploading again.';
   }
 
+  if (kind === 'storage_config_mismatch') {
+    return isSw
+      ? 'Mpangilio wa hifadhi ya faili haujasanidiwa ipasavyo au jina la ndoo ya kuhifadhi halijatambuliwa. Hakikisha mipangilio ya mradi wa wingu.'
+      : isFr
+        ? "La configuration du stockage cloud est incorrecte ou l'espace de stockage n'est pas autorisé pour cette application."
+        : 'Cloud storage configuration mismatch or missing bucket setting for this project. Verify the project storage configuration.';
+  }
+
   if (kind === 'storage_config') {
     return isSw
-      ? 'Huduma ya kuhifadhi picha na video haijawashwa bado kwenye mfumo huu. Tafadhali wasiliana na msimamizi kuiwasha kisha ujaribu tena.'
+      ? 'Huduma ya kuhifadhi picha na video haijakamilishwa bado kwa sababu ndoo ya uhifadhi wa wingu (cloud bucket) haipo au haijaundwa kwenye koni ya mradi.'
       : isFr
-        ? "Le service de stockage des médias n'est pas encore activé pour cet espace. Veuillez contacter l'administrateur."
-        : 'Media file storage is not initialized yet for this project. Please ask your administrator to enable cloud storage and try again.';
+        ? "Le service de stockage des médias n'est pas encore initialisé car le compartiment cloud (bucket) est introuvable ou n'a pas encore été créé."
+        : 'Media file storage is not initialized yet because the cloud storage bucket does not exist on the project yet. Create or enable the bucket in the project console and try again.';
   }
 
   if (kind === 'permission_denied' || code === 'auth/email-not-verified') {
@@ -343,7 +357,13 @@ export function getFriendlyErrorMessage(
 
   const kind = classifyErrorKind(error);
 
-  if (kind === 'storage_config' || kind === 'storage_size' || kind === 'storage_type' || kind === 'storage_canceled') {
+  if (
+    kind === 'storage_config' ||
+    kind === 'storage_config_mismatch' ||
+    kind === 'storage_size' ||
+    kind === 'storage_type' ||
+    kind === 'storage_canceled'
+  ) {
     return getFriendlyStorageErrorMessage(error, lang);
   }
 

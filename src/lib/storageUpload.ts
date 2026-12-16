@@ -5,7 +5,13 @@ import {
   uploadBytesResumable,
   type UploadTask,
 } from 'firebase/storage';
-import { auth, firebaseStorageInfo, storage } from './firebase';
+import {
+  auth,
+  firebaseStorageInfo,
+  getCandidateStorageBuckets,
+  getStorageForBucket,
+  storage,
+} from './firebase';
 import { isDevLoggingEnabled, logDevError, logDevWarn } from './friendlyError';
 import { computeUploadEtaSeconds } from '../../shared/nexoraSocialEngine';
 
@@ -26,6 +32,7 @@ export interface ResilientUploadController {
 
 export type ClassifiedStorageErrorKind =
   | 'bucket_not_found'
+  | 'config_mismatch'
   | 'no_internet'
   | 'permission_denied'
   | 'auth_required'
@@ -46,8 +53,9 @@ export interface StorageErrorClassification {
 const activeUploadPromises = new Map<string, Promise<string>>();
 
 const BUCKET_PROBE_CACHE_TTL_MS = 60_000;
-let cachedBucketProbe: { bucket: string; missing: boolean; checkedAtMs: number } | null = null;
-let inFlightBucketProbe: Promise<boolean> | null = null;
+const bucketProbeCache = new Map<string, { missing: boolean; checkedAtMs: number }>();
+const inFlightBucketProbes = new Map<string, Promise<boolean>>();
+let resolvedActiveBucket: string | null = null;
 
 export function createBucketNotFoundError(bucket?: string): Error & {
   code: string;
@@ -86,15 +94,13 @@ export async function probeStorageBucketMissing(
   if (!cleanBucket || !fetchImpl) return false;
 
   const now = Date.now();
-  if (
-    cachedBucketProbe &&
-    cachedBucketProbe.bucket === cleanBucket &&
-    now - cachedBucketProbe.checkedAtMs < BUCKET_PROBE_CACHE_TTL_MS
-  ) {
-    return cachedBucketProbe.missing;
+  const cached = bucketProbeCache.get(cleanBucket);
+  if (cached && now - cached.checkedAtMs < BUCKET_PROBE_CACHE_TTL_MS) {
+    return cached.missing;
   }
 
-  if (inFlightBucketProbe) return inFlightBucketProbe;
+  const pending = inFlightBucketProbes.get(cleanBucket);
+  if (pending) return pending;
 
   const probePromise = (async () => {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -111,29 +117,47 @@ export async function probeStorageBucketMissing(
         const bodyText = await res.text().catch(() => '');
         const confirmedMissing =
           !bodyText || bodyText.toLowerCase().includes('does not exist') || bodyText.toLowerCase().includes('notfound');
-        cachedBucketProbe = { bucket: cleanBucket, missing: confirmedMissing, checkedAtMs: Date.now() };
+        bucketProbeCache.set(cleanBucket, { missing: confirmedMissing, checkedAtMs: Date.now() });
         return confirmedMissing;
       }
       // 401/403/200 all confirm the bucket exists in Google Cloud Storage
       if (res.status === 200 || res.status === 401 || res.status === 403) {
-        cachedBucketProbe = { bucket: cleanBucket, missing: false, checkedAtMs: Date.now() };
+        bucketProbeCache.set(cleanBucket, { missing: false, checkedAtMs: Date.now() });
       }
       return false;
     } catch {
       return false;
     } finally {
       if (timer !== null) clearTimeout(timer);
-      inFlightBucketProbe = null;
+      inFlightBucketProbes.delete(cleanBucket);
     }
   })();
 
-  inFlightBucketProbe = probePromise;
+  inFlightBucketProbes.set(cleanBucket, probePromise);
   return probePromise;
 }
 
+export async function findExistingCandidateBucket(
+  candidates: string[] = getCandidateStorageBuckets(),
+  fetchImpl: typeof fetch | undefined = typeof fetch === 'function' ? fetch : undefined,
+): Promise<string | null> {
+  if (!fetchImpl) return null;
+  for (const candidate of candidates) {
+    const clean = (candidate || '').trim().replace(/^gs:\/\//i, '').replace(/\/+$/, '');
+    if (!clean) continue;
+    const isMissing = await probeStorageBucketMissing(clean, fetchImpl);
+    const cached = bucketProbeCache.get(clean);
+    if (!isMissing && cached && cached.missing === false) {
+      return clean;
+    }
+  }
+  return null;
+}
+
 export function resetBucketProbeCacheForTests(): void {
-  cachedBucketProbe = null;
-  inFlightBucketProbe = null;
+  bucketProbeCache.clear();
+  inFlightBucketProbes.clear();
+  resolvedActiveBucket = null;
 }
 
 /**
@@ -276,13 +300,24 @@ export function classifyStorageError(error: unknown): StorageErrorClassification
   }
 
   if (
-    code === 'storage/bucket-not-found' ||
-    code === 'storage/project-not-found' ||
     code === 'storage/app-not-authorized' ||
+    code === 'storage/project-not-found' ||
     code === 'storage/no-default-bucket' ||
+    rawMessage.includes('storage bucket is not configured')
+  ) {
+    return {
+      kind: 'config_mismatch',
+      code: code || 'storage/no-default-bucket',
+      httpStatus,
+      serverResponse,
+      retryable: false,
+    };
+  }
+
+  if (
+    code === 'storage/bucket-not-found' ||
     serverLower.includes('specified bucket does not exist') ||
     (code === 'storage/unknown' && (httpStatus === 404 || serverLower.includes('"code": 404') || serverLower.includes('not found'))) ||
-    rawMessage.includes('storage bucket is not configured') ||
     rawMessage.includes('specified bucket does not exist')
   ) {
     return {
@@ -550,24 +585,34 @@ export function createResumableStorageUploadTask(options: {
 
     const { uid } = await ensureVerifiedUploadSession(options.expectedUid, options.forceTokenRefresh);
 
+    const activeBucket = resolvedActiveBucket || firebaseStorageInfo.bucket;
+    const cachedActiveProbe = activeBucket ? bucketProbeCache.get(activeBucket) : undefined;
     if (
-      cachedBucketProbe &&
-      cachedBucketProbe.bucket === firebaseStorageInfo.bucket &&
-      cachedBucketProbe.missing &&
-      Date.now() - cachedBucketProbe.checkedAtMs < BUCKET_PROBE_CACHE_TTL_MS
+      cachedActiveProbe &&
+      cachedActiveProbe.missing &&
+      Date.now() - cachedActiveProbe.checkedAtMs < BUCKET_PROBE_CACHE_TTL_MS
     ) {
-      throw attachStorageDiagnostics(createBucketNotFoundError(firebaseStorageInfo.bucket), {
-        path: options.path,
-        contentType: normalizedContentType,
-        sizeBytes: options.blob.size,
-      });
+      const alternateBucket = await findExistingCandidateBucket(
+        getCandidateStorageBuckets().filter((b) => b !== activeBucket),
+      );
+      if (alternateBucket) {
+        resolvedActiveBucket = alternateBucket;
+      } else {
+        throw attachStorageDiagnostics(createBucketNotFoundError(activeBucket), {
+          path: options.path,
+          contentType: normalizedContentType,
+          sizeBytes: options.blob.size,
+        });
+      }
     }
 
     if (cancelled) {
       throw new DOMException('Upload cancelled', 'AbortError');
     }
 
-    const storageRef = ref(storage, options.path);
+    const effectiveBucket = resolvedActiveBucket || firebaseStorageInfo.bucket;
+    const targetStorage = effectiveBucket ? getStorageForBucket(effectiveBucket) : storage;
+    const storageRef = ref(targetStorage, options.path);
     const task = uploadBytesResumable(storageRef, options.blob, {
       contentType: normalizedContentType,
       cacheControl: options.cacheControl || 'public, max-age=31536000',
@@ -654,14 +699,41 @@ export function createResumableStorageUploadTask(options: {
           cleanup();
           const initialClass = classifyStorageError(error);
           if (
-            initialClass.kind === 'interrupted' &&
-            initialClass.code === 'storage/unknown' &&
-            !initialClass.httpStatus &&
-            firebaseStorageInfo.bucket
+            (initialClass.kind === 'bucket_not_found' ||
+              (initialClass.kind === 'interrupted' &&
+                initialClass.code === 'storage/unknown' &&
+                !initialClass.httpStatus)) &&
+            effectiveBucket
           ) {
-            void probeStorageBucketMissing(firebaseStorageInfo.bucket).then((isMissing) => {
+            void probeStorageBucketMissing(effectiveBucket).then(async (isMissing) => {
+              if (isMissing) {
+                const alternateBucket = await findExistingCandidateBucket(
+                  getCandidateStorageBuckets().filter((b) => b !== effectiveBucket),
+                );
+                if (alternateBucket && !cancelled) {
+                  resolvedActiveBucket = alternateBucket;
+                  try {
+                    const retryTask = createResumableStorageUploadTask({
+                      ...options,
+                      forceTokenRefresh: false,
+                    });
+                    const url = await retryTask.promise;
+                    resolve(url);
+                    return;
+                  } catch (retryErr) {
+                    reject(
+                      attachStorageDiagnostics(retryErr, {
+                        path: options.path,
+                        contentType: normalizedContentType,
+                        sizeBytes: options.blob.size,
+                      }),
+                    );
+                    return;
+                  }
+                }
+              }
               const finalErr = isMissing
-                ? createBucketNotFoundError(firebaseStorageInfo.bucket)
+                ? createBucketNotFoundError(effectiveBucket)
                 : error;
               reject(
                 attachStorageDiagnostics(finalErr, {

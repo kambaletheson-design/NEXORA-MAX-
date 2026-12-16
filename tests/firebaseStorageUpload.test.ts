@@ -6,6 +6,7 @@ import {
   buildUserProfilePicturePath,
   classifyStorageError,
   createBucketNotFoundError,
+  findExistingCandidateBucket,
   isStorageErrorRetryable,
   normalizeUploadMimeType,
   probeStorageBucketMissing,
@@ -189,6 +190,62 @@ async function runTests() {
     });
     assert.equal(offline, false);
     resetBucketProbeCacheForTests();
+  });
+
+  await test('findExistingCandidateBucket falls back to alternate project bucket when primary returns 404', async () => {
+    resetBucketProbeCacheForTests();
+    const found = await findExistingCandidateBucket(
+      ['nexora-max.firebasestorage.app', 'nexora-max.appspot.com'],
+      async (input) => {
+        const url = String(input);
+        if (url.includes('nexora-max.appspot.com')) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        return new Response(
+          JSON.stringify({ error: { code: 404, message: 'The specified bucket does not exist.' } }),
+          { status: 404 },
+        );
+      },
+    );
+    assert.equal(found, 'nexora-max.appspot.com');
+
+    resetBucketProbeCacheForTests();
+    const noneFound = await findExistingCandidateBucket(
+      ['nexora-max.firebasestorage.app', 'nexora-max.appspot.com'],
+      async () =>
+        new Response(
+          JSON.stringify({ error: { code: 404, message: 'The specified bucket does not exist.' } }),
+          { status: 404 },
+        ),
+    );
+    assert.equal(noneFound, null);
+    resetBucketProbeCacheForTests();
+  });
+
+  await test('config_mismatch, permission, and network errors produce distinct localized messages without leaks', () => {
+    const mismatch = { code: 'storage/no-default-bucket', message: 'No default bucket' };
+    assert.equal(classifyStorageError(mismatch).kind, 'config_mismatch');
+    const enMismatch = getFriendlyStorageErrorMessage(mismatch, 'en');
+    const swMismatch = getFriendlyStorageErrorMessage(mismatch, 'sw');
+    const frMismatch = getFriendlyStorageErrorMessage(mismatch, 'fr');
+    assert.ok(enMismatch.includes('configuration mismatch'));
+    assert.notEqual(enMismatch, swMismatch);
+    assert.notEqual(enMismatch, frMismatch);
+    assert.equal(containsSensitiveOrTechnicalDetails(enMismatch), false);
+    assert.equal(containsSensitiveOrTechnicalDetails(swMismatch), false);
+    assert.equal(containsSensitiveOrTechnicalDetails(frMismatch), false);
+
+    const pickerSrc = readFileSync(resolve(process.cwd(), 'src/components/profile/ProfilePhotoPicker.tsx'), 'utf8');
+    assert.ok(pickerSrc.includes('URL.createObjectURL'));
+    assert.ok(pickerSrc.includes('URL.revokeObjectURL'));
+    assert.ok(pickerSrc.includes('successMessage'));
+    assert.ok(pickerSrc.includes('errorMessage'));
+
+    const settingsSrc = readFileSync(resolve(process.cwd(), 'src/pages/ProfileSettingsPage.tsx'), 'utf8');
+    assert.ok(settingsSrc.includes("context: 'storage'"));
+    const firebaseSrc = readFileSync(resolve(process.cwd(), 'src/lib/firebase.ts'), 'utf8');
+    assert.ok(firebaseSrc.includes('VITE_FIREBASE_STORAGE_BUCKET'));
+    assert.ok(firebaseSrc.includes('getCandidateStorageBuckets'));
   });
 
   console.log(`\nAll ${passed} firebaseStorageUpload tests passed.`);

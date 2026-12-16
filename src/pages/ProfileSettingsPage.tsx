@@ -185,8 +185,11 @@ export function ProfileSettingsPage() {
   const [logoUploadPct, setLogoUploadPct] = useState(0);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string>(profile?.photoUrl || user?.photoURL || '');
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [avatarUploadPct, setAvatarUploadPct] = useState(0);
+  const [avatarUploadSuccess, setAvatarUploadSuccess] = useState(false);
+  const [avatarUploadError, setAvatarUploadError] = useState<string | null>(null);
   const [privacyMsg, setPrivacyMsg] = useState<string | null>(null);
   const [privacyError, setPrivacyError] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState<'json' | 'csv' | null>(null);
@@ -441,6 +444,8 @@ export function ProfileSettingsPage() {
     if (!user) return;
     setProfileSaved(false);
     setProfileError(null);
+    setAvatarUploadSuccess(false);
+    setAvatarUploadError(null);
     setAvatarUploading(true);
     setAvatarUploadPct(0);
     try {
@@ -450,6 +455,7 @@ export function ProfileSettingsPage() {
         onProgress: setAvatarUploadPct,
       });
       setAvatarUrl(uploadedPhotoUrl);
+      setAvatarPreviewUrl(null);
       if (profile) {
         await syncMessagingProfilePresence({
           uid: user.uid,
@@ -461,9 +467,12 @@ export function ProfileSettingsPage() {
           isOnline: true,
         }).catch(() => undefined);
       }
+      setAvatarUploadSuccess(true);
       setProfileSaved(true);
     } catch (err) {
-      setProfileError(getFriendlyErrorMessage(err));
+      const friendlyMsg = getFriendlyErrorMessage(err, { context: 'storage', language });
+      setAvatarUploadError(friendlyMsg);
+      throw err;
     } finally {
       setAvatarUploading(false);
     }
@@ -473,9 +482,12 @@ export function ProfileSettingsPage() {
     if (!user || avatarUploading) return;
     setProfileSaved(false);
     setProfileError(null);
+    setAvatarUploadSuccess(false);
+    setAvatarUploadError(null);
     try {
       await removeUserProfilePhoto(user.uid);
       setAvatarUrl('');
+      setAvatarPreviewUrl(null);
       if (profile) {
         await syncMessagingProfilePresence({
           uid: user.uid,
@@ -489,7 +501,7 @@ export function ProfileSettingsPage() {
       }
       setProfileSaved(true);
     } catch (err) {
-      setProfileError(getFriendlyErrorMessage(err));
+      setAvatarUploadError(getFriendlyErrorMessage(err, { context: 'storage', language }));
     }
   };
 
@@ -510,7 +522,7 @@ export function ProfileSettingsPage() {
       });
       bizForm.setValue('logoUrl', uploadedUrl, { shouldDirty: true });
     } catch (err) {
-      setBizError(getFriendlyErrorMessage(err));
+      setBizError(getFriendlyErrorMessage(err, { context: 'storage', language }));
     } finally {
       setLogoUploading(false);
       if (logoInputRef.current) logoInputRef.current.value = '';
@@ -586,7 +598,7 @@ export function ProfileSettingsPage() {
     profileBusinessName: profile?.businessName,
     draftTagline: watchedProfileTagline,
     profileTagline: profile?.tagline,
-    draftPhotoUrl: avatarUrl,
+    draftPhotoUrl: avatarPreviewUrl || avatarUrl,
     profilePhotoUrl: profile?.photoUrl,
     authPhotoUrl: user?.photoURL,
     defaultDisplayName: previewTranslator('homeFeed.defaultUser'),
@@ -666,6 +678,11 @@ export function ProfileSettingsPage() {
             galleryLabel={t('settings.uploadAvatar')}
             cameraLabel={t('settings.takePhotoCamera')}
             removeLabel={t('settings.removeAvatar')}
+            uploadingLabel={t('settings.avatarUploadingStatus', { pct: avatarUploadPct })}
+            previewBadgeLabel={t('settings.avatarPreviewPending')}
+            successMessage={avatarUploadSuccess ? t('settings.avatarUploadedNotice') : null}
+            errorMessage={avatarUploadError}
+            onPreviewUrlChange={setAvatarPreviewUrl}
             onSelectFile={handleAvatarFileSelected}
             onRemovePhoto={handleRemoveAvatar}
           />

@@ -105,8 +105,11 @@ export function OnboardingPage() {
   const [busy, setBusy] = useState(false);
   const [logoUploading, setLogoUploading] = useState(false);
   const [logoUploadPct, setLogoUploadPct] = useState(0);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
   const [photoUploadPct, setPhotoUploadPct] = useState(0);
+  const [photoUploadSuccess, setPhotoUploadSuccess] = useState(false);
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const [acceptingInviteId, setAcceptingInviteId] = useState<string | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -165,7 +168,7 @@ export function OnboardingPage() {
     profileBusinessName: profile?.businessName,
     draftTagline: watchedTagline,
     profileTagline: profile?.tagline,
-    draftPhotoUrl: watchedPhotoUrl,
+    draftPhotoUrl: photoPreviewUrl || watchedPhotoUrl,
     profilePhotoUrl: profile?.photoUrl,
     authPhotoUrl: user?.photoURL,
     defaultDisplayName: t('homeFeed.defaultUser'),
@@ -200,7 +203,7 @@ export function OnboardingPage() {
       });
       form.setValue('logoUrl', url);
     } catch (err) {
-      setError(getFriendlyErrorMessage(err));
+      setError(getFriendlyErrorMessage(err, { context: 'storage', language }));
     } finally {
       setLogoUploading(false);
       if (logoInputRef.current) logoInputRef.current.value = '';
@@ -210,6 +213,8 @@ export function OnboardingPage() {
   const handleProfilePhotoSelected = async (file: File) => {
     if (!user) return;
     setError(null);
+    setPhotoUploadSuccess(false);
+    setPhotoUploadError(null);
     setPhotoUploading(true);
     setPhotoUploadPct(0);
     try {
@@ -219,8 +224,11 @@ export function OnboardingPage() {
         onProgress: setPhotoUploadPct,
       });
       form.setValue('photoUrl', url);
+      setPhotoPreviewUrl(null);
+      setPhotoUploadSuccess(true);
     } catch (err) {
-      setError(getFriendlyErrorMessage(err));
+      setPhotoUploadError(getFriendlyErrorMessage(err, { context: 'storage', language }));
+      throw err;
     } finally {
       setPhotoUploading(false);
     }
@@ -229,11 +237,14 @@ export function OnboardingPage() {
   const handleProfilePhotoRemove = async () => {
     if (!user) return;
     setError(null);
+    setPhotoUploadSuccess(false);
+    setPhotoUploadError(null);
     try {
       await removeUserProfilePhoto(user.uid);
       form.setValue('photoUrl', '');
+      setPhotoPreviewUrl(null);
     } catch (err) {
-      setError(getFriendlyErrorMessage(err));
+      setPhotoUploadError(getFriendlyErrorMessage(err, { context: 'storage', language }));
     }
   };
 
@@ -455,6 +466,11 @@ export function OnboardingPage() {
               galleryLabel={t('settings.uploadAvatar')}
               cameraLabel={t('settings.takePhotoCamera')}
               removeLabel={t('settings.removeAvatar')}
+              uploadingLabel={t('settings.avatarUploadingStatus', { pct: photoUploadPct })}
+              previewBadgeLabel={t('settings.avatarPreviewPending')}
+              successMessage={photoUploadSuccess ? t('settings.avatarUploadedNotice') : null}
+              errorMessage={photoUploadError}
+              onPreviewUrlChange={setPhotoPreviewUrl}
               onSelectFile={handleProfilePhotoSelected}
               onRemovePhoto={handleProfilePhotoRemove}
             />
