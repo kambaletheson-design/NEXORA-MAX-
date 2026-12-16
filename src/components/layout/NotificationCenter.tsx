@@ -193,10 +193,6 @@ export function NotificationCenter() {
     () => mergedAlerts.filter((a) => !a.isRead).length,
     [mergedAlerts],
   );
-  const unreadAttentionCount = useMemo(
-    () => mergedAlerts.filter((a) => !a.isRead && classifySimpleAlertGroup(a) === 'attention').length,
-    [mergedAlerts],
-  );
 
   const handleMarkRead = (alert: BusinessNotification) => {
     const nextRead = Array.from(new Set([...localReadIds, alert.id]));
@@ -290,9 +286,7 @@ export function NotificationCenter() {
         {unreadCount > 0 && (
           <span
             aria-label={`${unreadCount} ${t('notificationCenter.unreadLabel')}`}
-            className={`absolute -top-1 -end-1 min-w-[19px] h-[19px] px-1 rounded-full text-white text-[10px] font-mono-tabular font-bold leading-[19px] text-center ring-2 ring-white dark:ring-slate-900 shadow-xs ${
-              unreadAttentionCount > 0 ? 'bg-red-600' : 'bg-[#079B87]'
-            }`}
+            className="absolute -top-1 -end-1 min-w-[19px] h-[19px] px-1 rounded-full bg-red-600 text-white text-[10px] font-mono-tabular font-bold leading-[19px] text-center ring-2 ring-white dark:ring-slate-900 shadow-xs"
           >
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>

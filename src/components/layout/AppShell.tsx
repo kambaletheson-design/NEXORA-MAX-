@@ -402,78 +402,47 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     module: ModuleKey;
     perm?: BusinessModulePermission;
     active: boolean;
+    badgeCount?: number;
   }> = [
     {
       id: 'home',
-      label: t('homeFeed.nav.home'),
+      label: 'Nyumbani',
       to: '/dashboard',
       icon: Home,
       module: 'dashboard',
-      active: location.pathname.startsWith('/dashboard'),
+      active: location.pathname === '/' || location.pathname.startsWith('/dashboard'),
     },
     {
-      id: 'sales',
-      label: t('bottomNav.sales'),
-      to: '/sales',
-      icon: Receipt,
-      module: 'sales',
-      perm: 'sales',
-      active: location.pathname.startsWith('/sales'),
+      id: 'reports',
+      label: 'Ripoti',
+      to: '/reports',
+      icon: BarChart3,
+      module: 'reports',
+      active: location.pathname.startsWith('/reports'),
     },
     {
-      id: 'inventory',
-      label: t('bottomNav.inventory'),
-      to: '/inventory',
-      icon: Package,
-      module: 'inventory',
-      perm: 'inventory',
-      active: location.pathname.startsWith('/inventory'),
-    },
-    ...(FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE
-      ? [{
-          id: 'track',
-          label: t('bottomNav.track'),
-          to: '/logistics',
-          icon: Truck,
-          module: 'tracking' as ModuleKey,
-          perm: 'logistics' as BusinessModulePermission,
-          active: location.pathname.startsWith('/logistics'),
-        }]
-      : [{
-          id: 'track',
-          label: t('liveTracking.shortLabel'),
-          to: '/track',
-          icon: MapPin,
-          module: 'tracking' as ModuleKey,
-          active: location.pathname.startsWith('/track'),
-        }]),
-    {
-      id: 'more',
-      label: t('bottomNav.more'),
-      to: '/more',
-      icon: LayoutGrid,
-      module: 'settings',
+      id: 'alerts',
+      label: 'Arifa',
+      to: '/alerts',
+      icon: Bell,
+      module: 'reports',
+      badgeCount: unreadBusinessNotifCount > 0 ? unreadBusinessNotifCount : undefined,
       active:
-        location.pathname.startsWith('/more') ||
-        (!location.pathname.startsWith('/dashboard') &&
-          !location.pathname.startsWith('/sales') &&
-          !location.pathname.startsWith('/inventory') &&
-          !location.pathname.startsWith('/logistics') &&
-          !location.pathname.startsWith('/track')),
+        location.pathname.startsWith('/alerts') ||
+        location.pathname.startsWith('/notifications'),
+    },
+    {
+      id: 'settings',
+      label: 'Mipangilio',
+      to: '/settings',
+      icon: Settings,
+      module: 'settings',
+      active: location.pathname.startsWith('/settings'),
     },
   ];
 
-  const visibleMobileBottomItems = mobileBottomItems.filter(
-    (item) => !item.perm || canAccessModule(item.perm),
-  );
-  const mobileGridClass =
-    {
-      1: 'grid-cols-1',
-      2: 'grid-cols-2',
-      3: 'grid-cols-3',
-      4: 'grid-cols-4',
-      5: 'grid-cols-5',
-    }[visibleMobileBottomItems.length] || 'grid-cols-5';
+  const visibleMobileBottomItems = mobileBottomItems;
+  const mobileGridClass = 'grid-cols-4';
 
   const renderSidebarInner = (compact: boolean) => (
     <div className="flex flex-col h-full bg-white dark:bg-slate-900 border-e border-slate-200 dark:border-slate-800 select-none">
@@ -736,48 +705,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen flex flex-col overflow-x-clip bg-[#F1F5F9] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Official Responsive NEXORA MAX Header */}
-      <header className="no-print h-14 sm:h-[60px] lg:h-16 px-2.5 min-[360px]:px-3 sm:px-5 lg:px-6 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/90 flex items-center justify-between gap-1.5 sm:gap-4 sticky top-0 z-40 shadow-[0_2px_10px_rgba(16,27,53,0.05)]">
-        {/* Left Zone: Mobile Drawer Trigger + Brand Logo + Desktop Search */}
-        <div className="flex items-center gap-1.5 min-[360px]:gap-2 sm:gap-3 flex-1 min-w-0">
-          <button
-            type="button"
-            onClick={() => setMobileNavOpen((v) => !v)}
-            aria-label="Toggle navigation menu"
-            aria-expanded={mobileNavOpen}
-            className="lg:hidden w-8 h-8 min-[360px]:w-9 min-[360px]:h-9 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 flex items-center justify-center text-[#101B35] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
-          >
-            {mobileNavOpen ? <X className="w-[18px] h-[18px]" /> : <Menu className="w-[18px] h-[18px]" />}
-          </button>
-
+      <header className="no-print h-14 sm:h-[60px] lg:h-16 px-3.5 sm:px-5 lg:px-6 bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800/90 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-40 shadow-[0_2px_10px_rgba(16,27,53,0.04)]">
+        {/* Left Zone: Brand Logo (mobile & desktop) + Desktop Search */}
+        <div className="flex items-center gap-2 sm:gap-3 flex-1 min-w-0">
           <button
             type="button"
             onClick={() => navigate('/dashboard')}
             aria-label="NEXORA MAX"
-            className="inline-flex items-center shrink-0 text-start rounded-xl px-0.5 py-1 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
+            className="inline-flex items-center shrink-0 text-start rounded-xl px-0.5 py-1 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
           >
             <NexoraBrandLockup />
           </button>
 
-          <div className="hidden md:block flex-1 max-w-md ms-2 lg:ms-3 min-w-0">
+          <div className="hidden lg:block flex-1 max-w-md ms-2 lg:ms-3 min-w-0">
             <GlobalSearchBar />
           </div>
         </div>
 
-        {/* Right Zone: Strictly 6-item Mobile Header / Clean Desktop Utility Bar */}
-        <div className="flex items-center gap-1 min-[360px]:gap-1.5 sm:gap-2 shrink-0">
-          {/* Mobile Search Icon */}
-          <button
-            type="button"
-            onClick={() => setMobileSearchOpen((v) => !v)}
-            aria-label={t('common.search')}
-            aria-expanded={mobileSearchOpen}
-            className="md:hidden w-8 h-8 min-[360px]:w-9 min-[360px]:h-9 flex items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 text-[#101B35] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
-          >
-            <Search className="w-4 h-4" />
-          </button>
-
+        {/* Right Zone: Mobile = Notification Bell + Hamburger Menu | Desktop = Full Utility Bar */}
+        <div className="flex items-center gap-2 shrink-0">
           {/* Desktop Controls: Currency + Connection + SW/EN/FR Language Selector + Dark Mode Toggle */}
-          <div className="hidden md:flex items-center gap-2">
+          <div className="hidden lg:flex items-center gap-2">
             {activeBusiness && canAccessModule('settings') && (
               <CurrencySelector
                 compact
@@ -806,38 +754,50 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <span
             aria-hidden="true"
-            className="hidden md:block w-px h-5 bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0"
+            className="hidden lg:block w-px h-5 bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0"
           />
 
-          {/* Shared Actions: Dark Mode (Desktop), NEXORA CONNECT, Notification Bell */}
-          <div className="flex items-center gap-1 min-[360px]:gap-1.5 sm:gap-2">
+          {/* Shared Actions: Dark Mode (Desktop), NEXORA CONNECT (Desktop), Notification Bell */}
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={toggleTheme}
               aria-label={theme === 'dark' ? t('common.lightMode') : t('common.darkMode')}
-              className="hidden md:flex w-10 h-10 items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 text-[#101B35] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
+              className="hidden lg:flex w-10 h-10 items-center justify-center rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/60 text-[#101B35] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
 
-            <NexoraConnectButton
-              onClick={() => navigate(buildNexoraConnectUrl({ from: 'biashara' }))}
-              unreadCount={messagingUnreadCount}
-              active={location.pathname.startsWith('/messages')}
-              compactOnMobile
-              ariaLabel={t('nexoraConnect.openAria')}
-            />
+            <div className="hidden lg:flex">
+              <NexoraConnectButton
+                onClick={() => navigate(buildNexoraConnectUrl({ from: 'biashara' }))}
+                unreadCount={messagingUnreadCount}
+                active={location.pathname.startsWith('/messages')}
+                ariaLabel={t('nexoraConnect.openAria')}
+              />
+            </div>
 
             {activeBusiness && <NotificationCenter />}
+
+            {/* Mobile Hamburger Menu Button */}
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen((v) => !v)}
+              aria-label="Toggle navigation menu"
+              aria-expanded={mobileNavOpen}
+              className="lg:hidden w-10 h-10 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-white dark:bg-slate-800/80 flex items-center justify-center text-[#101B35] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-[0_1px_2px_rgba(16,27,53,0.05)] transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
+            >
+              {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
           </div>
 
           <span
             aria-hidden="true"
-            className="hidden md:block w-px h-5 bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0"
+            className="hidden lg:block w-px h-5 bg-slate-200 dark:bg-slate-800 mx-0.5 shrink-0"
           />
 
-          {/* User Profile Avatar & Menu */}
-          <div ref={profileMenuRef} className="relative shrink-0">
+          {/* User Profile Avatar & Menu (Desktop) */}
+          <div ref={profileMenuRef} className="relative shrink-0 hidden lg:block">
             <button
               type="button"
               onClick={() => setProfileMenuOpen((v) => !v)}
@@ -1267,32 +1227,39 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {!isActiveMobileChatThread && (
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800 shadow-[0_-4px_20px_rgba(16,27,53,0.07)] pb-safe"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white dark:bg-slate-900 border-t border-slate-200/80 dark:border-slate-800 shadow-[0_-4px_20px_rgba(16,27,53,0.06)] pb-safe"
       >
         <div className={`grid ${mobileGridClass} items-center h-16 max-w-xl mx-auto px-1.5`}>
           {visibleMobileBottomItems.map((item) => {
             const Icon = item.icon;
-            const themeCfg = getModuleTheme(item.module);
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => navigate(item.to)}
                 aria-current={item.active ? 'page' : undefined}
-                className={`relative flex flex-col items-center justify-center min-h-[50px] px-0.5 rounded-xl transition-all duration-150 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] ${
+                className={`relative flex flex-col items-center justify-center min-h-[52px] px-0.5 rounded-xl transition-all duration-150 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                   item.active
-                    ? themeCfg.navIconActive + ' font-semibold'
+                    ? 'text-[#2563EB] dark:text-blue-400 font-semibold'
                     : 'text-slate-500 dark:text-slate-400 hover:text-[#101B35] dark:hover:text-slate-200'
                 }`}
               >
                 <span
-                  className={`flex items-center justify-center w-11 h-7 rounded-full transition-colors duration-150 ${
-                    item.active ? 'bg-slate-100 dark:bg-slate-800' : ''
+                  className={`relative flex items-center justify-center w-11 h-7 rounded-full transition-colors duration-150 ${
+                    item.active ? 'bg-blue-50 dark:bg-blue-950/60' : ''
                   }`}
                 >
-                  <Icon className="w-[19px] h-[19px] shrink-0" />
+                  <Icon className="w-5 h-5 shrink-0" />
+                  {item.badgeCount && item.badgeCount > 0 && (
+                    <span
+                      aria-label={`${item.badgeCount} unread notifications`}
+                      className="absolute -top-1 -end-1 min-w-[17px] h-[17px] px-1 rounded-full bg-red-600 text-white text-[10px] font-mono-tabular font-bold leading-[17px] text-center ring-2 ring-white dark:ring-slate-900"
+                    >
+                      {item.badgeCount > 99 ? '99+' : item.badgeCount}
+                    </span>
+                  )}
                 </span>
-                <span className="text-[10px] min-[360px]:text-[11px] font-medium tracking-tight mt-0.5 truncate max-w-full">
+                <span className="text-[11px] font-medium tracking-tight mt-0.5 truncate max-w-full">
                   {item.label}
                 </span>
               </button>

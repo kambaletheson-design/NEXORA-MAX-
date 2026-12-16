@@ -15,17 +15,18 @@ import {
   Camera,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Circle,
   FileText,
   Home,
   Layers,
-  LayoutDashboard,
+  Lightbulb,
   MapPin,
+  MessageCircle,
   MessageSquare,
   Package,
   Plus,
   Receipt,
-  Rocket,
   ShoppingCart,
   Sparkles,
   TrendingUp,
@@ -60,7 +61,6 @@ import { BusinessAvatar } from '../components/business/BusinessAvatar';
 import { BusinessSwitcherModal } from '../components/business/BusinessSwitcherModal';
 import { CreateBusinessModal } from '../components/business/CreateBusinessModal';
 import { MultiBusinessOverviewModal } from '../components/business/MultiBusinessOverviewModal';
-import { NexoraConnectIcon } from '../components/messaging/NexoraConnectButton';
 import { AiSmartScannerModal } from '../components/inventory/AiSmartScannerModal';
 import { InvoiceModal } from '../components/ui/InvoiceModal';
 import { DashboardSkeleton } from '../components/ui/LoadingSkeleton';
@@ -481,115 +481,194 @@ export function DashboardPage() {
 
   const bizStatus = activeBusiness.status || 'active';
 
-  const canAccessDebts =
-    canAccessModule('sales') ||
-    canAccessModule('finance') ||
-    canAccessModule('reports') ||
-    canAccessModule('customers');
+  const displayName =
+    profile?.displayName?.trim() ||
+    user?.displayName?.trim() ||
+    t('homeFeed.defaultUser');
+  const avatarInitials = displayName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('') || 'N';
 
-  const canAccessGrowthEngine =
-    canAccessModule('reports') ||
-    canAccessModule('ai') ||
-    canAccessModule('sales') ||
-    canAccessModule('inventory') ||
-    canAccessModule('finance');
+  const trackingRoute = FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? '/logistics' : '/track';
 
-  const mainFeatureCards: Array<{
+  const mobileHeroCards: Array<{
     id: string;
     title: string;
-    desc: string;
-    icon: typeof LayoutDashboard;
-    iconCls: string;
+    subtitle: string;
+    icon: typeof BarChart3;
+    gradient: string;
+    shadow: string;
     badgeCount?: number;
     onClick: () => void;
-    visible: boolean;
   }> = [
     {
-      id: 'business_dashboard',
-      title: t('homeFeed.mainFeatures.items.businessDashboard.title'),
-      desc: t('homeFeed.mainFeatures.items.businessDashboard.desc'),
-      icon: LayoutDashboard,
-      iconCls:
-        'bg-slate-100 dark:bg-slate-800 text-[#101B35] dark:text-slate-100 border-slate-200/90 dark:border-slate-700',
+      id: 'dashboard',
+      title: 'Dashboard',
+      subtitle: 'Taarifa za Biashara',
+      icon: BarChart3,
+      gradient: 'from-[#2563EB] to-[#1D4ED8]',
+      shadow: 'shadow-[0_8px_20px_rgba(37,99,235,0.28)]',
       onClick: () => switchDashboardView('analytics'),
-      visible: true,
     },
     {
       id: 'sales',
-      title: t('homeFeed.mainFeatures.items.sales.title'),
-      desc: t('homeFeed.mainFeatures.items.sales.desc'),
-      icon: Receipt,
-      iconCls:
-        'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/80',
+      title: 'Mauzo',
+      subtitle: 'Rekodi Mauzo',
+      icon: ShoppingCart,
+      gradient: 'from-[#16A34A] to-[#15803D]',
+      shadow: 'shadow-[0_8px_20px_rgba(22,163,74,0.28)]',
       onClick: () => navigate('/sales'),
-      visible: canAccessModule('sales'),
     },
     {
       id: 'inventory',
-      title: t('homeFeed.mainFeatures.items.inventory.title'),
-      desc: t('homeFeed.mainFeatures.items.inventory.desc'),
-      icon: Boxes,
-      iconCls:
-        'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-200/80 dark:border-blue-800/80',
+      title: 'Stoo',
+      subtitle: 'Dhibiti Bidhaa',
+      icon: Package,
+      gradient: 'from-[#F97316] to-[#EA580C]',
+      shadow: 'shadow-[0_8px_20px_rgba(249,115,22,0.28)]',
       onClick: () => navigate('/inventory'),
-      visible: canAccessModule('inventory'),
     },
     {
       id: 'debts',
-      title: t('homeFeed.mainFeatures.items.debts.title'),
-      desc: t('homeFeed.mainFeatures.items.debts.desc'),
+      title: 'Madeni',
+      subtitle: 'Kufuatilia Madeni',
       icon: Wallet,
-      iconCls:
-        'bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 border-violet-200/80 dark:border-violet-800/80',
+      gradient: 'from-[#7C3AED] to-[#6D28D9]',
+      shadow: 'shadow-[0_8px_20px_rgba(124,58,237,0.28)]',
       onClick: () => navigate('/debts'),
-      visible: canAccessDebts,
     },
     {
-      id: 'scan_orodha',
-      title: t('homeFeed.mainFeatures.items.scanOrodha.title'),
-      desc: t('homeFeed.mainFeatures.items.scanOrodha.desc'),
-      icon: Camera,
-      iconCls:
-        'bg-teal-50 dark:bg-teal-950/60 text-[#079B87] dark:text-teal-300 border-teal-200/80 dark:border-teal-800/80',
-      onClick: () => setScannerOpen(true),
-      visible: canAccessModule('inventory'),
+      id: 'tracking',
+      title: 'Fuatilia Mzigo',
+      subtitle: 'Live Tracking',
+      icon: Truck,
+      gradient: 'from-[#0D9488] to-[#0F766E]',
+      shadow: 'shadow-[0_8px_20px_rgba(13,148,136,0.28)]',
+      onClick: () => navigate(trackingRoute),
     },
     {
-      id: 'growth_engine',
-      title: t('homeFeed.mainFeatures.items.growthEngine.title'),
-      desc: t('homeFeed.mainFeatures.items.growthEngine.desc'),
-      icon: Rocket,
-      iconCls:
-        'bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-300 border-cyan-200/80 dark:border-cyan-800/80',
-      onClick: () => navigate('/growth-engine'),
-      visible: canAccessGrowthEngine,
-    },
-    {
-      id: 'live_tracking',
-      title: t('homeFeed.mainFeatures.items.liveTracking.title'),
-      desc: t('homeFeed.mainFeatures.items.liveTracking.desc'),
-      icon: FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? Truck : MapPin,
-      iconCls:
-        'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-800/80',
-      onClick: () =>
-        navigate(FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? '/logistics' : '/track'),
-      visible: FEATURE_FLAGS.ENABLE_LIVE_TRACKING || FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE,
-    },
-    {
-      id: 'nexora_connect',
-      title: t('homeFeed.mainFeatures.items.nexoraConnect.title'),
-      desc: t('homeFeed.mainFeatures.items.nexoraConnect.desc'),
-      icon: NexoraConnectIcon as unknown as typeof LayoutDashboard,
-      iconCls:
-        'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200/80 dark:border-indigo-800/80',
+      id: 'messages',
+      title: 'Ujumbe',
+      subtitle: 'Chat na Wateja',
+      icon: MessageCircle,
+      gradient: 'from-[#E11D48] to-[#DB2777]',
+      shadow: 'shadow-[0_8px_20px_rgba(225,29,72,0.28)]',
       badgeCount: messagingUnreadCount > 0 ? messagingUnreadCount : undefined,
       onClick: () => navigate('/messages'),
-      visible: true,
     },
-  ].filter((card) => card.visible);
+  ];
 
   return (
     <div className="space-y-4 sm:space-y-5">
+      {/* Modern Mobile-First Greeting Card + 2x3 Colorful Grid + AI Assistant Card */}
+      {viewMode === 'home' && (
+        <div className="space-y-4">
+          {/* Greeting Card */}
+          <section
+            aria-label={`Karibu ${displayName}`}
+            className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] p-4 sm:p-5 shadow-[0_4px_20px_rgba(16,27,53,0.06)] space-y-3"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              {user?.photoURL ? (
+                <img
+                  src={user.photoURL}
+                  alt={displayName}
+                  className="w-14 h-14 rounded-full object-cover ring-2 ring-slate-100 dark:ring-slate-800 shrink-0"
+                />
+              ) : (
+                <div className="w-14 h-14 rounded-full bg-[#101B35] text-white font-display font-bold text-lg flex items-center justify-center ring-2 ring-slate-100 dark:ring-slate-800 shrink-0">
+                  {avatarInitials}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <h1 className="text-lg sm:text-xl font-display font-bold text-[#101B35] dark:text-white leading-tight truncate">
+                  Karibu {displayName}
+                </h1>
+                <p className="text-xs sm:text-sm font-normal text-slate-600 dark:text-slate-300 mt-0.5 truncate">
+                  Biashara Yako Inakua!
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
+                <span aria-hidden="true">✓</span>
+                <span>Mfumo Salama</span>
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {activeBusiness.name} · {activeBusiness.currency}
+              </span>
+            </div>
+          </section>
+
+          {/* Main Grid: 2 Columns x 3 Rows, Colorful Rounded Cards */}
+          <section
+            aria-label="Huduma Kuu"
+            className="grid grid-cols-2 md:grid-cols-3 gap-3.5"
+          >
+            {mobileHeroCards.map((card) => {
+              const CardIcon = card.icon;
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={card.onClick}
+                  className={`group relative overflow-hidden rounded-[20px] bg-gradient-to-br ${card.gradient} ${card.shadow} p-4 sm:p-5 min-h-[132px] sm:min-h-[144px] flex flex-col items-start justify-between text-start text-white active:scale-[0.97] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#101B35]`}
+                >
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-6 -end-6 w-24 h-24 rounded-full bg-white/15"
+                  />
+                  <div className="relative flex items-start justify-between w-full gap-2">
+                    <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center shrink-0">
+                      <CardIcon className="w-6 h-6 text-white" />
+                    </div>
+                    {card.badgeCount && card.badgeCount > 0 && (
+                      <span className="min-w-[22px] h-[22px] px-1.5 rounded-full bg-white text-rose-600 text-[11px] font-mono-tabular font-bold leading-[22px] text-center shadow-xs shrink-0">
+                        {card.badgeCount > 99 ? '99+' : card.badgeCount}
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative mt-3 min-w-0 w-full">
+                    <div className="text-[15px] sm:text-base font-display font-bold text-white leading-tight truncate">
+                      {card.title}
+                    </div>
+                    <div className="text-xs text-white/90 mt-0.5 leading-snug truncate">
+                      {card.subtitle}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </section>
+
+          {/* AI Assistant Full-Width Light Cream Card */}
+          <button
+            type="button"
+            onClick={() => navigate('/ai')}
+            className="w-full flex items-center justify-between gap-3.5 rounded-[20px] bg-[#FEF9E7] dark:bg-amber-950/35 border border-[#F5E6B8] dark:border-amber-800/60 p-4 sm:p-5 text-start shadow-[0_3px_14px_rgba(217,119,6,0.08)] hover:bg-[#FDF3CC] dark:hover:bg-amber-950/50 active:scale-[0.99] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-900/50 border border-amber-200/80 dark:border-amber-700/60 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <Lightbulb className="w-6 h-6" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[15px] sm:text-base font-display font-bold text-[#101B35] dark:text-amber-100 leading-tight">
+                  AI Assistant
+                </div>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-amber-200/80 mt-0.5 leading-snug">
+                  Uliza swali lolote kuhusu biashara yako...
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-5 h-5 text-amber-700 dark:text-amber-300 shrink-0 rtl:rotate-180" />
+          </button>
+        </div>
+      )}
+
       {/* Multi-Business Switcher Header Card */}
       <section
         aria-label={t('multiBusiness.switchBtn')}
@@ -753,69 +832,48 @@ export function DashboardPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* CENTRAL HOME FEED */}
           <div className="lg:col-span-7 xl:col-span-8 space-y-4 min-w-0">
-            {/* 1. Premium NEXORA MAX Welcome Hero, Daily Business Summary & Quick Actions */}
-            <section className="relative overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-[0_4px_18px_rgba(16,27,53,0.06)]">
-              {/* Deep Navy Branded Welcome Banner */}
-              <div className="relative overflow-hidden bg-gradient-to-br from-[#101B35] via-[#132245] to-[#0E3148] text-white p-4 sm:p-6">
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute -top-14 -end-12 w-56 h-56 rounded-full bg-[#079B87]/25 blur-3xl"
-                />
-                <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="min-w-0 space-y-1">
-                    <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold text-teal-300">
-                      <span className="tracking-wider uppercase text-white/90">NEXORA MAX</span>
-                      <span aria-hidden="true" className="text-white/40">·</span>
-                      <span className="truncate max-w-[180px] sm:max-w-none">{activeBusiness.name}</span>
-                      <span aria-hidden="true" className="text-white/40">·</span>
-                      <span className="font-mono text-teal-200">{activeBusiness.currency}</span>
-                      <span aria-hidden="true" className="text-white/40 hidden sm:inline">·</span>
-                      <span className="font-mono-tabular text-slate-300 hidden sm:inline">
-                        {todayBizDate}
-                      </span>
+            {/* 1. Today's Performance Summary & Quick Actions (Real Firestore Data) */}
+            <section className="relative overflow-hidden bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-[0_2px_10px_rgba(16,27,53,0.04)]">
+              <div className="p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {t('settings.notificationPreferences.dailySummaryLabel')} · {todayBizDate}
                     </div>
-                    <h1 className="text-xl sm:text-2xl lg:text-[26px] font-display font-bold tracking-tight text-white leading-tight">
+                    <h2 className="text-base sm:text-lg font-display font-bold tracking-tight text-[#101B35] dark:text-white mt-0.5 truncate">
                       {t(`homeFeed.greeting.${greetingKey}`, {
                         name: profile?.displayName?.split(' ')[0] || t('homeFeed.defaultUser'),
                       })}
-                    </h1>
-                    <p className="text-xs sm:text-sm text-slate-300 max-w-xl leading-relaxed">
-                      {t('homeFeed.welcomeSubtitle')}
-                    </p>
+                    </h2>
                   </div>
 
                   {/* Today's Performance Inline KPI Box (Live from Saved Sales Records) */}
-                  <div className="flex items-center gap-4 sm:gap-5 px-4 py-3 rounded-2xl bg-white/10 backdrop-blur-md border border-white/15 shrink-0 max-w-full">
+                  <div className="flex items-center gap-4 px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 shrink-0 max-w-full">
                     <div className="min-w-0">
-                      <div className="text-[11px] font-medium text-slate-300">
+                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                         {t('salesSummary.todayTotal')}
                       </div>
                       <MoneyText
                         value={fmtMoney(salesAgg.todaySalesTotal)}
                         size="card"
-                        className="text-white mt-0.5"
+                        className="text-[#101B35] dark:text-white mt-0.5"
                       />
                     </div>
-                    <div className="h-8 w-px bg-white/20 shrink-0" aria-hidden="true" />
+                    <div className="h-7 w-px bg-slate-200 dark:bg-slate-700 shrink-0" aria-hidden="true" />
                     <div className="shrink-0">
-                      <div className="text-[11px] font-medium text-slate-300">
+                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                         {t('salesSummary.transactionsShort')}
                       </div>
-                      <div className="text-base sm:text-lg font-display font-bold font-mono-tabular text-teal-300 mt-0.5">
+                      <div className="text-base font-display font-bold font-mono-tabular text-[#079B87] dark:text-teal-400 mt-0.5">
                         {fmtNum(salesAgg.todayTransactionsCount)}
                       </div>
                     </div>
                   </div>
                 </div>
-              </div>
 
-              <div className="p-4 sm:p-5 space-y-4">
                 {/* Daily Business Summary 4-Tile Band */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      {t('settings.notificationPreferences.dailySummaryLabel')} · {todayBizDate}
-                    </span>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-end">
                     <button
                       type="button"
                       onClick={() => setShowFullAiBrief((v) => !v)}
@@ -924,99 +982,6 @@ export function DashboardPage() {
                     );
                   })}
                 </div>
-              </div>
-            </section>
-
-            {/* 1b. Main Features Visual Launcher (9 Core Sections + Featured MY BUSINESS BRAIN Card) */}
-            <section aria-label={t('homeFeed.mainFeatures.heading')} className="space-y-3">
-              <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
-                <div>
-                  <h2 className="text-sm sm:text-base font-display font-bold tracking-tight text-[#101B35] dark:text-white">
-                    {t('homeFeed.mainFeatures.heading')}
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {t('homeFeed.mainFeatures.subtitle')}
-                  </p>
-                </div>
-              </div>
-
-              {/* Distinctive Flagship MY BUSINESS BRAIN Entry Card */}
-              {canAccessModule('ai') && (
-                <button
-                  type="button"
-                  onClick={() => navigate('/ai')}
-                  className="group relative w-full overflow-hidden rounded-2xl bg-gradient-to-br from-[#101B35] via-[#13254B] to-[#0B3C49] border border-teal-500/30 p-4 sm:p-5 text-start text-white shadow-[0_6px_22px_rgba(16,27,53,0.14)] hover:shadow-[0_10px_28px_rgba(7,155,135,0.22)] active:scale-[0.99] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87] focus-visible:ring-offset-2"
-                >
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -top-10 -end-10 w-44 h-44 rounded-full bg-[#079B87]/30 blur-2xl group-hover:bg-[#079B87]/40 transition-colors"
-                  />
-                  <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="flex items-start sm:items-center gap-3.5 min-w-0">
-                      <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#079B87] to-[#06B6D4] text-white flex items-center justify-center shrink-0 shadow-[0_4px_14px_rgba(7,155,135,0.4)]">
-                        <Bot className="w-6 h-6" />
-                      </div>
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="text-base sm:text-lg font-display font-bold tracking-tight text-white">
-                            {t('homeFeed.mainFeatures.items.myBusinessBrain.title')}
-                          </span>
-                          <span aria-hidden="true" className="text-teal-300/70">·</span>
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-300">
-                            <Sparkles className="w-3 h-3" />
-                            {t('homeFeed.mainFeatures.aiBadge')}
-                          </span>
-                        </div>
-                        <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-xl">
-                          {t('homeFeed.mainFeatures.items.myBusinessBrain.desc')}
-                        </p>
-                      </div>
-                    </div>
-
-                    <span className="inline-flex items-center justify-center gap-2 px-4 min-h-[44px] rounded-xl bg-[#079B87] group-hover:bg-[#068A78] text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 shadow-sm transition-colors">
-                      <span>{t('homeFeed.mainFeatures.aiCta')}</span>
-                      <ArrowRight className="w-4 h-4 rtl:rotate-180 group-hover:translate-x-0.5 transition-transform" />
-                    </span>
-                  </div>
-                </button>
-              )}
-
-              {/* 8 Core Feature Cards (2-col mobile touch-friendly grid -> 4-col desktop) */}
-              <div className="grid grid-cols-2 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-                {mainFeatureCards.map((card) => {
-                  const CardIcon = card.icon;
-                  return (
-                    <button
-                      key={card.id}
-                      type="button"
-                      onClick={card.onClick}
-                      className="group relative flex flex-col justify-between p-3.5 sm:p-4 min-h-[116px] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_2px_10px_rgba(16,27,53,0.04)] hover:shadow-[0_6px_18px_rgba(16,27,53,0.08)] hover:border-slate-300 dark:hover:border-slate-700 text-start active:scale-[0.98] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
-                    >
-                      <div className="flex items-start justify-between gap-2 w-full">
-                        <div
-                          className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 transition-transform duration-150 group-hover:scale-105 ${card.iconCls}`}
-                        >
-                          <CardIcon className="w-5 h-5" />
-                        </div>
-                        {card.badgeCount && card.badgeCount > 0 ? (
-                          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-indigo-600 text-white text-[10px] font-mono-tabular font-bold leading-5 text-center shrink-0">
-                            {card.badgeCount > 99 ? '99+' : card.badgeCount}
-                          </span>
-                        ) : (
-                          <ArrowRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 group-hover:text-[#079B87] group-hover:translate-x-0.5 rtl:rotate-180 transition-all shrink-0 mt-1" />
-                        )}
-                      </div>
-                      <div className="mt-3 min-w-0">
-                        <div className="text-xs sm:text-[13px] font-display font-bold text-[#101B35] dark:text-white leading-snug line-clamp-2">
-                          {card.title}
-                        </div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2 leading-snug">
-                          {card.desc}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
               </div>
             </section>
 
