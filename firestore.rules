@@ -991,6 +991,39 @@ service cloud.firestore {
       }
     }
 
+    function isValidAiChatMsgs(d) {
+      return d.messages is list && d.messages.size() <= 200
+        && (d.messages.size() == 0 || (d.messages[0] is map && d.messages[0].keys().hasAll(['role', 'text', 'timestamp']) && d.messages[0].role in ['user', 'ai'] && d.messages[0].text is string && d.messages[0].text.size() <= 12000));
+    }
+
+    function isCounterStep(field, allowDec) {
+      return incoming().diff(existing()).affectedKeys().hasOnly([field])
+        && ((incoming()[field] == existing()[field] + 1) || (allowDec && incoming()[field] == existing()[field] - 1 && incoming()[field] >= 0));
+    }
+
+    function isOptStr(k, maxLen) {
+      return !(k in incoming()) || (incoming()[k] is string && incoming()[k].size() <= maxLen);
+    }
+
+    match /aiChats/{userId} {
+      allow read: if isVerifiedUser() && (isOwner(userId) || isAdminCore());
+      allow create: if isVerifiedUser() && isOwner(userId) && isValidId(userId)
+        && incoming().keys().hasAll(['userId', 'ownerId', 'messages', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'ownerId', 'businessId', 'messages', 'createdAt', 'updatedAt'])
+        && incoming().userId == userId && incoming().ownerId == userId
+        && (!('businessId' in incoming()) || isValidId(incoming().businessId))
+        && isValidAiChatMsgs(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isOwner(userId)
+        && existing().ownerId == userId && incoming().userId == userId
+        && incoming().ownerId == userId && incoming().createdAt == existing().createdAt
+        && (!('businessId' in incoming()) || isValidId(incoming().businessId))
+        && isValidAiChatMsgs(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['businessId', 'messages', 'updatedAt']);
+      allow delete: if isVerifiedUser() && (isOwner(userId) || isAdminCore());
+    }
+
     match /audit_logs/{logId} {
       allow read: if canBizRead2('settings', 'reports');
       allow create: if isVerifiedUser()
@@ -1041,9 +1074,9 @@ service cloud.firestore {
           incoming().id == existing().id && incoming().authorUid == existing().authorUid && incoming().createdAt == existing().createdAt
           && (
             (existing().authorUid == request.auth.uid && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'postType', 'country', 'groupId', 'groupName', 'imageUrl', 'partnershipNeed', 'isResolved', 'acceptedCommentId', 'updatedAt']))
-            || (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1) && incoming().likesCount >= 0)
-            || (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) && (incoming().commentsCount == existing().commentsCount + 1 || incoming().commentsCount == existing().commentsCount - 1) && incoming().commentsCount >= 0)
-            || (incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount']) && incoming().sharesCount == existing().sharesCount + 1)
+            || isCounterStep('likesCount', true)
+            || isCounterStep('commentsCount', true)
+            || isCounterStep('sharesCount', false)
           )
         )
       );
@@ -1542,15 +1575,12 @@ service cloud.firestore {
           && incoming().verified == existing().verified && incoming().followerCount == existing().followerCount
           && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'logoUrl', 'coverUrl', 'bio', 'category', 'location', 'country', 'currency', 'contactPhone', 'contactWhatsApp', 'contactEmail', 'showContactPublicly', 'inquiryEnabled', 'postCount', 'videoCount', 'updatedAt'])
-          && (!('coverUrl' in incoming()) || (incoming().coverUrl is string && incoming().coverUrl.size() <= 1500))
-          && (!('contactPhone' in incoming()) || (incoming().contactPhone is string && incoming().contactPhone.size() <= 40))
-          && (!('contactWhatsApp' in incoming()) || (incoming().contactWhatsApp is string && incoming().contactWhatsApp.size() <= 40))
-          && (!('contactEmail' in incoming()) || (incoming().contactEmail is string && incoming().contactEmail.size() <= 160))
+          && isOptStr('coverUrl', 1500) && isOptStr('contactPhone', 40) && isOptStr('contactWhatsApp', 40) && isOptStr('contactEmail', 160)
           && (!('showContactPublicly' in incoming()) || incoming().showContactPublicly is bool)
         ) || (
-          isNotSuspended() && incoming().diff(existing()).affectedKeys().hasOnly(['followerCount']) && (
+          isNotSuspended() && isCounterStep('followerCount', true) && (
             (incoming().followerCount == existing().followerCount + 1 && existsAfter(/databases/$(database)/documents/social_follows/$(businessId + '_' + request.auth.uid)))
-            || (incoming().followerCount == existing().followerCount - 1 && incoming().followerCount >= 0 && !existsAfter(/databases/$(database)/documents/social_follows/$(businessId + '_' + request.auth.uid)))
+            || (incoming().followerCount == existing().followerCount - 1 && !existsAfter(/databases/$(database)/documents/social_follows/$(businessId + '_' + request.auth.uid)))
           )
         )
       );
@@ -1583,11 +1613,11 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'description', 'category', 'location', 'country', 'products', 'visibility', 'moderationStatus', 'updatedAt'])
         ) || (
           isNotSuspended() && (
-            (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) && ((incoming().likesCount == existing().likesCount + 1 && existsAfter(/databases/$(database)/documents/social_likes/$(postId + '_' + request.auth.uid))) || (incoming().likesCount == existing().likesCount - 1 && incoming().likesCount >= 0 && !existsAfter(/databases/$(database)/documents/social_likes/$(postId + '_' + request.auth.uid)))))
-            || (incoming().diff(existing()).affectedKeys().hasOnly(['savesCount']) && ((incoming().savesCount == existing().savesCount + 1 && existsAfter(/databases/$(database)/documents/social_saves/$(postId + '_' + request.auth.uid))) || (incoming().savesCount == existing().savesCount - 1 && incoming().savesCount >= 0 && !existsAfter(/databases/$(database)/documents/social_saves/$(postId + '_' + request.auth.uid)))))
-            || (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) && (incoming().commentsCount == existing().commentsCount + 1 || incoming().commentsCount == existing().commentsCount - 1) && incoming().commentsCount >= 0)
-            || (incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount']) && incoming().sharesCount == existing().sharesCount + 1)
-            || (incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount']) && incoming().viewsCount == existing().viewsCount + 1)
+            (isCounterStep('likesCount', true) && ((incoming().likesCount == existing().likesCount + 1 && existsAfter(/databases/$(database)/documents/social_likes/$(postId + '_' + request.auth.uid))) || (incoming().likesCount == existing().likesCount - 1 && !existsAfter(/databases/$(database)/documents/social_likes/$(postId + '_' + request.auth.uid)))))
+            || (isCounterStep('savesCount', true) && ((incoming().savesCount == existing().savesCount + 1 && existsAfter(/databases/$(database)/documents/social_saves/$(postId + '_' + request.auth.uid))) || (incoming().savesCount == existing().savesCount - 1 && !existsAfter(/databases/$(database)/documents/social_saves/$(postId + '_' + request.auth.uid)))))
+            || isCounterStep('commentsCount', true)
+            || isCounterStep('sharesCount', false)
+            || isCounterStep('viewsCount', false)
           )
         )
       );
@@ -1610,8 +1640,7 @@ service cloud.firestore {
           && incoming().privacy in ['public', 'followers'] && incoming().moderationStatus in ['active', 'removed']
           && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'privacy', 'moderationStatus', 'updatedAt'])
         ) || (
-          isNotSuspended() && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount'])
-          && incoming().viewsCount == existing().viewsCount + 1
+          isNotSuspended() && isCounterStep('viewsCount', false)
           && existsAfter(/databases/$(database)/documents/social_status_views/$(statusId + '_' + request.auth.uid))
         )
       );

@@ -14,6 +14,7 @@ interface AiChatComposerProps {
   onDismissVoiceNotice: () => void;
   onVoiceError: (msg: string) => void;
   onFocusScroll?: () => void;
+  onVoiceFinalSend?: (spokenText: string) => void;
 }
 
 export function AiChatComposer({
@@ -28,6 +29,7 @@ export function AiChatComposer({
   onDismissVoiceNotice,
   onVoiceError,
   onFocusScroll,
+  onVoiceFinalSend,
 }: AiChatComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [interimText, setInterimText] = useState('');
@@ -133,8 +135,14 @@ export function AiChatComposer({
               onDismissVoiceNotice();
               if (isFinal && spoken.trim()) {
                 setInterimText('');
-                onChange(value ? `${value} ${spoken.trim()}` : spoken.trim());
-                textareaRef.current?.focus();
+                const combined = value.trim() ? `${value.trim()} ${spoken.trim()}` : spoken.trim();
+                if (onVoiceFinalSend) {
+                  onChange('');
+                  onVoiceFinalSend(combined);
+                } else {
+                  onChange(combined);
+                  textareaRef.current?.focus();
+                }
               } else {
                 setInterimText(spoken);
               }

@@ -423,7 +423,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     },
     {
       id: 'alerts',
-      label: 'Arifa',
+      label: 'Notifications',
       to: '/alerts',
       icon: Bell,
       module: 'reports',
@@ -1263,6 +1263,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <span className="text-[11px] font-medium tracking-tight mt-0.5 truncate max-w-full">
                   {item.label}
                 </span>
+                {item.active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-0.5 w-8 h-[3px] rounded-full bg-[#2563EB] dark:bg-blue-400"
+                  />
+                )}
               </button>
             );
           })}

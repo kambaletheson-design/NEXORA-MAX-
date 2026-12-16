@@ -327,6 +327,7 @@ export async function deleteUserAccountAndWorkspaceData(params: {
     'marketplace_orders',
     'ai_reports',
     'ai_conversations',
+    'aiChats',
     'employee_access_controls',
     'notification_preferences',
     'daily_business_reports',

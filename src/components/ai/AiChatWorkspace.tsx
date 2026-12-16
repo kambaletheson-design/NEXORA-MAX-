@@ -18,6 +18,7 @@ import type { AiConversation } from '../../types/domain';
 import { AiConversationHistoryPanel } from './AiConversationHistoryPanel';
 import { AiChatComposer } from './AiChatComposer';
 import { AiFormattedMessage } from './AiFormattedMessage';
+import { formatChatTimestamp } from '../../services/aiChatHistoryService';
 import {
   VoiceReadAloudToggle,
   speakBusinessText,
@@ -29,6 +30,7 @@ export interface AiChatMessageItem {
   role: 'user' | 'assistant';
   text: string;
   note?: string;
+  timestamp?: string;
   isError?: boolean;
   retryPrompt?: string;
 }
@@ -73,6 +75,7 @@ function getActionLabels(language: string) {
   if (base === 'sw') {
     return {
       listen: 'Sikiliza',
+      readAloud: 'Soma kwa sauti',
       stop: 'Acha',
       copy: 'Nakili',
       copied: 'Imenakiliwa',
@@ -87,6 +90,7 @@ function getActionLabels(language: string) {
   if (base === 'fr') {
     return {
       listen: 'Écouter',
+      readAloud: 'Lire à voix haute',
       stop: 'Arrêter',
       copy: 'Copier',
       copied: 'Copié',
@@ -100,6 +104,7 @@ function getActionLabels(language: string) {
   }
   return {
     listen: 'Listen',
+    readAloud: 'Soma kwa sauti',
     stop: 'Stop',
     copy: 'Copy',
     copied: 'Copied',
@@ -352,6 +357,7 @@ export function AiChatWorkspace({
               enabled={voiceReadAloud}
               language={language}
               onToggle={onToggleVoiceReadAloud}
+              alwaysShowLabel
             />
             <button
               type="button"
@@ -416,11 +422,17 @@ export function AiChatWorkspace({
                 const isShared = sharedMsgId === msg.id;
 
                 if (isUser) {
+                  const userTime = formatChatTimestamp(msg.timestamp);
                   return (
-                    <div key={msg.id} className="flex justify-end">
+                    <div key={msg.id} className="flex flex-col items-end gap-1">
                       <div className="max-w-[86%] sm:max-w-[74%] px-4 py-3 rounded-2xl rounded-br-md bg-[#101B35] dark:bg-[#079B87] text-white shadow-xs">
                         <AiFormattedMessage text={msg.text} isUser />
                       </div>
+                      {userTime && (
+                        <span className="text-[10px] font-mono-tabular text-slate-400 px-1">
+                          {userTime}
+                        </span>
+                      )}
                     </div>
                   );
                 }
@@ -453,16 +465,26 @@ export function AiChatWorkspace({
                   );
                 }
 
+                const aiTime = formatChatTimestamp(msg.timestamp);
+                const isLongAnswer = msg.text.length > 180;
+
                 return (
                   <article
                     key={msg.id}
                     className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3"
                   >
-                    <div className="flex items-center gap-2 text-xs font-semibold text-[#101B35] dark:text-slate-200">
-                      <span className="w-6 h-6 rounded-lg bg-[#079B87]/12 text-[#079B87] dark:text-teal-400 inline-flex items-center justify-center shrink-0">
-                        <Brain className="w-3.5 h-3.5" />
-                      </span>
-                      <span className="truncate">{title}</span>
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#101B35] dark:text-slate-200">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-6 h-6 rounded-lg bg-[#079B87]/12 text-[#079B87] dark:text-teal-400 inline-flex items-center justify-center shrink-0">
+                          <Brain className="w-3.5 h-3.5" />
+                        </span>
+                        <span className="truncate">{title}</span>
+                      </div>
+                      {aiTime && (
+                        <span className="text-[11px] font-mono-tabular font-normal text-slate-400 shrink-0">
+                          {aiTime}
+                        </span>
+                      )}
                     </div>
 
                     <AiFormattedMessage text={msg.text} />
@@ -489,7 +511,13 @@ export function AiChatWorkspace({
                         ) : (
                           <Volume2 className="w-3.5 h-3.5" />
                         )}
-                        <span>{isSpeaking ? labels.stop : labels.listen}</span>
+                        <span>
+                          {isSpeaking
+                            ? labels.stop
+                            : isLongAnswer
+                              ? labels.readAloud
+                              : labels.listen}
+                        </span>
                       </button>
 
                       <button
@@ -582,6 +610,7 @@ export function AiChatWorkspace({
           onDismissVoiceNotice={onDismissVoiceNotice}
           onVoiceError={onVoiceError}
           onFocusScroll={() => scrollToLatest('smooth')}
+          onVoiceFinalSend={(spokenText) => onSend(spokenText)}
         />
       </div>
     </div>

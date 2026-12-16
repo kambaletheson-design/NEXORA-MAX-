@@ -43,6 +43,15 @@ import {
   subscribeAiConversations,
 } from '../services/aiConversationService';
 import {
+  buildChatSessionTitle,
+  createChatSessionId,
+  loadAiChatsFromFirestore,
+  loadVoiceEnabledPreference,
+  saveVoiceEnabledPreference,
+  syncAiChatsToFirestore,
+  type AiChatHistoryMessage,
+} from '../services/aiChatHistoryService';
+import {
   subscribeSecurityAlerts,
   subscribeStockMovements,
 } from '../services/securityService';
@@ -70,6 +79,7 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   note?: string;
+  timestamp?: string;
   isError?: boolean;
   retryPrompt?: string;
 }
@@ -145,8 +155,10 @@ export function AiAssistantPage() {
   const [loadingConversations, setLoadingConversations] = useState(true);
   const [chatSavingState, setChatSavingState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [chatSaveError, setChatSaveError] = useState<string | null>(null);
-  const [voiceReadAloud, setVoiceReadAloud] = useState(false);
+  const [voiceReadAloud, setVoiceReadAloud] = useState<boolean>(() => loadVoiceEnabledPreference());
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [localSessionId, setLocalSessionId] = useState<string>(() => createChatSessionId());
+  const [storedAiChats, setStoredAiChats] = useState<AiChatHistoryMessage[]>([]);
 
   const chatDraftKey = activeBusiness
     ? `nexora_ai_draft_${activeBusiness.id}`
@@ -194,6 +206,20 @@ export function AiAssistantPage() {
     );
     return () => unsub();
   }, [user?.uid, activeBusiness?.id]);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setStoredAiChats([]);
+      return;
+    }
+    let cancelled = false;
+    void loadAiChatsFromFirestore(user.uid).then((list) => {
+      if (!cancelled) setStoredAiChats(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid]);
 
   useEffect(() => {
     setActiveConversationId(null);
@@ -338,6 +364,7 @@ export function AiAssistantPage() {
           role: m.role,
           text: m.text,
           note: m.note,
+          timestamp: m.createdAtIso,
         })),
       );
     } catch {
@@ -350,6 +377,7 @@ export function AiAssistantPage() {
   const handleNewConversation = () => {
     if (chatLoading) return;
     setActiveConversationId(null);
+    setLocalSessionId(createChatSessionId());
     setChatMessages([]);
     setChatSavingState('idle');
     setChatSaveError(null);
@@ -383,9 +411,16 @@ export function AiAssistantPage() {
     if (!text || chatLoading) return;
 
     const cleanHistory = chatMessages.filter((m) => !m.isError);
+    const userMsgId = `u-${Date.now()}`;
+    const userTimestamp = new Date().toISOString();
     let nextHistory = cleanHistory;
     if (!isRetry || cleanHistory[cleanHistory.length - 1]?.text !== text) {
-      const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: 'user', text };
+      const userMsg: ChatMessage = {
+        id: userMsgId,
+        role: 'user',
+        text,
+        timestamp: userTimestamp,
+      };
       nextHistory = [...cleanHistory, userMsg];
       setChatMessages(nextHistory);
     } else {
@@ -404,7 +439,7 @@ export function AiAssistantPage() {
         streamStarted = true;
         setChatMessages((prev) => [
           ...prev,
-          { id: streamMsgId, role: 'assistant', text: partialText },
+          { id: streamMsgId, role: 'assistant', text: partialText, timestamp: new Date().toISOString() },
         ]);
       } else {
         setChatMessages((prev) =>
@@ -440,11 +475,12 @@ export function AiAssistantPage() {
           });
 
       if (result.ok) {
+        const aiTimestamp = new Date().toISOString();
         if (streamStarted) {
           setChatMessages((prev) =>
             prev.map((m) =>
               m.id === streamMsgId
-                ? { ...m, text: result.reply, note: result.isEstimateNote }
+                ? { ...m, text: result.reply, note: result.isEstimateNote, timestamp: aiTimestamp }
                 : m,
             ),
           );
@@ -456,15 +492,46 @@ export function AiAssistantPage() {
               role: 'assistant',
               text: result.reply,
               note: result.isEstimateNote,
+              timestamp: aiTimestamp,
             },
           ]);
         }
 
         if (voiceReadAloud && result.reply) {
-          speakBusinessText(result.reply, language);
+          speakBusinessText(result.reply, language || 'sw');
         }
 
-        // Persist the confirmed user + assistant exchange to Firestore
+        // Also mirror into aiChats/{userId} + localStorage["nexora_ai_chats"] backup
+        const sessionId = activeConversationId || localSessionId;
+        const firstUserText = nextHistory.find((m) => m.role === 'user')?.text || text;
+        const sessionTitle = buildChatSessionTitle(firstUserText);
+        const mirroredUser: AiChatHistoryMessage = {
+          id: userMsgId,
+          sessionId,
+          sessionTitle,
+          role: 'user',
+          text,
+          timestamp: userTimestamp,
+        };
+        const mirroredAi: AiChatHistoryMessage = {
+          id: streamMsgId,
+          sessionId,
+          sessionTitle,
+          role: 'ai',
+          text: result.reply,
+          timestamp: aiTimestamp,
+        };
+        const nextMirror = storedAiChats.some((m) => m.id === mirroredUser.id)
+          ? [...storedAiChats, mirroredAi]
+          : [...storedAiChats, mirroredUser, mirroredAi];
+        setStoredAiChats(nextMirror);
+        void syncAiChatsToFirestore({
+          userId: user.uid,
+          businessId: activeBusiness?.id || null,
+          messages: nextMirror,
+        });
+
+        // Persist the confirmed user + assistant exchange to Firestore ai_conversations
         setChatSavingState('saving');
         setChatSaveError(null);
         try {
@@ -575,6 +642,7 @@ export function AiAssistantPage() {
           onToggleVoiceReadAloud={() => {
             const next = !voiceReadAloud;
             setVoiceReadAloud(next);
+            saveVoiceEnabledPreference(next);
             if (!next) stopSpeakingBusinessText();
           }}
           voiceNotice={voiceNotice}
@@ -884,6 +952,7 @@ export function AiAssistantPage() {
           onToggleVoiceReadAloud={() => {
             const next = !voiceReadAloud;
             setVoiceReadAloud(next);
+            saveVoiceEnabledPreference(next);
             if (!next) stopSpeakingBusinessText();
           }}
           voiceNotice={voiceNotice}

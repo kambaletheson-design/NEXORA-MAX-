@@ -5,7 +5,9 @@ import {
   AlertTriangle,
   ArrowDownRight,
   ArrowLeftRight,
+  ArrowRight,
   ArrowUpRight,
+  BadgeDollarSign,
   BarChart3,
   Boxes,
   FileText,
@@ -16,11 +18,15 @@ import {
   Package,
   Plus,
   Receipt,
+  ShieldCheck,
   ShoppingCart,
+  Store,
   TrendingUp,
   Truck,
   Wallet,
 } from 'lucide-react';
+import heroWomanImg from '../assets/images/hero_african_businesswoman_1797426616234.jpg';
+import aiRobotImg from '../assets/images/nexora_ai_robot_1797426615247.jpg';
 import { useAuth } from '../contexts/AuthContext';
 import { FEATURE_FLAGS } from '../config/featureFlags';
 import { computeBusinessAnalytics } from '../lib/analytics';
@@ -100,6 +106,7 @@ export function DashboardPage() {
   const [createBizOpen, setCreateBizOpen] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [heroImgFallback, setHeroImgFallback] = useState(false);
 
   useEffect(() => {
     if (!activeBusiness?.id) return;
@@ -154,6 +161,67 @@ export function DashboardPage() {
     [sales, activeBusiness?.id, activeBusiness?.timezone, todayBizDate],
   );
 
+  // Real day-over-day % change and 7-day sales sparkline computed strictly from Firestore sales
+  const todaySparklineData = useMemo(() => {
+    const tz = resolveWeeklyCycleTimezone(activeBusiness?.timezone);
+    const fmtDay = (d: Date): string => {
+      try {
+        return new Intl.DateTimeFormat('en-CA', {
+          timeZone: tz,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(d);
+      } catch {
+        return d.toISOString().slice(0, 10);
+      }
+    };
+
+    const days: string[] = [];
+    const now = new Date();
+    for (let i = 6; i >= 0; i -= 1) {
+      const d = new Date(now.getTime() - i * 86_400_000);
+      days.push(fmtDay(d));
+    }
+    const totalsByDay = new Map<string, number>(days.map((k) => [k, 0]));
+    for (const s of sales) {
+      if (activeBusiness?.id && s.businessId && s.businessId !== activeBusiness.id) continue;
+      const dayKey = (s.saleDate || '').slice(0, 10);
+      if (totalsByDay.has(dayKey)) {
+        totalsByDay.set(dayKey, (totalsByDay.get(dayKey) || 0) + (Number(s.totalAmount) || 0));
+      }
+    }
+    const series = days.map((k) => totalsByDay.get(k) || 0);
+    const yesterdayTotal = series[5] || 0;
+    const todayTotal = Number(salesAgg.todaySalesTotal) || series[6] || 0;
+    series[6] = todayTotal;
+
+    let pctDelta: number | null = null;
+    if (yesterdayTotal > 0) {
+      pctDelta = Math.round(((todayTotal - yesterdayTotal) / yesterdayTotal) * 100);
+    }
+
+    const maxVal = Math.max(...series, 1);
+    const width = 84;
+    const height = 28;
+    const points = series
+      .map((val, idx) => {
+        const x = (idx / 6) * width;
+        const y = height - 3 - (val / maxVal) * (height - 6);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(' ');
+
+    return {
+      series,
+      yesterdayTotal,
+      todayTotal,
+      pctDelta,
+      points,
+      hasSalesInWindow: series.some((v) => v > 0),
+    };
+  }, [sales, activeBusiness?.id, activeBusiness?.timezone, salesAgg.todaySalesTotal]);
+
   if (!activeBusiness) return null;
   if (workspaceDataLoading) return <DashboardSkeleton />;
 
@@ -174,30 +242,26 @@ export function DashboardPage() {
     profile?.displayName?.trim() ||
     user?.displayName?.trim() ||
     t('homeFeed.defaultUser');
-  const avatarInitials = displayName
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() || '')
-    .join('') || 'N';
 
   const trackingRoute = FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? '/logistics' : '/track';
+
+  const heroPhotoSrc =
+    !heroImgFallback && user?.photoURL ? user.photoURL : heroWomanImg;
 
   const mobileHeroCards: Array<{
     id: string;
     title: string;
-    subtitle: string;
-    icon: typeof BarChart3;
+    icon: typeof Store;
+    hasTrackingPin?: boolean;
     gradient: string;
     shadow: string;
     badgeCount?: number;
     onClick: () => void;
   }> = [
     {
-      id: 'dashboard',
-      title: 'Dashboard',
-      subtitle: 'Taarifa za Biashara',
-      icon: BarChart3,
+      id: 'business',
+      title: 'Biashara Yangu',
+      icon: Store,
       gradient: 'from-[#2563EB] to-[#1D4ED8]',
       shadow: 'shadow-[0_8px_20px_rgba(37,99,235,0.28)]',
       onClick: () => switchDashboardView('analytics'),
@@ -205,7 +269,6 @@ export function DashboardPage() {
     {
       id: 'sales',
       title: 'Mauzo',
-      subtitle: 'Rekodi Mauzo',
       icon: ShoppingCart,
       gradient: 'from-[#16A34A] to-[#15803D]',
       shadow: 'shadow-[0_8px_20px_rgba(22,163,74,0.28)]',
@@ -213,8 +276,7 @@ export function DashboardPage() {
     },
     {
       id: 'inventory',
-      title: 'Stoo',
-      subtitle: 'Dhibiti Bidhaa',
+      title: 'Stoo (Inventory)',
       icon: Package,
       gradient: 'from-[#F97316] to-[#EA580C]',
       shadow: 'shadow-[0_8px_20px_rgba(249,115,22,0.28)]',
@@ -223,25 +285,23 @@ export function DashboardPage() {
     {
       id: 'debts',
       title: 'Madeni',
-      subtitle: 'Kufuatilia Madeni',
-      icon: Wallet,
+      icon: BadgeDollarSign,
       gradient: 'from-[#7C3AED] to-[#6D28D9]',
       shadow: 'shadow-[0_8px_20px_rgba(124,58,237,0.28)]',
       onClick: () => navigate('/debts'),
     },
     {
       id: 'tracking',
-      title: 'Fuatilia Mzigo',
-      subtitle: 'Live Tracking',
+      title: 'Fuatilia Mzigo (Tracking)',
       icon: Truck,
+      hasTrackingPin: true,
       gradient: 'from-[#0D9488] to-[#0F766E]',
       shadow: 'shadow-[0_8px_20px_rgba(13,148,136,0.28)]',
       onClick: () => navigate(trackingRoute),
     },
     {
       id: 'messages',
-      title: 'Ujumbe',
-      subtitle: 'Chat na Wateja',
+      title: 'Chat & Ujumbe',
       icon: MessageCircle,
       gradient: 'from-[#E11D48] to-[#DB2777]',
       shadow: 'shadow-[0_8px_20px_rgba(225,29,72,0.28)]',
@@ -250,50 +310,71 @@ export function DashboardPage() {
     },
   ];
 
-  return (
-    <div className="space-y-5 sm:space-y-6">
-      {viewMode === 'home' ? (
-        /* Clean, Minimal Home Dashboard: Greeting + 6 Colorful Cards + Muhtasari wa Siku */
-        <div className="space-y-5 pb-4">
-          {/* Greeting Card */}
-          <section
-            aria-label={`Karibu ${displayName}`}
-            className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] p-4 sm:p-5 shadow-[0_4px_20px_rgba(16,27,53,0.06)] space-y-3"
-          >
-            <div className="flex items-center gap-3.5 min-w-0">
-              {user?.photoURL ? (
-                <img
-                  src={user.photoURL}
-                  alt={displayName}
-                  className="w-14 h-14 rounded-full object-cover ring-2 ring-slate-100 dark:ring-slate-800 shrink-0"
-                />
-              ) : (
-                <div className="w-14 h-14 rounded-full bg-[#101B35] text-white font-display font-bold text-lg flex items-center justify-center ring-2 ring-slate-100 dark:ring-slate-800 shrink-0">
-                  {avatarInitials}
-                </div>
-              )}
-              <div className="min-w-0 flex-1">
-                <h1 className="text-lg sm:text-xl font-display font-bold text-[#101B35] dark:text-white leading-tight truncate">
-                  Karibu {displayName}
-                </h1>
-                <p className="text-xs sm:text-sm font-normal text-slate-600 dark:text-slate-300 mt-0.5 truncate">
-                  Biashara Yako Inakua!
-                </p>
-              </div>
-            </div>
+  const isTrendUp = todaySparklineData.pctDelta !== null && todaySparklineData.pctDelta >= 0;
+  const isTrendDown = todaySparklineData.pctDelta !== null && todaySparklineData.pctDelta < 0;
 
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
-                <span aria-hidden="true">✓</span>
-                <span>Mfumo Salama</span>
-              </span>
+  return (
+    <div className="space-y-4 sm:space-y-5">
+      {viewMode === 'home' ? (
+        <div className="space-y-4 pb-4 max-w-3xl mx-auto lg:max-w-none">
+          {/* HERO CARD (Blue gradient + portrait + faint SVG chart/arrow graphic) */}
+          <section
+            aria-label="Karibu NexoraMax"
+            className="relative overflow-hidden rounded-[22px] bg-gradient-to-br from-[#1D4ED8] via-[#2563EB] to-[#0EA5E9] p-4 sm:p-6 text-white shadow-[0_12px_30px_rgba(29,78,216,0.3)]"
+          >
+            {/* Faint Chart & Growth Arrow Background Graphic on Right */}
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 180 120"
+              fill="none"
+              className="pointer-events-none absolute -end-2 -bottom-2 w-44 h-32 opacity-20"
+            >
+              <rect x="20" y="76" width="18" height="44" rx="4" fill="white" />
+              <rect x="50" y="56" width="18" height="64" rx="4" fill="white" />
+              <rect x="80" y="64" width="18" height="56" rx="4" fill="white" />
+              <rect x="110" y="34" width="18" height="86" rx="4" fill="white" />
+              <rect x="140" y="18" width="18" height="102" rx="4" fill="white" />
+              <path
+                d="M16 68 L58 44 L92 52 L148 12 M132 10 L150 10 L148 28"
+                stroke="white"
+                strokeWidth="5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+
+            <div className="relative flex items-center gap-3.5 sm:gap-5 min-w-0">
+              <div className="shrink-0">
+                <img
+                  src={heroPhotoSrc}
+                  alt={displayName}
+                  referrerPolicy="no-referrer"
+                  onError={() => setHeroImgFallback(true)}
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover object-top ring-[3px] ring-white/85 shadow-md bg-blue-900"
+                />
+              </div>
+
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <h1 className="text-[20px] sm:text-2xl font-display font-extrabold text-white leading-tight tracking-tight">
+                  Karibu NexoraMax
+                </h1>
+                <p className="text-xs sm:text-sm font-medium text-blue-50/95 leading-snug max-w-md">
+                  Jukwaa Moja. Huduma Nyingi. Fursa Zisizo na Kikomo.
+                </p>
+                <div className="pt-1">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#16A34A] text-white text-[11px] font-bold shadow-xs">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Usalama Kwanza</span>
+                  </span>
+                </div>
+              </div>
             </div>
           </section>
 
-          {/* Main Grid: 2 Columns x 3 Rows, Colorful Rounded Cards */}
+          {/* MAIN 6 CARDS (2 rows x 3 columns, rounded 20px) */}
           <section
             aria-label="Huduma Kuu"
-            className="grid grid-cols-2 md:grid-cols-3 gap-3.5"
+            className="grid grid-cols-2 min-[380px]:grid-cols-3 gap-2.5 sm:gap-3.5"
           >
             {mobileHeroCards.map((card) => {
               const CardIcon = card.icon;
@@ -302,70 +383,146 @@ export function DashboardPage() {
                   key={card.id}
                   type="button"
                   onClick={card.onClick}
-                  className={`group relative overflow-hidden rounded-[20px] bg-gradient-to-br ${card.gradient} ${card.shadow} p-4 sm:p-5 min-h-[132px] sm:min-h-[144px] flex flex-col items-start justify-between text-start text-white active:scale-[0.97] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#101B35]`}
+                  className={`group relative overflow-hidden rounded-[20px] bg-gradient-to-br ${card.gradient} ${card.shadow} p-3 sm:p-4 min-h-[118px] sm:min-h-[132px] flex flex-col items-center justify-center text-center text-white active:scale-[0.96] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#101B35]`}
                 >
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute -top-6 -end-6 w-24 h-24 rounded-full bg-white/15"
+                    className="pointer-events-none absolute -top-5 -end-5 w-16 h-16 rounded-full bg-white/15"
                   />
-                  <div className="relative flex items-start justify-between w-full gap-2">
-                    <div className="w-11 h-11 rounded-2xl bg-white/20 backdrop-blur-xs flex items-center justify-center shrink-0">
-                      <CardIcon className="w-6 h-6 text-white" />
+                  {card.badgeCount && card.badgeCount > 0 && (
+                    <span className="absolute top-2 end-2 min-w-[20px] h-[20px] px-1 rounded-full bg-white text-rose-600 text-[10px] font-mono-tabular font-extrabold leading-[20px] text-center shadow-xs">
+                      {card.badgeCount > 99 ? '99+' : card.badgeCount}
+                    </span>
+                  )}
+                  <div className="relative flex items-center justify-center mb-2">
+                    <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-white/20 flex items-center justify-center">
+                      <CardIcon className="w-6 h-6 sm:w-7 sm:h-7 text-white" strokeWidth={2.2} />
                     </div>
-                    {card.badgeCount && card.badgeCount > 0 && (
-                      <span className="min-w-[22px] h-[22px] px-1.5 rounded-full bg-white text-rose-600 text-[11px] font-mono-tabular font-bold leading-[22px] text-center shadow-xs shrink-0">
-                        {card.badgeCount > 99 ? '99+' : card.badgeCount}
-                      </span>
+                    {card.hasTrackingPin && (
+                      <MapPin
+                        className="absolute -top-1 -end-1 w-4 h-4 text-white fill-[#0F766E] drop-shadow-xs"
+                        aria-hidden="true"
+                      />
                     )}
                   </div>
-                  <div className="relative mt-3 min-w-0 w-full">
-                    <div className="text-[15px] sm:text-base font-display font-bold text-white leading-tight truncate">
-                      {card.title}
-                    </div>
-                    <div className="text-xs text-white/90 mt-0.5 leading-snug truncate">
-                      {card.subtitle}
-                    </div>
+                  <div className="relative text-[12px] sm:text-sm font-display font-bold text-white leading-tight line-clamp-2">
+                    {card.title}
                   </div>
                 </button>
               );
             })}
           </section>
 
-          {/* Single Summary Section: Muhtasari wa Siku */}
+          {/* SALES SUMMARY CARD (White, rounded 20px, REAL Firestore data + mini sparkline) */}
           <section
-            aria-label="Muhtasari wa Siku"
-            className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] p-4 sm:p-5 shadow-[0_4px_20px_rgba(16,27,53,0.06)] space-y-3.5"
+            aria-label="Mauzo ya Leo"
+            onClick={() => navigate('/sales')}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                navigate('/sales');
+              }
+            }}
+            className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] p-4 sm:p-5 shadow-[0_4px_20px_rgba(16,27,53,0.06)] flex items-center justify-between gap-3 cursor-pointer hover:border-emerald-200 dark:hover:border-emerald-800 transition-colors"
           >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm sm:text-base font-display font-bold text-[#101B35] dark:text-white">
-                Muhtasari wa Siku
-              </h2>
-              <span className="text-xs font-mono-tabular text-slate-400 dark:text-slate-500">
-                {todayBizDate}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between gap-4 pt-1">
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Jumla ya Mauzo Leo
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-[#16A34A] dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <BarChart3 className="w-6 h-6" strokeWidth={2.2} aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Mauzo ya Leo
                 </div>
                 <MoneyText
                   value={fmtMoney(salesAgg.todaySalesTotal)}
                   size="card"
-                  className="text-xl sm:text-2xl text-[#101B35] dark:text-white mt-1"
+                  className="text-[20px] sm:text-2xl font-extrabold text-[#101B35] dark:text-white mt-0.5"
                 />
               </div>
-              <div className="h-10 w-px bg-slate-200 dark:bg-slate-700 shrink-0" aria-hidden="true" />
-              <div className="shrink-0 text-end">
-                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Miamala
-                </div>
-                <div className="text-xl sm:text-2xl font-display font-bold font-mono-tabular text-[#079B87] dark:text-teal-400 mt-1">
-                  {fmtNum(salesAgg.todayTransactionsCount)}
-                </div>
+            </div>
+
+            <div className="flex flex-col items-end gap-1 shrink-0">
+              {todaySparklineData.pctDelta !== null ? (
+                <span
+                  className={`inline-flex items-center gap-0.5 text-xs font-bold font-mono-tabular ${
+                    isTrendUp
+                      ? 'text-[#16A34A] dark:text-emerald-400'
+                      : isTrendDown
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <span aria-hidden="true">{isTrendUp ? '↑' : isTrendDown ? '↓' : '•'}</span>
+                  <span>{Math.abs(todaySparklineData.pctDelta)}%</span>
+                </span>
+              ) : (
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 font-mono-tabular">
+                  {fmtNum(salesAgg.todayTransactionsCount)} miamala
+                </span>
+              )}
+
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 84 28"
+                className="w-[76px] h-[26px] overflow-visible"
+              >
+                <polyline
+                  fill="none"
+                  stroke={
+                    isTrendDown
+                      ? '#E11D48'
+                      : todaySparklineData.hasSalesInWindow
+                        ? '#16A34A'
+                        : '#94A3B8'
+                  }
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={todaySparklineData.points}
+                />
+              </svg>
+            </div>
+          </section>
+
+          {/* AI ASSISTANT CARD (Light purple/lavender background, rounded 20px) */}
+          <section
+            aria-label="NEXORA AI Assistant"
+            onClick={() => navigate('/ai?tab=chat')}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                navigate('/ai?tab=chat');
+              }
+            }}
+            className="bg-[#EDE9FE] dark:bg-violet-950/45 border border-violet-200/80 dark:border-violet-800/60 rounded-[20px] p-3.5 sm:p-4 shadow-[0_4px_18px_rgba(109,40,217,0.1)] flex items-center justify-between gap-3 cursor-pointer hover:border-violet-300 dark:hover:border-violet-700 active:scale-[0.99] transition-all"
+          >
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl overflow-hidden bg-[#EDE9FE] dark:bg-violet-900/50 shrink-0 ring-2 ring-white/80 dark:ring-violet-700/50">
+                <img
+                  src={aiRobotImg}
+                  alt="NEXORA AI Robot"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-[14px] sm:text-base font-display font-extrabold text-[#101B35] dark:text-white leading-tight truncate">
+                  NEXORA AI Assistant
+                </h2>
+                <p className="text-xs sm:text-[13px] text-violet-900/80 dark:text-violet-200/90 mt-0.5 truncate">
+                  Ninasaidia vipi leo?
+                </p>
               </div>
             </div>
+
+            <span className="inline-flex items-center gap-1 px-3.5 py-2 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold shadow-sm whitespace-nowrap shrink-0">
+              <span>Uliza Sasa</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </span>
           </section>
         </div>
       ) : (

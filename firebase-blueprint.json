@@ -656,6 +656,35 @@
       },
       "required": ["id", "conversationId", "ownerId", "role", "text", "createdAtIso", "createdAt"]
     },
+    "AiChatHistory": {
+      "title": "AiChatHistory",
+      "description": "Per-user persistent AI chat message history document backed up with localStorage.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "messages": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "maxLength": 128 },
+              "sessionId": { "type": "string", "maxLength": 128 },
+              "sessionTitle": { "type": "string", "maxLength": 120 },
+              "role": { "type": "string", "enum": ["user", "ai"] },
+              "text": { "type": "string", "maxLength": 12000 },
+              "timestamp": { "type": "string", "maxLength": 40 }
+            },
+            "required": ["role", "text", "timestamp"]
+          }
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "ownerId", "messages", "createdAt", "updatedAt"]
+    },
     "AuditLog": {
       "title": "AuditLog",
       "description": "Immutable operational and security audit event.",
@@ -2217,6 +2246,7 @@
     "/ai_reports/{reportId}": { "schema": { "$ref": "#/entities/AiReport" }, "description": "Saved NEXORA AI analytical reports." },
     "/ai_conversations/{conversationId}": { "schema": { "$ref": "#/entities/AiConversation" }, "description": "Owner-private persistent NEXORA AI conversation threads." },
     "/ai_conversations/{conversationId}/messages/{messageId}": { "schema": { "$ref": "#/entities/AiConversationMessage" }, "description": "Messages belonging to an owner-private AI conversation thread." },
+    "/aiChats/{userId}": { "schema": { "$ref": "#/entities/AiChatHistory" }, "description": "Per-user AI chat history document with bounded messages array." },
     "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Append-only business activity audit logs." },
     "/notification_preferences/{prefId}": { "schema": { "$ref": "#/entities/NotificationPreferences" }, "description": "Per-business daily notification schedules, categories, and push settings." },
     "/daily_business_reports/{reportId}": { "schema": { "$ref": "#/entities/DailyBusinessReport" }, "description": "Daily business performance reports with AI-generated analysis grounded in real user records." },
