@@ -20,6 +20,7 @@ import {
 } from '../services/firestoreService';
 import { ProfilePhotoPicker } from '../components/profile/ProfilePhotoPicker';
 import { ProfileWelcomeCard } from '../components/profile/ProfileWelcomeCard';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import {
   PROFILE_LIMITS,
   resolveProfileWelcomeDisplay,
@@ -190,6 +191,7 @@ export function OnboardingPage() {
   }, [form, draftKey]);
 
   const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD) return;
     const file = e.target.files?.[0];
     if (!file || !user) return;
     setError(null);
@@ -211,7 +213,7 @@ export function OnboardingPage() {
   };
 
   const handleProfilePhotoSelected = async (file: File) => {
-    if (!user) return;
+    if (!user || !FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD) return;
     setError(null);
     setPhotoUploadSuccess(false);
     setPhotoUploadError(null);
@@ -235,7 +237,7 @@ export function OnboardingPage() {
   };
 
   const handleProfilePhotoRemove = async () => {
-    if (!user) return;
+    if (!user || !FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD) return;
     setError(null);
     setPhotoUploadSuccess(false);
     setPhotoUploadError(null);
@@ -458,18 +460,27 @@ export function OnboardingPage() {
           <div className="space-y-4 pb-5 border-b border-slate-200 dark:border-slate-800">
             <ProfilePhotoPicker
               displayName={onboardingPreview.displayName}
-              photoUrl={watchedPhotoUrl || ''}
+              photoUrl={FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD ? watchedPhotoUrl || '' : ''}
               uploading={photoUploading}
               uploadProgress={photoUploadPct}
-              label={t('settings.avatarLabel')}
-              helperText={t('settings.avatarHelper')}
+              uploadEnabled={FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD}
+              label={
+                FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD
+                  ? t('settings.avatarLabel')
+                  : t('settings.avatarInitialsLabel')
+              }
+              helperText={
+                FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD
+                  ? t('settings.avatarHelper')
+                  : t('settings.avatarInitialsHelper')
+              }
               galleryLabel={t('settings.uploadAvatar')}
               cameraLabel={t('settings.takePhotoCamera')}
               removeLabel={t('settings.removeAvatar')}
               uploadingLabel={t('settings.avatarUploadingStatus', { pct: photoUploadPct })}
               previewBadgeLabel={t('settings.avatarPreviewPending')}
               successMessage={photoUploadSuccess ? t('settings.avatarUploadedNotice') : null}
-              errorMessage={photoUploadError}
+              errorMessage={FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD ? photoUploadError : null}
               onPreviewUrlChange={setPhotoPreviewUrl}
               onSelectFile={handleProfilePhotoSelected}
               onRemovePhoto={handleProfilePhotoRemove}
@@ -529,56 +540,58 @@ export function OnboardingPage() {
             </div>
           </div>
 
-          {/* Optional Logo Picker */}
-          <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-            <BusinessAvatar
-              name={form.watch('businessName') || 'NX'}
-              logoUrl={form.watch('logoUrl')}
-              size="lg"
-            />
-            <div className="flex-1 min-w-0">
-              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                {t('multiBusiness.logoLabel')} ({t('common.optional')})
-              </div>
-              <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                <input
-                  ref={logoInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => void handleLogoFileChange(e)}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  disabled={logoUploading}
-                  onClick={() => logoInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {logoUploading ? (
-                    <Upload className="w-3.5 h-3.5 animate-pulse text-[#079B87]" />
-                  ) : (
-                    <ImagePlus className="w-3.5 h-3.5 text-[#079B87]" />
-                  )}
-                  <span>
-                    {logoUploading
-                      ? `${logoUploadPct}%`
-                      : form.watch('logoUrl')
-                        ? t('multiBusiness.changeLogo')
-                        : t('multiBusiness.uploadLogo')}
-                  </span>
-                </button>
-                {form.watch('logoUrl') && (
+          {/* Optional Logo Picker (hidden while Firebase Storage billing is disabled) */}
+          {FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD && (
+            <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+              <BusinessAvatar
+                name={form.watch('businessName') || 'NX'}
+                logoUrl={form.watch('logoUrl')}
+                size="lg"
+              />
+              <div className="flex-1 min-w-0">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  {t('multiBusiness.logoLabel')} ({t('common.optional')})
+                </div>
+                <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => void handleLogoFileChange(e)}
+                    className="hidden"
+                  />
                   <button
                     type="button"
-                    onClick={() => form.setValue('logoUrl', '')}
-                    className="px-2.5 min-h-[38px] rounded-lg text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                    disabled={logoUploading}
+                    onClick={() => logoInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
                   >
-                    {t('common.delete')}
+                    {logoUploading ? (
+                      <Upload className="w-3.5 h-3.5 animate-pulse text-[#079B87]" />
+                    ) : (
+                      <ImagePlus className="w-3.5 h-3.5 text-[#079B87]" />
+                    )}
+                    <span>
+                      {logoUploading
+                        ? `${logoUploadPct}%`
+                        : form.watch('logoUrl')
+                          ? t('multiBusiness.changeLogo')
+                          : t('multiBusiness.uploadLogo')}
+                    </span>
                   </button>
-                )}
+                  {form.watch('logoUrl') && (
+                    <button
+                      type="button"
+                      onClick={() => form.setValue('logoUrl', '')}
+                      className="px-2.5 min-h-[38px] rounded-lg text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                    >
+                      {t('common.delete')}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
@@ -771,7 +784,12 @@ export function OnboardingPage() {
               displayName={onboardingPreview.displayName}
               businessName={onboardingPreview.businessName}
               tagline={onboardingPreview.hasCustomTagline ? onboardingPreview.tagline : undefined}
-              photoUrl={onboardingPreview.photoUrl}
+              photoUrl={
+                FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD
+                  ? onboardingPreview.photoUrl
+                  : undefined
+              }
+              preferInitialsFallback={!FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD}
               greetingText={t('homeFeed.welcomeUser', { name: onboardingPreview.displayName })}
               defaultTaglineText={t('homeFeed.defaultTagline')}
               securityBadgeText={t('homeFeed.securityBadge')}

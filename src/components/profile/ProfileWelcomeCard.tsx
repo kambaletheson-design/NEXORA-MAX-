@@ -7,6 +7,7 @@ export interface ProfileWelcomeCardProps {
   businessName?: string;
   tagline?: string;
   photoUrl?: string;
+  preferInitialsFallback?: boolean;
   greetingText: string;
   defaultTaglineText: string;
   securityBadgeText: string;
@@ -15,11 +16,19 @@ export interface ProfileWelcomeCardProps {
   ariaLabel?: string;
 }
 
+function getProfileInitials(name: string): string {
+  const parts = (name || 'U').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'U';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
 export function ProfileWelcomeCard({
   displayName,
   businessName,
   tagline,
   photoUrl,
+  preferInitialsFallback = false,
   greetingText,
   defaultTaglineText,
   securityBadgeText,
@@ -34,6 +43,7 @@ export function ProfileWelcomeCard({
   }, [photoUrl]);
 
   const trimmedPhotoUrl = photoUrl?.trim() || '';
+  const showInitialsOnly = preferInitialsFallback && (!trimmedPhotoUrl || imgFailed);
   const resolvedPhotoSrc = !imgFailed && trimmedPhotoUrl ? trimmedPhotoUrl : heroWomanImg;
   const resolvedTagline = tagline?.trim() || defaultTaglineText;
   const resolvedBusinessName = businessName?.trim() || '';
@@ -66,13 +76,22 @@ export function ProfileWelcomeCard({
 
       <div className="relative flex items-center gap-3.5 sm:gap-5 min-w-0">
         <div className="shrink-0">
-          <img
-            src={resolvedPhotoSrc}
-            alt={displayName}
-            referrerPolicy="no-referrer"
-            onError={() => setImgFailed(true)}
-            className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover object-top ring-[3px] ring-white/85 shadow-md bg-blue-900"
-          />
+          {showInitialsOnly ? (
+            <div
+              aria-label={displayName}
+              className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white/15 backdrop-blur-xs text-white font-display font-extrabold text-xl sm:text-2xl flex items-center justify-center ring-[3px] ring-white/85 shadow-md select-none"
+            >
+              {getProfileInitials(displayName)}
+            </div>
+          ) : (
+            <img
+              src={resolvedPhotoSrc}
+              alt={displayName}
+              referrerPolicy="no-referrer"
+              onError={() => setImgFailed(true)}
+              className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover object-top ring-[3px] ring-white/85 shadow-md bg-blue-900"
+            />
+          )}
         </div>
 
         <div className="min-w-0 flex-1 space-y-1.5">

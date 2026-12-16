@@ -15,6 +15,7 @@ export const FEATURE_FLAGS = {
   ENABLE_MARKETPLACE: false,
   ENABLE_COMMUNITY: false,
   ENABLE_AGRICULTURE_MODULE: false,
+  ENABLE_PROFILE_PHOTO_UPLOAD: false,
 } as const;
 
 export function isLiveTrackingOnlyMode(): boolean {

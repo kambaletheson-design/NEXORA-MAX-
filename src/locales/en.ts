@@ -993,6 +993,8 @@ export const en = {
     avatarUploadedNotice: 'Profile picture uploaded and saved.',
     avatarUploadingStatus: 'Uploading {{pct}}%...',
     avatarPreviewPending: 'Selected photo preview',
+    avatarInitialsLabel: 'Profile Avatar',
+    avatarInitialsHelper: 'Your personal initials are shown as your profile badge.',
     businessNameLabel: 'Business Name',
     businessNamePlaceholder: 'e.g. Kibo Fresh Supplies',
     taglineLabel: 'Short Bio / Business Tagline',

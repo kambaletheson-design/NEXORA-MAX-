@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Camera, CheckCircle2, ImagePlus, Trash2, Upload } from 'lucide-react';
+import { FEATURE_FLAGS } from '../../config/featureFlags';
 
 export interface ProfilePhotoPickerProps {
   displayName: string;
   photoUrl?: string;
   uploading: boolean;
   uploadProgress: number;
+  uploadEnabled?: boolean;
   label: string;
   galleryLabel: string;
   cameraLabel: string;
@@ -33,6 +35,7 @@ export function ProfilePhotoPicker({
   photoUrl,
   uploading,
   uploadProgress,
+  uploadEnabled = FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD,
   label,
   galleryLabel,
   cameraLabel,
@@ -83,13 +86,14 @@ export function ProfilePhotoPicker({
   }, [photoUrl, localPreviewUrl]);
 
   const trimmedUrl = photoUrl?.trim() || '';
-  const activeDisplayUrl = localPreviewUrl || trimmedUrl;
-  const showImage = Boolean(activeDisplayUrl) && !imgFailed;
+  const activeDisplayUrl = uploadEnabled ? localPreviewUrl || trimmedUrl : '';
+  const showImage = uploadEnabled && Boolean(activeDisplayUrl) && !imgFailed;
 
   const handleInputChange = async (
     e: React.ChangeEvent<HTMLInputElement>,
     ref: React.RefObject<HTMLInputElement | null>,
   ) => {
+    if (!uploadEnabled) return;
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -114,6 +118,34 @@ export function ProfilePhotoPicker({
       if (ref.current) ref.current.value = '';
     }
   };
+
+  if (!uploadEnabled) {
+    return (
+      <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
+        <div className="flex items-center gap-3.5">
+          <div
+            aria-label={displayName || 'Profile avatar'}
+            className="w-16 h-16 sm:w-20 sm:h-20 shrink-0 rounded-full bg-gradient-to-br from-[#101B35] to-[#1D4ED8] text-white font-display font-bold text-lg sm:text-xl flex items-center justify-center ring-[3px] ring-[#079B87]/30 shadow-sm select-none"
+          >
+            {getInitials(displayName)}
+          </div>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+              {label}
+            </div>
+            <div className="text-sm font-semibold text-[#101B35] dark:text-white truncate">
+              {displayName}
+            </div>
+            {helperText && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {helperText}
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-3">

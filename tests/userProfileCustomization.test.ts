@@ -85,9 +85,35 @@ assert.ok(
 );
 
 const photoPickerSrc = fs.readFileSync('src/components/profile/ProfilePhotoPicker.tsx', 'utf8');
-assert.ok(photoPickerSrc.includes('capture="user"'), 'ProfilePhotoPicker must support camera capture');
+assert.ok(photoPickerSrc.includes('capture="user"'), 'ProfilePhotoPicker must keep camera capture ready for reactivation');
 assert.ok(
   photoPickerSrc.includes('accept="image/jpeg,image/png,image/webp,image/gif"'),
-  'ProfilePhotoPicker must support phone gallery upload',
+  'ProfilePhotoPicker must keep phone gallery upload ready for reactivation',
 );
-console.log('PASS: 4. Firestore rules, Storage rules, camera/gallery picker, and Firestore sync verified');
+assert.ok(
+  photoPickerSrc.includes('if (!uploadEnabled)') && photoPickerSrc.includes('getInitials(displayName)'),
+  'ProfilePhotoPicker must render clean circular initials avatar when uploadEnabled is false',
+);
+
+const flagsSrc = fs.readFileSync('src/config/featureFlags.ts', 'utf8');
+assert.ok(
+  flagsSrc.includes('ENABLE_PROFILE_PHOTO_UPLOAD: false'),
+  'ENABLE_PROFILE_PHOTO_UPLOAD must be temporarily false while Storage billing is unconfigured',
+);
+
+const settingsSrc = fs.readFileSync('src/pages/ProfileSettingsPage.tsx', 'utf8');
+assert.ok(
+  settingsSrc.includes('FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD') &&
+    settingsSrc.includes("profileForm.register('displayName')") &&
+    settingsSrc.includes("profileForm.register('businessName')") &&
+    settingsSrc.includes("profileForm.register('tagline')"),
+  'ProfileSettingsPage must keep displayName, businessName, and tagline editable while gating photo upload',
+);
+
+const welcomeCardSrc = fs.readFileSync('src/components/profile/ProfileWelcomeCard.tsx', 'utf8');
+assert.ok(
+  welcomeCardSrc.includes('preferInitialsFallback') && welcomeCardSrc.includes('getProfileInitials(displayName)'),
+  'ProfileWelcomeCard must support circular initials fallback without altering Dashboard defaults',
+);
+
+console.log('PASS: 4. Firestore rules, Storage rules, gated photo upload, initials avatar, and Firestore sync verified');

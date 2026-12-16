@@ -48,6 +48,7 @@ import {
 } from '../services/privacyService';
 import { ProfilePhotoPicker } from '../components/profile/ProfilePhotoPicker';
 import { ProfileWelcomeCard } from '../components/profile/ProfileWelcomeCard';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import {
   PROFILE_LIMITS,
   resolveProfileWelcomeDisplay,
@@ -441,7 +442,7 @@ export function ProfileSettingsPage() {
   };
 
   const handleAvatarFileSelected = async (file: File) => {
-    if (!user) return;
+    if (!user || !FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD) return;
     setProfileSaved(false);
     setProfileError(null);
     setAvatarUploadSuccess(false);
@@ -479,7 +480,7 @@ export function ProfileSettingsPage() {
   };
 
   const handleRemoveAvatar = async () => {
-    if (!user || avatarUploading) return;
+    if (!user || avatarUploading || !FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD) return;
     setProfileSaved(false);
     setProfileError(null);
     setAvatarUploadSuccess(false);
@@ -508,6 +509,7 @@ export function ProfileSettingsPage() {
   const canEditBusinessSettings = isActiveBusinessOwner || canAccessModule('settings');
 
   const handleBusinessLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD) return;
     const file = e.target.files?.[0];
     if (!file || !canEditBusinessSettings) return;
     setBizError(null);
@@ -667,21 +669,30 @@ export function ProfileSettingsPage() {
             </div>
           )}
 
-          {/* Profile Picture (Phone Gallery + Camera) */}
+          {/* Profile Avatar (Initials while Storage upload is disabled; upload controls reactivate via feature flag) */}
           <ProfilePhotoPicker
             displayName={resolvedProfilePreview.displayName}
-            photoUrl={avatarUrl}
+            photoUrl={FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD ? avatarUrl : ''}
             uploading={avatarUploading}
             uploadProgress={avatarUploadPct}
-            label={t('settings.avatarLabel')}
-            helperText={t('settings.avatarHelper')}
+            uploadEnabled={FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD}
+            label={
+              FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD
+                ? t('settings.avatarLabel')
+                : t('settings.avatarInitialsLabel')
+            }
+            helperText={
+              FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD
+                ? t('settings.avatarHelper')
+                : t('settings.avatarInitialsHelper')
+            }
             galleryLabel={t('settings.uploadAvatar')}
             cameraLabel={t('settings.takePhotoCamera')}
             removeLabel={t('settings.removeAvatar')}
             uploadingLabel={t('settings.avatarUploadingStatus', { pct: avatarUploadPct })}
             previewBadgeLabel={t('settings.avatarPreviewPending')}
             successMessage={avatarUploadSuccess ? t('settings.avatarUploadedNotice') : null}
-            errorMessage={avatarUploadError}
+            errorMessage={FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD ? avatarUploadError : null}
             onPreviewUrlChange={setAvatarPreviewUrl}
             onSelectFile={handleAvatarFileSelected}
             onRemovePhoto={handleRemoveAvatar}
@@ -786,7 +797,12 @@ export function ProfileSettingsPage() {
                   ? resolvedProfilePreview.tagline
                   : undefined
               }
-              photoUrl={resolvedProfilePreview.photoUrl}
+              photoUrl={
+                FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD
+                  ? resolvedProfilePreview.photoUrl
+                  : undefined
+              }
+              preferInitialsFallback={!FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD}
               greetingText={previewTranslator('homeFeed.welcomeUser', {
                 name: resolvedProfilePreview.displayName,
               })}
@@ -863,45 +879,49 @@ export function ProfileSettingsPage() {
               />
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  {t('multiBusiness.logoLabel')}
+                  {FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD
+                    ? t('multiBusiness.logoLabel')
+                    : bizForm.watch('name') || activeBusiness.name}
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    ref={logoInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    onChange={(e) => void handleBusinessLogoUpload(e)}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    disabled={logoUploading || !canEditBusinessSettings}
-                    onClick={() => logoInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
-                  >
-                    {logoUploading ? (
-                      <Upload className="w-3.5 h-3.5 animate-pulse text-[#079B87]" />
-                    ) : (
-                      <ImagePlus className="w-3.5 h-3.5 text-[#079B87]" />
-                    )}
-                    <span>
-                      {logoUploading
-                        ? `${logoUploadPct}%`
-                        : bizForm.watch('logoUrl')
-                          ? t('multiBusiness.changeLogo')
-                          : t('multiBusiness.uploadLogo')}
-                    </span>
-                  </button>
-                  {bizForm.watch('logoUrl') && canEditBusinessSettings && (
+                {FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={logoInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(e) => void handleBusinessLogoUpload(e)}
+                      className="hidden"
+                    />
                     <button
                       type="button"
-                      onClick={() => bizForm.setValue('logoUrl', '', { shouldDirty: true })}
-                      className="px-2.5 min-h-[38px] rounded-lg text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                      disabled={logoUploading || !canEditBusinessSettings}
+                      onClick={() => logoInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
                     >
-                      {t('common.delete')}
+                      {logoUploading ? (
+                        <Upload className="w-3.5 h-3.5 animate-pulse text-[#079B87]" />
+                      ) : (
+                        <ImagePlus className="w-3.5 h-3.5 text-[#079B87]" />
+                      )}
+                      <span>
+                        {logoUploading
+                          ? `${logoUploadPct}%`
+                          : bizForm.watch('logoUrl')
+                            ? t('multiBusiness.changeLogo')
+                            : t('multiBusiness.uploadLogo')}
+                      </span>
                     </button>
-                  )}
-                </div>
+                    {bizForm.watch('logoUrl') && canEditBusinessSettings && (
+                      <button
+                        type="button"
+                        onClick={() => bizForm.setValue('logoUrl', '', { shouldDirty: true })}
+                        className="px-2.5 min-h-[38px] rounded-lg text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                      >
+                        {t('common.delete')}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

@@ -993,6 +993,8 @@ export const sw = {
     avatarUploadedNotice: 'Picha ya wasifu imepakiwa na kuhifadhiwa.',
     avatarUploadingStatus: 'Inapakia {{pct}}%...',
     avatarPreviewPending: 'Mwonekano wa picha iliyochaguliwa',
+    avatarInitialsLabel: 'Alama ya Wasifu',
+    avatarInitialsHelper: 'Herufi za mwanzo za jina lako zinaonyeshwa kama alama ya wasifu wako.',
     businessNameLabel: 'Jina la Biashara',
     businessNamePlaceholder: 'mf. Kibo Fresh Supplies',
     taglineLabel: 'Maelezo Mafupi / Kaulimbiu',
