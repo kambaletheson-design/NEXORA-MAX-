@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -74,6 +75,11 @@ export function FloatingAiChat() {
     weeklyReports,
     smartAlertEvaluation,
   } = useAuth();
+
+  const location = useLocation();
+  const isHomeDashboard =
+    (location.pathname === '/dashboard' || location.pathname === '/') &&
+    new URLSearchParams(location.search).get('view') !== 'analytics';
 
   const [open, setOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -458,8 +464,14 @@ export function FloatingAiChat() {
 
   return (
     <>
-      {/* Floating Circular AI Button (16px above mobile h-16 bottom nav) */}
-      <div className="no-print fixed bottom-[calc(4rem+16px+env(safe-area-inset-bottom,0px))] lg:bottom-6 end-4 sm:end-6 z-40 flex flex-col items-center gap-1 pointer-events-none">
+      {/* Floating Circular AI Button (positioned higher on Home dashboard to avoid overlapping Uliza Sasa) */}
+      <div
+        className={`no-print fixed ${
+          isHomeDashboard
+            ? 'bottom-[calc(4rem+112px+env(safe-area-inset-bottom,0px))] lg:bottom-24'
+            : 'bottom-[calc(4rem+16px+env(safe-area-inset-bottom,0px))] lg:bottom-6'
+        } end-4 sm:end-6 z-40 flex flex-col items-center gap-1 pointer-events-none`}
+      >
         <div className="relative pointer-events-auto">
           <span
             aria-hidden="true"

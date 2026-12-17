@@ -320,7 +320,7 @@ export function DashboardPage() {
   return (
     <div className="space-y-4 sm:space-y-5">
       {viewMode === 'home' ? (
-        <div className="space-y-4 pb-4 max-w-3xl mx-auto lg:max-w-none">
+        <div className="space-y-4 pt-2 sm:pt-2.5 pb-4 max-w-3xl mx-auto lg:max-w-none">
           {/* HERO CARD (Connected to User Profile) */}
           <ProfileWelcomeCard
             displayName={displayName}
