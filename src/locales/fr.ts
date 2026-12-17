@@ -1865,6 +1865,13 @@ export const fr = {
     poweredByPrefix: 'Propulsé par',
     poweredBySubtitle: 'Gérez ventes, stock, dettes et suivi en direct dans une seule application.',
     downloadAppBtn: 'Obtenir NEXORA MAX',
+    waConsentPrompt: 'Le client a explicitement accepté de recevoir les mises à jour de suivi sur WhatsApp',
+    waSentNotice: 'Notification de suivi envoyée au client via WhatsApp Cloud API.',
+    waQueuedNotice: 'Notification WhatsApp enregistrée (en file d’attente).',
+    waNotConfiguredFallback: 'Les identifiants WhatsApp Cloud API ne sont pas actifs ici — utilisez le lien WhatsApp ci-dessous.',
+    waResendBtn: 'Envoyer via WhatsApp Cloud API',
+    waOptedOutNotice: 'Le client s’est désabonné des messages WhatsApp (envoi bloqué automatiquement).',
+    waDeliveryStatusLabel: 'Statut d’envoi WhatsApp',
   },
   homeFeed: {
     globalSearchPlaceholder: 'Rechercher produits, ventes, clients, colis, commandes...',

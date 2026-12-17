@@ -1036,6 +1036,8 @@ export interface Shipment {
   gpsDeviceId?: string;
   gpsSourceType?: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
   accessTokenExpiresAtIso?: string;
+  whatsappConsentGranted?: boolean;
+  whatsappConsentUpdatedAtIso?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -3087,4 +3089,82 @@ export interface MessagingReport {
   updatedAt?: unknown;
 }
 
+export type WhatsAppMessageStatus =
+  | 'queued'
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'failed'
+  | 'opted_out_blocked';
 
+export type WhatsAppMilestoneKey =
+  | 'shipment_created'
+  | 'picked_up'
+  | 'in_transit'
+  | 'out_for_delivery'
+  | 'delayed'
+  | 'delivered';
+
+export interface WhatsAppMessageRecord {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  shipmentId: string;
+  trackingCode: string;
+  milestone: WhatsAppMilestoneKey;
+  recipientPhoneE164: string;
+  recipientPhoneHash: string;
+  templateName: string;
+  messageType: 'template' | 'text';
+  wamid?: string;
+  status: WhatsAppMessageStatus;
+  consentGranted: boolean;
+  sentByUid: string;
+  publicUrl: string;
+  errorCode?: string;
+  errorMessage?: string;
+  createdAtIso: string;
+  updatedAtIso: string;
+  deliveredAtIso?: string;
+  readAtIso?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface WhatsAppContactRecord {
+  id: string;
+  businessId?: string;
+  ownerId?: string;
+  phoneE164: string;
+  phoneHash: string;
+  optedOut: boolean;
+  optedOutAtIso?: string;
+  optedOutReason?: string;
+  lastInboundAtIso?: string;
+  updatedAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface WhatsAppConfigStatus {
+  configured: boolean;
+  webhookConfigured: boolean;
+  signatureVerificationConfigured: boolean;
+  apiVersion: string;
+  missingVars: string[];
+  webhookPath: string;
+}
+
+export interface ReferralRecord {
+  id: string;
+  referrerUid: string;
+  referredUid: string;
+  referralCode: string;
+  status: 'signed_up' | 'business_created';
+  businessCreated: boolean;
+  businessId?: string;
+  referredDisplayName?: string;
+  createdAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}

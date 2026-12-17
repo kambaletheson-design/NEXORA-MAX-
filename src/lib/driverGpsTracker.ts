@@ -6,15 +6,27 @@ import {
 } from '../../shared/gpsThrottle';
 import {
   flushOfflineGpsQueue,
+  getLastGpsSyncAtIso,
   getQueuedOfflineGpsPings,
   queueOfflineGpsPing,
   recordConsentedGpsPingAtomic,
+  setLastGpsSyncAtIso,
   toggleLiveGpsTracking,
 } from '../services/nexoraTrackService';
 import { auth } from './firebase';
 import { isDriverAssignedToActiveShipment } from '../services/gpsLogger';
 import { isTerminalShipmentStatus } from '../../shared/nexoraTrackEngine';
 import type { Shipment, ShipmentEvent, VehicleTrip } from '../types/domain';
+
+let gpsPingSeq = 0;
+function createUniqueDriverPingId(): string {
+  gpsPingSeq += 1;
+  const suffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : `${gpsPingSeq.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  return `q_${Date.now()}_${suffix}`;
+}
 
 export { computeDerivedSpeedKmh, shouldDispatchGpsUpdate };
 export type { GpsThrottleDecisionParams };
@@ -72,7 +84,9 @@ export function useDriverLiveGps(params: {
   const [lastCoords, setLastCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [lastAccuracyMeters, setLastAccuracyMeters] = useState<number | null>(null);
   const [lastSpeedKmh, setLastSpeedKmh] = useState<number | null>(null);
-  const [lastSentAtIso, setLastSentAtIso] = useState<string | null>(null);
+  const [lastSentAtIso, setLastSentAtIso] = useState<string | null>(() =>
+    getLastGpsSyncAtIso(actorUid),
+  );
   const [queuedCount, setQueuedCount] = useState<number>(() =>
     getQueuedOfflineGpsPings(actorUid).length,
   );
@@ -113,6 +127,9 @@ export function useDriverLiveGps(params: {
       actorName,
     });
     setQueuedCount(res.remainingCount);
+    if (res.syncedAtIso) {
+      setLastSentAtIso(res.syncedAtIso);
+    }
     if (res.remainingCount === 0 && watchIdRef.current !== null) {
       setState('active');
     }
@@ -128,8 +145,12 @@ export function useDriverLiveGps(params: {
   }, [flushQueue]);
 
   useEffect(() => {
-    setQueuedCount(getQueuedOfflineGpsPings(actorUid).length);
-  }, [actorUid]);
+    const q = getQueuedOfflineGpsPings(actorUid);
+    setQueuedCount(q.length);
+    if (q.length > 0 && shipments.length > 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      void flushQueue();
+    }
+  }, [actorUid, flushQueue, shipments.length]);
 
   const stopTracking = useCallback(
     async (opts?: { shipment?: Shipment; pauseRemote?: boolean }) => {
@@ -196,9 +217,10 @@ export function useDriverLiveGps(params: {
       }
 
       const nowIso = new Date().toISOString();
+      const pingId = createUniqueDriverPingId();
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         const nextQueue = queueOfflineGpsPing(actorUid, {
-          id: `q_${Date.now()}`,
+          id: pingId,
           shipmentId: targetShipment.id,
           trackingCode: targetShipment.trackingCode,
           latitude: lat,
@@ -221,6 +243,7 @@ export function useDriverLiveGps(params: {
 
       try {
         await recordConsentedGpsPingAtomic({
+          pingId,
           shipment: targetShipment,
           existingEvents: latestEventsRef.current,
           latitude: lat,
@@ -235,11 +258,12 @@ export function useDriverLiveGps(params: {
           vehicleId: matchedTrip?.vehicleId,
         });
         setLastSentAtIso(nowIso);
+        setLastGpsSyncAtIso(actorUid, nowIso);
         setState('active');
         setErrorMessage(null);
       } catch {
         const nextQueue = queueOfflineGpsPing(actorUid, {
-          id: `q_${Date.now()}`,
+          id: pingId,
           shipmentId: targetShipment.id,
           trackingCode: targetShipment.trackingCode,
           latitude: lat,

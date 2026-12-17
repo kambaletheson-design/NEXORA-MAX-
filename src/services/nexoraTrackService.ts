@@ -32,6 +32,8 @@ import {
   createShipmentOfflineFirst,
   transitionShipmentStatusOfflineFirst,
 } from './offlineSyncService';
+import { mapShipmentStatusToWhatsAppMilestone } from '../../shared/whatsappEngine';
+import { notifyShipmentMilestoneWhatsAppApi } from './whatsappService';
 import type {
   CarrierIntegration,
   CarrierMode,
@@ -324,6 +326,7 @@ export async function getPublicShipmentByTrackingCode(
 
 export interface ShipmentNotifyContext {
   language?: SupportedLanguage;
+  businessName?: string;
   notificationPreferences?: NotificationPreferences | null;
   fcmTokens?: FcmDeviceToken[];
   notifyOnMilestones?: boolean;
@@ -488,6 +491,7 @@ export interface CreateTrackedShipmentParams {
   senderDialCode?: string;
   recipientDialCode?: string;
   gpsSourceType?: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
+  whatsappConsentGranted?: boolean;
   notifyCtx?: ShipmentNotifyContext;
 }
 
@@ -594,6 +598,10 @@ export async function createTrackedShipmentAtomic(
         if (params.gpsSourceType) payload.gpsSourceType = params.gpsSourceType;
         if (clampStr(params.branchId, 128)) payload.branchId = clampStr(params.branchId, 128);
         if (clampStr(params.tripId, 128)) payload.tripId = clampStr(params.tripId, 128);
+        if (params.whatsappConsentGranted) {
+          payload.whatsappConsentGranted = true;
+          payload.whatsappConsentUpdatedAtIso = nowIso;
+        }
         if (recipientConfirmCodeHash) {
           payload.recipientConfirmCodeHash = recipientConfirmCodeHash;
         }
@@ -885,10 +893,34 @@ export async function transitionShipmentStatusAtomic(params: {
       destination: shipment.destination,
       ctx: params.notifyCtx,
     });
+
+    const waMilestone = mapShipmentStatusToWhatsAppMilestone(params.nextStatus);
+    if (
+      waMilestone &&
+      waMilestone !== 'shipment_created' &&
+      shipment.whatsappConsentGranted &&
+      shipment.recipientPhone
+    ) {
+      void notifyShipmentMilestoneWhatsAppApi({
+        businessId: shipment.businessId,
+        shipmentId: shipment.id,
+        trackingCode: trackingCodeUpper,
+        milestone: waMilestone,
+        customerPhone: shipment.recipientPhone,
+        dialCode: shipment.recipientDialCode,
+        recipientName: shipment.recipientName,
+        businessName: params.notifyCtx?.businessName,
+        locationLabel: cleanLocation,
+        routeLabel: `${shipment.origin} -> ${shipment.destination}`,
+        consentGranted: true,
+        language: params.notifyCtx?.language,
+      }).catch(() => undefined);
+    }
   }
 }
 
 export async function recordConsentedGpsPingAtomic(params: {
+  pingId?: string;
   shipment: Shipment;
   existingEvents: ShipmentEvent[];
   latitude: number;
@@ -918,6 +950,14 @@ export async function recordConsentedGpsPingAtomic(params: {
     params.capturedAtIso && !Number.isNaN(Date.parse(params.capturedAtIso))
       ? params.capturedAtIso.slice(0, 40)
       : new Date().toISOString();
+
+  // Enforce strict timestamp monotonicity so stale/out-of-order pings never overwrite newer GPS fixes
+  const incomingMs = Date.parse(pingIso);
+  const existingLatestMs = Date.parse(params.shipment.lastGpsUpdateAt || '');
+  if (Number.isFinite(incomingMs) && Number.isFinite(existingLatestMs) && incomingMs < existingLatestMs) {
+    return;
+  }
+
   const lat = Number(params.latitude.toFixed(6));
   const lng = Number(params.longitude.toFixed(6));
   const trackingCodeUpper = params.shipment.trackingCode.trim().toUpperCase();
@@ -925,7 +965,10 @@ export async function recordConsentedGpsPingAtomic(params: {
     params.locationNote || `Live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
     140,
   );
-  const trackingLogId = generateEntityId('gps');
+  const sanitizedPingId = params.pingId
+    ? params.pingId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 96)
+    : '';
+  const trackingLogId = sanitizedPingId || generateEntityId('gps');
   const driverScope = getDriverScopeFields(params.shipment);
   const safeAccuracy =
     typeof params.accuracyMeters === 'number' && Number.isFinite(params.accuracyMeters)
@@ -2169,6 +2212,8 @@ export async function startAssignedDeliveryAtomic(params: {
 
 const DRIVER_CACHE_PREFIX = 'nexora_driver_cache_v1_';
 const OFFLINE_GPS_QUEUE_PREFIX = 'nexora_offline_gps_queue_v1_';
+const OFFLINE_GPS_SYNC_AT_PREFIX = 'nexora_offline_gps_sync_at_v1_';
+const OFFLINE_GPS_APPLIED_PREFIX = 'nexora_offline_gps_applied_v1_';
 
 export interface OfflineQueuedGpsPing {
   id: string;
@@ -2216,6 +2261,47 @@ export function clearDriverOfflineStorage(uid: string): void {
   }
 }
 
+export function getLastGpsSyncAtIso(uid: string): string | null {
+  if (typeof window === 'undefined' || !uid) return null;
+  try {
+    const val = window.localStorage.getItem(`${OFFLINE_GPS_SYNC_AT_PREFIX}${uid}`);
+    return val && !Number.isNaN(Date.parse(val)) ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setLastGpsSyncAtIso(uid: string, iso: string): void {
+  if (typeof window === 'undefined' || !uid || !iso) return;
+  try {
+    window.localStorage.setItem(`${OFFLINE_GPS_SYNC_AT_PREFIX}${uid}`, iso);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getAppliedGpsPingIds(uid: string): Set<string> {
+  if (typeof window === 'undefined' || !uid) return new Set();
+  try {
+    const raw = window.localStorage.getItem(`${OFFLINE_GPS_APPLIED_PREFIX}${uid}`);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw) as string[];
+    return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveAppliedGpsPingIds(uid: string, ids: Set<string>): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    const trimmed = Array.from(ids).slice(-200);
+    window.localStorage.setItem(`${OFFLINE_GPS_APPLIED_PREFIX}${uid}`, JSON.stringify(trimmed));
+  } catch {
+    // ignore
+  }
+}
+
 export function getQueuedOfflineGpsPings(uid: string): OfflineQueuedGpsPing[] {
   if (typeof window === 'undefined' || !uid) return [];
   try {
@@ -2231,7 +2317,11 @@ export function getQueuedOfflineGpsPings(uid: string): OfflineQueuedGpsPing[] {
 export function queueOfflineGpsPing(uid: string, ping: OfflineQueuedGpsPing): OfflineQueuedGpsPing[] {
   if (!ping.gpsConsentGranted) return getQueuedOfflineGpsPings(uid);
   const existing = getQueuedOfflineGpsPings(uid);
-  const next = [...existing, ping].slice(-50);
+  const appliedIds = getAppliedGpsPingIds(uid);
+  if (appliedIds.has(ping.id) || existing.some((item) => item.id === ping.id)) {
+    return existing;
+  }
+  const next = [...existing, ping].slice(-100);
   if (typeof window !== 'undefined' && uid) {
     try {
       window.localStorage.setItem(`${OFFLINE_GPS_QUEUE_PREFIX}${uid}`, JSON.stringify(next));
@@ -2260,21 +2350,32 @@ export async function flushOfflineGpsQueue(params: {
   shipments: Shipment[];
   existingEvents: ShipmentEvent[];
   actorName: string;
-}): Promise<{ flushedCount: number; remainingCount: number }> {
+}): Promise<{ flushedCount: number; remainingCount: number; syncedAtIso: string | null }> {
   const queue = getQueuedOfflineGpsPings(params.uid);
-  if (queue.length === 0) return { flushedCount: 0, remainingCount: 0 };
+  if (queue.length === 0) {
+    return {
+      flushedCount: 0,
+      remainingCount: 0,
+      syncedAtIso: getLastGpsSyncAtIso(params.uid),
+    };
+  }
 
   // Sort chronologically so an older offline ping never overwrites a newer one
   const sortedQueue = [...queue].sort((a, b) =>
     (a.capturedAtIso || '').localeCompare(b.capturedAtIso || ''),
   );
 
+  const appliedIds = getAppliedGpsPingIds(params.uid);
   let flushedCount = 0;
+  let lastSyncedIso = getLastGpsSyncAtIso(params.uid);
   const remaining: OfflineQueuedGpsPing[] = [];
   const shipmentById = new Map(params.shipments.map((s) => [s.id, s]));
 
   for (let i = 0; i < sortedQueue.length; i += 1) {
     const item = sortedQueue[i];
+    if (appliedIds.has(item.id)) {
+      continue;
+    }
     const target = shipmentById.get(item.shipmentId);
     if (!target) continue;
     if (isTerminalShipmentStatus(target.status)) continue;
@@ -2284,16 +2385,19 @@ export async function flushOfflineGpsQueue(params: {
     const pingMs = Date.parse(item.capturedAtIso || '');
     const latestMs = Date.parse(target.lastGpsUpdateAt || '');
     if (Number.isFinite(pingMs) && Number.isFinite(latestMs) && pingMs < latestMs) {
+      appliedIds.add(item.id);
       flushedCount += 1;
       continue;
     }
     // Reject Null Island (0, 0) coordinates
     if (Math.abs(item.latitude) < 0.0001 && Math.abs(item.longitude) < 0.0001) {
+      appliedIds.add(item.id);
       continue;
     }
 
     try {
       await recordConsentedGpsPingAtomic({
+        pingId: item.id,
         shipment: target,
         existingEvents: params.existingEvents,
         latitude: item.latitude,
@@ -2306,6 +2410,7 @@ export async function flushOfflineGpsQueue(params: {
         actorName: params.actorName,
         gpsConsentGranted: true,
       });
+      appliedIds.add(item.id);
       shipmentById.set(target.id, {
         ...target,
         currentLat: item.latitude,
@@ -2313,14 +2418,19 @@ export async function flushOfflineGpsQueue(params: {
         lastGpsUpdateAt: item.capturedAtIso,
       });
       flushedCount += 1;
+      lastSyncedIso = new Date().toISOString();
     } catch {
       remaining.push(...sortedQueue.slice(i));
       break;
     }
   }
 
+  saveAppliedGpsPingIds(params.uid, appliedIds);
   saveOfflineGpsQueue(params.uid, remaining);
-  return { flushedCount, remainingCount: remaining.length };
+  if (lastSyncedIso) {
+    setLastGpsSyncAtIso(params.uid, lastSyncedIso);
+  }
+  return { flushedCount, remainingCount: remaining.length, syncedAtIso: lastSyncedIso };
 }
 
 export function subscribeDriverAssignedShipments(

@@ -1,9 +1,71 @@
-export function buildPublicTrackingUrl(trackingCode: string): string {
+export const CANONICAL_APP_ORIGIN = 'https://nexora-max-ebon.vercel.app';
+
+export function buildPublicTrackingUrl(
+  trackingCode: string,
+  opts?: {
+    token?: string;
+    sharePath?: string;
+    canonicalOrigin?: boolean;
+  },
+): string {
   const cleanCode = trackingCode.trim().toUpperCase();
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return `${window.location.origin}/track/${encodeURIComponent(cleanCode)}`;
+  const origin = opts?.canonicalOrigin
+    ? CANONICAL_APP_ORIGIN
+    : typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : CANONICAL_APP_ORIGIN;
+
+  if (opts?.sharePath && opts.sharePath.trim()) {
+    const cleanPath = opts.sharePath.trim();
+    if (cleanPath.startsWith('http://') || cleanPath.startsWith('https://')) {
+      return cleanPath;
+    }
+    const normalizedPath = cleanPath.startsWith('/') ? cleanPath : `/${cleanPath}`;
+    return origin ? `${origin}${normalizedPath}` : normalizedPath;
   }
-  return `/track/${encodeURIComponent(cleanCode)}`;
+
+  const basePath = `/track/${encodeURIComponent(cleanCode)}`;
+  const query = opts?.token?.trim()
+    ? `?token=${encodeURIComponent(opts.token.trim())}`
+    : '';
+  return origin ? `${origin}${basePath}${query}` : `${basePath}${query}`;
+}
+
+export function buildCustomerTrackingWhatsAppMessage(params: {
+  trackingCode: string;
+  trackingUrl: string;
+  routeLabel?: string;
+  language?: string;
+}): string {
+  const cleanCode = params.trackingCode.trim().toUpperCase();
+  const baseLang = (params.language || 'en').trim().toLowerCase().split(/[-_]/)[0];
+  const routeSegment = params.routeLabel?.trim() ? ` (${params.routeLabel.trim()})` : '';
+
+  if (baseLang === 'sw') {
+    return `Habari! Fuatilia mzigo wako ${cleanCode}${routeSegment} moja kwa moja kupitia NEXORA TRACK:\n${params.trackingUrl}`;
+  }
+  if (baseLang === 'fr') {
+    return `Bonjour ! Suivez votre expédition ${cleanCode}${routeSegment} en direct via NEXORA TRACK :\n${params.trackingUrl}`;
+  }
+  return `Hello! Track your shipment ${cleanCode}${routeSegment} live on NEXORA TRACK:\n${params.trackingUrl}`;
+}
+
+export function buildCustomerTrackingWhatsAppHref(params: {
+  trackingCode: string;
+  trackingUrl: string;
+  routeLabel?: string;
+  language?: string;
+  customerPhone?: string;
+}): string {
+  const message = buildCustomerTrackingWhatsAppMessage({
+    trackingCode: params.trackingCode,
+    trackingUrl: params.trackingUrl,
+    routeLabel: params.routeLabel,
+    language: params.language,
+  });
+  const digits = (params.customerPhone || '').replace(/[^\d]/g, '');
+  const base = digits.length >= 7 ? `https://wa.me/${digits}` : 'https://wa.me/';
+  return `${base}?text=${encodeURIComponent(message)}`;
 }
 
 export async function copyTextSafe(text: string): Promise<boolean> {

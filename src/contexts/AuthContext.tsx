@@ -14,6 +14,7 @@ import {
   type RegionalFormatOptions,
 } from '../lib/format';
 import {
+  recordReferralSignup,
   recordUserLogin,
   setActiveBusiness,
   createBusinessWorkspace,
@@ -21,6 +22,7 @@ import {
   updateUserLanguage,
   upsertUserProfile,
 } from '../services/firestoreService';
+import { clearPendingReferralUid, getPendingReferralUid } from '../lib/referral';
 import {
   acceptBusinessInvite,
   DEFAULT_BUSINESS_MEMBER_PERMISSIONS,
@@ -685,6 +687,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           language: resolvedRegLanguage,
           isNewUser: true,
         });
+        const pendingRef = getPendingReferralUid();
+        if (pendingRef && pendingRef !== user.uid) {
+          void recordReferralSignup({
+            referrerUid: pendingRef,
+            referredUid: user.uid,
+            referredDisplayName: displayName,
+          })
+            .then(() => clearPendingReferralUid())
+            .catch(() => undefined);
+        }
         if (resolvedRegLanguage !== language) {
           setLanguage(resolvedRegLanguage);
           localStorage.setItem('nexora_lang', resolvedRegLanguage);

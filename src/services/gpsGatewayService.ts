@@ -221,6 +221,7 @@ export async function registerPersonalShipmentWithInvite(params: {
   estimatedDeliveryDate?: string;
   recipientConfirmPin?: string;
   gpsConsentGranted: boolean;
+  whatsappConsentGranted?: boolean;
   sendRecipientInvite: boolean;
 }): Promise<{
   shipmentId: string;
@@ -261,6 +262,7 @@ export async function registerPersonalShipmentWithInvite(params: {
     estimatedDeliveryDate: params.estimatedDeliveryDate,
     recipientConfirmPin: params.recipientConfirmPin,
     gpsConsentGranted: params.gpsConsentGranted,
+    whatsappConsentGranted: Boolean(params.whatsappConsentGranted),
     liveGpsEnabled: false,
     publishPublicTracking: true,
     shipmentType: 'personal',

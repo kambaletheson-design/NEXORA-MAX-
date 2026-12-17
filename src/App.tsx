@@ -1,5 +1,13 @@
 import { Suspense, useEffect, useState, type ReactNode } from 'react';
-import { BrowserRouter, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MotionConfig } from 'motion/react';
 import { useTranslation } from 'react-i18next';
@@ -12,6 +20,7 @@ import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { AppShell } from './components/layout/AppShell';
 import { FEATURE_FLAGS } from './config/featureFlags';
 import { lazyWithRetry } from './lib/lazyWithRetry';
+import { capturePendingReferralFromUrl } from './lib/referral';
 import type { BusinessModulePermission } from './types/domain';
 
 function LogisticsRedirect() {
@@ -731,6 +740,14 @@ function GmpQuotaBanner({ onDismiss }: { onDismiss: () => void }) {
   );
 }
 
+function ReferralCaptureEffect() {
+  const { search } = useLocation();
+  useEffect(() => {
+    capturePendingReferralFromUrl();
+  }, [search]);
+  return null;
+}
+
 export default function App() {
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
 
@@ -746,6 +763,7 @@ export default function App() {
         {gmpQuotaExceeded && <GmpQuotaBanner onDismiss={() => setGmpQuotaExceeded(false)} />}
         <QueryClientProvider client={queryClient}>
           <BrowserRouter>
+            <ReferralCaptureEffect />
             <AuthProvider>
               <OfflineProvider>
                 <SocialUploadProvider>

@@ -29,6 +29,7 @@ import { NotificationPreferences } from '../components/ui/NotificationPreference
 import { TimezoneSelector } from '../components/ui/TimezoneSelector';
 import { BusinessAvatar } from '../components/business/BusinessAvatar';
 import { BusinessStaffSection } from '../components/business/BusinessStaffSection';
+import { ReferralInviteCard } from '../components/settings/ReferralInviteCard';
 import { getModuleTheme } from '../lib/moduleTheme';
 import { formatLiveTimezoneClock } from '../lib/format';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
@@ -150,6 +151,7 @@ type SettingsSection =
   | 'timezone'
   | 'language'
   | 'notifications'
+  | 'referrals'
   | 'account'
   | 'security';
 
@@ -300,7 +302,9 @@ export function ProfileSettingsPage() {
           ? 'section-security'
           : sectionParam === 'notifications'
             ? 'section-notifications'
-            : 'section-business';
+            : sectionParam === 'referrals'
+              ? 'section-referrals'
+              : 'section-business';
     const el = document.getElementById(targetId);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -578,6 +582,7 @@ export function ProfileSettingsPage() {
     { id: 'timezone', label: t('more.items.timezone') },
     { id: 'language', label: t('more.items.language') },
     { id: 'notifications', label: t('more.items.notifications') },
+    { id: 'referrals', label: t('referrals.tabLabel') },
     { id: 'account', label: t('more.items.accountSettings') },
   ];
 
@@ -1144,6 +1149,9 @@ export function ProfileSettingsPage() {
 
       {/* Notification Preferences Component */}
       <NotificationPreferences highlighted={sectionParam === 'notifications'} />
+
+      {/* Alika Rafiki (Invite & Earn Referral Program) */}
+      <ReferralInviteCard highlighted={sectionParam === 'referrals'} />
 
       {/* Security, Sessions & Data Privacy */}
       <div

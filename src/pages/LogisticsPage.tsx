@@ -16,6 +16,7 @@ import {
   LayoutDashboard,
   Map as MapIcon,
   MapPin,
+  MessageCircle,
   Navigation,
   Package,
   PackageCheck,
@@ -33,10 +34,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildCustomerTrackingWhatsAppHref,
   buildPublicTrackingUrl,
   copyTextSafe,
   shareTrackingDetails,
 } from '../lib/trackingShare';
+import { sendTrackingLinkWhatsAppApi } from '../services/whatsappService';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -401,6 +404,7 @@ export function LogisticsPage() {
   const [createModalKind, setCreateModalKind] = useState<'shipment' | 'vehicle' | 'driver' | null>(null);
   const [createCoords, setCreateCoords] = useState<CoordInputState>(EMPTY_COORDS);
   const [createGpsConsent, setCreateGpsConsent] = useState(false);
+  const [createWhatsappConsent, setCreateWhatsappConsent] = useState(true);
   const [coordModalShipment, setCoordModalShipment] = useState<Shipment | null>(null);
   const [editCoords, setEditCoords] = useState<CoordInputState>(EMPTY_COORDS);
   const [coordError, setCoordError] = useState<string | null>(null);
@@ -429,6 +433,7 @@ export function LogisticsPage() {
     trackingCode: string;
     routeLabel: string;
     shipmentName?: string;
+    recipientPhone?: string;
   } | null>(null);
   const [bannerCopiedKind, setBannerCopiedKind] = useState<'code' | 'link' | 'share' | null>(null);
   const [copiedRowShipmentId, setCopiedRowShipmentId] = useState<string | null>(null);
@@ -460,6 +465,7 @@ export function LogisticsPage() {
     setFormError(null);
     setCreateCoords(EMPTY_COORDS);
     setCreateGpsConsent(false);
+    setCreateWhatsappConsent(true);
     setCreateModalKind('shipment');
 
     const next = new URLSearchParams(searchParams);
@@ -594,6 +600,7 @@ export function LogisticsPage() {
     setFormError(null);
     setCreateCoords(EMPTY_COORDS);
     setCreateGpsConsent(false);
+    setCreateWhatsappConsent(true);
     if (kind === 'shipment') {
       const savedDraft = shipmentDraftKey
         ? loadFormDraft<Partial<z.infer<typeof shipmentSchema>>>(shipmentDraftKey)
@@ -737,10 +744,27 @@ export function LogisticsPage() {
         scheduledDate: vals.scheduledDate,
         estimatedDeliveryDate: vals.estimatedDeliveryDate,
         gpsConsentGranted: createGpsConsent,
+        whatsappConsentGranted: createWhatsappConsent,
         liveGpsEnabled: createGpsConsent && coordCheck.parsed.currentLat !== undefined,
         publishPublicTracking: trackingSettings?.autoPublishPublicTracking ?? true,
         notifyCtx,
       });
+
+      const recipientPhoneClean = vals.recipientPhone?.trim() || undefined;
+      if (createWhatsappConsent && recipientPhoneClean) {
+        void sendTrackingLinkWhatsAppApi({
+          businessId: activeBusiness.id,
+          shipmentId,
+          trackingCode,
+          customerPhone: recipientPhoneClean,
+          recipientName: vals.recipientName?.trim(),
+          businessName: activeBusiness.name,
+          routeLabel: `${vals.origin} → ${vals.destination}`,
+          publicUrl: buildPublicTrackingUrl(trackingCode, { canonicalOrigin: true }),
+          consentGranted: true,
+          language,
+        }).catch(() => undefined);
+      }
 
       if (
         coordCheck.parsed.originLat !== undefined ||
@@ -757,6 +781,7 @@ export function LogisticsPage() {
         trackingCode,
         routeLabel: `${vals.origin} → ${vals.destination}`,
         shipmentName: vals.shipmentName?.trim() || undefined,
+        recipientPhone: recipientPhoneClean,
       });
       setBannerCopiedKind(null);
       setCreateModalKind(null);
@@ -1267,6 +1292,24 @@ export function LogisticsPage() {
                 </span>
               </button>
 
+              <a
+                href={buildCustomerTrackingWhatsAppHref({
+                  trackingCode: recentlyCreatedTracking.trackingCode,
+                  trackingUrl: buildPublicTrackingUrl(recentlyCreatedTracking.trackingCode, {
+                    canonicalOrigin: true,
+                  }),
+                  routeLabel: recentlyCreatedTracking.routeLabel,
+                  language: i18n.language,
+                  customerPhone: recentlyCreatedTracking.recipientPhone,
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#25D366] hover:bg-[#1FB857] text-slate-950 text-xs font-semibold"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>{t('trackPublic.shareWhatsAppCustomerBtn')}</span>
+              </a>
+
               <Link
                 to={`/track/${encodeURIComponent(recentlyCreatedTracking.trackingCode)}`}
                 target="_blank"
@@ -1615,6 +1658,24 @@ export function LogisticsPage() {
                             >
                               <Clock className="w-4 h-4" />
                             </button>
+                            <a
+                              href={buildCustomerTrackingWhatsAppHref({
+                                trackingCode: s.trackingCode,
+                                trackingUrl: buildPublicTrackingUrl(s.trackingCode, {
+                                  canonicalOrigin: true,
+                                }),
+                                routeLabel: `${s.origin} → ${s.destination}`,
+                                language: i18n.language,
+                                customerPhone: s.recipientPhone,
+                              })}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={t('trackPublic.shareWhatsAppCustomerBtn')}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#25D366]/15 text-emerald-800 dark:text-emerald-300 hover:bg-[#25D366]/25 text-[11px] font-semibold"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span className="hidden xl:inline">{t('trackPublic.shareWhatsAppCustomerShort')}</span>
+                            </a>
                             <button
                               type="button"
                               title={t('logistics.nx.qrLabelBtn')}
@@ -2429,6 +2490,18 @@ export function LogisticsPage() {
                   />
                   <span className="text-slate-600 dark:text-slate-300">
                     {t('logistics.nx.gpsConsentLabel')}
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2 text-xs cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={createWhatsappConsent}
+                    onChange={(e) => setCreateWhatsappConsent(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-emerald-600"
+                  />
+                  <span className="text-slate-600 dark:text-slate-300">
+                    {t('trackPublic.waConsentPrompt')}
                   </span>
                 </label>
 

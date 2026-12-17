@@ -1,13 +1,20 @@
 import {
+  collection,
   deleteDoc,
   deleteField,
   doc,
   getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { updateProfile } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -86,6 +93,7 @@ import {
   type PaymentMethod,
   type Product,
   type Purchase,
+  type ReferralRecord,
   type Sale,
   type SaleLineItem,
   type Shipment,
@@ -442,6 +450,7 @@ export async function createBusinessWorkspace(params: {
     } catch {
       // Non-blocking audit trail write after workspace creation
     }
+    void markReferralBusinessCreated(params.uid, businessId).catch(() => undefined);
     return businessId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `businesses/${businessId}`);
@@ -3542,4 +3551,90 @@ export async function deleteAiReport(reportId: string) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Referrals (Viral Invite Attribution)
+// ---------------------------------------------------------------------------
+function deriveReferralDisplayCode(uid: string): string {
+  const cleaned = uid.trim().replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  return `NXR-${cleaned.slice(0, 6) || 'MEMBER'}`;
+}
 
+export async function recordReferralSignup(params: {
+  referrerUid: string;
+  referredUid: string;
+  referredDisplayName?: string;
+}): Promise<void> {
+  const referrerUid = params.referrerUid.trim();
+  const referredUid = params.referredUid.trim();
+  if (!referrerUid || !referredUid || referrerUid === referredUid) return;
+
+  const refDoc = doc(db, 'referrals', referredUid);
+  try {
+    const existing = await getDoc(refDoc);
+    if (existing.exists()) return;
+    await setDoc(refDoc, {
+      id: referredUid,
+      referrerUid,
+      referredUid,
+      referralCode: deriveReferralDisplayCode(referrerUid),
+      status: 'signed_up',
+      businessCreated: false,
+      ...(params.referredDisplayName?.trim()
+        ? { referredDisplayName: clampStr(params.referredDisplayName, 80) }
+        : {}),
+      createdAtIso: new Date().toISOString(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking viral attribution write
+  }
+}
+
+export async function markReferralBusinessCreated(
+  referredUid: string,
+  businessId: string,
+): Promise<void> {
+  const cleanUid = referredUid.trim();
+  const cleanBiz = businessId.trim();
+  if (!cleanUid || !cleanBiz) return;
+
+  try {
+    const refDoc = doc(db, 'referrals', cleanUid);
+    const snap = await getDoc(refDoc);
+    if (!snap.exists()) return;
+    await updateDoc(refDoc, {
+      status: 'business_created',
+      businessCreated: true,
+      businessId: cleanBiz,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking referral status upgrade
+  }
+}
+
+export function subscribeMyReferrals(
+  referrerUid: string,
+  onData: (rows: ReferralRecord[]) => void,
+): Unsubscribe {
+  if (!referrerUid.trim()) {
+    onData([]);
+    return () => undefined;
+  }
+  const q = query(
+    collection(db, 'referrals'),
+    where('referrerUid', '==', referrerUid.trim()),
+    orderBy('createdAt', 'desc'),
+    limit(50),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ ...(d.data() as ReferralRecord), id: d.id })));
+    },
+    () => {
+      onData([]);
+    },
+  );
+}

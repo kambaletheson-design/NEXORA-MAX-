@@ -117,6 +117,10 @@ import {
   registerGlobalTrackingRoutes,
   type TrackingGatewayDeps,
 } from './_trackingRoutes.js';
+import {
+  registerWhatsAppRoutes,
+  type WhatsAppGatewayDeps,
+} from './_whatsappRoutes.js';
 
 interface FirebaseConfigFile {
   projectId: string;
@@ -1460,6 +1464,7 @@ export interface CreateApiAppOptions {
     }) => Promise<Record<string, unknown>>;
   };
   trackingGatewayDeps?: TrackingGatewayDeps;
+  whatsappGatewayDeps?: WhatsAppGatewayDeps;
 }
 
 const SERVER_TRACKING_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -1478,7 +1483,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   app.use(securityHeadersMiddleware);
   // Allow larger payloads strictly on the multimodal Smart Scanner route (client compresses images first)
   app.use('/api/ai/scan-inventory', express.json({ limit: '5mb' }));
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    }),
+  );
 
   const generalApiLimiter = new SlidingWindowRateLimiter({
     windowMs: 60_000,
@@ -1508,6 +1520,10 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   app.use('/api/alerts/cron', sensitiveRateLimiter.middleware());
   app.use('/api/logistics', sensitiveRateLimiter.middleware());
   app.use('/api/messaging', sensitiveRateLimiter.middleware());
+  app.use('/api/whatsapp/send-tracking', sensitiveRateLimiter.middleware());
+  app.use('/api/whatsapp/notify-milestone', sensitiveRateLimiter.middleware());
+  app.use('/api/whatsapp/test-connectivity', sensitiveRateLimiter.middleware());
+  app.use('/api/whatsapp/opt-out', sensitiveRateLimiter.middleware());
 
   const resolveServerRoutingConfig = () => {
     const rawType = (process.env.ROUTING_PROVIDER_TYPE || process.env.VITE_ROUTING_PROVIDER_TYPE || '')
@@ -7196,6 +7212,18 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
       },
       deps: options?.trackingGatewayDeps,
+    });
+    registerWhatsAppRoutes(app, {
+      firestoreBase,
+      verifyFirebaseIdToken,
+      verifyBusinessMemberPermission,
+      decodeFirestoreFields,
+      mintAdminAccessToken: async () => {
+        const rawSa =
+          process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';
+        return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
+      },
+      deps: options?.whatsappGatewayDeps,
     });
   }
 

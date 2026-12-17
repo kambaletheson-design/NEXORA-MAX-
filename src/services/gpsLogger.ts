@@ -301,8 +301,12 @@ export class GPSLogger {
     this.queueOfflineFixFn =
       deps.queueOfflineFix ??
       ((uid, shipment, coordinates, locationNote) => {
+        const randSuffix =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID().slice(0, 8)
+            : Math.random().toString(36).slice(2, 10);
         queueOfflineGpsPing(uid, {
-          id: `gps_q_${Date.now()}`,
+          id: `gps_q_${Date.now()}_${randSuffix}`,
           shipmentId: shipment.id,
           trackingCode: shipment.trackingCode,
           latitude: coordinates.latitude,

@@ -9,6 +9,7 @@ import {
   Copy,
   ExternalLink,
   MapPin,
+  MessageCircle,
   Package,
   ShieldCheck,
   ShieldOff,
@@ -27,9 +28,18 @@ import { resolveStandaloneBusinessId } from '../../../shared/entryHub';
 import { todayIsoDate } from '../../lib/format';
 import { parseOptionalCoord } from '../../lib/shipmentGeo';
 import {
+  buildCustomerTrackingWhatsAppHref,
+  buildPublicTrackingUrl,
+} from '../../lib/trackingShare';
+import {
   registerPersonalShipmentWithInvite,
   revokeTrackingAccessApi,
 } from '../../services/gpsGatewayService';
+import {
+  sendTrackingLinkWhatsAppApi,
+  type SendShipmentWhatsAppResult,
+} from '../../services/whatsappService';
+import type { SupportedLanguage } from '../../types/domain';
 import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 
 interface SajiliMzigoWizardProps {
@@ -68,6 +78,7 @@ interface WizardDraftState {
   scheduledDate: string;
   estimatedDeliveryDate: string;
   gpsConsentGranted: boolean;
+  whatsappConsentGranted: boolean;
 }
 
 function buildInitialDraft(defaultName: string): WizardDraftState {
@@ -98,11 +109,12 @@ function buildInitialDraft(defaultName: string): WizardDraftState {
     scheduledDate: todayIsoDate(),
     estimatedDeliveryDate: '',
     gpsConsentGranted: true,
+    whatsappConsentGranted: true,
   };
 }
 
 export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizardProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { user, profile, activeBusiness, shipments } = useAuth();
   const actorUid = user?.uid || '';
   const actorName = profile?.displayName || user?.displayName || user?.email || 'Sender';
@@ -119,6 +131,9 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
     shareToken?: string;
     shareUrl?: string;
     businessId: string;
+    recipientPhone?: string;
+    routeLabel?: string;
+    waSendResult?: SendShipmentWhatsAppResult | null;
   } | null>(null);
   const [copiedKey, setCopiedKey] = useState<'code' | 'link' | null>(null);
   const [revoked, setRevoked] = useState(false);
@@ -254,8 +269,37 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
         estimatedDeliveryDate: form.estimatedDeliveryDate.trim() || undefined,
         recipientConfirmPin: form.recipientConfirmPin.trim() || undefined,
         gpsConsentGranted: form.gpsConsentGranted,
+        whatsappConsentGranted: form.whatsappConsentGranted,
         sendRecipientInvite: form.sendRecipientInvite,
       });
+
+      const routeLabel = `${form.origin.trim()} → ${form.destination.trim()}`;
+      let waSendResult: SendShipmentWhatsAppResult | null = null;
+      if (form.whatsappConsentGranted && formattedRecipientPhone) {
+        try {
+          const publicUrl = res.shareUrl
+            ? buildPublicTrackingUrl(res.trackingCode, {
+                sharePath: res.shareUrl,
+                canonicalOrigin: true,
+              })
+            : buildPublicTrackingUrl(res.trackingCode, { canonicalOrigin: true });
+          waSendResult = await sendTrackingLinkWhatsAppApi({
+            businessId,
+            shipmentId: res.shipmentId,
+            trackingCode: res.trackingCode,
+            customerPhone: formattedRecipientPhone,
+            dialCode: form.recipientDialCode,
+            recipientName: form.recipientName.trim(),
+            businessName: activeBusiness?.name,
+            routeLabel,
+            publicUrl,
+            consentGranted: true,
+            language: (i18n.language || activeBusiness?.language || 'en') as SupportedLanguage,
+          });
+        } catch {
+          // Best-effort dispatch; manual WhatsApp share remains available below
+        }
+      }
 
       if (draftStorageKey) {
         try {
@@ -271,6 +315,9 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
         shareToken: res.shareToken,
         shareUrl: res.shareUrl,
         businessId,
+        recipientPhone: formattedRecipientPhone || undefined,
+        routeLabel,
+        waSendResult,
       });
       setRevoked(false);
       onCreated?.({
@@ -427,7 +474,65 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                       <ShieldOff className="w-3.5 h-3.5" />
                       <span>{t('trackPublic.revokeShareLinkBtn')}</span>
                     </button>
+                    <a
+                      href={buildCustomerTrackingWhatsAppHref({
+                        trackingCode: createdResult.trackingCode,
+                        trackingUrl: buildPublicTrackingUrl(createdResult.trackingCode, {
+                          sharePath: createdResult.shareUrl,
+                          canonicalOrigin: true,
+                        }),
+                        routeLabel: createdResult.routeLabel,
+                        language: i18n.language,
+                        customerPhone: createdResult.recipientPhone,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#25D366] hover:bg-[#1FB857] text-slate-950 font-semibold"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>{t('trackPublic.shareWhatsAppCustomerBtn')}</span>
+                    </a>
                   </div>
+                </div>
+              )}
+
+              {!createdResult.shareUrl && !revoked && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={buildCustomerTrackingWhatsAppHref({
+                      trackingCode: createdResult.trackingCode,
+                      trackingUrl: buildPublicTrackingUrl(createdResult.trackingCode, {
+                        canonicalOrigin: true,
+                      }),
+                      routeLabel: createdResult.routeLabel,
+                      language: i18n.language,
+                      customerPhone: createdResult.recipientPhone,
+                    })}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#25D366] hover:bg-[#1FB857] text-slate-950 font-semibold"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>{t('trackPublic.shareWhatsAppCustomerBtn')}</span>
+                  </a>
+                </div>
+              )}
+
+              {createdResult.waSendResult && (
+                <div
+                  className={`p-3 rounded-xl border text-xs font-medium ${
+                    createdResult.waSendResult.sent
+                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {createdResult.waSendResult.sent
+                    ? t('trackPublic.waSentNotice')
+                    : createdResult.waSendResult.optedOut
+                      ? t('trackPublic.waOptedOutNotice')
+                      : createdResult.waSendResult.unconfigured
+                        ? t('trackPublic.waNotConfiguredFallback')
+                        : createdResult.waSendResult.error || t('trackPublic.waQueuedNotice')}
                 </div>
               )}
 
@@ -712,6 +817,17 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                     />
                     <span className="text-slate-700 dark:text-slate-200 leading-snug">
                       {t('trackPublic.sendInviteToggle')}
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.whatsappConsentGranted}
+                      onChange={(e) => setForm((f) => ({ ...f, whatsappConsentGranted: e.target.checked }))}
+                      className="mt-0.5 rounded border-slate-300 text-emerald-600"
+                    />
+                    <span className="text-slate-700 dark:text-slate-200 leading-snug">
+                      {t('trackPublic.waConsentPrompt')}
                     </span>
                   </label>
                 </div>

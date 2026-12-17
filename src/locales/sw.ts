@@ -1865,6 +1865,13 @@ export const sw = {
     poweredByPrefix: 'Inaendeshwa na',
     poweredBySubtitle: 'Simamia mauzo, stoo, madeni na ufuatiliaji wa mizigo kwenye app moja.',
     downloadAppBtn: 'Pakua NEXORA MAX',
+    waConsentPrompt: 'Mteja ametoa idhini ya wazi kupokea taarifa za ufuatiliaji wa mzigo kupitia WhatsApp',
+    waSentNotice: 'Taarifa ya ufuatiliaji imetumwa kwa mteja kupitia WhatsApp Cloud API.',
+    waQueuedNotice: 'Taarifa ya WhatsApp imehifadhiwa (inasubiri kutumwa).',
+    waNotConfiguredFallback: 'WhatsApp Cloud API haijaunganishwa kwenye mazingira haya — tumia kitufe cha WhatsApp hapa chini.',
+    waResendBtn: 'Tuma kupitia WhatsApp Cloud API',
+    waOptedOutNotice: 'Mteja alisitisha kupokea jumbe za WhatsApp (imezuiwa kiotomatiki).',
+    waDeliveryStatusLabel: 'Hali ya Ujumbe wa WhatsApp',
   },
   homeFeed: {
     globalSearchPlaceholder: 'Tafuta bidhaa, mauzo, wateja, mizigo, oda...',

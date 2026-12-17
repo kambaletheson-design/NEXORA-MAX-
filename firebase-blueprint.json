@@ -2204,6 +2204,84 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "businessId", "ownerId", "eventType", "severity", "details", "timestampUtc", "createdAt"]
+    },
+    "Referral": {
+      "title": "Referral",
+      "description": "Viral user referral attribution and business creation conversion tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "referrerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "referredUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "referralCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["signed_up", "business_created"] },
+        "businessCreated": { "type": "boolean" },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "referredDisplayName": { "type": "string", "maxLength": 100 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "referrerUid", "referredUid", "referralCode", "status", "businessCreated", "createdAtIso", "createdAt", "updatedAt"]
+    },
+    "WhatsAppMessage": {
+      "title": "WhatsAppMessage",
+      "description": "Official Meta WhatsApp Business Cloud API shipment tracking/milestone dispatch and webhook status lifecycle record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shipmentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "trackingCode": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "milestone": { "type": "string", "enum": ["shipment_created", "picked_up", "in_transit", "out_for_delivery", "delayed", "delivered"] },
+        "recipientPhoneHash": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "recipientMasked": { "type": "string", "maxLength": 32 },
+        "templateName": { "type": "string", "maxLength": 128 },
+        "messageType": { "type": "string", "enum": ["template", "text"] },
+        "wamid": { "type": "string", "maxLength": 256 },
+        "status": { "type": "string", "enum": ["queued", "sent", "delivered", "read", "failed", "opted_out_blocked"] },
+        "consentGranted": { "type": "boolean" },
+        "sentByUid": { "type": "string", "maxLength": 128 },
+        "publicUrl": { "type": "string", "maxLength": 512 },
+        "errorCode": { "type": "string", "maxLength": 64 },
+        "errorMessage": { "type": "string", "maxLength": 500 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "updatedAtIso": { "type": "string", "maxLength": 40 },
+        "deliveredAtIso": { "type": "string", "maxLength": 40 },
+        "readAtIso": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "businessId", "ownerId", "shipmentId", "trackingCode", "milestone", "recipientPhoneHash", "templateName", "messageType", "status", "consentGranted", "sentByUid", "publicUrl", "createdAtIso", "updatedAtIso"]
+    },
+    "WhatsAppWebhookEvent": {
+      "title": "WhatsAppWebhookEvent",
+      "description": "Server-side deduplicated Meta WhatsApp Cloud API webhook payload marker.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "kind": { "type": "string", "enum": ["status", "inbound_message"] },
+        "receivedAtIso": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "kind", "receivedAtIso"]
+    },
+    "WhatsAppContact": {
+      "title": "WhatsAppContact",
+      "description": "Per-recipient WhatsApp Cloud API opt-out compliance and 24-hour customer service window record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "phoneHash": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "optedOut": { "type": "boolean" },
+        "optedOutAtIso": { "type": "string", "maxLength": 40 },
+        "optedOutReason": { "type": "string", "maxLength": 200 },
+        "lastInboundAtIso": { "type": "string", "maxLength": 40 },
+        "updatedAtIso": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "phoneHash", "optedOut", "updatedAtIso"]
     }
   },
   "firestore": {
@@ -2302,6 +2380,10 @@
     "/live_locations/{locationId}": { "schema": { "$ref": "#/entities/LiveLocationRecord" }, "description": "Authorized real-time vehicle and shipment GPS coordinates." },
     "/telemetry_chunks/{chunkId}": { "schema": { "$ref": "#/entities/GpsTelemetryPoint" }, "description": "Bounded GPS breadcrumb telemetry history." },
     "/geofences/{geofenceId}": { "schema": { "$ref": "#/entities/GeofenceZone" }, "description": "Configured circular geofence zones and corridor rules per business." },
-    "/security_audit_logs/{logId}": { "schema": { "$ref": "#/entities/SecurityAuditLogRecord" }, "description": "Immutable tracking security and anti-fraud audit trail." }
+    "/security_audit_logs/{logId}": { "schema": { "$ref": "#/entities/SecurityAuditLogRecord" }, "description": "Immutable tracking security and anti-fraud audit trail." },
+    "/referrals/{referralId}": { "schema": { "$ref": "#/entities/Referral" }, "description": "Viral business referral attribution keyed by referred user UID." },
+    "/whatsapp_messages/{messageId}": { "schema": { "$ref": "#/entities/WhatsAppMessage" }, "description": "Official WhatsApp Cloud API outbound dispatch and delivery status logs." },
+    "/whatsapp_webhook_events/{eventId}": { "schema": { "$ref": "#/entities/WhatsAppWebhookEvent" }, "description": "Server-only webhook idempotency and deduplication markers." },
+    "/whatsapp_contacts/{contactId}": { "schema": { "$ref": "#/entities/WhatsAppContact" }, "description": "Server-managed recipient opt-out and 24-hour customer service window records." }
   }
 }

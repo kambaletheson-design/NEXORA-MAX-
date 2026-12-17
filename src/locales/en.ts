@@ -1865,6 +1865,13 @@ export const en = {
     poweredByPrefix: 'Powered by',
     poweredBySubtitle: 'Manage sales, stock, debts, and live cargo tracking in one app.',
     downloadAppBtn: 'Get NEXORA MAX',
+    waConsentPrompt: 'Customer explicitly agreed to receive shipment tracking & delivery updates on WhatsApp',
+    waSentNotice: 'WhatsApp tracking notification sent to customer via WhatsApp Cloud API.',
+    waQueuedNotice: 'WhatsApp notification saved (queued).',
+    waNotConfiguredFallback: 'WhatsApp Cloud API credentials are not active in this environment — use 1-click WhatsApp link below.',
+    waResendBtn: 'Send via WhatsApp Cloud API',
+    waOptedOutNotice: 'Customer opted out of WhatsApp messages (blocked automatically).',
+    waDeliveryStatusLabel: 'WhatsApp Delivery Status',
   },
   homeFeed: {
     globalSearchPlaceholder: 'Search products, sales, customers, shipments, orders...',

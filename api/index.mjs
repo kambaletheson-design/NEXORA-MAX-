@@ -1,6 +1,6 @@
 // api/_app.ts
 import express from "express";
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -7822,6 +7822,1258 @@ function registerGlobalTrackingRoutes(app, ctx) {
   });
 }
 
+// api/_whatsappRoutes.ts
+import crypto3 from "node:crypto";
+import { z as z2 } from "zod";
+
+// shared/whatsappEngine.ts
+var WHATSAPP_CUSTOMER_SERVICE_WINDOW_MS = 24 * 60 * 60 * 1e3;
+var WHATSAPP_TEMPLATE_NAMES = {
+  shipment_created: "nexora_shipment_registered",
+  picked_up: "nexora_shipment_picked_up",
+  in_transit: "nexora_shipment_in_transit",
+  out_for_delivery: "nexora_shipment_approaching_destination",
+  delayed: "nexora_shipment_delayed",
+  delivered: "nexora_shipment_delivered"
+};
+var OPT_OUT_KEYWORDS = /* @__PURE__ */ new Set([
+  "STOP",
+  "STOPALL",
+  "UNSUBSCRIBE",
+  "CANCEL",
+  "END",
+  "QUIT",
+  "ACHA",
+  "ONDOA",
+  "SIMAMISHA"
+]);
+var OPT_IN_KEYWORDS = /* @__PURE__ */ new Set(["START", "UNSTOP", "RESUME", "ANZA", "ENDELEA"]);
+function normalizeWhatsAppPhone(rawPhone, defaultDialCode) {
+  if (!rawPhone) return null;
+  let cleaned = String(rawPhone).trim();
+  if (!cleaned) return null;
+  const hasPlus = cleaned.startsWith("+");
+  const digitsOnly = cleaned.replace(/\D/g, "");
+  if (!digitsOnly) return null;
+  let finalDigits = digitsOnly;
+  if (!hasPlus) {
+    if (finalDigits.startsWith("00") && finalDigits.length > 9) {
+      finalDigits = finalDigits.slice(2);
+    } else if (finalDigits.startsWith("0") && defaultDialCode) {
+      const dialDigits = String(defaultDialCode).replace(/\D/g, "");
+      if (dialDigits) {
+        finalDigits = `${dialDigits}${finalDigits.slice(1)}`;
+      }
+    } else if (defaultDialCode && finalDigits.length >= 7 && finalDigits.length <= 10) {
+      const dialDigits = String(defaultDialCode).replace(/\D/g, "");
+      if (dialDigits && !finalDigits.startsWith(dialDigits)) {
+        finalDigits = `${dialDigits}${finalDigits}`;
+      }
+    }
+  }
+  if (finalDigits.length < 8 || finalDigits.length > 15) {
+    return null;
+  }
+  if (/^0+$/.test(finalDigits)) {
+    return null;
+  }
+  return `+${finalDigits}`;
+}
+function formatWhatsAppPhoneDigits(rawPhone, defaultDialCode) {
+  const e164 = normalizeWhatsAppPhone(rawPhone, defaultDialCode);
+  return e164 ? e164.slice(1) : null;
+}
+function maskPhoneForDisplay(rawPhone) {
+  const digits = String(rawPhone || "").replace(/\D/g, "");
+  if (digits.length < 4) return "***";
+  return `+***${digits.slice(-4)}`;
+}
+function detectWhatsAppOptOutKeyword(text) {
+  if (!text) return false;
+  const firstToken = text.trim().toUpperCase().split(/[\s.,!?]+/)[0];
+  return Boolean(firstToken && OPT_OUT_KEYWORDS.has(firstToken));
+}
+function detectWhatsAppOptInKeyword(text) {
+  if (!text) return false;
+  const firstToken = text.trim().toUpperCase().split(/[\s.,!?]+/)[0];
+  return Boolean(firstToken && OPT_IN_KEYWORDS.has(firstToken));
+}
+function isWithinCustomerServiceWindow(lastInboundAtIso, nowMs = Date.now()) {
+  if (!lastInboundAtIso) return false;
+  const parsed = Date.parse(lastInboundAtIso);
+  if (!Number.isFinite(parsed)) return false;
+  const diff = nowMs - parsed;
+  return diff >= 0 && diff <= WHATSAPP_CUSTOMER_SERVICE_WINDOW_MS;
+}
+function mapLanguageToWhatsAppTemplateLocale(language) {
+  const base = String(language || "en").trim().toLowerCase().split(/[-_]/)[0];
+  if (base === "sw") return "sw";
+  if (base === "fr") return "fr";
+  return "en_US";
+}
+function clampParam(value, fallback, maxLen = 120) {
+  const trimmed = String(value || "").trim().replace(/[\r\n\t]+/g, " ");
+  return (trimmed || fallback).slice(0, maxLen);
+}
+function buildWhatsAppTrackingTextMessage(params) {
+  const baseLang = String(params.language || "sw").trim().toLowerCase().split(/[-_]/)[0];
+  const code = params.trackingCode.trim().toUpperCase();
+  const biz = clampParam(params.businessName, "NEXORA MAX", 80);
+  const recipient = clampParam(params.recipientName, "", 80);
+  const route = clampParam(params.routeLabel, "", 120);
+  if (baseLang === "sw") {
+    const greeting2 = recipient ? `Habari ${recipient}, ` : "Habari, ";
+    return `${greeting2}mzigo wako kutoka *${biz}* umesajiliwa na uko tayari kufuatiliwa.
+Namba ya Mzigo: *${code}*
+` + (route ? `Njia: ${route}
+` : "") + `Fuatilia mubashara hapa: ${params.trackingUrl}
+Jibu STOP kusitisha taarifa za WhatsApp.`;
+  }
+  if (baseLang === "fr") {
+    const greeting2 = recipient ? `Bonjour ${recipient}, ` : "Bonjour, ";
+    return `${greeting2}votre exp\xE9dition de *${biz}* est enregistr\xE9e.
+Num\xE9ro de suivi : *${code}*
+` + (route ? `Itin\xE9raire : ${route}
+` : "") + `Suivre en direct : ${params.trackingUrl}
+R\xE9pondez STOP pour arr\xEAter ces messages.`;
+  }
+  const greeting = recipient ? `Hello ${recipient}, ` : "Hello, ";
+  return `${greeting}your shipment from *${biz}* has been registered.
+Tracking Number: *${code}*
+` + (route ? `Route: ${route}
+` : "") + `Track live here: ${params.trackingUrl}
+Reply STOP to opt out of WhatsApp updates.`;
+}
+function buildWhatsAppTemplatePayload(params) {
+  const templateName = WHATSAPP_TEMPLATE_NAMES[params.milestone];
+  const languageCode = mapLanguageToWhatsAppTemplateLocale(params.language);
+  const trackingUpper = clampParam(params.trackingCode, "NXR-TRACK", 64).toUpperCase();
+  const recipient = clampParam(params.recipientName, "Customer", 80);
+  const business = clampParam(params.businessName, "NEXORA MAX", 80);
+  const route = clampParam(params.routeLabel, "Active Corridor", 120);
+  const location = clampParam(params.locationLabel, route, 120);
+  const url = clampParam(params.trackingUrl, `https://nexora-max-ebon.vercel.app/track/${trackingUpper}`, 300);
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: params.toDigits,
+    type: "template",
+    template: {
+      name: templateName,
+      language: { code: languageCode },
+      components: [
+        {
+          type: "body",
+          parameters: [
+            { type: "text", text: recipient },
+            { type: "text", text: trackingUpper },
+            { type: "text", text: business },
+            { type: "text", text: location },
+            { type: "text", text: url }
+          ]
+        }
+      ]
+    }
+  };
+}
+
+// api/_whatsappRoutes.ts
+var sendTrackingSchema = z2.object({
+  businessId: z2.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  shipmentId: z2.string().trim().min(1).max(128),
+  trackingCode: z2.string().trim().max(64).optional(),
+  customerPhone: z2.string().trim().min(5).max(32),
+  dialCode: z2.string().trim().max(8).optional(),
+  recipientName: z2.string().trim().max(120).optional(),
+  businessName: z2.string().trim().max(120).optional(),
+  routeLabel: z2.string().trim().max(160).optional(),
+  publicUrl: z2.string().trim().max(400).optional(),
+  consentGranted: z2.boolean(),
+  language: z2.string().trim().max(16).optional(),
+  messageMode: z2.enum(["template", "text"]).optional(),
+  idempotencyKey: z2.string().trim().max(160).optional()
+});
+var notifyMilestoneSchema = z2.object({
+  businessId: z2.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  shipmentId: z2.string().trim().min(1).max(128),
+  trackingCode: z2.string().trim().max(64).optional(),
+  milestone: z2.enum([
+    "shipment_created",
+    "picked_up",
+    "in_transit",
+    "out_for_delivery",
+    "delayed",
+    "delivered"
+  ]),
+  customerPhone: z2.string().trim().min(5).max(32),
+  dialCode: z2.string().trim().max(8).optional(),
+  recipientName: z2.string().trim().max(120).optional(),
+  businessName: z2.string().trim().max(120).optional(),
+  locationLabel: z2.string().trim().max(160).optional(),
+  routeLabel: z2.string().trim().max(160).optional(),
+  publicUrl: z2.string().trim().max(400).optional(),
+  consentGranted: z2.boolean(),
+  language: z2.string().trim().max(16).optional()
+});
+var optOutSchema = z2.object({
+  businessId: z2.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  customerPhone: z2.string().trim().min(5).max(32),
+  dialCode: z2.string().trim().max(8).optional(),
+  optedOut: z2.boolean(),
+  reason: z2.string().trim().max(240).optional()
+});
+function cleanEnvVal(raw) {
+  return String(raw || "").trim().replace(/^["']|["']$/g, "");
+}
+function resolveWhatsAppEnvConfig(override) {
+  const rawAppUrl = cleanEnvVal(override?.appUrl ?? process.env.APP_URL);
+  const safeAppUrl = rawAppUrl && rawAppUrl !== "MY_APP_URL" && /^https?:\/\//i.test(rawAppUrl) ? rawAppUrl.replace(/\/+$/, "") : "https://nexora-max-ebon.vercel.app";
+  const rawVersion = cleanEnvVal(override?.apiVersion ?? process.env.WHATSAPP_API_VERSION);
+  return {
+    accessToken: cleanEnvVal(override?.accessToken ?? process.env.WHATSAPP_ACCESS_TOKEN),
+    phoneNumberId: cleanEnvVal(override?.phoneNumberId ?? process.env.WHATSAPP_PHONE_NUMBER_ID),
+    businessAccountId: cleanEnvVal(
+      override?.businessAccountId ?? process.env.WHATSAPP_BUSINESS_ACCOUNT_ID
+    ),
+    appSecret: cleanEnvVal(override?.appSecret ?? process.env.WHATSAPP_APP_SECRET),
+    webhookVerifyToken: cleanEnvVal(
+      override?.webhookVerifyToken ?? process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN
+    ),
+    apiVersion: /^v\d+\.\d+$/.test(rawVersion) ? rawVersion : "v21.0",
+    appUrl: safeAppUrl
+  };
+}
+function getWhatsAppConfigStatus(cfg) {
+  const missingVars = [];
+  if (!cfg.accessToken) missingVars.push("WHATSAPP_ACCESS_TOKEN");
+  if (!cfg.phoneNumberId) missingVars.push("WHATSAPP_PHONE_NUMBER_ID");
+  if (!cfg.businessAccountId) missingVars.push("WHATSAPP_BUSINESS_ACCOUNT_ID");
+  if (!cfg.appSecret) missingVars.push("WHATSAPP_APP_SECRET");
+  if (!cfg.webhookVerifyToken) missingVars.push("WHATSAPP_WEBHOOK_VERIFY_TOKEN");
+  return {
+    configured: Boolean(cfg.accessToken && cfg.phoneNumberId && cfg.businessAccountId),
+    webhookConfigured: Boolean(cfg.appSecret && cfg.webhookVerifyToken),
+    signatureVerificationConfigured: Boolean(cfg.appSecret),
+    apiVersion: cfg.apiVersion,
+    missingVars,
+    webhookPath: "/api/whatsapp/webhook"
+  };
+}
+function verifyMetaWebhookSignature(params) {
+  if (!params.appSecret || !params.rawBody || !Buffer.isBuffer(params.rawBody)) {
+    return false;
+  }
+  const sigHeader = String(params.signatureHeader || "").trim();
+  if (!sigHeader.toLowerCase().startsWith("sha256=")) {
+    return false;
+  }
+  const providedHex = sigHeader.slice(7).trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(providedHex)) {
+    return false;
+  }
+  const expectedHex = crypto3.createHmac("sha256", params.appSecret).update(params.rawBody).digest("hex");
+  return crypto3.timingSafeEqual(Buffer.from(expectedHex, "hex"), Buffer.from(providedHex, "hex"));
+}
+function sha256Hex2(raw) {
+  return crypto3.createHash("sha256").update(raw, "utf8").digest("hex");
+}
+function buildMessageIdempotencyId(params) {
+  const seed = params.customKey ? `custom:${params.businessId}:${params.customKey}` : `${params.businessId}:${params.shipmentId}:${params.milestone}:${params.recipientDigits}`;
+  return `wamsg_${sha256Hex2(seed).slice(0, 32)}`;
+}
+function buildContactDocId(businessId, phoneDigits) {
+  const scope = businessId ? businessId.trim() : "global";
+  return `wac_${sha256Hex2(`${scope}:${phoneDigits}`).slice(0, 28)}`;
+}
+function encodeFsVal2(val) {
+  if (val === null || val === void 0) return { nullValue: null };
+  if (typeof val === "boolean") return { booleanValue: val };
+  if (typeof val === "number") {
+    if (Number.isInteger(val)) return { integerValue: String(val) };
+    return { doubleValue: val };
+  }
+  if (typeof val === "string") return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => encodeFsVal2(item)) } };
+  }
+  if (typeof val === "object") {
+    const obj = val;
+    if ("__serverTimestamp" in obj) {
+      return { timestampValue: (/* @__PURE__ */ new Date()).toISOString() };
+    }
+    const fields = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (v !== void 0) fields[k] = encodeFsVal2(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+function encodeFsFields2(obj) {
+  const fields = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== void 0) fields[k] = encodeFsVal2(v);
+  }
+  return fields;
+}
+function registerWhatsAppRoutes(app, ctx) {
+  const fetchImpl = ctx.deps?.fetchFn ?? fetch;
+  const nowFn = () => ctx.deps?.nowMs ? ctx.deps.nowMs() : Date.now();
+  const webhookRateLimiter = new SlidingWindowRateLimiter({
+    windowMs: 6e4,
+    maxRequests: 180,
+    prefix: "wa-webhook"
+  });
+  const requireVerifiedCaller = async (req, res) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      res.status(401).json({ errorCode: "UNAUTHORIZED", error: "Authentication required." });
+      return null;
+    }
+    const token = authHeader.slice(7).trim();
+    const verifyFn = ctx.deps?.verifyToken ?? ctx.verifyFirebaseIdToken;
+    const account = await verifyFn(token);
+    if (!account) {
+      res.status(401).json({
+        errorCode: "UNAUTHORIZED",
+        error: "Invalid or expired authentication token."
+      });
+      return null;
+    }
+    if (account.disabled) {
+      res.status(403).json({ errorCode: "ACCOUNT_DISABLED", error: "Account disabled." });
+      return null;
+    }
+    if (!account.emailVerified) {
+      res.status(403).json({
+        errorCode: "EMAIL_NOT_VERIFIED",
+        error: "Verified email required."
+      });
+      return null;
+    }
+    return { token, account };
+  };
+  const verifyLogisticsAccess = async (authToken, uid, businessId) => {
+    if (ctx.deps?.verifyBusinessAccess) {
+      return ctx.deps.verifyBusinessAccess(ctx.firestoreBase, authToken, uid, businessId, "logistics");
+    }
+    return ctx.verifyBusinessMemberPermission(
+      ctx.firestoreBase,
+      authToken,
+      uid,
+      businessId,
+      "logistics",
+      fetchImpl
+    );
+  };
+  const getAdminToken = async () => {
+    if (ctx.deps?.getServiceAccessToken) {
+      return ctx.deps.getServiceAccessToken();
+    }
+    return ctx.mintAdminAccessToken();
+  };
+  const loadShipment = async (shipmentId, authToken) => {
+    if (ctx.deps?.getShipmentById) {
+      return ctx.deps.getShipmentById(shipmentId, authToken);
+    }
+    const res = await fetchImpl(
+      `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(shipmentId)}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${authToken}` }
+      }
+    );
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    if (!json?.fields) return null;
+    const decoded = ctx.decodeFirestoreFields(json.fields);
+    return { ...decoded, id: String(decoded.id || shipmentId) };
+  };
+  const loadMessageById = async (msgId, authToken) => {
+    if (ctx.deps?.getMessageById) {
+      return ctx.deps.getMessageById(msgId, authToken);
+    }
+    if (!authToken) return null;
+    const res = await fetchImpl(
+      `${ctx.firestoreBase}/documents/whatsapp_messages/${encodeURIComponent(msgId)}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${authToken}` }
+      }
+    );
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    if (!json?.fields) return null;
+    return {
+      ...ctx.decodeFirestoreFields(json.fields),
+      id: msgId
+    };
+  };
+  const findMessageByWamid = async (wamid, authToken) => {
+    if (ctx.deps?.findMessageByWamid) {
+      return ctx.deps.findMessageByWamid(wamid, authToken);
+    }
+    if (!authToken || !wamid) return null;
+    const qRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: "whatsapp_messages" }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: "wamid" },
+              op: "EQUAL",
+              value: { stringValue: wamid }
+            }
+          },
+          limit: 1
+        }
+      })
+    });
+    if (!qRes.ok) return null;
+    const rows = await qRes.json().catch(() => []);
+    const hit = rows.find((r) => r.document?.name);
+    if (!hit?.document?.fields) return null;
+    const docId = hit.document.name.split("/").pop() || "";
+    const decoded = ctx.decodeFirestoreFields(hit.document.fields);
+    return { ...decoded, id: String(decoded.id || docId) };
+  };
+  const saveMessageRecord = async (record, authToken) => {
+    if (ctx.deps?.saveMessageRecord) {
+      await ctx.deps.saveMessageRecord(record, authToken);
+      return;
+    }
+    if (!authToken) return;
+    await fetchImpl(
+      `${ctx.firestoreBase}/documents/whatsapp_messages/${encodeURIComponent(record.id)}`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({
+          fields: encodeFsFields2({
+            ...record,
+            createdAt: { __serverTimestamp: true },
+            updatedAt: { __serverTimestamp: true }
+          })
+        })
+      }
+    );
+  };
+  const updateMessageStatus = async (msgId, updates, authToken) => {
+    if (ctx.deps?.updateMessageStatusById) {
+      await ctx.deps.updateMessageStatusById(msgId, updates, authToken);
+      return;
+    }
+    if (!authToken) return;
+    const updateKeys = Object.keys(updates).filter(
+      (k) => updates[k] !== void 0
+    );
+    const maskParams = [...updateKeys, "updatedAt"].map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join("&");
+    await fetchImpl(
+      `${ctx.firestoreBase}/documents/whatsapp_messages/${encodeURIComponent(msgId)}?${maskParams}`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({
+          fields: encodeFsFields2({
+            ...updates,
+            updatedAt: { __serverTimestamp: true }
+          })
+        })
+      }
+    );
+  };
+  const loadContactRecord = async (contactKey, authToken) => {
+    if (ctx.deps?.getContactRecord) {
+      return ctx.deps.getContactRecord(contactKey, authToken);
+    }
+    if (!authToken) return null;
+    const res = await fetchImpl(
+      `${ctx.firestoreBase}/documents/whatsapp_contacts/${encodeURIComponent(contactKey)}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${authToken}` }
+      }
+    );
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    if (!json?.fields) return null;
+    return {
+      ...ctx.decodeFirestoreFields(json.fields),
+      id: contactKey
+    };
+  };
+  const upsertContactRecord = async (record, authToken) => {
+    if (ctx.deps?.upsertContactRecord) {
+      await ctx.deps.upsertContactRecord(record, authToken);
+      return;
+    }
+    if (!authToken) return;
+    await fetchImpl(
+      `${ctx.firestoreBase}/documents/whatsapp_contacts/${encodeURIComponent(record.id)}`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({
+          fields: encodeFsFields2({
+            ...record,
+            createdAt: { __serverTimestamp: true },
+            updatedAt: { __serverTimestamp: true }
+          })
+        })
+      }
+    );
+  };
+  const isWebhookProcessed = async (eventId, authToken) => {
+    if (ctx.deps?.hasWebhookEventBeenProcessed) {
+      return ctx.deps.hasWebhookEventBeenProcessed(eventId, authToken);
+    }
+    if (!authToken) return false;
+    const res = await fetchImpl(
+      `${ctx.firestoreBase}/documents/whatsapp_webhook_events/${encodeURIComponent(eventId)}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${authToken}` }
+      }
+    );
+    return res.ok;
+  };
+  const markWebhookProcessed = async (eventId, summary, authToken) => {
+    if (ctx.deps?.markWebhookEventProcessed) {
+      await ctx.deps.markWebhookEventProcessed(eventId, summary, authToken);
+      return;
+    }
+    if (!authToken) return;
+    await fetchImpl(
+      `${ctx.firestoreBase}/documents/whatsapp_webhook_events/${encodeURIComponent(eventId)}`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({
+          fields: encodeFsFields2({
+            id: eventId,
+            ...summary,
+            processedAtIso: new Date(nowFn()).toISOString(),
+            createdAt: { __serverTimestamp: true }
+          })
+        })
+      }
+    );
+  };
+  const dispatchWhatsAppCloudMessage = async (params) => {
+    if (!params.consentGranted) {
+      return {
+        httpStatus: 400,
+        body: {
+          ok: false,
+          sent: false,
+          errorCode: "CONSENT_REQUIRED",
+          error: "Explicit customer WhatsApp notification consent is required before sending."
+        }
+      };
+    }
+    const e164 = normalizeWhatsAppPhone(params.customerPhone, params.dialCode);
+    const digits = formatWhatsAppPhoneDigits(params.customerPhone, params.dialCode);
+    if (!e164 || !digits) {
+      return {
+        httpStatus: 400,
+        body: {
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_WHATSAPP_PHONE",
+          error: "Valid customer WhatsApp phone number in international format is required."
+        }
+      };
+    }
+    const phoneHash = sha256Hex2(e164);
+    const contactId = buildContactDocId(params.businessId, digits);
+    const globalContactId = buildContactDocId(void 0, digits);
+    const [bizContact, globalContact] = await Promise.all([
+      loadContactRecord(contactId, params.authToken),
+      loadContactRecord(globalContactId, params.authToken)
+    ]);
+    if (bizContact?.optedOut || globalContact?.optedOut) {
+      const msgId2 = buildMessageIdempotencyId({
+        businessId: params.businessId,
+        shipmentId: params.shipment.id,
+        milestone: params.milestone,
+        recipientDigits: digits,
+        customKey: params.customIdempotencyKey
+      });
+      return {
+        httpStatus: 409,
+        body: {
+          ok: false,
+          sent: false,
+          optedOut: true,
+          messageId: msgId2,
+          status: "opted_out_blocked",
+          errorCode: "RECIPIENT_OPTED_OUT",
+          error: "Recipient has opted out of WhatsApp updates (STOP)."
+        }
+      };
+    }
+    const msgId = buildMessageIdempotencyId({
+      businessId: params.businessId,
+      shipmentId: params.shipment.id,
+      milestone: params.milestone,
+      recipientDigits: digits,
+      customKey: params.customIdempotencyKey
+    });
+    const existingMsg = await loadMessageById(msgId, params.authToken);
+    if (existingMsg && (existingMsg.status === "sent" || existingMsg.status === "delivered" || existingMsg.status === "read")) {
+      return {
+        httpStatus: 200,
+        body: {
+          ok: true,
+          sent: true,
+          duplicatePrevented: true,
+          messageId: existingMsg.id,
+          wamid: existingMsg.wamid,
+          status: existingMsg.status,
+          templateName: existingMsg.templateName
+        }
+      };
+    }
+    const cfgStatus = getWhatsAppConfigStatus(params.cfg);
+    if (!cfgStatus.configured) {
+      return {
+        httpStatus: 503,
+        body: {
+          ok: false,
+          sent: false,
+          unconfigured: true,
+          errorCode: "WHATSAPP_NOT_CONFIGURED",
+          error: `WhatsApp Cloud API credentials are not fully configured (${cfgStatus.missingVars.join(", ")}).`,
+          missingVars: cfgStatus.missingVars
+        }
+      };
+    }
+    const trackingUpper = String(params.shipment.trackingCode || "").trim().toUpperCase();
+    const resolvedPublicUrl = params.publicUrl && /^https:\/\//i.test(params.publicUrl) ? params.publicUrl : `${params.cfg.appUrl}/track/${encodeURIComponent(trackingUpper)}`;
+    const routeLabel = params.routeLabel || `${params.shipment.origin} -> ${params.shipment.destination}`;
+    const lastInboundIso = bizContact?.lastInboundAtIso || globalContact?.lastInboundAtIso;
+    const within24h = isWithinCustomerServiceWindow(lastInboundIso, nowFn());
+    const useFreeformText = params.messageMode === "text" && within24h;
+    const templateName = WHATSAPP_TEMPLATE_NAMES[params.milestone];
+    const metaRequestBody = useFreeformText ? {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: digits,
+      type: "text",
+      text: {
+        preview_url: true,
+        body: buildWhatsAppTrackingTextMessage({
+          businessName: params.businessName,
+          recipientName: params.recipientName || params.shipment.recipientName,
+          trackingCode: trackingUpper,
+          routeLabel,
+          trackingUrl: resolvedPublicUrl,
+          language: params.language
+        })
+      }
+    } : buildWhatsAppTemplatePayload({
+      milestone: params.milestone,
+      toDigits: digits,
+      trackingCode: trackingUpper,
+      recipientName: params.recipientName || params.shipment.recipientName,
+      businessName: params.businessName,
+      routeLabel,
+      locationLabel: params.locationLabel || params.shipment.latestLocation || routeLabel,
+      trackingUrl: resolvedPublicUrl,
+      language: params.language
+    });
+    const nowIso = new Date(nowFn()).toISOString();
+    const endpoint = `https://graph.facebook.com/${params.cfg.apiVersion}/${encodeURIComponent(
+      params.cfg.phoneNumberId
+    )}/messages`;
+    let metaRes;
+    try {
+      metaRes = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${params.cfg.accessToken}`
+        },
+        body: JSON.stringify(metaRequestBody)
+      });
+    } catch {
+      const failRecord = {
+        id: msgId,
+        businessId: params.businessId,
+        ownerId: params.ownerId,
+        shipmentId: params.shipment.id,
+        trackingCode: trackingUpper,
+        milestone: params.milestone,
+        recipientPhoneE164: e164,
+        recipientPhoneHash: phoneHash,
+        templateName: useFreeformText ? "freeform_24h_text" : templateName,
+        messageType: useFreeformText ? "text" : "template",
+        status: "failed",
+        consentGranted: true,
+        sentByUid: params.callerUid,
+        publicUrl: resolvedPublicUrl,
+        errorCode: "META_NETWORK_ERROR",
+        errorMessage: "Unable to reach Meta Graph API.",
+        createdAtIso: nowIso,
+        updatedAtIso: nowIso
+      };
+      await saveMessageRecord(failRecord, params.authToken);
+      return {
+        httpStatus: 502,
+        body: {
+          ok: false,
+          sent: false,
+          messageId: msgId,
+          status: "failed",
+          errorCode: "META_NETWORK_ERROR",
+          error: "Unable to reach Meta WhatsApp Cloud API."
+        }
+      };
+    }
+    const metaJson = await metaRes.json().catch(() => ({}));
+    if (!metaRes.ok || !metaJson.messages?.[0]?.id) {
+      const errCode = String(metaJson.error?.code || metaRes.status || "META_API_ERROR");
+      const errMsg = String(
+        metaJson.error?.message || `Meta WhatsApp API returned HTTP ${metaRes.status}.`
+      ).slice(0, 300);
+      const failRecord = {
+        id: msgId,
+        businessId: params.businessId,
+        ownerId: params.ownerId,
+        shipmentId: params.shipment.id,
+        trackingCode: trackingUpper,
+        milestone: params.milestone,
+        recipientPhoneE164: e164,
+        recipientPhoneHash: phoneHash,
+        templateName: useFreeformText ? "freeform_24h_text" : templateName,
+        messageType: useFreeformText ? "text" : "template",
+        status: "failed",
+        consentGranted: true,
+        sentByUid: params.callerUid,
+        publicUrl: resolvedPublicUrl,
+        errorCode: errCode,
+        errorMessage: errMsg,
+        createdAtIso: nowIso,
+        updatedAtIso: nowIso
+      };
+      await saveMessageRecord(failRecord, params.authToken);
+      return {
+        httpStatus: metaRes.status >= 400 && metaRes.status < 500 ? metaRes.status : 502,
+        body: {
+          ok: false,
+          sent: false,
+          messageId: msgId,
+          status: "failed",
+          errorCode: errCode,
+          error: errMsg
+        }
+      };
+    }
+    const wamid = String(metaJson.messages[0].id);
+    const successRecord = {
+      id: msgId,
+      businessId: params.businessId,
+      ownerId: params.ownerId,
+      shipmentId: params.shipment.id,
+      trackingCode: trackingUpper,
+      milestone: params.milestone,
+      recipientPhoneE164: e164,
+      recipientPhoneHash: phoneHash,
+      templateName: useFreeformText ? "freeform_24h_text" : templateName,
+      messageType: useFreeformText ? "text" : "template",
+      wamid,
+      status: "sent",
+      consentGranted: true,
+      sentByUid: params.callerUid,
+      publicUrl: resolvedPublicUrl,
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso
+    };
+    await saveMessageRecord(successRecord, params.authToken);
+    return {
+      httpStatus: 200,
+      body: {
+        ok: true,
+        sent: true,
+        messageId: msgId,
+        wamid,
+        status: "sent",
+        templateName: successRecord.templateName,
+        recipientMasked: maskPhoneForDisplay(e164)
+      }
+    };
+  };
+  app.get("/api/whatsapp/config", async (req, res) => {
+    const caller = await requireVerifiedCaller(req, res);
+    if (!caller) return;
+    const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+    res.json(getWhatsAppConfigStatus(cfg));
+  });
+  app.post("/api/whatsapp/test-connectivity", async (req, res) => {
+    const caller = await requireVerifiedCaller(req, res);
+    if (!caller) return;
+    const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+    const status = getWhatsAppConfigStatus(cfg);
+    if (!cfg.accessToken || !cfg.phoneNumberId) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        missingVars: status.missingVars,
+        error: "WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID must be configured on the server."
+      });
+      return;
+    }
+    try {
+      const graphUrl = `https://graph.facebook.com/${cfg.apiVersion}/${encodeURIComponent(
+        cfg.phoneNumberId
+      )}?fields=display_phone_number,verified_name,quality_rating`;
+      const graphRes = await fetchImpl(graphUrl, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${cfg.accessToken}` }
+      });
+      const graphJson = await graphRes.json().catch(() => ({}));
+      if (!graphRes.ok) {
+        res.status(502).json({
+          ok: false,
+          configured: status.configured,
+          error: graphJson.error?.message || `Meta Graph API returned HTTP ${graphRes.status}.`
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        configured: status.configured,
+        displayPhoneNumber: graphJson.display_phone_number,
+        verifiedName: graphJson.verified_name,
+        qualityRating: graphJson.quality_rating
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        configured: status.configured,
+        error: "Failed to reach Meta Graph API."
+      });
+    }
+  });
+  app.post("/api/whatsapp/send-tracking", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = sendTrackingSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_REQUEST",
+          error: "Valid businessId, shipmentId, customerPhone, and consentGranted are required."
+        });
+        return;
+      }
+      const accessCheck = await verifyLogisticsAccess(
+        caller.token,
+        caller.account.uid,
+        parsed.data.businessId
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({
+          ok: false,
+          sent: false,
+          errorCode: "FORBIDDEN",
+          error: accessCheck.error
+        });
+        return;
+      }
+      const shipment = await loadShipment(parsed.data.shipmentId, caller.token);
+      if (!shipment || shipment.businessId !== parsed.data.businessId) {
+        res.status(404).json({
+          ok: false,
+          sent: false,
+          errorCode: "SHIPMENT_NOT_FOUND",
+          error: "Shipment not found in this business workspace."
+        });
+        return;
+      }
+      const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+      const outcome = await dispatchWhatsAppCloudMessage({
+        cfg,
+        authToken: caller.token,
+        callerUid: caller.account.uid,
+        ownerId: accessCheck.ownerId,
+        businessId: parsed.data.businessId,
+        shipment,
+        milestone: "shipment_created",
+        customerPhone: parsed.data.customerPhone,
+        dialCode: parsed.data.dialCode,
+        recipientName: parsed.data.recipientName,
+        businessName: parsed.data.businessName,
+        routeLabel: parsed.data.routeLabel,
+        publicUrl: parsed.data.publicUrl,
+        consentGranted: parsed.data.consentGranted,
+        language: parsed.data.language,
+        messageMode: parsed.data.messageMode,
+        customIdempotencyKey: parsed.data.idempotencyKey
+      });
+      res.status(outcome.httpStatus).json(outcome.body);
+    } catch (err) {
+      console.error("WhatsApp send-tracking error:", err instanceof Error ? err.message : "unknown");
+      res.status(500).json({
+        ok: false,
+        sent: false,
+        errorCode: "WHATSAPP_SERVER_ERROR",
+        error: "Unable to process WhatsApp tracking dispatch."
+      });
+    }
+  });
+  app.post("/api/whatsapp/notify-milestone", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = notifyMilestoneSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_REQUEST",
+          error: "Valid businessId, shipmentId, milestone, customerPhone, and consentGranted required."
+        });
+        return;
+      }
+      const shipment = await loadShipment(parsed.data.shipmentId, caller.token);
+      if (!shipment || shipment.businessId !== parsed.data.businessId) {
+        res.status(404).json({
+          ok: false,
+          sent: false,
+          errorCode: "SHIPMENT_NOT_FOUND",
+          error: "Shipment not found in this business workspace."
+        });
+        return;
+      }
+      const isAssignedDriver = shipment.assignedDriverUid && shipment.assignedDriverUid === caller.account.uid || shipment.assignedDriverEmail && shipment.assignedDriverEmail.toLowerCase() === caller.account.email.toLowerCase();
+      let ownerId = shipment.ownerId;
+      if (!isAssignedDriver) {
+        const accessCheck = await verifyLogisticsAccess(
+          caller.token,
+          caller.account.uid,
+          parsed.data.businessId
+        );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({
+            ok: false,
+            sent: false,
+            errorCode: "FORBIDDEN",
+            error: accessCheck.error
+          });
+          return;
+        }
+        ownerId = accessCheck.ownerId;
+      }
+      const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+      const outcome = await dispatchWhatsAppCloudMessage({
+        cfg,
+        authToken: caller.token,
+        callerUid: caller.account.uid,
+        ownerId,
+        businessId: parsed.data.businessId,
+        shipment,
+        milestone: parsed.data.milestone,
+        customerPhone: parsed.data.customerPhone,
+        dialCode: parsed.data.dialCode,
+        recipientName: parsed.data.recipientName,
+        businessName: parsed.data.businessName,
+        locationLabel: parsed.data.locationLabel,
+        routeLabel: parsed.data.routeLabel,
+        publicUrl: parsed.data.publicUrl,
+        consentGranted: parsed.data.consentGranted,
+        language: parsed.data.language,
+        messageMode: "template"
+      });
+      res.status(outcome.httpStatus).json(outcome.body);
+    } catch (err) {
+      console.error("WhatsApp milestone notify error:", err instanceof Error ? err.message : "unknown");
+      res.status(500).json({
+        ok: false,
+        sent: false,
+        errorCode: "WHATSAPP_SERVER_ERROR",
+        error: "Unable to process WhatsApp milestone notification."
+      });
+    }
+  });
+  app.post("/api/whatsapp/opt-out", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = optOutSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ errorCode: "INVALID_REQUEST", error: "Invalid opt-out payload." });
+        return;
+      }
+      const accessCheck = await verifyLogisticsAccess(
+        caller.token,
+        caller.account.uid,
+        parsed.data.businessId
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ errorCode: "FORBIDDEN", error: accessCheck.error });
+        return;
+      }
+      const e164 = normalizeWhatsAppPhone(parsed.data.customerPhone, parsed.data.dialCode);
+      const digits = formatWhatsAppPhoneDigits(parsed.data.customerPhone, parsed.data.dialCode);
+      if (!e164 || !digits) {
+        res.status(400).json({ errorCode: "INVALID_WHATSAPP_PHONE", error: "Invalid phone number." });
+        return;
+      }
+      const nowIso = new Date(nowFn()).toISOString();
+      const contactId = buildContactDocId(parsed.data.businessId, digits);
+      const existing = await loadContactRecord(contactId, caller.token);
+      const updated = {
+        id: contactId,
+        businessId: parsed.data.businessId,
+        ownerId: accessCheck.ownerId,
+        phoneE164: e164,
+        phoneHash: sha256Hex2(e164),
+        optedOut: parsed.data.optedOut,
+        ...parsed.data.optedOut ? { optedOutAtIso: nowIso } : {},
+        ...parsed.data.reason ? { optedOutReason: parsed.data.reason } : {},
+        ...existing?.lastInboundAtIso ? { lastInboundAtIso: existing.lastInboundAtIso } : {},
+        updatedAtIso: nowIso
+      };
+      await upsertContactRecord(updated, caller.token);
+      res.json({ ok: true, optedOut: updated.optedOut, contactId });
+    } catch {
+      res.status(500).json({ errorCode: "WHATSAPP_SERVER_ERROR", error: "Unable to update opt-out state." });
+    }
+  });
+  app.get("/api/whatsapp/status/:shipmentId", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const shipmentId = String(req.params.shipmentId || "").trim();
+      const businessId = String(req.query.businessId || "").trim();
+      if (!shipmentId || !businessId) {
+        res.status(400).json({ error: "shipmentId and businessId are required." });
+        return;
+      }
+      const accessCheck = await verifyLogisticsAccess(caller.token, caller.account.uid, businessId);
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ error: accessCheck.error });
+        return;
+      }
+      if (ctx.deps?.listMessagesByShipment) {
+        const messages2 = await ctx.deps.listMessagesByShipment(shipmentId, businessId, caller.token);
+        res.json({ messages: messages2 });
+        return;
+      }
+      const qRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${caller.token}`
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: "whatsapp_messages" }],
+            where: {
+              compositeFilter: {
+                op: "AND",
+                filters: [
+                  {
+                    fieldFilter: {
+                      field: { fieldPath: "businessId" },
+                      op: "EQUAL",
+                      value: { stringValue: businessId }
+                    }
+                  },
+                  {
+                    fieldFilter: {
+                      field: { fieldPath: "shipmentId" },
+                      op: "EQUAL",
+                      value: { stringValue: shipmentId }
+                    }
+                  }
+                ]
+              }
+            },
+            limit: 40
+          }
+        })
+      });
+      if (!qRes.ok) {
+        res.json({ messages: [] });
+        return;
+      }
+      const rows = await qRes.json().catch(() => []);
+      const messages = rows.filter((r) => r.document?.name && r.document?.fields).map((r) => {
+        const docId = r.document.name.split("/").pop() || "";
+        const decoded = ctx.decodeFirestoreFields(r.document.fields);
+        return {
+          ...decoded,
+          id: String(decoded.id || docId)
+        };
+      }).sort((a, b) => (b.createdAtIso || "").localeCompare(a.createdAtIso || ""));
+      res.json({ messages });
+    } catch {
+      res.status(500).json({ error: "Unable to fetch WhatsApp delivery logs." });
+    }
+  });
+  app.get("/api/whatsapp/webhook", webhookRateLimiter.middleware(), (req, res) => {
+    const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+    const mode = String(req.query["hub.mode"] || "");
+    const token = String(req.query["hub.verify_token"] || "");
+    const challenge = String(req.query["hub.challenge"] || "");
+    if (!cfg.webhookVerifyToken) {
+      res.status(503).json({
+        errorCode: "WEBHOOK_NOT_CONFIGURED",
+        error: "WHATSAPP_WEBHOOK_VERIFY_TOKEN is not configured on the server."
+      });
+      return;
+    }
+    if (mode === "subscribe" && challenge && timingSafeSecretEqual(token, cfg.webhookVerifyToken)) {
+      res.status(200).type("text/plain").send(challenge);
+      return;
+    }
+    res.status(403).json({
+      errorCode: "WEBHOOK_VERIFY_FAILED",
+      error: "Webhook verification failed."
+    });
+  });
+  app.post("/api/whatsapp/webhook", webhookRateLimiter.middleware(), async (req, res) => {
+    try {
+      const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+      if (!cfg.appSecret) {
+        res.status(503).json({
+          errorCode: "WEBHOOK_SECRET_MISSING",
+          error: "WHATSAPP_APP_SECRET is not configured."
+        });
+        return;
+      }
+      const reqWithRaw = req;
+      const sigHeader = req.header("x-hub-signature-256");
+      if (!verifyMetaWebhookSignature({
+        appSecret: cfg.appSecret,
+        rawBody: reqWithRaw.rawBody,
+        signatureHeader: sigHeader
+      })) {
+        res.status(401).json({
+          errorCode: "INVALID_WEBHOOK_SIGNATURE",
+          error: "Invalid or missing X-Hub-Signature-256."
+        });
+        return;
+      }
+      const body = req.body || {};
+      const adminToken = await getAdminToken();
+      let processedCount = 0;
+      let duplicateCount = 0;
+      for (const entry of body.entry || []) {
+        for (const change of entry.changes || []) {
+          const value = change.value;
+          if (!value) continue;
+          for (const statusItem of value.statuses || []) {
+            const wamid = String(statusItem.id || "").trim();
+            const rawStatus = String(statusItem.status || "").trim().toLowerCase();
+            if (!wamid || !rawStatus) continue;
+            const eventId = `waevt_${sha256Hex2(`status:${wamid}:${rawStatus}`).slice(0, 28)}`;
+            if (await isWebhookProcessed(eventId, adminToken)) {
+              duplicateCount += 1;
+              continue;
+            }
+            const existingMsg = await findMessageByWamid(wamid, adminToken);
+            if (existingMsg) {
+              const eventTsIso = statusItem.timestamp ? new Date(Number(statusItem.timestamp) * 1e3 || nowFn()).toISOString() : new Date(nowFn()).toISOString();
+              const mappedStatus = rawStatus === "read" ? "read" : rawStatus === "delivered" ? "delivered" : rawStatus === "failed" ? "failed" : "sent";
+              const updates = {
+                status: mappedStatus,
+                updatedAtIso: new Date(nowFn()).toISOString()
+              };
+              if (mappedStatus === "delivered") updates.deliveredAtIso = eventTsIso;
+              if (mappedStatus === "read") updates.readAtIso = eventTsIso;
+              if (mappedStatus === "failed" && statusItem.errors?.[0]) {
+                updates.errorCode = String(statusItem.errors[0].code || "META_DELIVERY_FAILED");
+                updates.errorMessage = String(
+                  statusItem.errors[0].message || statusItem.errors[0].title || "Delivery failed"
+                ).slice(0, 300);
+              }
+              await updateMessageStatus(existingMsg.id, updates, adminToken);
+            }
+            await markWebhookProcessed(
+              eventId,
+              { kind: "status", wamid, status: rawStatus },
+              adminToken
+            );
+            processedCount += 1;
+          }
+          for (const inbound of value.messages || []) {
+            const inboundId = String(inbound.id || "").trim();
+            const fromDigits = String(inbound.from || "").replace(/\D/g, "");
+            if (!fromDigits) continue;
+            const eventId = `waevt_${sha256Hex2(
+              `inbound:${inboundId || `${fromDigits}:${inbound.timestamp || ""}`}`
+            ).slice(0, 28)}`;
+            if (await isWebhookProcessed(eventId, adminToken)) {
+              duplicateCount += 1;
+              continue;
+            }
+            const e164 = `+${fromDigits}`;
+            const nowIso = inbound.timestamp ? new Date(Number(inbound.timestamp) * 1e3 || nowFn()).toISOString() : new Date(nowFn()).toISOString();
+            const textBody = inbound.text?.body || "";
+            const isOptOut = detectWhatsAppOptOutKeyword(textBody);
+            const isOptIn = detectWhatsAppOptInKeyword(textBody);
+            const globalContactId = buildContactDocId(void 0, fromDigits);
+            const existingGlobal = await loadContactRecord(globalContactId, adminToken);
+            const updatedContact = {
+              id: globalContactId,
+              phoneE164: e164,
+              phoneHash: sha256Hex2(e164),
+              optedOut: isOptOut ? true : isOptIn ? false : Boolean(existingGlobal?.optedOut),
+              ...isOptOut ? { optedOutAtIso: nowIso, optedOutReason: "Customer replied STOP" } : {},
+              lastInboundAtIso: nowIso,
+              updatedAtIso: new Date(nowFn()).toISOString()
+            };
+            await upsertContactRecord(updatedContact, adminToken);
+            await markWebhookProcessed(
+              eventId,
+              {
+                kind: "inbound",
+                phoneHash: sha256Hex2(e164),
+                optedOut: updatedContact.optedOut
+              },
+              adminToken
+            );
+            processedCount += 1;
+          }
+        }
+      }
+      res.status(200).json({
+        received: true,
+        processedCount,
+        duplicateCount
+      });
+    } catch (err) {
+      console.error("WhatsApp webhook error:", err instanceof Error ? err.message : "unknown");
+      res.status(500).json({
+        errorCode: "WEBHOOK_PROCESSING_ERROR",
+        error: "Unable to process WhatsApp webhook event."
+      });
+    }
+  });
+}
+
 // api/_app.ts
 var DEFAULT_FIREBASE_CONFIG = {
   projectId: "nexora-max",
@@ -8454,7 +9706,7 @@ async function verifyFirebaseIdToken(token) {
   if (claimExpMs <= nowMs) {
     return null;
   }
-  const cacheKey = crypto3.createHash("sha256").update(token).digest("hex").slice(0, 32);
+  const cacheKey = crypto4.createHash("sha256").update(token).digest("hex").slice(0, 32);
   const cached = verifiedTokenCache.get(cacheKey);
   if (cached && cached.expiresAtMs > nowMs) {
     return cached.account;
@@ -8625,7 +9877,7 @@ var SERVER_TRACKING_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 function generateServerTrackingCandidate(year, length = 6) {
   let suffix = "";
   for (let i = 0; i < length; i += 1) {
-    suffix += SERVER_TRACKING_ALPHABET[crypto3.randomInt(0, SERVER_TRACKING_ALPHABET.length)];
+    suffix += SERVER_TRACKING_ALPHABET[crypto4.randomInt(0, SERVER_TRACKING_ALPHABET.length)];
   }
   return `NXR-${year}-${suffix}`;
 }
@@ -8634,7 +9886,14 @@ function createApiApp(options) {
   app.disable("x-powered-by");
   app.use(securityHeadersMiddleware);
   app.use("/api/ai/scan-inventory", express.json({ limit: "5mb" }));
-  app.use(express.json({ limit: "2mb" }));
+  app.use(
+    express.json({
+      limit: "2mb",
+      verify: (req, _res, buf) => {
+        req.rawBody = buf;
+      }
+    })
+  );
   const generalApiLimiter = new SlidingWindowRateLimiter({
     windowMs: 6e4,
     maxRequests: options?.rateLimits?.generalMaxPerMin ?? 240,
@@ -8662,6 +9921,10 @@ function createApiApp(options) {
   app.use("/api/alerts/cron", sensitiveRateLimiter.middleware());
   app.use("/api/logistics", sensitiveRateLimiter.middleware());
   app.use("/api/messaging", sensitiveRateLimiter.middleware());
+  app.use("/api/whatsapp/send-tracking", sensitiveRateLimiter.middleware());
+  app.use("/api/whatsapp/notify-milestone", sensitiveRateLimiter.middleware());
+  app.use("/api/whatsapp/test-connectivity", sensitiveRateLimiter.middleware());
+  app.use("/api/whatsapp/opt-out", sensitiveRateLimiter.middleware());
   const resolveServerRoutingConfig = () => {
     const rawType = (process.env.ROUTING_PROVIDER_TYPE || process.env.VITE_ROUTING_PROVIDER_TYPE || "").trim().replace(/^["']|["']$/g, "").toLowerCase();
     const baseUrl = sanitizeServerRoutingUrl(
@@ -9784,7 +11047,7 @@ Respond in ${targetLanguage}.`,
           exp: nowSec + 3600
         })
       ).toString("base64url");
-      const signer = crypto3.createSign("RSA-SHA256");
+      const signer = crypto4.createSign("RSA-SHA256");
       signer.update(`${header}.${payload}`);
       const signature = signer.sign(sa.private_key, "base64url");
       const assertion = `${header}.${payload}.${signature}`;
@@ -11704,7 +12967,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           exp: nowSec + 3600
         })
       ).toString("base64url");
-      const signer = crypto3.createSign("RSA-SHA256");
+      const signer = crypto4.createSign("RSA-SHA256");
       signer.update(`${jwtHeader}.${jwtClaim}`);
       const jwtSig = signer.sign(sa.private_key).toString("base64url");
       const tokenRes = await fetch(sa.token_uri || "https://oauth2.googleapis.com/token", {
@@ -12253,7 +13516,7 @@ data: ${JSON.stringify(data)}
         }
         return;
       }
-      const dedupKey = `${verified.uid}:${requestedBusinessId || "none"}:${langCode}:${crypto3.createHash("sha256").update(`${message}::${JSON.stringify(body.history || []).slice(-600)}`).digest("hex").slice(0, 24)}`;
+      const dedupKey = `${verified.uid}:${requestedBusinessId || "none"}:${langCode}:${crypto4.createHash("sha256").update(`${message}::${JSON.stringify(body.history || []).slice(-600)}`).digest("hex").slice(0, 24)}`;
       const existingInFlight = inFlightAiChatRequests.get(dedupKey);
       if (existingInFlight) {
         const outcome2 = await existingInFlight;
@@ -12651,7 +13914,7 @@ ${JSON.stringify(body.report)}`,
           exp: nowSec + 3600
         })
       ).toString("base64url");
-      const signer = crypto3.createSign("RSA-SHA256");
+      const signer = crypto4.createSign("RSA-SHA256");
       signer.update(`${jwtHeader}.${jwtClaim}`);
       const jwtSig = signer.sign(sa.private_key).toString("base64url");
       const tokenRes = await fetch(sa.token_uri || "https://oauth2.googleapis.com/token", {
@@ -13227,7 +14490,7 @@ ${JSON.stringify(compactBrain).slice(0, 14e3)}`,
         return;
       }
       const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
-      const scanNonce = crypto3.randomBytes(4).toString("hex");
+      const scanNonce = crypto4.randomBytes(4).toString("hex");
       const items = rawItems.slice(0, 250).map((rawItem, idx) => {
         const rawPageIdx = Number(rawItem?.sourcePageIndex);
         const pageIdx = Number.isFinite(rawPageIdx) && rawPageIdx >= 0 && rawPageIdx < validatedImages.length ? Math.floor(rawPageIdx) : 0;
@@ -13456,6 +14719,17 @@ ${JSON.stringify(compactBrain).slice(0, 14e3)}`,
         return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
       },
       deps: options?.trackingGatewayDeps
+    });
+    registerWhatsAppRoutes(app, {
+      firestoreBase,
+      verifyFirebaseIdToken,
+      verifyBusinessMemberPermission,
+      decodeFirestoreFields,
+      mintAdminAccessToken: async () => {
+        const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
+        return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
+      },
+      deps: options?.whatsappGatewayDeps
     });
   }
   app.use((err, _req, res, _next) => {

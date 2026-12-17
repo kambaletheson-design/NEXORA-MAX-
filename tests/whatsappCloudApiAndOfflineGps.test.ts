@@ -1,0 +1,884 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createApiApp } from '../api/_app.js';
+import {
+  buildWhatsAppTemplatePayload,
+  buildWhatsAppTrackingTextMessage,
+  detectWhatsAppOptInKeyword,
+  detectWhatsAppOptOutKeyword,
+  formatWhatsAppPhoneDigits,
+  isValidWhatsAppPhone,
+  isWithinCustomerServiceWindow,
+  mapShipmentStatusToWhatsAppMilestone,
+  maskPhoneForDisplay,
+  normalizeWhatsAppPhone,
+  WHATSAPP_CUSTOMER_SERVICE_WINDOW_MS,
+  WHATSAPP_TEMPLATE_NAMES,
+} from '../shared/whatsappEngine.js';
+import { GPSLogger } from '../src/services/gpsLogger.js';
+import {
+  flushOfflineGpsQueue,
+  getLastGpsSyncAtIso,
+  getQueuedOfflineGpsPings,
+  queueOfflineGpsPing,
+  setLastGpsSyncAtIso,
+} from '../src/services/nexoraTrackService.js';
+import type {
+  Shipment,
+  WhatsAppContactRecord,
+  WhatsAppMessageRecord,
+} from '../src/types/domain.js';
+
+async function withTestServer(
+  app: ReturnType<typeof createApiApp>,
+  fn: (baseUrl: string) => Promise<void>,
+) {
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    await fn(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
+  }
+}
+
+function makeMemoryStorage() {
+  const store = new Map<string, string>();
+  return {
+    getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    clear: () => {
+      store.clear();
+    },
+  };
+}
+
+function makeSampleShipment(overrides: Partial<Shipment> = {}): Shipment {
+  return {
+    id: 'shp_wa_1',
+    businessId: 'biz_wa_1',
+    ownerId: 'uid_owner_1',
+    createdBy: 'uid_owner_1',
+    trackingCode: 'NXR-2026-WA7788',
+    cargoDescription: 'Electronics & Solar Batteries',
+    weightKg: 45,
+    origin: 'Dar es Salaam',
+    destination: 'Arusha',
+    deliveryFee: 180000,
+    status: 'shipment_created',
+    scheduledDate: '2026-12-17',
+    recipientName: 'Amina Hassan',
+    recipientPhone: '0712345678',
+    recipientDialCode: '+255',
+    assignedDriverUid: 'uid_driver_1',
+    assignedDriverEmail: 'driver@nexora.test',
+    driverName: 'Juma Driver',
+    whatsappConsentGranted: true,
+    ...overrides,
+  };
+}
+
+function signMetaPayload(appSecret: string, rawBodyStr: string): string {
+  const hex = crypto.createHmac('sha256', appSecret).update(rawBodyStr, 'utf8').digest('hex');
+  return `sha256=${hex}`;
+}
+
+async function runTests() {
+  let passed = 0;
+  const test = async (name: string, fn: () => void | Promise<void>) => {
+    await fn();
+    passed += 1;
+    console.log(`PASS: ${name}`);
+  };
+
+  // ---------------------------------------------------------------------------
+  // 1. Shared WhatsApp Engine Pure Helpers
+  // ---------------------------------------------------------------------------
+  await test('1. Phone normalization, masking, opt-out/opt-in detection, CSW 24h window & templates', () => {
+    assert.equal(normalizeWhatsAppPhone('0712 345 678', '+255'), '+255712345678');
+    assert.equal(normalizeWhatsAppPhone('+254 700-112233'), '+254700112233');
+    assert.equal(normalizeWhatsAppPhone('00255712345678'), '+255712345678');
+    assert.equal(normalizeWhatsAppPhone('123'), null);
+    assert.equal(normalizeWhatsAppPhone('000000000'), null);
+    assert.equal(formatWhatsAppPhoneDigits('0712345678', '+255'), '255712345678');
+    assert.equal(isValidWhatsAppPhone('0712345678', '+255'), true);
+    assert.equal(isValidWhatsAppPhone('abc', '+255'), false);
+    assert.equal(maskPhoneForDisplay('+255712345678'), '+***5678');
+
+    assert.equal(detectWhatsAppOptOutKeyword('STOP'), true);
+    assert.equal(detectWhatsAppOptOutKeyword('acha kutuma!'), true);
+    assert.equal(detectWhatsAppOptOutKeyword('Hello thank you'), false);
+    assert.equal(detectWhatsAppOptInKeyword('START'), true);
+    assert.equal(detectWhatsAppOptInKeyword('endelea tafadhali'), true);
+
+    const nowMs = Date.UTC(2026, 11, 17, 12, 0, 0);
+    assert.equal(
+      isWithinCustomerServiceWindow(new Date(nowMs - 2 * 3600 * 1000).toISOString(), nowMs),
+      true,
+    );
+    assert.equal(
+      isWithinCustomerServiceWindow(
+        new Date(nowMs - WHATSAPP_CUSTOMER_SERVICE_WINDOW_MS - 1000).toISOString(),
+        nowMs,
+      ),
+      false,
+    );
+    assert.equal(isWithinCustomerServiceWindow(undefined, nowMs), false);
+
+    assert.equal(mapShipmentStatusToWhatsAppMilestone('pending'), 'shipment_created');
+    assert.equal(mapShipmentStatusToWhatsAppMilestone('dispatched'), 'picked_up');
+    assert.equal(mapShipmentStatusToWhatsAppMilestone('in_transit'), 'in_transit');
+    assert.equal(mapShipmentStatusToWhatsAppMilestone('out_for_delivery'), 'out_for_delivery');
+    assert.equal(mapShipmentStatusToWhatsAppMilestone('delayed'), 'delayed');
+    assert.equal(mapShipmentStatusToWhatsAppMilestone('delivered'), 'delivered');
+
+    const msgSw = buildWhatsAppTrackingTextMessage({
+      businessName: 'Kariakoo Express',
+      recipientName: 'Amina',
+      trackingCode: 'nxr-2026-wa7788',
+      routeLabel: 'Dar -> Arusha',
+      trackingUrl: 'https://nexora-max-ebon.vercel.app/track/NXR-2026-WA7788',
+      language: 'sw',
+    });
+    assert.ok(msgSw.includes('NXR-2026-WA7788'));
+    assert.ok(msgSw.includes('STOP'));
+
+    const tpl = buildWhatsAppTemplatePayload({
+      milestone: 'in_transit',
+      toDigits: '255712345678',
+      trackingCode: 'NXR-2026-WA7788',
+      recipientName: 'Amina',
+      businessName: 'Kariakoo Express',
+      locationLabel: 'Morogoro',
+      trackingUrl: 'https://nexora-max-ebon.vercel.app/track/NXR-2026-WA7788',
+      language: 'sw',
+    });
+    assert.equal(tpl.messaging_product, 'whatsapp');
+    assert.equal(tpl.type, 'template');
+    assert.equal(tpl.template.name, WHATSAPP_TEMPLATE_NAMES.in_transit);
+    assert.equal(tpl.template.language.code, 'sw');
+    assert.equal(tpl.template.components[0].parameters.length, 5);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 2. WhatsApp Config, Connectivity & Secret Isolation
+  // ---------------------------------------------------------------------------
+  await test('2. GET /api/whatsapp/config enforces auth and never leaks credentials; test-connectivity checks Meta Graph API', async () => {
+    const missingEnvApp = createApiApp({
+      whatsappGatewayDeps: {
+        envOverride: {
+          accessToken: '',
+          phoneNumberId: '',
+          businessAccountId: '',
+          appSecret: '',
+          webhookVerifyToken: '',
+        },
+        verifyToken: async () => ({
+          uid: 'uid_owner_1',
+          email: 'owner@nexora.test',
+          emailVerified: true,
+          disabled: false,
+        }),
+      },
+    });
+
+    await withTestServer(missingEnvApp, async (baseUrl) => {
+      const unauthRes = await fetch(`${baseUrl}/api/whatsapp/config`);
+      assert.equal(unauthRes.status, 401);
+
+      const cfgRes = await fetch(`${baseUrl}/api/whatsapp/config`, {
+        headers: { Authorization: 'Bearer valid_tok' },
+      });
+      assert.equal(cfgRes.status, 200);
+      const cfgBody = (await cfgRes.json()) as {
+        configured: boolean;
+        missingVars: string[];
+        webhookPath: string;
+      };
+      assert.equal(cfgBody.configured, false);
+      assert.ok(cfgBody.missingVars.includes('WHATSAPP_ACCESS_TOKEN'));
+      assert.equal(cfgBody.webhookPath, '/api/whatsapp/webhook');
+
+      const conn503 = await fetch(`${baseUrl}/api/whatsapp/test-connectivity`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid_tok' },
+      });
+      assert.equal(conn503.status, 503);
+    });
+
+    const configuredApp = createApiApp({
+      whatsappGatewayDeps: {
+        envOverride: {
+          accessToken: 'EAAG_SUPER_SECRET_TOKEN',
+          phoneNumberId: '1234567890',
+          businessAccountId: '9876543210',
+          appSecret: 'meta_app_secret_xyz',
+          webhookVerifyToken: 'verify_tok_xyz',
+        },
+        verifyToken: async () => ({
+          uid: 'uid_owner_1',
+          email: 'owner@nexora.test',
+          emailVerified: true,
+          disabled: false,
+        }),
+        fetchFn: (async () =>
+          new Response(
+            JSON.stringify({
+              display_phone_number: '+255 712 000 111',
+              verified_name: 'NEXORA MAX Logistics',
+              quality_rating: 'GREEN',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )) as typeof fetch,
+      },
+    });
+
+    await withTestServer(configuredApp, async (baseUrl) => {
+      const cfgRes = await fetch(`${baseUrl}/api/whatsapp/config`, {
+        headers: { Authorization: 'Bearer valid_tok' },
+      });
+      assert.equal(cfgRes.status, 200);
+      const rawText = await cfgRes.text();
+      assert.ok(!rawText.includes('EAAG_SUPER_SECRET_TOKEN'));
+      assert.ok(!rawText.includes('meta_app_secret_xyz'));
+      assert.ok(!rawText.includes('verify_tok_xyz'));
+      const cfgParsed = JSON.parse(rawText) as { configured: boolean; webhookConfigured: boolean };
+      assert.equal(cfgParsed.configured, true);
+      assert.equal(cfgParsed.webhookConfigured, true);
+
+      const connOk = await fetch(`${baseUrl}/api/whatsapp/test-connectivity`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid_tok' },
+      });
+      assert.equal(connOk.status, 200);
+      const connJson = (await connOk.json()) as { ok: boolean; verifiedName?: string };
+      assert.equal(connJson.ok, true);
+      assert.equal(connJson.verifiedName, 'NEXORA MAX Logistics');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3. Automatic Tracking Link Send, Consent, Duplicate Prevention & Opt-Out
+  // ---------------------------------------------------------------------------
+  await test('3. POST /api/whatsapp/send-tracking validates consent, avoids duplicates, blocks opt-out, and dispatches Meta Cloud API', async () => {
+    const messagesById = new Map<string, WhatsAppMessageRecord>();
+    const contactsById = new Map<string, WhatsAppContactRecord>();
+    const metaPayloads: Array<Record<string, unknown>> = [];
+    const shipment = makeSampleShipment();
+
+    const app = createApiApp({
+      whatsappGatewayDeps: {
+        envOverride: {
+          accessToken: 'EAAG_SECRET_TEST',
+          phoneNumberId: '100200300',
+          businessAccountId: '400500600',
+          appSecret: 'app_secret_test_key',
+          webhookVerifyToken: 'verify_secret_test',
+          appUrl: 'https://nexora-max-ebon.vercel.app',
+        },
+        verifyToken: async (tok) =>
+          tok === 'owner_tok'
+            ? { uid: 'uid_owner_1', email: 'owner@nexora.test', emailVerified: true, disabled: false }
+            : tok === 'outsider_tok'
+              ? { uid: 'uid_outsider', email: 'other@nexora.test', emailVerified: true, disabled: false }
+              : null,
+        verifyBusinessAccess: async (_b, _t, uid, bizId) =>
+          uid === 'uid_owner_1' && bizId === 'biz_wa_1'
+            ? { ok: true, ownerId: 'uid_owner_1', isOwner: true }
+            : { ok: false, status: 403, error: 'Forbidden' },
+        getShipmentById: async (id) => (id === shipment.id ? shipment : null),
+        getMessageById: async (id) => messagesById.get(id) ?? null,
+        saveMessageRecord: async (rec) => {
+          messagesById.set(rec.id, rec);
+        },
+        listMessagesByShipment: async (shpId, bizId) =>
+          Array.from(messagesById.values()).filter(
+            (m) => m.shipmentId === shpId && m.businessId === bizId,
+          ),
+        getContactRecord: async (key) => contactsById.get(key) ?? null,
+        upsertContactRecord: async (rec) => {
+          contactsById.set(rec.id, rec);
+        },
+        fetchFn: (async (_url, init) => {
+          const parsedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+          metaPayloads.push(parsedBody);
+          return new Response(
+            JSON.stringify({
+              messaging_product: 'whatsapp',
+              messages: [{ id: `wamid.HBgLMjU1NzEyMzQ1Njc4${metaPayloads.length}` }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }) as typeof fetch,
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      // Unauthenticated -> 401
+      const noAuth = await fetch(`${baseUrl}/api/whatsapp/send-tracking`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          shipmentId: shipment.id,
+          customerPhone: '0712345678',
+          dialCode: '+255',
+          consentGranted: true,
+        }),
+      });
+      assert.equal(noAuth.status, 401);
+
+      // Outsider -> 403
+      const forbidden = await fetch(`${baseUrl}/api/whatsapp/send-tracking`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer outsider_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          shipmentId: shipment.id,
+          customerPhone: '0712345678',
+          dialCode: '+255',
+          consentGranted: true,
+        }),
+      });
+      assert.equal(forbidden.status, 403);
+
+      // Missing customer consent -> 400
+      const noConsent = await fetch(`${baseUrl}/api/whatsapp/send-tracking`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          shipmentId: shipment.id,
+          customerPhone: '0712345678',
+          dialCode: '+255',
+          consentGranted: false,
+        }),
+      });
+      assert.equal(noConsent.status, 400);
+      const noConsentJson = (await noConsent.json()) as { errorCode: string };
+      assert.equal(noConsentJson.errorCode, 'CONSENT_REQUIRED');
+
+      // Authorized first dispatch -> 200 & calls Meta Graph API once
+      const sendOk = await fetch(`${baseUrl}/api/whatsapp/send-tracking`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          shipmentId: shipment.id,
+          trackingCode: shipment.trackingCode,
+          customerPhone: '0712345678',
+          dialCode: '+255',
+          recipientName: 'Amina Hassan',
+          businessName: 'Kariakoo Traders',
+          consentGranted: true,
+          language: 'sw',
+        }),
+      });
+      assert.equal(sendOk.status, 200);
+      const sendBody = (await sendOk.json()) as {
+        ok: boolean;
+        sent: boolean;
+        wamid: string;
+        templateName: string;
+      };
+      assert.equal(sendBody.ok, true);
+      assert.equal(sendBody.sent, true);
+      assert.ok(sendBody.wamid.startsWith('wamid.'));
+      assert.equal(sendBody.templateName, WHATSAPP_TEMPLATE_NAMES.shipment_created);
+      assert.equal(metaPayloads.length, 1);
+      assert.equal(metaPayloads[0].to, '255712345678');
+      assert.equal(metaPayloads[0].type, 'template');
+
+      // Duplicate dispatch with same milestone/recipient -> prevented without hitting Meta API
+      const dupRes = await fetch(`${baseUrl}/api/whatsapp/send-tracking`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          shipmentId: shipment.id,
+          customerPhone: '0712345678',
+          dialCode: '+255',
+          consentGranted: true,
+        }),
+      });
+      assert.equal(dupRes.status, 200);
+      const dupBody = (await dupRes.json()) as { duplicatePrevented: boolean; wamid: string };
+      assert.equal(dupBody.duplicatePrevented, true);
+      assert.equal(dupBody.wamid, sendBody.wamid);
+      assert.equal(metaPayloads.length, 1);
+
+      // Delivery logs query returns the persisted message
+      const statusRes = await fetch(
+        `${baseUrl}/api/whatsapp/status/${shipment.id}?businessId=biz_wa_1`,
+        { headers: { Authorization: 'Bearer owner_tok' } },
+      );
+      assert.equal(statusRes.status, 200);
+      const statusJson = (await statusRes.json()) as { messages: WhatsAppMessageRecord[] };
+      assert.equal(statusJson.messages.length, 1);
+      assert.equal(statusJson.messages[0].status, 'sent');
+
+      // Opt-out via API blocks subsequent custom/milestone sends (409 RECIPIENT_OPTED_OUT)
+      const optOutRes = await fetch(`${baseUrl}/api/whatsapp/opt-out`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          customerPhone: '0712345678',
+          dialCode: '+255',
+          optedOut: true,
+          reason: 'Customer preference',
+        }),
+      });
+      assert.equal(optOutRes.status, 200);
+
+      const blockedRes = await fetch(`${baseUrl}/api/whatsapp/send-tracking`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          shipmentId: shipment.id,
+          customerPhone: '0712345678',
+          dialCode: '+255',
+          consentGranted: true,
+          idempotencyKey: 'manual_resend_after_optout',
+        }),
+      });
+      assert.equal(blockedRes.status, 409);
+      const blockedJson = (await blockedRes.json()) as { errorCode: string; optedOut: boolean };
+      assert.equal(blockedJson.errorCode, 'RECIPIENT_OPTED_OUT');
+      assert.equal(blockedJson.optedOut, true);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 4. Meta Webhook Verification, HMAC-SHA256 Signatures, Lifecycle & STOP/START
+  // ---------------------------------------------------------------------------
+  await test('4. Meta Webhook GET verification, X-Hub-Signature-256 HMAC validation, status lifecycle & STOP/START', async () => {
+    const appSecret = 'meta_prod_app_secret_9911';
+    const verifyToken = 'nexora_webhook_verify_secret_77';
+    const nowFixedMs = Date.UTC(2026, 11, 17, 14, 0, 0);
+
+    const messagesById = new Map<string, WhatsAppMessageRecord>([
+      [
+        'wamsg_seed_1',
+        {
+          id: 'wamsg_seed_1',
+          businessId: 'biz_wa_1',
+          ownerId: 'uid_owner_1',
+          shipmentId: 'shp_wa_1',
+          trackingCode: 'NXR-2026-WA7788',
+          milestone: 'shipment_created',
+          recipientPhoneE164: '+255712345678',
+          recipientPhoneHash: 'hash_255712345678',
+          templateName: 'nexora_shipment_registered',
+          messageType: 'template',
+          wamid: 'wamid.test.lifecycle.1',
+          status: 'sent',
+          consentGranted: true,
+          sentByUid: 'uid_owner_1',
+          publicUrl: 'https://nexora-max-ebon.vercel.app/track/NXR-2026-WA7788',
+          createdAtIso: '2026-12-17T13:55:00.000Z',
+          updatedAtIso: '2026-12-17T13:55:00.000Z',
+        },
+      ],
+    ]);
+    const contactsById = new Map<string, WhatsAppContactRecord>();
+    const processedEvents = new Set<string>();
+    const shipment = makeSampleShipment();
+    const metaPayloads: Array<Record<string, unknown>> = [];
+
+    const app = createApiApp({
+      whatsappGatewayDeps: {
+        envOverride: {
+          accessToken: 'EAAG_SECRET_LIVE_LIKE',
+          phoneNumberId: '100200300',
+          businessAccountId: '400500600',
+          appSecret,
+          webhookVerifyToken: verifyToken,
+        },
+        nowMs: () => nowFixedMs,
+        verifyToken: async () => ({
+          uid: 'uid_driver_1',
+          email: 'driver@nexora.test',
+          emailVerified: true,
+          disabled: false,
+        }),
+        verifyBusinessAccess: async () => ({ ok: false, status: 403, error: 'Not owner' }),
+        getServiceAccessToken: async () => 'service_admin_tok',
+        getShipmentById: async () => shipment,
+        getMessageById: async (id) => messagesById.get(id) ?? null,
+        findMessageByWamid: async (wamid) =>
+          Array.from(messagesById.values()).find((m) => m.wamid === wamid) ?? null,
+        saveMessageRecord: async (rec) => {
+          messagesById.set(rec.id, rec);
+        },
+        updateMessageStatusById: async (id, updates) => {
+          const cur = messagesById.get(id);
+          if (cur) messagesById.set(id, { ...cur, ...updates });
+        },
+        getContactRecord: async (id) => contactsById.get(id) ?? null,
+        upsertContactRecord: async (rec) => {
+          contactsById.set(rec.id, rec);
+        },
+        hasWebhookEventBeenProcessed: async (eventId) => processedEvents.has(eventId),
+        markWebhookEventProcessed: async (eventId) => {
+          processedEvents.add(eventId);
+        },
+        fetchFn: (async (_url, init) => {
+          metaPayloads.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+          return new Response(
+            JSON.stringify({ messages: [{ id: `wamid.driver.${metaPayloads.length}` }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }) as typeof fetch,
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      // A. Webhook GET challenge handshake
+      const badChallenge = await fetch(
+        `${baseUrl}/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=12345`,
+      );
+      assert.equal(badChallenge.status, 403);
+
+      const okChallenge = await fetch(
+        `${baseUrl}/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=${encodeURIComponent(
+          verifyToken,
+        )}&hub.challenge=CHALLENGE_9988`,
+      );
+      assert.equal(okChallenge.status, 200);
+      assert.equal(await okChallenge.text(), 'CHALLENGE_9988');
+
+      // B. Webhook POST rejects missing/invalid signature
+      const statusPayloadStr = JSON.stringify({
+        object: 'whatsapp_business_account',
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  statuses: [
+                    {
+                      id: 'wamid.test.lifecycle.1',
+                      status: 'delivered',
+                      timestamp: String(Math.floor(nowFixedMs / 1000)),
+                    },
+                    {
+                      id: 'wamid.test.lifecycle.1',
+                      status: 'read',
+                      timestamp: String(Math.floor(nowFixedMs / 1000) + 5),
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      });
+
+      const missingSig = await fetch(`${baseUrl}/api/whatsapp/webhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: statusPayloadStr,
+      });
+      assert.equal(missingSig.status, 401);
+
+      const badSig = await fetch(`${baseUrl}/api/whatsapp/webhook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': `sha256=${'a'.repeat(64)}`,
+        },
+        body: statusPayloadStr,
+      });
+      assert.equal(badSig.status, 401);
+
+      // Valid HMAC-SHA256 updates status -> delivered -> read
+      const validHookRes = await fetch(`${baseUrl}/api/whatsapp/webhook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': signMetaPayload(appSecret, statusPayloadStr),
+        },
+        body: statusPayloadStr,
+      });
+      assert.equal(validHookRes.status, 200);
+      const hookJson = (await validHookRes.json()) as {
+        processedCount: number;
+        duplicateCount: number;
+      };
+      assert.equal(hookJson.processedCount, 2);
+      assert.equal(hookJson.duplicateCount, 0);
+      assert.equal(messagesById.get('wamsg_seed_1')?.status, 'read');
+      assert.ok(messagesById.get('wamsg_seed_1')?.deliveredAtIso);
+      assert.ok(messagesById.get('wamsg_seed_1')?.readAtIso);
+
+      // Replaying the same webhook event deduplicates
+      const replayRes = await fetch(`${baseUrl}/api/whatsapp/webhook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': signMetaPayload(appSecret, statusPayloadStr),
+        },
+        body: statusPayloadStr,
+      });
+      const replayJson = (await replayRes.json()) as {
+        processedCount: number;
+        duplicateCount: number;
+      };
+      assert.equal(replayJson.processedCount, 0);
+      assert.equal(replayJson.duplicateCount, 2);
+
+      // C. Inbound STOP toggles global opt-out, then inbound START re-opts-in & opens 24h CSW
+      const stopBody = JSON.stringify({
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  messages: [
+                    {
+                      id: 'wamid.inbound.stop.1',
+                      from: '255712345678',
+                      timestamp: String(Math.floor(nowFixedMs / 1000)),
+                      type: 'text',
+                      text: { body: 'ACHA' },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const stopRes = await fetch(`${baseUrl}/api/whatsapp/webhook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': signMetaPayload(appSecret, stopBody),
+        },
+        body: stopBody,
+      });
+      assert.equal(stopRes.status, 200);
+      assert.equal(Array.from(contactsById.values())[0]?.optedOut, true);
+
+      // Assigned driver milestone notification is blocked while opted out
+      const driverBlocked = await fetch(`${baseUrl}/api/whatsapp/notify-milestone`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer driver_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          shipmentId: shipment.id,
+          milestone: 'in_transit',
+          customerPhone: '0712345678',
+          dialCode: '+255',
+          locationLabel: 'Morogoro',
+          consentGranted: true,
+        }),
+      });
+      assert.equal(driverBlocked.status, 409);
+
+      // Customer replies START -> clears opt-out & allows driver milestone template notification
+      const startBody = JSON.stringify({
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  messages: [
+                    {
+                      id: 'wamid.inbound.start.1',
+                      from: '255712345678',
+                      timestamp: String(Math.floor(nowFixedMs / 1000) + 60),
+                      type: 'text',
+                      text: { body: 'START' },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const startRes = await fetch(`${baseUrl}/api/whatsapp/webhook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': signMetaPayload(appSecret, startBody),
+        },
+        body: startBody,
+      });
+      assert.equal(startRes.status, 200);
+      assert.equal(Array.from(contactsById.values())[0]?.optedOut, false);
+
+      const driverOk = await fetch(`${baseUrl}/api/whatsapp/notify-milestone`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer driver_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          shipmentId: shipment.id,
+          milestone: 'in_transit',
+          customerPhone: '0712345678',
+          dialCode: '+255',
+          locationLabel: 'Morogoro Checkpoint',
+          consentGranted: true,
+          language: 'sw',
+        }),
+      });
+      assert.equal(driverOk.status, 200);
+      assert.equal(metaPayloads.length, 1);
+      assert.equal(
+        (metaPayloads[0].template as { name?: string })?.name,
+        WHATSAPP_TEMPLATE_NAMES.in_transit,
+      );
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 5. Offline-First GPS Queue Idempotency, Chronological Order & Sync Time
+  // ---------------------------------------------------------------------------
+  await test('5. Offline GPS queue deduplicates ping IDs, skips stale timestamps/Null Island, and persists lastGpsSyncAtIso', async () => {
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const memStorage = makeMemoryStorage();
+    (globalThis as { window?: unknown }).window = { localStorage: memStorage };
+
+    try {
+      const uid = 'uid_driver_offline_test';
+      assert.equal(getLastGpsSyncAtIso(uid), null);
+      setLastGpsSyncAtIso(uid, '2026-12-17T08:00:00.000Z');
+      assert.equal(getLastGpsSyncAtIso(uid), '2026-12-17T08:00:00.000Z');
+
+      // Unconsented ping is never queued
+      queueOfflineGpsPing(uid, {
+        id: 'ping_noconsent',
+        shipmentId: 'shp_1',
+        trackingCode: 'NXR-2026-1',
+        latitude: -6.8,
+        longitude: 39.2,
+        capturedAtIso: '2026-12-17T08:01:00.000Z',
+        gpsConsentGranted: false,
+      });
+      assert.equal(getQueuedOfflineGpsPings(uid).length, 0);
+
+      // Duplicate ping ID is deduplicated
+      queueOfflineGpsPing(uid, {
+        id: 'ping_dup_1',
+        shipmentId: 'shp_1',
+        trackingCode: 'NXR-2026-1',
+        latitude: -6.81,
+        longitude: 39.22,
+        capturedAtIso: '2026-12-17T08:05:00.000Z',
+        gpsConsentGranted: true,
+      });
+      queueOfflineGpsPing(uid, {
+        id: 'ping_dup_1',
+        shipmentId: 'shp_1',
+        trackingCode: 'NXR-2026-1',
+        latitude: -6.81,
+        longitude: 39.22,
+        capturedAtIso: '2026-12-17T08:05:00.000Z',
+        gpsConsentGranted: true,
+      });
+      assert.equal(getQueuedOfflineGpsPings(uid).length, 1);
+
+      // Stale ping (older than shipment.lastGpsUpdateAt) & Null Island (0,0) are discarded cleanly during flush
+      queueOfflineGpsPing(uid, {
+        id: 'ping_null_island',
+        shipmentId: 'shp_1',
+        trackingCode: 'NXR-2026-1',
+        latitude: 0,
+        longitude: 0,
+        capturedAtIso: '2026-12-17T09:00:00.000Z',
+        gpsConsentGranted: true,
+      });
+      const shipmentNewer = makeSampleShipment({
+        id: 'shp_1',
+        lastGpsUpdateAt: '2026-12-17T08:30:00.000Z',
+      });
+      const flushRes = await flushOfflineGpsQueue({
+        uid,
+        shipments: [shipmentNewer],
+        existingEvents: [],
+        actorName: 'Juma Driver',
+      });
+      assert.equal(flushRes.remainingCount, 0);
+      assert.equal(getQueuedOfflineGpsPings(uid).length, 0);
+
+      // GPSLogger routes offline coordinates cleanly to queueOfflineFix when offline or network fails
+      const queuedViaLogger: string[] = [];
+      const logger = new GPSLogger({
+        getCurrentUser: () => ({
+          uid: 'uid_driver_1',
+          email: 'driver@nexora.test',
+          emailVerified: true,
+        }),
+        getShipmentById: async () => makeSampleShipment(),
+        isOnline: () => false,
+        queueOfflineFix: (_uid, shp, coords) => {
+          queuedViaLogger.push(`${shp.id}:${coords.latitude},${coords.longitude}`);
+        },
+      });
+      const loggerRes = await logger.persistAuthorizedCoordinates({
+        shipmentId: 'shp_wa_1',
+        consentGranted: true,
+        existingEvents: [],
+        coordinates: {
+          latitude: -6.7924,
+          longitude: 39.2083,
+          accuracy: 12,
+          capturedAtIso: '2026-12-17T10:00:00.000Z',
+        },
+        queueOfflineOnFailure: true,
+      });
+      assert.equal(loggerRes.persistedMode, 'offline_queued');
+      assert.equal(queuedViaLogger.length, 1);
+    } finally {
+      (globalThis as { window?: unknown }).window = origWindow;
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 6. Firestore Rules & UI Consent / Secret Isolation Verification
+  // ---------------------------------------------------------------------------
+  await test('6. Firestore security rules, consent UI, and secret isolation boundaries hold', () => {
+    const rulesSrc = fs.readFileSync('firestore.rules', 'utf8');
+    assert.ok(rulesSrc.includes('match /whatsapp_messages/{messageId}'));
+    assert.ok(rulesSrc.includes('match /whatsapp_webhook_events/{eventId}'));
+    assert.ok(rulesSrc.includes('match /whatsapp_contacts/{contactId}'));
+    assert.ok(rulesSrc.includes('allow read, write: if false;'));
+    assert.ok(rulesSrc.includes('whatsappConsentGranted'));
+
+    const envExample = fs.readFileSync('.env.example', 'utf8');
+    assert.ok(envExample.includes('WHATSAPP_ACCESS_TOKEN'));
+    assert.ok(envExample.includes('WHATSAPP_PHONE_NUMBER_ID'));
+    assert.ok(envExample.includes('WHATSAPP_BUSINESS_ACCOUNT_ID'));
+    assert.ok(envExample.includes('WHATSAPP_APP_SECRET'));
+    assert.ok(envExample.includes('WHATSAPP_WEBHOOK_VERIFY_TOKEN'));
+    assert.ok(!envExample.includes('VITE_WHATSAPP'));
+
+    const wizardSrc = fs.readFileSync('src/components/logistics/SajiliMzigoWizard.tsx', 'utf8');
+    assert.ok(wizardSrc.includes('whatsappConsentGranted'));
+    assert.ok(wizardSrc.includes('sendTrackingLinkWhatsAppApi'));
+    assert.ok(!wizardSrc.includes('WHATSAPP_ACCESS_TOKEN'));
+
+    const drawerSrc = fs.readFileSync('src/components/logistics/ShipmentDetailDrawer.tsx', 'utf8');
+    assert.ok(drawerSrc.includes('fetchShipmentWhatsAppLogsApi'));
+    assert.ok(drawerSrc.includes('sendTrackingLinkWhatsAppApi'));
+  });
+
+  console.log(`\nALL WHATSAPP CLOUD API & OFFLINE GPS TESTS PASSED (${passed}/${passed}).`);
+}
+
+runTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

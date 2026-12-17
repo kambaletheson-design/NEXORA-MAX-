@@ -165,6 +165,19 @@ service cloud.firestore {
       return cur is string && cur.size() == 3 && cur.matches('^[A-Z]{3}$');
     }
 
+    function isOptStr(k, maxLen) {
+      return !(k in incoming()) || (incoming()[k] is string && incoming()[k].size() <= maxLen);
+    }
+
+    function canLogisticsCreate(inc) {
+      return canBizCreate('logistics')
+        || (isOwnTransporterWorkspace(inc.businessId) && inc.ownerId == request.auth.uid && inc.createdBy == request.auth.uid && inc.createdAt == request.time && inc.updatedAt == request.time);
+    }
+
+    function canTrackingOwnerOrPerm(d) {
+      return d.ownerId == request.auth.uid || hasMemberPerm(d.businessId, 'logistics') || isOwnTransporterWorkspace(d.businessId);
+    }
+
     function matchesDriverIdentity(data) {
       return ('assignedDriverUid' in data && data.assignedDriverUid == request.auth.uid)
         || ('assignedDriverEmail' in data && 'email' in request.auth.token && request.auth.token.email is string && data.assignedDriverEmail == request.auth.token.email.lower());
@@ -231,7 +244,7 @@ service cloud.firestore {
 
     function isValidShipment(data, shipmentId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'cargoDescription', 'weightKg', 'origin', 'destination', 'deliveryFee', 'status', 'scheduledDate', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'shipmentName', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'createdAtIso', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'branchId', 'tripId', 'recipientConfirmCodeHash', 'customerConfirmedAt', 'customerConfirmationNote', 'shipmentType', 'gpsPrivacyMode', 'recipientUid', 'recipientEmail', 'senderDialCode', 'recipientDialCode', 'gpsDeviceId', 'gpsSourceType', 'accessTokenExpiresAtIso', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'shipmentName', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'createdAtIso', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'whatsappConsentGranted', 'whatsappConsentUpdatedAtIso', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'branchId', 'tripId', 'recipientConfirmCodeHash', 'customerConfirmedAt', 'customerConfirmationNote', 'shipmentType', 'gpsPrivacyMode', 'recipientUid', 'recipientEmail', 'senderDialCode', 'recipientDialCode', 'gpsDeviceId', 'gpsSourceType', 'accessTokenExpiresAtIso', 'createdAt', 'updatedAt'])
         && data.id == shipmentId && isValidId(shipmentId)
         && data.trackingCode is string && data.trackingCode.size() >= 2 && data.trackingCode.size() <= 64
         && (data.weightKg is int || data.weightKg is float) && data.weightKg > 0 && data.weightKg <= 10000000
@@ -671,10 +684,7 @@ service cloud.firestore {
         && incoming().id == vehicleId && isValidId(vehicleId)
         && isNum(incoming().capacityKg) && incoming().capacityKg > 0
         && incoming().status in ['available', 'in_transit', 'maintenance']
-        && (
-          canBizCreate('logistics')
-          || (isOwnTransporterWorkspace(incoming().businessId) && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time)
-        );
+        && canLogisticsCreate(incoming());
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           sameBizCore()
@@ -716,14 +726,7 @@ service cloud.firestore {
         || (isVerifiedUser() && exists(/databases/$(database)/documents/shipment_participants/$(shipmentId + '_' + request.auth.uid)) && get(/databases/$(database)/documents/shipment_participants/$(shipmentId + '_' + request.auth.uid)).data.status == 'accepted');
       allow list: if canBizRead('logistics') || isAssignedDriverData(resource.data)
         || (isVerifiedUser() && 'recipientUid' in resource.data && resource.data.recipientUid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidShipment(incoming(), shipmentId) && (
-        canBizCreate('logistics')
-        || (
-          isOwnTransporterWorkspace(incoming().businessId)
-          && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid
-          && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        )
-      );
+      allow create: if isVerifiedUser() && isValidShipment(incoming(), shipmentId) && canLogisticsCreate(incoming());
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           !(existing().status in ['delivered', 'cancelled', 'returned'])
@@ -734,7 +737,7 @@ service cloud.firestore {
           && (
             (
               (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics'))
-              && incoming().diff(existing()).affectedKeys().hasOnly(['shipmentName', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'branchId', 'tripId', 'customerConfirmedAt', 'customerConfirmationNote', 'recipientUid', 'recipientEmail', 'gpsDeviceId', 'gpsSourceType', 'gpsPrivacyMode', 'accessTokenExpiresAtIso', 'status', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['shipmentName', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'whatsappConsentGranted', 'whatsappConsentUpdatedAtIso', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'branchId', 'tripId', 'customerConfirmedAt', 'customerConfirmationNote', 'recipientUid', 'recipientEmail', 'gpsDeviceId', 'gpsSourceType', 'gpsPrivacyMode', 'accessTokenExpiresAtIso', 'status', 'updatedAt'])
             ) || (
               matchesDriverIdentity(existing())
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestLocation', 'currentLat', 'currentLng', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'tripId', 'updatedAt'])
@@ -754,10 +757,7 @@ service cloud.firestore {
         && incoming().status in ['scheduled', 'active', 'completed', 'cancelled']
         && incoming().gpsConsentGranted is bool && incoming().liveGpsActive is bool
         && incoming().shipmentIds is list && incoming().shipmentIds.size() <= 50
-        && (
-          canBizCreate('logistics')
-          || (isOwnTransporterWorkspace(incoming().businessId) && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time)
-        );
+        && canLogisticsCreate(incoming());
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           sameBizCore()
@@ -841,15 +841,10 @@ service cloud.firestore {
         && incoming().listingType in ['agricultural', 'wholesale', 'industrial']
         && isNum(incoming().unitPrice) && incoming().unitPrice >= 0 && isNum(incoming().availableQty) && incoming().availableQty >= 0 && isNum(incoming().minOrderQty) && incoming().minOrderQty > 0
         && incoming().status in ['active', 'paused', 'sold_out']
-        && (!('description' in incoming()) || (incoming().description is string && incoming().description.size() <= 2000))
+        && isOptStr('description', 2000)
         && (!('imageUrls' in incoming()) || (incoming().imageUrls is list && incoming().imageUrls.size() <= 8))
-        && (!('thumbnailUrl' in incoming()) || (incoming().thumbnailUrl is string && incoming().thumbnailUrl.size() <= 1500))
-        && (!('videoUrl' in incoming()) || (incoming().videoUrl is string && incoming().videoUrl.size() <= 1500))
-        && (!('videoPosterUrl' in incoming()) || (incoming().videoPosterUrl is string && incoming().videoPosterUrl.size() <= 1500))
-        && (!('city' in incoming()) || (incoming().city is string && incoming().city.size() <= 100))
-        && (!('contactPhone' in incoming()) || (incoming().contactPhone is string && incoming().contactPhone.size() <= 40))
-        && (!('contactEmail' in incoming()) || (incoming().contactEmail is string && incoming().contactEmail.size() <= 160))
-        && (!('contactWhatsApp' in incoming()) || (incoming().contactWhatsApp is string && incoming().contactWhatsApp.size() <= 40))
+        && isOptStr('thumbnailUrl', 1500) && isOptStr('videoUrl', 1500) && isOptStr('videoPosterUrl', 1500)
+        && isOptStr('city', 100) && isOptStr('contactPhone', 40) && isOptStr('contactEmail', 160) && isOptStr('contactWhatsApp', 40)
         && (!('availability' in incoming()) || incoming().availability in ['in_stock', 'low_stock', 'out_of_stock', 'made_to_order'])
         && (!('moderationStatus' in incoming()) || incoming().moderationStatus == 'active')
         && (!('avgRating' in incoming()) || (isNum(incoming().avgRating) && incoming().avgRating == 0))
@@ -1001,10 +996,6 @@ service cloud.firestore {
     function isCounterStep(field, allowDec) {
       return incoming().diff(existing()).affectedKeys().hasOnly([field])
         && ((incoming()[field] == existing()[field] + 1) || (allowDec && incoming()[field] == existing()[field] - 1 && incoming()[field] >= 0));
-    }
-
-    function isOptStr(k, maxLen) {
-      return !(k in incoming()) || (incoming()[k] is string && incoming()[k].size() <= maxLen);
     }
 
     match /aiChats/{userId} {
@@ -1998,12 +1989,11 @@ service cloud.firestore {
         && incoming().consentGranted is bool && incoming().active is bool
         && incoming().updatedByUid == request.auth.uid
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId) || ('subjectUid' in incoming() && incoming().subjectUid == request.auth.uid));
+        && canTrackingOwnerOrPerm(incoming());
       allow update: if isVerifiedUser() && incoming().id == existing().id && incoming().shipmentId == existing().shipmentId && incoming().updatedByUid == request.auth.uid && incoming().updatedAt == request.time
         && (
           isAdminCore()
-          || existing().ownerId == request.auth.uid
-          || hasMemberPerm(existing().businessId, 'logistics')
+          || canTrackingOwnerOrPerm(existing())
           || ('subjectUid' in existing() && existing().subjectUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['consentGranted', 'active', 'revokedAtIso', 'revokedByUid', 'reason', 'updatedByUid', 'updatedAt']))
         );
       allow delete: if canBizDelete();
@@ -2018,7 +2008,7 @@ service cloud.firestore {
         && incoming().adapter in ['teltonika_json', 'traccar_osmand', 'queclink_json', 'concox_json', 'custom_fleet_webhook', 'satellite_iot_iridium', 'satellite_iot_orbcomm', 'satellite_iot_swarm']
         && incoming().authMode in ['bearer_token', 'hmac_sha256']
         && incoming().status in ['active', 'paused', 'disconnected']
-        && (canBizCreate('logistics') || (isOwnTransporterWorkspace(incoming().businessId) && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time));
+        && canLogisticsCreate(incoming());
       allow update: if isVerifiedUser() && canBizUpdate('logistics', ['name', 'apiEndpoint', 'status', 'secretHash', 'secretPreview', 'lastCommunicationAtIso', 'updatedAt']) && incoming().status in ['active', 'paused', 'disconnected'];
       allow delete: if canBizDelete();
     }
@@ -2033,7 +2023,7 @@ service cloud.firestore {
         && incoming().connectionStatus in ['online', 'gps_signal_lost', 'offline', 'disconnected']
         && (!('lastLat' in incoming()) || isLat(incoming().lastLat))
         && (!('lastLng' in incoming()) || isLng(incoming().lastLng))
-        && (canBizCreate('logistics') || (isOwnTransporterWorkspace(incoming().businessId) && incoming().ownerId == request.auth.uid && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time));
+        && canLogisticsCreate(incoming());
       allow update: if isVerifiedUser() && canBizUpdate('logistics', ['deviceName', 'providerId', 'assignedVehicleId', 'assignedVehicleReg', 'ingestTokenHash', 'tokenPreview', 'connectionStatus', 'lastCommunicationAtIso', 'lastValidFixAtIso', 'lastLat', 'lastLng', 'lastSpeedKmh', 'lastHeadingDeg', 'lastAccuracyMeters', 'batteryPct', 'gnssConstellation', 'satellitesCount', 'hdop', 'altitudeMeters', 'lastAnomalyReason', 'updatedAt'])
         && incoming().connectionStatus in ['online', 'gps_signal_lost', 'offline', 'disconnected']
         && (!('lastLat' in incoming()) || isLat(incoming().lastLat))
@@ -2052,7 +2042,7 @@ service cloud.firestore {
         && incoming().status in ['active', 'paused', 'ended', 'revoked']
         && incoming().consentGranted is bool
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId) || ('driverUid' in incoming() && incoming().driverUid == request.auth.uid));
+        && (canTrackingOwnerOrPerm(incoming()) || ('driverUid' in incoming() && incoming().driverUid == request.auth.uid));
       allow update: if isVerifiedUser() && incoming().id == existing().id && incoming().businessId == existing().businessId && incoming().updatedAt == request.time
         && (
           isAdminCore()
@@ -2076,7 +2066,7 @@ service cloud.firestore {
         && incoming().consentGranted == true
         && isLat(incoming().lat) && isLng(incoming().lng)
         && incoming().updatedAt == request.time
-        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId) || ('assignedDriverUid' in incoming() && incoming().assignedDriverUid == request.auth.uid));
+        && (canTrackingOwnerOrPerm(incoming()) || ('assignedDriverUid' in incoming() && incoming().assignedDriverUid == request.auth.uid));
       allow delete: if canBizDelete();
     }
 
@@ -2088,7 +2078,7 @@ service cloud.firestore {
         && incoming().keys().hasOnly(['id', 'entityId', 'entityType', 'businessId', 'ownerId', 'lat', 'lng', 'speedKmh', 'headingDeg', 'accuracyMeters', 'batteryPct', 'gnssConstellation', 'satellitesCount', 'hdop', 'altitudeMeters', 'sourceType', 'timestampUtc', 'createdAt'])
         && isLat(incoming().lat) && isLng(incoming().lng)
         && incoming().createdAt == request.time
-        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId));
+        && canTrackingOwnerOrPerm(incoming());
       allow update: if false;
       allow delete: if canBizDelete();
     }
@@ -2103,12 +2093,12 @@ service cloud.firestore {
         && isNum(incoming().radiusMeters) && incoming().radiusMeters >= 50 && incoming().radiusMeters <= 100000
         && incoming().alertOnEntry is bool && incoming().alertOnExit is bool && incoming().active is bool
         && incoming().createdAt == request.time && incoming().updatedAt == request.time
-        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId));
+        && canTrackingOwnerOrPerm(incoming());
       allow update: if isVerifiedUser()
         && incoming().id == existing().id && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'centerLat', 'centerLng', 'radiusMeters', 'alertOnEntry', 'alertOnExit', 'active', 'corridorOriginLat', 'corridorOriginLng', 'corridorDestLat', 'corridorDestLng', 'maxRouteDeviationMeters', 'updatedAt'])
-        && (isAdminCore() || existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics') || isOwnTransporterWorkspace(existing().businessId));
+        && (isAdminCore() || canTrackingOwnerOrPerm(existing()));
       allow delete: if canBizDelete();
     }
 
@@ -2121,7 +2111,7 @@ service cloud.firestore {
         && incoming().eventType in ['invalid_device_auth', 'replay_blocked', 'gps_spoofing_flagged', 'unauthorized_tracking_attempt', 'expired_token_rejected', 'revoked_access_rejected', 'gps_consent_revoked', 'device_registered', 'device_disconnected', 'geofence_breach', 'route_deviation', 'unusual_movement']
         && incoming().severity in ['low', 'medium', 'high', 'critical']
         && incoming().createdAt == request.time
-        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId));
+        && canTrackingOwnerOrPerm(incoming());
       allow update, delete: if false;
     }
 
@@ -2149,6 +2139,47 @@ service cloud.firestore {
         && incoming().status in ['new', 'reviewed', 'resolved']
         && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
       allow delete: if isAdminCore() || (isVerifiedUser() && existing().userId == request.auth.uid);
+    }
+
+    function isValidReferral(data, referralId) {
+      return data.keys().hasAll(['id', 'referrerUid', 'referredUid', 'referralCode', 'status', 'businessCreated', 'createdAtIso', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'referrerUid', 'referredUid', 'referralCode', 'status', 'businessCreated', 'businessId', 'referredDisplayName', 'createdAtIso', 'createdAt', 'updatedAt'])
+        && data.id == referralId && isValidId(referralId)
+        && data.referredUid == referralId && isValidId(data.referrerUid) && data.referrerUid != data.referredUid
+        && data.status in ['signed_up', 'business_created'] && data.businessCreated is bool
+        && data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 32
+        && isOptStr('referredDisplayName', 100) && isOptStr('businessId', 128);
+    }
+
+    match /referrals/{referralId} {
+      allow read: if isSignedIn() && (resource.data.referrerUid == request.auth.uid || resource.data.referredUid == request.auth.uid || isAdminCore());
+      allow create: if isVerifiedUser()
+        && isValidReferral(incoming(), referralId)
+        && incoming().referredUid == request.auth.uid
+        && incoming().status == 'signed_up' && incoming().businessCreated == false
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidReferral(incoming(), referralId)
+        && existing().referredUid == request.auth.uid
+        && incoming().referrerUid == existing().referrerUid && incoming().referredUid == existing().referredUid
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().status == 'business_created' && incoming().businessCreated == true
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'businessCreated', 'businessId', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /whatsapp_messages/{messageId} {
+      allow read: if canBizRead('logistics');
+      allow write: if false;
+    }
+
+    match /whatsapp_webhook_events/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /whatsapp_contacts/{contactId} {
+      allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || ('businessId' in resource.data && hasMemberPerm(resource.data.businessId, 'logistics')));
+      allow write: if false;
     }
   }
 }

@@ -6,11 +6,13 @@ import {
   ArrowRight,
   CheckCircle2,
   Clock,
+  Download,
   Globe,
   Layers,
   Lock,
   MailCheck,
   MapPin,
+  MessageCircle,
   Navigation,
   Package,
   Plus,
@@ -24,6 +26,10 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { getDefaultNasaGibsDateIso, SATELLITE_IMAGERY_DISCLAIMER } from '../lib/mapConfig';
+import {
+  buildCustomerTrackingWhatsAppHref,
+  buildPublicTrackingUrl,
+} from '../lib/trackingShare';
 import { doc, getDoc } from 'firebase/firestore';
 import { useAuth } from '../contexts/AuthContext';
 import { FEATURE_FLAGS } from '../config/featureFlags';
@@ -109,7 +115,7 @@ function loadPublicSnapshotCache(code: string): PublicShipmentRecord | null {
 
 export function PublicTrackPage() {
   const { t, i18n } = useTranslation();
-  const { user, profile, messagingUnreadCount, changeLanguage } = useAuth();
+  const { user, profile, shipments, messagingUnreadCount, changeLanguage } = useAuth();
   const { trackingNumber } = useParams<{ trackingNumber?: string }>();
   const [searchParams] = useSearchParams();
   const urlAccessToken = (searchParams.get('token') || '').trim();
@@ -832,6 +838,57 @@ export function PublicTrackPage() {
           </div>
         )}
 
+        {user && user.emailVerified && shipments.filter((s) => !isTerminalShipmentStatus(s.status)).length > 0 && (
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-display font-bold flex items-center gap-2 text-[#101B35] dark:text-white">
+                <Truck className="w-4 h-4 text-[#079B87]" />
+                <span>{t('trackPublic.activeShipmentsTitle')}</span>
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {shipments
+                .filter((s) => !isTerminalShipmentStatus(s.status))
+                .slice(0, 6)
+                .map((s) => (
+                  <div
+                    key={s.id}
+                    className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <Link
+                        to={`/track/${encodeURIComponent(s.trackingCode)}`}
+                        className="font-mono font-bold text-[#101B35] dark:text-white hover:underline block truncate"
+                      >
+                        {s.trackingCode}
+                      </Link>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {s.origin} → {s.destination}
+                      </p>
+                    </div>
+                    <a
+                      href={buildCustomerTrackingWhatsAppHref({
+                        trackingCode: s.trackingCode,
+                        trackingUrl: buildPublicTrackingUrl(s.trackingCode, {
+                          canonicalOrigin: true,
+                        }),
+                        routeLabel: `${s.origin} → ${s.destination}`,
+                        language: i18n.language,
+                        customerPhone: s.recipientPhone,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#1FB857] text-slate-950 font-semibold shrink-0"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>{t('trackPublic.shareWhatsAppCustomerShort')}</span>
+                    </a>
+                  </div>
+                ))}
+            </div>
+          </section>
+        )}
+
         {isCachedOffline && (
           <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
             <WifiOff className="w-4 h-4 shrink-0" />
@@ -1020,6 +1077,23 @@ export function PublicTrackPage() {
                         <span>Ask AI</span>
                       </Link>
                     )}
+                    <a
+                      href={buildCustomerTrackingWhatsAppHref({
+                        trackingCode: record.trackingCode,
+                        trackingUrl: buildPublicTrackingUrl(record.trackingCode, {
+                          token: urlAccessToken || undefined,
+                          canonicalOrigin: true,
+                        }),
+                        routeLabel: `${record.origin} → ${record.destination}`,
+                        language: i18n.language,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-[#25D366] hover:bg-[#1FB857] text-slate-950 text-xs font-semibold"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>{t('trackPublic.shareWhatsAppCustomerBtn')}</span>
+                    </a>
                     <Link
                       to={nexoraConnectTrackHref}
                       className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/80 dark:bg-teal-950/40 text-xs font-semibold text-[#066B5D] dark:text-teal-300 hover:bg-teal-100/80 dark:hover:bg-teal-950/70"
@@ -1582,6 +1656,29 @@ export function PublicTrackPage() {
           </div>
         )}
       </main>
+
+      <footer className="max-w-5xl mx-auto px-4 pb-8 pt-2">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <NexoraLogoMark className="w-8 h-8 shrink-0" />
+            <div className="text-xs">
+              <p className="font-display font-bold text-[#101B35] dark:text-white">
+                {t('trackPublic.poweredByPrefix')} NEXORA MAX
+              </p>
+              <p className="text-slate-500 dark:text-slate-400">
+                {t('trackPublic.poweredBySubtitle')}
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/welcome"
+            className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[38px] rounded-xl bg-[#101B35] hover:bg-[#19284D] dark:bg-[#079B87] text-white text-xs font-semibold shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{t('trackPublic.downloadAppBtn')}</span>
+          </Link>
+        </div>
+      </footer>
 
       <QrCodeLookupModal
         isOpen={qrModalOpen}

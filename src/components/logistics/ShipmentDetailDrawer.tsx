@@ -9,11 +9,13 @@ import {
   ExternalLink,
   Info,
   MapPin,
+  MessageCircle,
   Navigation,
   PackageCheck,
   QrCode,
   Radio,
   RefreshCw,
+  Send,
   Share2,
   ShieldCheck,
   Truck,
@@ -26,7 +28,16 @@ import {
   buildNexoraConnectUrl,
   resolveShipmentChatPeer,
 } from '../../../shared/messagingEngine';
-import { copyTextSafe, shareTrackingDetails } from '../../lib/trackingShare';
+import {
+  buildCustomerTrackingWhatsAppHref,
+  buildPublicTrackingUrl,
+  copyTextSafe,
+  shareTrackingDetails,
+} from '../../lib/trackingShare';
+import {
+  fetchShipmentWhatsAppLogsApi,
+  sendTrackingLinkWhatsAppApi,
+} from '../../services/whatsappService';
 import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
   canTransitionShipmentStatus,
@@ -39,7 +50,14 @@ import {
   isTerminalShipmentStatus,
   NX_SHIPMENT_STATUS_LIST,
 } from '../../../shared/nexoraTrackEngine';
-import type { Driver, NxShipmentStatus, Shipment, ShipmentEvent } from '../../types/domain';
+import type {
+  Driver,
+  NxShipmentStatus,
+  Shipment,
+  ShipmentEvent,
+  SupportedLanguage,
+  WhatsAppMessageRecord,
+} from '../../types/domain';
 
 interface ShipmentDetailDrawerProps {
   shipment: Shipment;
@@ -139,6 +157,9 @@ export function ShipmentDetailDrawer({
   const [gpsBusy, setGpsBusy] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
   const [shareState, setShareState] = useState<'idle' | 'done'>('idle');
+  const [waLogs, setWaLogs] = useState<WhatsAppMessageRecord[]>([]);
+  const [waBusy, setWaBusy] = useState(false);
+  const [waNotice, setWaNotice] = useState<string | null>(null);
   const intervalRef = useRef<number | null>(null);
 
   const handleCopyCode = async () => {
@@ -170,7 +191,55 @@ export function ShipmentDetailDrawer({
     setDriverSaveMsg(null);
     setCancelConfirmOpen(false);
     setCancelReasonInput('');
+    setWaNotice(null);
   }, [shipment]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!shipment.id || !shipment.businessId) return;
+    void fetchShipmentWhatsAppLogsApi(shipment.id, shipment.businessId).then((logs) => {
+      if (!cancelled) setWaLogs(logs);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [shipment.id, shipment.businessId]);
+
+  const handleSendCloudApiTracking = async () => {
+    if (!shipment.recipientPhone?.trim()) return;
+    setWaBusy(true);
+    setWaNotice(null);
+    try {
+      const publicUrl = buildPublicTrackingUrl(shipment.trackingCode, { canonicalOrigin: true });
+      const res = await sendTrackingLinkWhatsAppApi({
+        businessId: shipment.businessId,
+        shipmentId: shipment.id,
+        trackingCode: shipment.trackingCode,
+        customerPhone: shipment.recipientPhone.trim(),
+        dialCode: shipment.recipientDialCode,
+        recipientName: shipment.recipientName,
+        businessName: activeBusiness?.name,
+        routeLabel: `${shipment.origin} → ${shipment.destination}`,
+        publicUrl,
+        consentGranted: shipment.whatsappConsentGranted !== false,
+        language: (i18n.language || activeBusiness?.language || 'en') as SupportedLanguage,
+        idempotencyKey: `manual_${shipment.id}_${Date.now()}`,
+      });
+      if (res.sent) {
+        setWaNotice(t('trackPublic.waSentNotice'));
+      } else if (res.optedOut) {
+        setWaNotice(t('trackPublic.waOptedOutNotice'));
+      } else if (res.unconfigured) {
+        setWaNotice(t('trackPublic.waNotConfiguredFallback'));
+      } else {
+        setWaNotice(res.error || t('trackPublic.waQueuedNotice'));
+      }
+      const refreshed = await fetchShipmentWhatsAppLogsApi(shipment.id, shipment.businessId);
+      setWaLogs(refreshed);
+    } finally {
+      setWaBusy(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -396,6 +465,24 @@ export function ShipmentDetailDrawer({
                 : t('logistics.nx.shareTracking')}
             </span>
           </button>
+
+          <a
+            href={buildCustomerTrackingWhatsAppHref({
+              trackingCode: shipment.trackingCode,
+              trackingUrl: buildPublicTrackingUrl(shipment.trackingCode, {
+                canonicalOrigin: true,
+              }),
+              routeLabel: `${shipment.origin} → ${shipment.destination}`,
+              language: i18n.language,
+              customerPhone: shipment.recipientPhone,
+            })}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#25D366] hover:bg-[#1FB857] text-slate-950 text-xs font-semibold"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>{t('trackPublic.shareWhatsAppCustomerBtn')}</span>
+          </a>
 
           <a
             href={`/track/${encodeURIComponent(shipment.trackingCode)}`}
@@ -701,6 +788,52 @@ export function ShipmentDetailDrawer({
             )}
           </div>
         </div>
+
+        {/* Official WhatsApp Cloud API Delivery Status & Resend */}
+        {shipment.recipientPhone && (
+          <div className="p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-emerald-900 dark:text-emerald-200">
+                <MessageCircle className="w-4 h-4 text-emerald-600" />
+                <span>{t('trackPublic.waDeliveryStatusLabel')}</span>
+              </div>
+              <button
+                type="button"
+                disabled={waBusy || busy}
+                onClick={() => void handleSendCloudApiTracking()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#079B87] hover:opacity-90 text-white font-semibold disabled:opacity-50"
+              >
+                <Send className="w-3 h-3" />
+                <span>{waBusy ? '...' : t('trackPublic.waResendBtn')}</span>
+              </button>
+            </div>
+            {waNotice && (
+              <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                {waNotice}
+              </p>
+            )}
+            {waLogs.length > 0 && (
+              <div className="space-y-1 pt-1 border-t border-emerald-200/70 dark:border-emerald-900/60">
+                {waLogs.slice(0, 3).map((log) => (
+                  <div
+                    key={log.id}
+                    className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-600 dark:text-slate-300"
+                  >
+                    <span className="truncate">
+                      {log.milestone || 'tracking_link'} ·{' '}
+                      {log.recipientPhoneE164
+                        ? `+***${log.recipientPhoneE164.replace(/\D/g, '').slice(-4)}`
+                        : 'WhatsApp'}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 uppercase text-[10px] font-bold">
+                      {log.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Proof of Delivery Summary if delivered */}
         {shipment.proofOfDelivery && (
