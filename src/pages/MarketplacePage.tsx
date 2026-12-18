@@ -37,6 +37,8 @@ import { ListingCard } from '../components/marketplace/ListingCard';
 import { ListingFormModal } from '../components/marketplace/ListingFormModal';
 import { ListingDetailModal } from '../components/marketplace/ListingDetailModal';
 import { SellerDashboardPanel } from '../components/marketplace/SellerDashboardPanel';
+import { SocialBusinessProfileModal } from '../components/social/SocialBusinessProfileModal';
+import type { SocialBusinessProfile, SocialPost } from '../types/domain';
 import {
   computeRecommendedListings,
   DEFAULT_MARKETPLACE_CATEGORIES,
@@ -45,7 +47,13 @@ import {
   type MarketplaceSortOption,
 } from '../../shared/marketplaceEngine';
 import { fetchActiveMarketplaceCategories } from '../services/marketplaceService';
-import { submitSocialReport } from '../services/nexoraSocialService';
+import {
+  fetchSocialBusinessProfile,
+  fetchSocialPostsFeed,
+  fetchUserSocialEngagement,
+  submitSocialReport,
+  toggleSocialFollow,
+} from '../services/nexoraSocialService';
 
 const MARKETPLACE_PAGE_SIZE = 20;
 const LISTINGS_BATCH_SIZE = 12;
@@ -133,6 +141,14 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
   const [listingModalOpen, setListingModalOpen] = useState(false);
   const [editingListing, setEditingListing] = useState<MarketplaceListing | null>(null);
   const [detailListing, setDetailListing] = useState<MarketplaceListing | null>(null);
+  const [viewingSellerModal, setViewingSellerModal] = useState<{
+    businessId: string;
+    fallbackName?: string;
+    initialEditMode?: boolean;
+  } | null>(null);
+  const [viewingSellerProfile, setViewingSellerProfile] = useState<SocialBusinessProfile | null>(null);
+  const [sellerModalPosts, setSellerModalPosts] = useState<SocialPost[]>([]);
+  const [followedSellerIds, setFollowedSellerIds] = useState<Set<string>>(new Set());
   const [reportListingTarget, setReportListingTarget] = useState<MarketplaceListing | null>(null);
   const [reportReason, setReportReason] = useState<'fraud' | 'spam' | 'inappropriate' | 'misinformation'>('fraud');
   const [reportDetails, setReportDetails] = useState('');
@@ -149,6 +165,74 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
   const orderClientTxIdRef = useRef<string>('');
   const mutation = useMutationStatus();
   const mktTheme = getModuleTheme('marketplace');
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setFollowedSellerIds(new Set());
+      return;
+    }
+    void fetchUserSocialEngagement(user.uid)
+      .then((res) => setFollowedSellerIds(res.followedBusinessIds))
+      .catch(() => undefined);
+  }, [user?.uid]);
+
+  const openSellerProfileModal = async (
+    businessId: string,
+    fallbackName?: string,
+    initialEditMode = false,
+  ) => {
+    if (!businessId) {
+      selectTab('sellers');
+      return;
+    }
+    setViewingSellerProfile(null);
+    setViewingSellerModal({ businessId, fallbackName, initialEditMode });
+    try {
+      const [fetchedProfile, feedPosts] = await Promise.all([
+        fetchSocialBusinessProfile(businessId, true),
+        sellerModalPosts.length > 0
+          ? Promise.resolve(sellerModalPosts)
+          : user?.uid
+            ? fetchSocialPostsFeed({ uid: user.uid, limitCount: 30 })
+            : Promise.resolve([]),
+      ]);
+      setViewingSellerProfile(fetchedProfile);
+      if (feedPosts.length > 0 && sellerModalPosts.length === 0) {
+        setSellerModalPosts(feedPosts);
+      }
+    } catch {
+      // Fall back cleanly inside SocialBusinessProfileModal
+    }
+  };
+
+  const handleToggleFollowSeller = async (biz: { id: string; name: string; ownerId: string }) => {
+    if (!user?.uid) return;
+    const currentlyFollowing = followedSellerIds.has(biz.id);
+    setFollowedSellerIds((prev) => {
+      const next = new Set(prev);
+      if (currentlyFollowing) next.delete(biz.id);
+      else next.add(biz.id);
+      return next;
+    });
+    if (viewingSellerProfile && viewingSellerProfile.businessId === biz.id) {
+      setViewingSellerProfile({
+        ...viewingSellerProfile,
+        followerCount: Math.max(0, (viewingSellerProfile.followerCount || 0) + (currentlyFollowing ? -1 : 1)),
+      });
+    }
+    try {
+      await toggleSocialFollow({
+        businessId: biz.id,
+        businessName: biz.name,
+        businessOwnerId: biz.ownerId,
+        followerUid: user.uid,
+        followerName: activeBusiness?.name || user.displayName || user.email || 'Member',
+        currentlyFollowing,
+      });
+    } catch (err) {
+      showToast(getFriendlyErrorMessage(err));
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -964,7 +1048,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                     onToggleSave={toggleSaveListing}
                     onShare={(item) => void handleShareListing(item)}
                     onOrder={openOrderForListing}
-                    onOpenSeller={() => selectTab('sellers')}
+                    onOpenSeller={(bizId) => void openSellerProfileModal(bizId, l.sellerName)}
                     onEdit={openEditListing}
                     onToggleStatus={(item) => void handleToggleListing(item)}
                     onDelete={(item) => setDeleteTarget({ kind: 'listing', item })}
@@ -1006,7 +1090,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                         onToggleSave={toggleSaveListing}
                         onShare={(item) => void handleShareListing(item)}
                         onOrder={openOrderForListing}
-                        onOpenSeller={() => selectTab('sellers')}
+                        onOpenSeller={(bizId) => void openSellerProfileModal(bizId, rec.sellerName)}
                       />
                     ))}
                   </div>
@@ -1142,7 +1226,11 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
             window.setTimeout(() => openSocialComposerRef.current?.(type), 60);
           }}
           onOpenOrdersTab={() => selectTab('orders')}
-          onOpenBusinessProfile={() => selectTab('sellers')}
+          onOpenBusinessProfile={() =>
+            activeBusiness
+              ? void openSellerProfileModal(activeBusiness.id, activeBusiness.name, true)
+              : selectTab('sellers')
+          }
         />
       ) : null}
 
@@ -1263,7 +1351,11 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
           setDetailListing(null);
           openOrderForListing(item);
         }}
-        onOpenSeller={() => selectTab('sellers')}
+        onOpenSeller={(sellerBizId) => {
+          const fallbackName = detailListing?.sellerName || 'Seller';
+          setDetailListing(null);
+          void openSellerProfileModal(sellerBizId, fallbackName);
+        }}
         onReport={(item) => {
           setDetailListing(null);
           setReportListingTarget(item);
@@ -1271,6 +1363,38 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
           setReportDetails('');
         }}
       />
+
+      {viewingSellerModal && user && (
+        <SocialBusinessProfileModal
+          profile={viewingSellerProfile}
+          fallbackBusinessName={viewingSellerModal.fallbackName}
+          businessId={viewingSellerModal.businessId}
+          posts={sellerModalPosts}
+          currentUid={user.uid}
+          activeBusiness={activeBusiness}
+          isAdmin={false}
+          isFollowing={followedSellerIds.has(viewingSellerModal.businessId)}
+          initialEditMode={viewingSellerModal.initialEditMode}
+          onClose={() => setViewingSellerModal(null)}
+          onProfileSaved={(saved) => {
+            setViewingSellerProfile(saved);
+            showToast('Business profile updated.');
+          }}
+          onToggleFollow={(biz) => void handleToggleFollowSeller(biz)}
+          onInquireBusiness={(prof) => {
+            setViewingSellerModal(null);
+            navigate(`/messages?dm=${encodeURIComponent(prof.ownerId)}&from=marketplace`);
+          }}
+          onViewProduct={(_post, _prod) => {
+            setViewingSellerModal(null);
+            selectTab('feed');
+          }}
+          onOpenListing={(listing) => {
+            setViewingSellerModal(null);
+            setDetailListing(listing);
+          }}
+        />
+      )}
 
       {reportListingTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">

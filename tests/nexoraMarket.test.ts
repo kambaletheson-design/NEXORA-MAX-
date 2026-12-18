@@ -32,8 +32,8 @@ function test(name: string, fn: () => void) {
   }
 }
 
-test('feature flags temporarily pause NEXORA MARKET and keep Kilimo hidden while preserving module code', () => {
-  assert.equal(FEATURE_FLAGS.ENABLE_MARKETPLACE, false);
+test('feature flags enable NEXORA MARKET and keep Kilimo hidden while preserving Live Tracking', () => {
+  assert.equal(FEATURE_FLAGS.ENABLE_MARKETPLACE, true);
   assert.equal(FEATURE_FLAGS.ENABLE_AGRICULTURE_MODULE, false);
   assert.equal(FEATURE_FLAGS.ENABLE_LIVE_TRACKING, true);
 });

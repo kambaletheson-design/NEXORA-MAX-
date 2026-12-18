@@ -1,19 +1,22 @@
 import {
   deleteObject,
-  getDownloadURL,
   ref,
-  uploadBytesResumable,
-  type UploadTask,
 } from 'firebase/storage';
 import {
   auth,
   firebaseStorageInfo,
   getCandidateStorageBuckets,
-  getStorageForBucket,
   storage,
 } from './firebase';
 import { isDevLoggingEnabled, logDevError, logDevWarn } from './friendlyError';
-import { computeUploadEtaSeconds } from '../../shared/nexoraSocialEngine';
+import {
+  inferCloudinaryScopeFromPath,
+  isCloudinaryUrl,
+} from '../../shared/cloudinaryEngine';
+import {
+  detachMediaReferenceAndCleanup,
+  uploadBlobToCloudinarySigned,
+} from '../services/cloudinaryMediaService';
 
 export interface StorageTransferProgress {
   pct: number;
@@ -55,7 +58,6 @@ const activeUploadPromises = new Map<string, Promise<string>>();
 const BUCKET_PROBE_CACHE_TTL_MS = 60_000;
 const bucketProbeCache = new Map<string, { missing: boolean; checkedAtMs: number }>();
 const inFlightBucketProbes = new Map<string, Promise<boolean>>();
-let resolvedActiveBucket: string | null = null;
 
 export function createBucketNotFoundError(bucket?: string): Error & {
   code: string;
@@ -157,7 +159,6 @@ export async function findExistingCandidateBucket(
 export function resetBucketProbeCacheForTests(): void {
   bucketProbeCache.clear();
   inFlightBucketProbes.clear();
-  resolvedActiveBucket = null;
 }
 
 /**
@@ -303,7 +304,10 @@ export function classifyStorageError(error: unknown): StorageErrorClassification
     code === 'storage/app-not-authorized' ||
     code === 'storage/project-not-found' ||
     code === 'storage/no-default-bucket' ||
-    rawMessage.includes('storage bucket is not configured')
+    code === 'media/cloudinary-credentials-invalid' ||
+    rawMessage.includes('storage bucket is not configured') ||
+    rawMessage.includes('invalid signature') ||
+    rawMessage.includes('unknown api key')
   ) {
     return {
       kind: 'config_mismatch',
@@ -316,9 +320,14 @@ export function classifyStorageError(error: unknown): StorageErrorClassification
 
   if (
     code === 'storage/bucket-not-found' ||
+    code === 'media/service-not-configured' ||
+    code === 'media_service_not_configured' ||
     serverLower.includes('specified bucket does not exist') ||
+    serverLower.includes('media_service_not_configured') ||
     (code === 'storage/unknown' && (httpStatus === 404 || serverLower.includes('"code": 404') || serverLower.includes('not found'))) ||
-    rawMessage.includes('specified bucket does not exist')
+    rawMessage.includes('specified bucket does not exist') ||
+    rawMessage.includes('not configured on the server yet') ||
+    rawMessage.includes('has not been configured on the server')
   ) {
     return {
       kind: 'bucket_not_found',
@@ -370,6 +379,7 @@ export function classifyStorageError(error: unknown): StorageErrorClassification
     httpStatus === 413 ||
     rawMessage.includes('exceeds') ||
     rawMessage.includes('too large') ||
+    rawMessage.includes('maximum is') ||
     rawMessage.includes('max ')
   ) {
     return {
@@ -401,6 +411,7 @@ export function classifyStorageError(error: unknown): StorageErrorClassification
   if (
     (typeof navigator !== 'undefined' && navigator.onLine === false) ||
     code === 'storage/retry-limit-exceeded' ||
+    code === 'media/api-endpoint-unavailable' ||
     code === 'auth/network-request-failed' ||
     rawMessage.includes('offline') ||
     rawMessage.includes('network') ||
@@ -452,12 +463,6 @@ export async function ensureVerifiedUploadSession(
   expectedUid?: string,
   forceTokenRefresh = false,
 ): Promise<{ uid: string }> {
-  if (!firebaseStorageInfo.bucket) {
-    const err = new Error('Firebase Storage bucket is not configured.') as Error & { code: string };
-    err.code = 'storage/bucket-not-found';
-    throw err;
-  }
-
   const currentUser = auth.currentUser;
   if (!currentUser) {
     const err = new Error('User must be signed in before uploading files.') as Error & { code: string };
@@ -531,17 +536,12 @@ export function createResumableStorageUploadTask(options: {
   timeoutMs?: number;
 }): ResilientUploadController {
   const normalizedContentType = normalizeUploadMimeType(options.contentType, options.path);
-  let activeTask: UploadTask | null = null;
+  const internalAbortController = new AbortController();
   let cancelled = false;
   let paused = false;
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
   const cleanup = () => {
     activeUploadPromises.delete(options.path);
-    if (timeoutId !== null) {
-      clearTimeout(timeoutId);
-      timeoutId = null;
-    }
     if (options.signal) {
       options.signal.removeEventListener('abort', onAbortSignal);
     }
@@ -549,22 +549,26 @@ export function createResumableStorageUploadTask(options: {
 
   const onAbortSignal = () => {
     cancelled = true;
-    if (activeTask) {
-      try {
-        activeTask.cancel();
-      } catch {
-        // ignore cancel error
-      }
-    }
+    internalAbortController.abort();
   };
 
   if (options.signal) {
     if (options.signal.aborted) {
       cancelled = true;
+      internalAbortController.abort();
     } else {
       options.signal.addEventListener('abort', onAbortSignal, { once: true });
     }
   }
+
+  const inferBusinessId = (): string | undefined => {
+    if (options.customMetadata?.businessId) return options.customMetadata.businessId;
+    const parts = options.path.split('/').filter(Boolean);
+    if (parts[0] === 'business_media' && parts.length >= 3) {
+      return parts[2];
+    }
+    return undefined;
+  };
 
   const promise = (async (): Promise<string> => {
     if (cancelled) {
@@ -579,205 +583,46 @@ export function createResumableStorageUploadTask(options: {
 
     const existingInFlight = activeUploadPromises.get(options.path);
     if (existingInFlight) {
-      logDevWarn('firebaseStorageUpload', `Reusing active upload for path: ${options.path}`);
+      logDevWarn('cloudinaryMediaUpload', `Reusing active upload for path: ${options.path}`);
       return await existingInFlight;
     }
 
-    const { uid } = await ensureVerifiedUploadSession(options.expectedUid, options.forceTokenRefresh);
-
-    const activeBucket = resolvedActiveBucket || firebaseStorageInfo.bucket;
-    const cachedActiveProbe = activeBucket ? bucketProbeCache.get(activeBucket) : undefined;
-    if (
-      cachedActiveProbe &&
-      cachedActiveProbe.missing &&
-      Date.now() - cachedActiveProbe.checkedAtMs < BUCKET_PROBE_CACHE_TTL_MS
-    ) {
-      const alternateBucket = await findExistingCandidateBucket(
-        getCandidateStorageBuckets().filter((b) => b !== activeBucket),
-      );
-      if (alternateBucket) {
-        resolvedActiveBucket = alternateBucket;
-      } else {
-        throw attachStorageDiagnostics(createBucketNotFoundError(activeBucket), {
-          path: options.path,
-          contentType: normalizedContentType,
-          sizeBytes: options.blob.size,
-        });
-      }
-    }
+    await ensureVerifiedUploadSession(options.expectedUid, options.forceTokenRefresh);
 
     if (cancelled) {
       throw new DOMException('Upload cancelled', 'AbortError');
     }
 
-    const effectiveBucket = resolvedActiveBucket || firebaseStorageInfo.bucket;
-    const targetStorage = effectiveBucket ? getStorageForBucket(effectiveBucket) : storage;
-    const storageRef = ref(targetStorage, options.path);
-    const task = uploadBytesResumable(storageRef, options.blob, {
-      contentType: normalizedContentType,
-      cacheControl: options.cacheControl || 'public, max-age=31536000',
-      customMetadata: {
-        ownerUid: uid,
-        ...(options.customMetadata || {}),
-      },
-    });
-    activeTask = task;
+    const fileName = options.path.split('/').filter(Boolean).pop() || 'media';
+    const scope = inferCloudinaryScopeFromPath(options.path, normalizedContentType);
 
-    if (paused) {
-      task.pause();
+    try {
+      const result = await uploadBlobToCloudinarySigned({
+        scope,
+        blob: options.blob,
+        mimeType: normalizedContentType,
+        fileName,
+        expectedUid: options.expectedUid,
+        businessId: inferBusinessId(),
+        forceTokenRefresh: options.forceTokenRefresh,
+        onProgress: (progress) => {
+          if (!paused) {
+            options.onProgress?.(progress);
+          }
+        },
+        signal: internalAbortController.signal,
+        timeoutMs: options.timeoutMs,
+      });
+      cleanup();
+      return result.url;
+    } catch (err) {
+      cleanup();
+      throw attachStorageDiagnostics(err, {
+        path: options.path,
+        contentType: normalizedContentType,
+        sizeBytes: options.blob.size,
+      });
     }
-
-    return await new Promise<string>((resolve, reject) => {
-      let lastSampleTimeMs = Date.now();
-      let lastSampleBytes = 0;
-      let smoothedBytesPerSec = 0;
-      let lastEmittedPct = -1;
-      let lastProgressEmitMs = 0;
-
-      if (typeof options.timeoutMs === 'number' && options.timeoutMs > 0) {
-        timeoutId = setTimeout(() => {
-          cancelled = true;
-          try {
-            task.cancel();
-          } catch {
-            // ignore
-          }
-          cleanup();
-          const tErr = new Error('Upload timed out while transferring file.') as Error & { code: string };
-          tErr.code = 'storage/retry-limit-exceeded';
-          reject(
-            attachStorageDiagnostics(tErr, {
-              path: options.path,
-              contentType: normalizedContentType,
-              sizeBytes: options.blob.size,
-            }),
-          );
-        }, options.timeoutMs);
-      }
-
-      task.on(
-        'state_changed',
-        (snapshot) => {
-          const now = Date.now();
-          const elapsedSec = (now - lastSampleTimeMs) / 1000;
-          const deltaBytes = snapshot.bytesTransferred - lastSampleBytes;
-
-          if (elapsedSec >= 0.35 && deltaBytes >= 0) {
-            const instantRate = deltaBytes / elapsedSec;
-            smoothedBytesPerSec =
-              smoothedBytesPerSec > 0
-                ? smoothedBytesPerSec * 0.65 + instantRate * 0.35
-                : instantRate;
-            lastSampleTimeMs = now;
-            lastSampleBytes = snapshot.bytesTransferred;
-          }
-
-          if (snapshot.totalBytes > 0 && options.onProgress) {
-            const pct = Math.min(
-              99,
-              Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100),
-            );
-            if (pct !== lastEmittedPct || now - lastProgressEmitMs >= 250) {
-              lastEmittedPct = pct;
-              lastProgressEmitMs = now;
-              const etaSeconds = computeUploadEtaSeconds(
-                snapshot.bytesTransferred,
-                snapshot.totalBytes,
-                smoothedBytesPerSec,
-              );
-              options.onProgress({
-                pct,
-                bytesTransferred: snapshot.bytesTransferred,
-                totalBytes: snapshot.totalBytes,
-                bytesPerSecond: smoothedBytesPerSec,
-                etaSeconds,
-              });
-            }
-          }
-        },
-        (error) => {
-          cleanup();
-          const initialClass = classifyStorageError(error);
-          if (
-            (initialClass.kind === 'bucket_not_found' ||
-              (initialClass.kind === 'interrupted' &&
-                initialClass.code === 'storage/unknown' &&
-                !initialClass.httpStatus)) &&
-            effectiveBucket
-          ) {
-            void probeStorageBucketMissing(effectiveBucket).then(async (isMissing) => {
-              if (isMissing) {
-                const alternateBucket = await findExistingCandidateBucket(
-                  getCandidateStorageBuckets().filter((b) => b !== effectiveBucket),
-                );
-                if (alternateBucket && !cancelled) {
-                  resolvedActiveBucket = alternateBucket;
-                  try {
-                    const retryTask = createResumableStorageUploadTask({
-                      ...options,
-                      forceTokenRefresh: false,
-                    });
-                    const url = await retryTask.promise;
-                    resolve(url);
-                    return;
-                  } catch (retryErr) {
-                    reject(
-                      attachStorageDiagnostics(retryErr, {
-                        path: options.path,
-                        contentType: normalizedContentType,
-                        sizeBytes: options.blob.size,
-                      }),
-                    );
-                    return;
-                  }
-                }
-              }
-              const finalErr = isMissing
-                ? createBucketNotFoundError(effectiveBucket)
-                : error;
-              reject(
-                attachStorageDiagnostics(finalErr, {
-                  path: options.path,
-                  contentType: normalizedContentType,
-                  sizeBytes: options.blob.size,
-                }),
-              );
-            });
-            return;
-          }
-          reject(
-            attachStorageDiagnostics(error, {
-              path: options.path,
-              contentType: normalizedContentType,
-              sizeBytes: options.blob.size,
-            }),
-          );
-        },
-        async () => {
-          try {
-            const url = await getDownloadURL(task.snapshot.ref);
-            cleanup();
-            options.onProgress?.({
-              pct: 100,
-              bytesTransferred: options.blob.size,
-              totalBytes: options.blob.size,
-              bytesPerSecond: smoothedBytesPerSec,
-              etaSeconds: 0,
-            });
-            resolve(url);
-          } catch (err) {
-            cleanup();
-            reject(
-              attachStorageDiagnostics(err, {
-                path: options.path,
-                contentType: normalizedContentType,
-                sizeBytes: options.blob.size,
-              }),
-            );
-          }
-        },
-      );
-    });
   })();
 
   activeUploadPromises.set(options.path, promise);
@@ -791,16 +636,17 @@ export function createResumableStorageUploadTask(options: {
     promise,
     pause: () => {
       paused = true;
-      return activeTask ? activeTask.pause() : true;
+      return true;
     },
     resume: () => {
       paused = false;
-      return activeTask ? activeTask.resume() : true;
+      return true;
     },
     cancel: () => {
       cancelled = true;
+      internalAbortController.abort();
       cleanup();
-      return activeTask ? activeTask.cancel() : true;
+      return true;
     },
   };
 }
@@ -872,13 +718,16 @@ function isFirebaseStorageDownloadUrl(url: string): boolean {
 }
 
 /**
- * Safely deletes an uploaded media object from Firebase Storage by its download URL
- * (or storage path). Ignores missing objects and non-Firebase URLs so Firestore
- * deletes never fail due to an already-removed file.
+ * Safely deletes an uploaded media object by URL. Supports Cloudinary assets with
+ * reference counting (only destroying on Cloudinary when refCount reaches 0) and
+ * legacy Firebase Storage URLs without failing Firestore deletes.
  */
 export async function deleteStorageMediaByUrl(urlOrPath?: string | null): Promise<boolean> {
   const target = (urlOrPath || '').trim();
   if (!target) return false;
+  if (isCloudinaryUrl(target)) {
+    return detachMediaReferenceAndCleanup({ url: target });
+  }
   if (target.startsWith('http') && !isFirebaseStorageDownloadUrl(target)) {
     return false;
   }

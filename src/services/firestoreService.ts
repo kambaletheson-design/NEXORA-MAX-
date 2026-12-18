@@ -32,9 +32,9 @@ import { uploadBlobWithProgress } from '../lib/mediaOptimizer';
 import { optimizeImageForUpload } from '../lib/imageOptimizer';
 import {
   buildUserProfilePicturePath,
-  deleteStorageMediaUrls,
   sanitizeStorageSegment,
 } from '../lib/storageUpload';
+import { syncEntityMediaReferences } from './cloudinaryMediaService';
 import { isSafeHttpUrl, validateSocialImageFile } from '../../shared/nexoraSocialEngine';
 import { reconcileDebtNotificationsAfterMutation } from './smartAlertsService';
 import {
@@ -324,9 +324,15 @@ export async function uploadUserProfilePhoto(params: {
   if (auth.currentUser && auth.currentUser.uid === params.uid) {
     await updateProfile(auth.currentUser, { photoURL });
   }
+  const userRef = doc(db, 'users', params.uid);
+  const existingUserSnap = await getDoc(userRef).catch(() => null);
+  const previousPhotoUrl = existingUserSnap?.exists()
+    ? String((existingUserSnap.data() as { photoUrl?: string }).photoUrl || '')
+    : '';
+
   // Persist to Firestore users/{uid} so real-time listeners across Dashboard & Settings update immediately
   try {
-    await updateDoc(doc(db, 'users', params.uid), {
+    await updateDoc(userRef, {
       photoUrl: clampStr(photoURL, 1500),
       updatedAt: serverTimestamp(),
     });
@@ -336,15 +342,37 @@ export async function uploadUserProfilePhoto(params: {
       throw err;
     }
   }
+  // Keep public messaging/social profile photo coherent with personal account identity
+  try {
+    await updateDoc(doc(db, 'messaging_profiles', params.uid), {
+      photoUrl: clampStr(photoURL, 1500),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking if messaging profile has not been initialized yet
+  }
+  void syncEntityMediaReferences({
+    ownerId: params.uid,
+    entityType: 'user_avatar',
+    entityId: params.uid,
+    nextUrls: [photoURL],
+    previousUrls: previousPhotoUrl ? [previousPhotoUrl] : [],
+  });
   return photoURL;
 }
 
 export async function removeUserProfilePhoto(uid: string): Promise<void> {
+  const userRef = doc(db, 'users', uid);
+  const existingUserSnap = await getDoc(userRef).catch(() => null);
+  const previousPhotoUrl = existingUserSnap?.exists()
+    ? String((existingUserSnap.data() as { photoUrl?: string }).photoUrl || '')
+    : '';
+
   if (auth.currentUser && auth.currentUser.uid === uid) {
     await updateProfile(auth.currentUser, { photoURL: '' });
   }
   try {
-    await updateDoc(doc(db, 'users', uid), {
+    await updateDoc(userRef, {
       photoUrl: '',
       updatedAt: serverTimestamp(),
     });
@@ -353,6 +381,23 @@ export async function removeUserProfilePhoto(uid: string): Promise<void> {
     if (code !== 'not-found') {
       throw err;
     }
+  }
+  try {
+    await updateDoc(doc(db, 'messaging_profiles', uid), {
+      photoUrl: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking if messaging profile does not exist
+  }
+  if (previousPhotoUrl) {
+    void syncEntityMediaReferences({
+      ownerId: uid,
+      entityType: 'user_avatar',
+      entityId: uid,
+      nextUrls: [],
+      previousUrls: [previousPhotoUrl],
+    });
   }
 }
 
@@ -545,6 +590,16 @@ export async function updateBusinessWorkspace(
 
   try {
     await batch.commit();
+    if (updates.logoUrl !== undefined && updates.logoUrl !== business.logoUrl) {
+      void syncEntityMediaReferences({
+        ownerId: business.ownerId,
+        businessId: business.id,
+        entityType: 'business_logo',
+        entityId: business.id,
+        nextUrls: [updates.logoUrl],
+        previousUrls: business.logoUrl ? [business.logoUrl] : [],
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `businesses/${business.id}`);
   }
@@ -1378,6 +1433,8 @@ export async function createDebtAtomic(params: {
   debtDate: string;
   dueDate: string;
   notes?: string;
+  whatsappReminderOptIn?: boolean;
+  autoReminderEnabled?: boolean;
   clientTxId?: string;
 }): Promise<OfflineMutationResult> {
   const safeName = clampStr(params.counterpartyName, FIELD_LIMITS.CUSTOMER_NAME_MAX);
@@ -1408,6 +1465,8 @@ export async function createDebtAtomic(params: {
       debtDate: params.debtDate,
       dueDate: params.dueDate,
       notes: params.notes,
+      whatsappReminderOptIn: params.whatsappReminderOptIn,
+      autoReminderEnabled: params.autoReminderEnabled,
       clientTxId: params.clientTxId,
       liveCommitFn: async (debtId, registeredAtIso) => {
         const logId = generateEntityId('log');
@@ -1443,6 +1502,12 @@ export async function createDebtAtomic(params: {
         }
         if (params.notes && params.notes.trim()) {
           payload.notes = clampStr(params.notes, FIELD_LIMITS.NOTES_MAX);
+        }
+        if (typeof params.whatsappReminderOptIn === 'boolean') {
+          payload.whatsappReminderOptIn = params.whatsappReminderOptIn;
+        }
+        if (typeof params.autoReminderEnabled === 'boolean') {
+          payload.autoReminderEnabled = params.autoReminderEnabled;
         }
 
         const batch = writeBatch(db);
@@ -1639,6 +1704,8 @@ export async function updateDebtDetails(
     phone?: string;
     dueDate: string;
     notes?: string;
+    whatsappReminderOptIn?: boolean;
+    autoReminderEnabled?: boolean;
   },
   actorUid: string,
 ) {
@@ -1661,14 +1728,21 @@ export async function updateDebtDetails(
 
   const batch = writeBatch(db);
   const logId = generateEntityId('log');
-  batch.update(doc(db, 'debts', debt.id), {
+  const debtPatch: Record<string, unknown> = {
     counterpartyName: safeName,
     phone: updates.phone?.trim() ? clampStr(updates.phone, FIELD_LIMITS.PHONE_MAX) : deleteField(),
     dueDate: updates.dueDate,
     status: nextStatus,
     notes: updates.notes?.trim() ? clampStr(updates.notes, FIELD_LIMITS.NOTES_MAX) : deleteField(),
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (typeof updates.whatsappReminderOptIn === 'boolean') {
+    debtPatch.whatsappReminderOptIn = updates.whatsappReminderOptIn;
+  }
+  if (typeof updates.autoReminderEnabled === 'boolean') {
+    debtPatch.autoReminderEnabled = updates.autoReminderEnabled;
+  }
+  batch.update(doc(db, 'debts', debt.id), debtPatch);
   batch.set(doc(db, 'audit_logs', logId), {
     id: logId,
     businessId: debt.businessId,
@@ -1693,6 +1767,44 @@ export async function updateDebtDetails(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `debts/${debt.id}`);
   }
+}
+
+export async function updateSaleWhatsAppReceiptStatus(params: {
+  saleId: string;
+  businessId: string;
+  receiptNumber?: string;
+  status: 'sent' | 'delivered' | 'read' | 'failed';
+  sentAtIso?: string;
+}): Promise<void> {
+  const patch: Record<string, unknown> = {
+    receiptWhatsAppStatus: params.status,
+    updatedAt: serverTimestamp(),
+  };
+  if (params.receiptNumber) patch.receiptNumber = clampStr(params.receiptNumber, 64);
+  if (params.sentAtIso) patch.receiptWhatsAppSentAtIso = clampStr(params.sentAtIso, 64);
+
+  const topRef = doc(db, 'sales', params.saleId);
+  const subRef = doc(db, 'businesses', params.businessId, 'sales', params.saleId);
+  await Promise.allSettled([updateDoc(topRef, patch), updateDoc(subRef, patch)]);
+}
+
+export async function updateDebtWhatsAppStatus(params: {
+  debtId: string;
+  status: 'sent' | 'delivered' | 'read' | 'failed';
+  kind: 'reminder' | 'payment_confirmation';
+  sentAtIso?: string;
+}): Promise<void> {
+  const nowIso = params.sentAtIso || new Date().toISOString();
+  const patch: Record<string, unknown> = {
+    lastWhatsappStatus: params.status,
+    updatedAt: serverTimestamp(),
+  };
+  if (params.kind === 'reminder') {
+    patch.lastWhatsappReminderAtIso = nowIso;
+  } else {
+    patch.lastWhatsappPaymentConfirmAtIso = nowIso;
+  }
+  await updateDoc(doc(db, 'debts', params.debtId), patch).catch(() => undefined);
 }
 
 export async function deleteDebt(debt: DebtRecord, actorUid: string) {
@@ -3250,6 +3362,13 @@ export async function createMarketplaceListing(params: {
 
   try {
     await batch.commit();
+    void syncEntityMediaReferences({
+      ownerId: params.ownerId,
+      businessId: params.businessId,
+      entityType: 'marketplace_listing',
+      entityId: id,
+      nextUrls: [...safeImages, params.thumbnailUrl, params.videoUrl, params.videoPosterUrl],
+    });
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `marketplace_listings/${id}`);
@@ -3313,8 +3432,38 @@ export async function updateMarketplaceListing(
   if (patch.contactWhatsApp !== undefined) payload.contactWhatsApp = clampStr(patch.contactWhatsApp.trim(), 40);
   if (patch.availability !== undefined) payload.availability = patch.availability;
 
+  const hasMediaPatch =
+    patch.imageUrls !== undefined ||
+    patch.thumbnailUrl !== undefined ||
+    patch.videoUrl !== undefined ||
+    patch.videoPosterUrl !== undefined;
+  let existingListing: MarketplaceListing | null = null;
+  if (hasMediaPatch) {
+    const snap = await getDoc(doc(db, 'marketplace_listings', listingId)).catch(() => null);
+    existingListing = snap?.exists() ? (snap.data() as MarketplaceListing) : null;
+  }
+
   try {
     await updateDoc(doc(db, 'marketplace_listings', listingId), payload);
+    if (hasMediaPatch && existingListing) {
+      const nextImages = patch.imageUrls !== undefined ? (payload.imageUrls as string[]) : (existingListing.imageUrls || []);
+      const nextThumb = patch.thumbnailUrl !== undefined ? patch.thumbnailUrl : (payload.thumbnailUrl as string | undefined) ?? existingListing.thumbnailUrl;
+      const nextVideo = patch.videoUrl !== undefined ? patch.videoUrl : existingListing.videoUrl;
+      const nextPoster = patch.videoPosterUrl !== undefined ? patch.videoPosterUrl : existingListing.videoPosterUrl;
+      void syncEntityMediaReferences({
+        ownerId: existingListing.ownerId,
+        businessId: existingListing.businessId,
+        entityType: 'marketplace_listing',
+        entityId: listingId,
+        nextUrls: [...nextImages, nextThumb, nextVideo, nextPoster],
+        previousUrls: [
+          ...(existingListing.imageUrls || []),
+          existingListing.thumbnailUrl,
+          existingListing.videoUrl,
+          existingListing.videoPosterUrl,
+        ],
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `marketplace_listings/${listingId}`);
   }
@@ -3364,13 +3513,20 @@ export async function deleteMarketplaceListing(listing: MarketplaceListing, acto
 
   try {
     await batch.commit();
-    // Clean up permanent Firebase Storage assets safely after Firestore delete commits
-    void deleteStorageMediaUrls([
-      ...(listing.imageUrls || []),
-      listing.thumbnailUrl,
-      listing.videoUrl,
-      listing.videoPosterUrl,
-    ]);
+    // Clean up Cloudinary media safely using reference counting after Firestore delete commits
+    void syncEntityMediaReferences({
+      ownerId: listing.ownerId,
+      businessId: listing.businessId,
+      entityType: 'marketplace_listing',
+      entityId: listing.id,
+      nextUrls: [],
+      previousUrls: [
+        ...(listing.imageUrls || []),
+        listing.thumbnailUrl,
+        listing.videoUrl,
+        listing.videoPosterUrl,
+      ],
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `marketplace_listings/${listing.id}`);
   }

@@ -144,14 +144,22 @@ export function classifyErrorKind(error: unknown): FriendlyErrorKind {
     code === 'storage/app-not-authorized' ||
     code === 'storage/project-not-found' ||
     code === 'storage/no-default-bucket' ||
-    combined.includes('storage bucket is not configured')
+    code === 'media/cloudinary-credentials-invalid' ||
+    combined.includes('storage bucket is not configured') ||
+    combined.includes('invalid signature') ||
+    combined.includes('unknown api key')
   ) {
     return 'storage_config_mismatch';
   }
 
   if (
     code === 'storage/bucket-not-found' ||
+    code === 'media/service-not-configured' ||
+    code === 'media_service_not_configured' ||
     combined.includes('specified bucket does not exist') ||
+    combined.includes('central media upload service is not configured') ||
+    combined.includes('has not been configured on the server') ||
+    combined.includes('media_service_not_configured') ||
     (code === 'storage/unknown' &&
       (combined.includes('"code": 404') || combined.includes('404') || combined.includes('not found')))
   ) {
@@ -161,7 +169,8 @@ export function classifyErrorKind(error: unknown): FriendlyErrorKind {
   if (
     code === 'storage/quota-exceeded' ||
     combined.includes('exceeds') ||
-    combined.includes('too large')
+    combined.includes('too large') ||
+    combined.includes('maximum is')
   ) {
     return 'storage_size';
   }
@@ -202,6 +211,10 @@ export function classifyErrorKind(error: unknown): FriendlyErrorKind {
     combined.includes('session expired')
   ) {
     return 'auth_required';
+  }
+
+  if (code === 'media/api-endpoint-unavailable') {
+    return 'network';
   }
 
   if (
@@ -252,18 +265,18 @@ export function getFriendlyStorageErrorMessage(
 
   if (kind === 'storage_config_mismatch') {
     return isSw
-      ? 'Mpangilio wa hifadhi ya faili haujasanidiwa ipasavyo au jina la ndoo ya kuhifadhi halijatambuliwa. Hakikisha mipangilio ya mradi wa wingu.'
+      ? 'Mpangilio wa huduma ya kuhifadhi picha na video haujakamilishwa ipasavyo kwenye seva. Tafadhali hakikisha taarifa za Cloudinary.'
       : isFr
-        ? "La configuration du stockage cloud est incorrecte ou l'espace de stockage n'est pas autorisé pour cette application."
-        : 'Cloud storage configuration mismatch or missing bucket setting for this project. Verify the project storage configuration.';
+        ? 'La configuration du service média cloud est incomplète sur le serveur. Vérifiez la configuration Cloudinary.'
+        : 'Central media upload configuration is incomplete on the server. Verify the server Cloudinary environment variables.';
   }
 
   if (kind === 'storage_config') {
     return isSw
-      ? 'Huduma ya kuhifadhi picha na video haijakamilishwa bado kwa sababu ndoo ya uhifadhi wa wingu (cloud bucket) haipo au haijaundwa kwenye koni ya mradi.'
+      ? 'Huduma ya kuhifadhi picha na video (Cloudinary) haijasanidiwa bado kwenye seva. Tafadhali weka taarifa za Cloudinary kwenye mipangilio ya seva kisha ujaribu tena.'
       : isFr
-        ? "Le service de stockage des médias n'est pas encore initialisé car le compartiment cloud (bucket) est introuvable ou n'a pas encore été créé."
-        : 'Media file storage is not initialized yet because the cloud storage bucket does not exist on the project yet. Create or enable the bucket in the project console and try again.';
+        ? "Le service central de stockage des médias (Cloudinary) n'est pas encore configuré sur le serveur. Veuillez configurer les identifiants Cloudinary côté serveur puis réessayer."
+        : 'Central media storage (Cloudinary) is not configured on the server yet. Please configure the Cloudinary server environment variables and try again.';
   }
 
   if (kind === 'permission_denied' || code === 'auth/email-not-verified') {

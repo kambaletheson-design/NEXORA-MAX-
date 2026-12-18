@@ -1,19 +1,26 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   BadgeCheck,
   Building2,
+  Check,
   Film,
+  Handshake,
   MapPin,
+  MessageCircle,
   MessageSquarePlus,
   Package,
   ShieldCheck,
+  ShoppingBag,
   Upload,
   UserCheck,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
 import {
   formatMoneyCompact,
   isSafeHttpUrl,
@@ -24,6 +31,13 @@ import { optimizeImageForUpload } from '../../lib/imageOptimizer';
 import { buildBusinessMediaPath } from '../../lib/storageUpload';
 import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
+  acceptConnectRequest,
+  removeConnectionOrCancelRequest,
+  resolveConnectionRelationship,
+  sendConnectRequest,
+  subscribeMyConnectRequests,
+} from '../../services/connectService';
+import {
   adminSetSocialBusinessVerified,
   fetchSocialFollowersForOwner,
   fetchSocialFollowingForUser,
@@ -31,6 +45,9 @@ import {
 } from '../../services/nexoraSocialService';
 import type {
   Business,
+  ConnectRequestRecord,
+  MarketplaceListing,
+  MessagingProfile,
   SocialBusinessProfile,
   SocialFollow,
   SocialPost,
@@ -54,6 +71,7 @@ interface SocialBusinessProfileModalProps {
   onToggleFollow: (business: { id: string; name: string; ownerId: string }) => void;
   onInquireBusiness: (profile: SocialBusinessProfile) => void;
   onViewProduct: (post: SocialPost, product: SocialProductItem) => void;
+  onOpenListing?: (listing: MarketplaceListing) => void;
 }
 
 export function SocialBusinessProfileModal({
@@ -71,15 +89,21 @@ export function SocialBusinessProfileModal({
   onToggleFollow,
   onInquireBusiness,
   onViewProduct,
+  onOpenListing,
 }: SocialBusinessProfileModalProps) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const isOwner = Boolean(
     (profile && profile.ownerId === currentUid) ||
       (activeBusiness && activeBusiness.id === businessId && activeBusiness.ownerId === currentUid),
   );
 
   const [editMode, setEditMode] = useState(initialEditMode && isOwner);
-  const [tab, setTab] = useState<'catalog' | 'videos' | 'posts' | 'reviews'>('catalog');
+  const [tab, setTab] = useState<'catalog' | 'listings' | 'videos' | 'posts' | 'reviews'>('catalog');
+  const [ownerPublicProfile, setOwnerPublicProfile] = useState<MessagingProfile | null>(null);
+  const [sellerListings, setSellerListings] = useState<MarketplaceListing[]>([]);
+  const [connectRequests, setConnectRequests] = useState<ConnectRequestRecord[]>([]);
+  const [connectBusy, setConnectBusy] = useState(false);
 
   const [businessName, setBusinessName] = useState(
     profile?.businessName || fallbackBusinessName || activeBusiness?.name || '',
@@ -109,6 +133,92 @@ export function SocialBusinessProfileModal({
   const [followDrawer, setFollowDrawer] = useState<'followers' | 'following' | null>(null);
   const [followList, setFollowList] = useState<SocialFollow[]>([]);
   const [followLoading, setFollowLoading] = useState(false);
+
+  const resolvedOwnerId =
+    profile?.ownerId ||
+    posts.find((p) => p.businessId === businessId)?.ownerId ||
+    (isOwner ? currentUid : '');
+
+  useEffect(() => {
+    if (!currentUid) return;
+    const unsub = subscribeMyConnectRequests(currentUid, setConnectRequests);
+    return () => unsub();
+  }, [currentUid]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (resolvedOwnerId) {
+      void getDoc(doc(db, 'messaging_profiles', resolvedOwnerId))
+        .then((snap) => {
+          if (!cancelled && snap.exists()) {
+            setOwnerPublicProfile(snap.data() as MessagingProfile);
+          }
+        })
+        .catch(() => undefined);
+    }
+    if (businessId) {
+      void getDocs(
+        query(
+          collection(db, 'marketplace_listings'),
+          where('businessId', '==', businessId),
+          limit(30),
+        ),
+      )
+        .then((snap) => {
+          if (!cancelled) {
+            const rows = snap.docs
+              .map((d) => ({ ...(d.data() as MarketplaceListing), id: d.id }))
+              .filter((item) => item.status === 'active' && item.moderationStatus !== 'removed');
+            setSellerListings(rows);
+          }
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedOwnerId, businessId]);
+
+  const connectionRel = resolveConnectionRelationship(
+    connectRequests,
+    currentUid,
+    resolvedOwnerId,
+  );
+
+  const handleConnectAction = async () => {
+    if (!currentUid || !resolvedOwnerId || resolvedOwnerId === currentUid) return;
+    setConnectBusy(true);
+    setErrorMsg('');
+    try {
+      if (connectionRel.state === 'incoming_pending' && connectionRel.request) {
+        await acceptConnectRequest({
+          requestId: connectionRel.request.id,
+          responderUid: currentUid,
+          responderName: activeBusiness?.name || 'NEXORA Member',
+          responderBusinessName: activeBusiness?.name,
+        });
+      } else if (
+        (connectionRel.state === 'outgoing_pending' || connectionRel.state === 'connected') &&
+        connectionRel.request
+      ) {
+        await removeConnectionOrCancelRequest(connectionRel.request.id);
+      } else {
+        await sendConnectRequest({
+          requesterUid: currentUid,
+          requesterName: activeBusiness?.name || 'NEXORA Member',
+          requesterBusinessName: activeBusiness?.name,
+          recipientUid: resolvedOwnerId,
+          recipientName: ownerPublicProfile?.displayName || displayName,
+          recipientPhotoUrl: ownerPublicProfile?.photoUrl,
+          recipientBusinessName: displayName,
+        });
+      }
+    } catch (err) {
+      setErrorMsg(getFriendlyErrorMessage(err));
+    } finally {
+      setConnectBusy(false);
+    }
+  };
 
   const openFollowList = async (mode: 'followers' | 'following') => {
     setFollowDrawer(mode);
@@ -465,21 +575,30 @@ export function SocialBusinessProfileModal({
                 <span>{t('social.profileModal.inquiryToggle')}</span>
               </label>
 
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setEditMode(false)}
-                  className="px-4 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <Link
+                  to="/settings/profile"
+                  onClick={onClose}
+                  className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline"
                 >
-                  {t('common.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-5 min-h-[42px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold disabled:opacity-50"
-                >
-                  {saving ? '...' : t('social.profileModal.saveProfile')}
-                </button>
+                  {t('social.unified.managePersonalProfile', 'Manage Personal Profile & Avatar')}
+                </Link>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditMode(false)}
+                    className="px-4 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="px-5 min-h-[42px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold disabled:opacity-50"
+                  >
+                    {saving ? '...' : t('social.profileModal.saveProfile')}
+                  </button>
+                </div>
               </div>
             </form>
           ) : (
@@ -639,6 +758,28 @@ export function SocialBusinessProfileModal({
                         )}
                       </div>
                     )}
+                    {ownerPublicProfile && (
+                      <div className="mt-2.5 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                        <div className="w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden flex items-center justify-center text-[10px] font-bold shrink-0">
+                          {isSafeHttpUrl(ownerPublicProfile.photoUrl) ? (
+                            <img
+                              src={ownerPublicProfile.photoUrl!}
+                              alt={ownerPublicProfile.displayName}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            ownerPublicProfile.displayName.slice(0, 2).toUpperCase()
+                          )}
+                        </div>
+                        <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {ownerPublicProfile.displayName}
+                        </span>
+                        <span className="text-slate-400">·</span>
+                        <span className="text-[11px] text-slate-500 truncate">
+                          {t(`roles.${ownerPublicProfile.role}`, ownerPublicProfile.role)}
+                        </span>
+                      </div>
+                    )}
                     {profile?.bio && (
                       <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-2 leading-relaxed">
                         {profile.bio}
@@ -649,44 +790,105 @@ export function SocialBusinessProfileModal({
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {isOwner ? (
-                    <button
-                      type="button"
-                      onClick={() => setEditMode(true)}
-                      className="px-4 min-h-[40px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold"
-                    >
-                      Edit Storefront
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setEditMode(true)}
+                        className="px-4 min-h-[40px] rounded-xl bg-slate-900 dark:bg-teal-600 text-white text-xs font-semibold"
+                      >
+                        Edit Storefront
+                      </button>
+                      <Link
+                        to="/settings/profile"
+                        onClick={onClose}
+                        className="px-3.5 min-h-[40px] inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        {t('more.items.profileSettings', 'My Profile')}
+                      </Link>
+                    </>
                   ) : (
                     <>
-                      {profile && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onToggleFollow({
+                            id: profile?.businessId || businessId,
+                            name: displayName,
+                            ownerId: resolvedOwnerId,
+                          })
+                        }
+                        className={`inline-flex items-center gap-1.5 px-4 min-h-[40px] rounded-xl text-xs font-semibold ${
+                          isFollowing
+                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                            : 'bg-slate-900 dark:bg-teal-600 text-white'
+                        }`}
+                      >
+                        {isFollowing ? (
+                          <>
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>{t('social.followingBtn')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <UserPlus className="w-3.5 h-3.5" />
+                            <span>{t('social.followBtn')}</span>
+                          </>
+                        )}
+                      </button>
+
+                      {resolvedOwnerId && resolvedOwnerId !== currentUid && (
                         <button
                           type="button"
-                          onClick={() =>
-                            onToggleFollow({
-                              id: profile.businessId,
-                              name: profile.businessName,
-                              ownerId: profile.ownerId,
-                            })
-                          }
-                          className={`inline-flex items-center gap-1.5 px-4 min-h-[40px] rounded-xl text-xs font-semibold ${
-                            isFollowing
-                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
-                              : 'bg-slate-900 dark:bg-teal-600 text-white'
+                          disabled={connectBusy}
+                          onClick={() => void handleConnectAction()}
+                          className={`inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl border text-xs font-semibold transition-colors ${
+                            connectionRel.state === 'connected'
+                              ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                              : connectionRel.state === 'incoming_pending'
+                                ? 'border-teal-600 bg-teal-600 text-white'
+                                : connectionRel.state === 'outgoing_pending'
+                                  ? 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
+                                  : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
                           }`}
                         >
-                          {isFollowing ? (
+                          {connectionRel.state === 'connected' ? (
                             <>
-                              <UserCheck className="w-3.5 h-3.5" />
-                              <span>{t('social.followingBtn')}</span>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{t('connect.connectedBadge', 'Connected')}</span>
+                            </>
+                          ) : connectionRel.state === 'incoming_pending' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>{t('connect.acceptBtn', 'Accept Connect')}</span>
+                            </>
+                          ) : connectionRel.state === 'outgoing_pending' ? (
+                            <>
+                              <Handshake className="w-3.5 h-3.5" />
+                              <span>{t('connect.pendingBtn', 'Request Sent')}</span>
                             </>
                           ) : (
                             <>
-                              <UserPlus className="w-3.5 h-3.5" />
-                              <span>{t('social.followBtn')}</span>
+                              <Handshake className="w-3.5 h-3.5" />
+                              <span>{t('connect.connectBtn', 'Connect')}</span>
                             </>
                           )}
                         </button>
                       )}
+
+                      {resolvedOwnerId && resolvedOwnerId !== currentUid && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            navigate(`/messages?dm=${encodeURIComponent(resolvedOwnerId)}&from=social`);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5 text-teal-600" />
+                          <span>{t('messages.messageBtn', 'Message')}</span>
+                        </button>
+                      )}
+
                       {profile?.inquiryEnabled !== false && profile && (
                         <button
                           type="button"
@@ -723,6 +925,7 @@ export function SocialBusinessProfileModal({
                 {(
                   [
                     { id: 'catalog', label: `${t('social.profileModal.catalogTab')} (${catalogItems.length})` },
+                    { id: 'listings', label: `${t('marketplace.listingsTab', 'Listings')} (${sellerListings.length})` },
                     { id: 'videos', label: `${t('social.profileModal.videosTab')} (${bizVideos.length})` },
                     { id: 'posts', label: `${t('social.profileModal.postsTab')} (${bizPosts.length})` },
                     { id: 'reviews', label: 'Reviews' },
@@ -780,6 +983,60 @@ export function SocialBusinessProfileModal({
                         </div>
                       </button>
                     ))}
+                  </div>
+                )
+              )}
+
+              {tab === 'listings' && (
+                sellerListings.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-500">
+                    {t('marketplace.noSellerListings', 'No active marketplace listings yet.')}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {sellerListings.map((item) => {
+                      const thumb = item.thumbnailUrl || item.imageUrls?.[0];
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            if (onOpenListing) {
+                              onOpenListing(item);
+                            } else {
+                              onClose();
+                              navigate('/marketplace?tab=listings');
+                            }
+                          }}
+                          className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-teal-500/60 bg-slate-50/70 dark:bg-slate-800/50 flex items-center gap-3 text-start"
+                        >
+                          <div className="w-12 h-12 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                            {isSafeHttpUrl(thumb) ? (
+                              <img
+                                src={thumb!}
+                                alt={item.title}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <ShoppingBag className="w-4 h-4 text-slate-400" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {item.title}
+                            </div>
+                            <div className="text-xs font-bold font-mono-tabular text-teal-700 dark:text-teal-400">
+                              {formatMoneyCompact(item.unitPrice, item.currency || 'USD')} / {item.unit}
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {item.category} · {item.originCountry}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 )
               )}

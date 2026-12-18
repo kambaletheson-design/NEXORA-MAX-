@@ -715,6 +715,8 @@ export interface OfflineDebtCreatePayload {
   debtDate: string;
   dueDate: string;
   notes?: string;
+  whatsappReminderOptIn?: boolean;
+  autoReminderEnabled?: boolean;
   registeredAtIso: string;
 }
 
@@ -1048,6 +1050,12 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
               todayIso,
             }),
             ...(dp.notes ? { notes: dp.notes } : {}),
+            ...(typeof dp.whatsappReminderOptIn === 'boolean'
+              ? { whatsappReminderOptIn: dp.whatsappReminderOptIn }
+              : {}),
+            ...(typeof dp.autoReminderEnabled === 'boolean'
+              ? { autoReminderEnabled: dp.autoReminderEnabled }
+              : {}),
             registeredAtIso: dp.registeredAtIso || op.recordedOfflineAtIso,
             createdAt: op.recordedOfflineAtIso,
             updatedAt: op.recordedOfflineAtIso,

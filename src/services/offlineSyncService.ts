@@ -662,6 +662,8 @@ export async function createDebtOfflineFirst(params: {
   debtDate: string;
   dueDate: string;
   notes?: string;
+  whatsappReminderOptIn?: boolean;
+  autoReminderEnabled?: boolean;
   clientTxId?: string;
   liveCommitFn: (debtId: string, registeredAtIso: string) => Promise<void>;
 }): Promise<OfflineMutationResult> {
@@ -722,6 +724,8 @@ export async function createDebtOfflineFirst(params: {
         debtDate: clampStr(params.debtDate, 32),
         dueDate: clampStr(params.dueDate, 32),
         notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
+        whatsappReminderOptIn: params.whatsappReminderOptIn,
+        autoReminderEnabled: params.autoReminderEnabled,
         registeredAtIso,
       }),
       status: 'pending',
@@ -3189,6 +3193,12 @@ async function replaySingleOperationToFirestore(
           dueDate: clampStr(dp.dueDate, 32),
           status: initialStatus,
           ...(dp.notes ? { notes: clampStr(dp.notes, 500) } : {}),
+          ...(typeof dp.whatsappReminderOptIn === 'boolean'
+            ? { whatsappReminderOptIn: dp.whatsappReminderOptIn }
+            : {}),
+          ...(typeof dp.autoReminderEnabled === 'boolean'
+            ? { autoReminderEnabled: dp.autoReminderEnabled }
+            : {}),
           registeredAtIso: dp.registeredAtIso || op.recordedOfflineAtIso,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),

@@ -92,6 +92,7 @@ export function MarketplaceSocialFeed({
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [locationFilter, setLocationFilter] = useState('');
+  const [feedScope, setFeedScope] = useState<'all' | 'following'>('all');
   const [feedLimit, setFeedLimit] = useState(30);
 
   const [composerOpen, setComposerOpen] = useState(false);
@@ -194,7 +195,14 @@ export function MarketplaceSocialFeed({
   );
 
   const visiblePosts = useMemo(() => {
-    const mappedTab = mode === 'videos' ? 'videos' : mode === 'saved' ? 'saved' : 'discover';
+    const mappedTab =
+      mode === 'videos'
+        ? 'videos'
+        : mode === 'saved'
+          ? 'saved'
+          : feedScope === 'following'
+            ? 'following'
+            : 'discover';
     return filterSocialPosts(posts, {
       feedTab: mappedTab,
       searchQuery,
@@ -208,6 +216,7 @@ export function MarketplaceSocialFeed({
   }, [
     posts,
     mode,
+    feedScope,
     searchQuery,
     categoryFilter,
     locationFilter,
@@ -483,8 +492,35 @@ export function MarketplaceSocialFeed({
           </div>
         </div>
 
-        {/* Category Filter Strip */}
+        {/* Category & Following Filter Strip */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {mode === 'feed' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setFeedScope('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                  feedScope === 'all'
+                    ? 'bg-slate-900 dark:bg-teal-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                {t('social.tabs.discover')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFeedScope('following')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                  feedScope === 'following'
+                    ? 'bg-slate-900 dark:bg-teal-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                {t('social.followingFilter')}
+              </button>
+              <span className="h-4 w-px bg-slate-200 dark:bg-slate-700 shrink-0 mx-0.5" />
+            </>
+          )}
           <button
             type="button"
             onClick={() => setCategoryFilter('all')}

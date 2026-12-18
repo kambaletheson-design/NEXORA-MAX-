@@ -97,8 +97,8 @@ assert.ok(
 
 const flagsSrc = fs.readFileSync('src/config/featureFlags.ts', 'utf8');
 assert.ok(
-  flagsSrc.includes('ENABLE_PROFILE_PHOTO_UPLOAD: false'),
-  'ENABLE_PROFILE_PHOTO_UPLOAD must be temporarily false while Storage billing is unconfigured',
+  flagsSrc.includes('ENABLE_PROFILE_PHOTO_UPLOAD: true'),
+  'ENABLE_PROFILE_PHOTO_UPLOAD must be enabled via unified Cloudinary pipeline',
 );
 
 const settingsSrc = fs.readFileSync('src/pages/ProfileSettingsPage.tsx', 'utf8');

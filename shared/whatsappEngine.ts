@@ -261,3 +261,342 @@ export function buildWhatsAppTemplatePayload(params: {
     },
   };
 }
+
+export const WHATSAPP_BUSINESS_TEMPLATE_NAMES = {
+  receipt: 'nexora_business_receipt',
+  debt_reminder: 'nexora_debt_payment_reminder',
+  debt_payment_confirmation: 'nexora_debt_payment_confirmation',
+  inventory_share: 'nexora_inventory_list_share',
+  connect_message: 'nexora_customer_connect_update',
+} as const;
+
+export function buildWhatsAppConversationId(businessId: string, phoneHash: string): string {
+  const cleanBiz = String(businessId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 60);
+  const cleanHash = String(phoneHash || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+  return `waconv_${cleanBiz}_${cleanHash}`;
+}
+
+function normalizeLang3(language?: string | null): 'en' | 'sw' | 'fr' {
+  const base = String(language || 'en')
+    .trim()
+    .toLowerCase()
+    .split(/[-_]/)[0];
+  if (base === 'sw') return 'sw';
+  if (base === 'fr') return 'fr';
+  return 'en';
+}
+
+export interface WhatsAppReceiptMessageParams {
+  businessName: string;
+  receiptNumber: string;
+  customerName: string;
+  customerPhone?: string;
+  saleDate: string;
+  saleTimeLabel?: string;
+  paymentStatus: 'paid' | 'partial' | 'unpaid';
+  paymentMethodLabel?: string;
+  items: Array<{
+    productName: string;
+    quantity: number;
+    unit?: string;
+    unitPriceLabel: string;
+    lineTotalLabel: string;
+  }>;
+  totalLabel: string;
+  amountPaidLabel: string;
+  balanceDueLabel?: string;
+  language?: string;
+}
+
+export function buildWhatsAppReceiptTextMessage(params: WhatsAppReceiptMessageParams): string {
+  const lang = normalizeLang3(params.language);
+  const biz = clampParam(params.businessName, 'NEXORA MAX Business', 80);
+  const recNo = clampParam(params.receiptNumber, 'RCPT', 48);
+  const cust = clampParam(params.customerName, 'Customer', 80);
+  const custPhone = params.customerPhone ? clampParam(params.customerPhone, '', 32) : '';
+  const dtLabel = params.saleTimeLabel ? `${params.saleDate} ${params.saleTimeLabel}` : params.saleDate;
+
+  const statusText =
+    lang === 'sw'
+      ? params.paymentStatus === 'paid'
+        ? 'IMELIPWA KAMILI'
+        : params.paymentStatus === 'partial'
+          ? 'IMELIPWA NUSU'
+          : 'HAIJALIPWA'
+      : lang === 'fr'
+        ? params.paymentStatus === 'paid'
+          ? 'PAYÉ'
+          : params.paymentStatus === 'partial'
+            ? 'PAIEMENT PARTIEL'
+            : 'IMPAYÉ'
+        : params.paymentStatus === 'paid'
+          ? 'PAID'
+          : params.paymentStatus === 'partial'
+            ? 'PARTIALLY PAID'
+            : 'UNPAID';
+
+  const maxLines = 18;
+  const shownItems = params.items.slice(0, maxLines);
+  const extraCount = Math.max(0, params.items.length - maxLines);
+  const itemLines = shownItems.map(
+    (it, i) =>
+      `${i + 1}. ${clampParam(it.productName, 'Item', 60)} — ${it.quantity}${it.unit ? ` ${it.unit}` : ''} × ${it.unitPriceLabel} = ${it.lineTotalLabel}`,
+  );
+  if (extraCount > 0) {
+    itemLines.push(
+      lang === 'sw'
+        ? `...na bidhaa nyingine ${extraCount} (tazama PDF iliyoambatanishwa)`
+        : lang === 'fr'
+          ? `...et ${extraCount} autre(s) article(s) (voir le PDF joint)`
+          : `...and ${extraCount} more item(s) (see attached PDF)`,
+    );
+  }
+
+  if (lang === 'sw') {
+    return [
+      `🧾 *RISITI YA BIASHARA — ${biz}*`,
+      `_Imethibitishwa na NEXORA MAX_`,
+      `Namba ya Risiti: *${recNo}*`,
+      `Tarehe & Muda: ${dtLabel}`,
+      `Mteja: ${cust}${custPhone ? ` (${custPhone})` : ''}`,
+      `Hali ya Malipo: *${statusText}*${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ''}`,
+      '',
+      `*Bidhaa:*`,
+      ...itemLines,
+      '',
+      `Jumla Kuu: *${params.totalLabel}*`,
+      `Kiasi Kilicholipwa: ${params.amountPaidLabel}`,
+      ...(params.balanceDueLabel ? [`Baki Linalodaiwa: *${params.balanceDueLabel}*`] : []),
+      '',
+      `Asante kwa kufanya biashara nasi! Jibu STOP kusitisha taarifa.`,
+    ].join('\n');
+  }
+
+  if (lang === 'fr') {
+    return [
+      `🧾 *REÇU COMMERCIAL — ${biz}*`,
+      `_Propulsé par NEXORA MAX_`,
+      `N° de reçu : *${recNo}*`,
+      `Date et heure : ${dtLabel}`,
+      `Client : ${cust}${custPhone ? ` (${custPhone})` : ''}`,
+      `Statut : *${statusText}*${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ''}`,
+      '',
+      `*Articles :*`,
+      ...itemLines,
+      '',
+      `Total : *${params.totalLabel}*`,
+      `Montant payé : ${params.amountPaidLabel}`,
+      ...(params.balanceDueLabel ? [`Solde restant : *${params.balanceDueLabel}*`] : []),
+      '',
+      `Merci pour votre confiance ! Répondez STOP pour vous désabonner.`,
+    ].join('\n');
+  }
+
+  return [
+    `🧾 *BUSINESS RECEIPT — ${biz}*`,
+    `_Powered by NEXORA MAX_`,
+    `Receipt No: *${recNo}*`,
+    `Date & Time: ${dtLabel}`,
+    `Customer: ${cust}${custPhone ? ` (${custPhone})` : ''}`,
+    `Payment Status: *${statusText}*${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ''}`,
+    '',
+    `*Items:*`,
+    ...itemLines,
+    '',
+    `Total Amount: *${params.totalLabel}*`,
+    `Amount Paid: ${params.amountPaidLabel}`,
+    ...(params.balanceDueLabel ? [`Balance Due: *${params.balanceDueLabel}*`] : []),
+    '',
+    `Thank you for your business! Reply STOP to opt out.`,
+  ].join('\n');
+}
+
+export function buildWhatsAppDebtReminderTextMessage(params: {
+  businessName: string;
+  debtorName: string;
+  remainingBalanceLabel: string;
+  dueDate: string;
+  isOverdue?: boolean;
+  daysDelta?: number;
+  invoiceNumber?: string;
+  customNote?: string;
+  language?: string;
+}): string {
+  const lang = normalizeLang3(params.language);
+  const biz = clampParam(params.businessName, 'NEXORA MAX Business', 80);
+  const debtor = clampParam(params.debtorName, 'Customer', 80);
+  const days = Math.abs(Math.round(params.daysDelta || 0));
+
+  if (lang === 'sw') {
+    const urgencyLine = params.isOverdue
+      ? `Kikumbusho: Deni limepita muda wa malipo kwa siku *${days}* (Tarehe ya mwisho ilikuwa ${params.dueDate}).`
+      : `Kikumbusho cha kirafiki: Tarehe ya malipo ni *${params.dueDate}*.`;
+    return [
+      `Habari ${debtor},`,
+      `Hili ni tangazo kutoka *${biz}* kupitia *NEXORA MAX*.`,
+      urgencyLine,
+      `Kiasi Kinachodaiwa: *${params.remainingBalanceLabel}*`,
+      ...(params.invoiceNumber ? [`Kumbukumbu ya Ankara: ${params.invoiceNumber}`] : []),
+      ...(params.customNote ? [clampParam(params.customNote, '', 160)] : []),
+      `Tafadhali wasiliana nasi ukishakamilisha malipo. Jibu STOP kusitisha vikumbusho.`,
+    ].join('\n');
+  }
+
+  if (lang === 'fr') {
+    const urgencyLine = params.isOverdue
+      ? `Rappel : ce solde est en retard de *${days}* jour(s) (échéance le ${params.dueDate}).`
+      : `Rappel courtois : la date d'échéance est le *${params.dueDate}*.`;
+    return [
+      `Bonjour ${debtor},`,
+      `Message de *${biz}* via *NEXORA MAX*.`,
+      urgencyLine,
+      `Solde restant dû : *${params.remainingBalanceLabel}*`,
+      ...(params.invoiceNumber ? [`Référence facture : ${params.invoiceNumber}`] : []),
+      ...(params.customNote ? [clampParam(params.customNote, '', 160)] : []),
+      `Merci de nous informer dès le règlement effectué. Répondez STOP pour vous désabonner.`,
+    ].join('\n');
+  }
+
+  const urgencyLine = params.isOverdue
+    ? `Reminder: this balance is overdue by *${days}* day(s) (due date was ${params.dueDate}).`
+    : `Friendly reminder: payment is due on *${params.dueDate}*.`;
+  return [
+    `Hello ${debtor},`,
+    `This is a payment reminder from *${biz}* via *NEXORA MAX*.`,
+    urgencyLine,
+    `Remaining Balance Due: *${params.remainingBalanceLabel}*`,
+    ...(params.invoiceNumber ? [`Invoice Ref: ${params.invoiceNumber}`] : []),
+    ...(params.customNote ? [clampParam(params.customNote, '', 160)] : []),
+    `Please reply once payment is sent. Reply STOP to opt out.`,
+  ].join('\n');
+}
+
+export function buildWhatsAppDebtPaymentConfirmTextMessage(params: {
+  businessName: string;
+  debtorName: string;
+  amountPaidLabel: string;
+  remainingBalanceLabel: string;
+  isSettled: boolean;
+  paymentDate: string;
+  paymentMethodLabel?: string;
+  invoiceNumber?: string;
+  language?: string;
+}): string {
+  const lang = normalizeLang3(params.language);
+  const biz = clampParam(params.businessName, 'NEXORA MAX Business', 80);
+  const debtor = clampParam(params.debtorName, 'Customer', 80);
+
+  if (lang === 'sw') {
+    return [
+      `✅ *UTHIBITISHO WA MALIPO — ${biz}*`,
+      `Habari ${debtor}, tumepokea malipo yako ya *${params.amountPaidLabel}*.`,
+      `Tarehe: ${params.paymentDate}${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ''}`,
+      ...(params.invoiceNumber ? [`Kumbukumbu: ${params.invoiceNumber}`] : []),
+      params.isSettled
+        ? `Hali ya Deni: *LIMELIPWA KAMILI (Baki: ${params.remainingBalanceLabel})* 🎉`
+        : `Salio Linalobaki: *${params.remainingBalanceLabel}*`,
+      `Asante! — _NEXORA MAX_`,
+    ].join('\n');
+  }
+
+  if (lang === 'fr') {
+    return [
+      `✅ *CONFIRMATION DE PAIEMENT — ${biz}*`,
+      `Bonjour ${debtor}, nous avons bien reçu votre paiement de *${params.amountPaidLabel}*.`,
+      `Date : ${params.paymentDate}${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ''}`,
+      ...(params.invoiceNumber ? [`Référence : ${params.invoiceNumber}`] : []),
+      params.isSettled
+        ? `Statut : *ENTIÈREMENT SOLDÉ (Reste : ${params.remainingBalanceLabel})* 🎉`
+        : `Nouveau solde restant : *${params.remainingBalanceLabel}*`,
+      `Merci ! — _NEXORA MAX_`,
+    ].join('\n');
+  }
+
+  return [
+    `✅ *PAYMENT CONFIRMATION — ${biz}*`,
+    `Hello ${debtor}, we have received your payment of *${params.amountPaidLabel}*.`,
+    `Date: ${params.paymentDate}${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ''}`,
+    ...(params.invoiceNumber ? [`Reference: ${params.invoiceNumber}`] : []),
+    params.isSettled
+      ? `Status: *FULLY PAID (Remaining: ${params.remainingBalanceLabel})* 🎉`
+      : `Updated Remaining Balance: *${params.remainingBalanceLabel}*`,
+    `Thank you! — _NEXORA MAX_`,
+  ].join('\n');
+}
+
+export function buildWhatsAppInventoryShareTextMessage(params: {
+  businessName: string;
+  title?: string;
+  items: Array<{
+    name: string;
+    quantity: number;
+    unit?: string;
+    priceLabel: string;
+  }>;
+  note?: string;
+  language?: string;
+}): string {
+  const lang = normalizeLang3(params.language);
+  const biz = clampParam(params.businessName, 'NEXORA MAX Business', 80);
+  const header = params.title
+    ? clampParam(params.title, biz, 80)
+    : lang === 'sw'
+      ? `Orodha ya Bidhaa — ${biz}`
+      : lang === 'fr'
+        ? `Catalogue de Produits — ${biz}`
+        : `Product & Price List — ${biz}`;
+
+  const capped = params.items.slice(0, 30);
+  const extra = Math.max(0, params.items.length - 30);
+  const lines = capped.map(
+    (item, idx) =>
+      `${idx + 1}. *${clampParam(item.name, 'Product', 60)}* — ${item.quantity}${item.unit ? ` ${item.unit}` : ''} | ${item.priceLabel}`,
+  );
+  if (extra > 0) {
+    lines.push(
+      lang === 'sw'
+        ? `...na bidhaa nyingine ${extra}`
+        : lang === 'fr'
+          ? `...et ${extra} autre(s) article(s)`
+          : `...and ${extra} more product(s)`,
+    );
+  }
+
+  return [
+    `📦 *${header}*`,
+    `_NEXORA MAX_`,
+    '',
+    ...lines,
+    ...(params.note ? ['', clampParam(params.note, '', 180)] : []),
+  ].join('\n');
+}
+
+export function buildWhatsAppBusinessTemplatePayload(params: {
+  templateKey: keyof typeof WHATSAPP_BUSINESS_TEMPLATE_NAMES;
+  toDigits: string;
+  language?: string;
+  bodyParameters: string[];
+}) {
+  const templateName = WHATSAPP_BUSINESS_TEMPLATE_NAMES[params.templateKey];
+  const languageCode = mapLanguageToWhatsAppTemplateLocale(params.language);
+  return {
+    messaging_product: 'whatsapp' as const,
+    recipient_type: 'individual' as const,
+    to: params.toDigits,
+    type: 'template' as const,
+    template: {
+      name: templateName,
+      language: { code: languageCode },
+      components: [
+        {
+          type: 'body' as const,
+          parameters: params.bodyParameters.slice(0, 6).map((val, i) => ({
+            type: 'text' as const,
+            text: clampParam(val, i === 0 ? 'Customer' : 'NEXORA MAX', 200),
+          })),
+        },
+      ],
+    },
+  };
+}
+

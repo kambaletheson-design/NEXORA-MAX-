@@ -18,9 +18,9 @@ function test(name: string, fn: () => void) {
   }
 }
 
-test('early 100-user rollout pauses Marketplace/Social/Community/Kilimo and preserves Live Tracking', () => {
-  assert.equal(FEATURE_FLAGS.ENABLE_MARKETPLACE, false);
-  assert.equal(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL, false);
+test('unified platform enables Marketplace and Social while preserving Live Tracking and keeping legacy Community/Kilimo off', () => {
+  assert.equal(FEATURE_FLAGS.ENABLE_MARKETPLACE, true);
+  assert.equal(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL, true);
   assert.equal(FEATURE_FLAGS.ENABLE_COMMUNITY, false);
   assert.equal(FEATURE_FLAGS.ENABLE_AGRICULTURE_MODULE, false);
   assert.equal(FEATURE_FLAGS.ENABLE_LIVE_TRACKING, true);

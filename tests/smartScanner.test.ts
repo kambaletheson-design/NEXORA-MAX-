@@ -399,7 +399,23 @@ async function runTests() {
     );
   }
 
-  console.log('\nALL AI SMART SCANNER TESTS PASSED (6/6).');
+  // 7. Uncertain / low-confidence row cannot save without explicit user edit or confirmation
+  const uncertainReadyFail = validateScannerSaveReadiness([handwritten], 'biz-a', 'en');
+  assert.equal(uncertainReadyFail.canSave, false);
+  assert.ok(uncertainReadyFail.blockers.some((b) => b.code === 'UNCONFIRMED_UNCERTAIN'));
+
+  const handwrittenConfirmed = {
+    ...handwritten,
+    name: 'Sabuni ya unga 500g',
+    costPrice: 1500,
+    sellingPrice: 2000,
+    userConfirmedUncertain: true,
+  };
+  const uncertainReadyOk = validateScannerSaveReadiness([handwrittenConfirmed], 'biz-a', 'en');
+  assert.equal(uncertainReadyOk.canSave, true);
+  console.log('PASS: 7. Uncertain/low-confidence rows require explicit confirmation before saving');
+
+  console.log('\nALL AI SMART SCANNER TESTS PASSED (7/7).');
 }
 
 runTests().catch((err) => {

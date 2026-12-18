@@ -121,6 +121,10 @@ import {
   registerWhatsAppRoutes,
   type WhatsAppGatewayDeps,
 } from './_whatsappRoutes.js';
+import {
+  registerCloudinaryRoutes,
+  type CloudinaryGatewayDeps,
+} from './_cloudinaryRoutes.js';
 
 interface FirebaseConfigFile {
   projectId: string;
@@ -1465,6 +1469,7 @@ export interface CreateApiAppOptions {
   };
   trackingGatewayDeps?: TrackingGatewayDeps;
   whatsappGatewayDeps?: WhatsAppGatewayDeps;
+  cloudinaryGatewayDeps?: CloudinaryGatewayDeps;
 }
 
 const SERVER_TRACKING_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -7224,6 +7229,18 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
       },
       deps: options?.whatsappGatewayDeps,
+    });
+    registerCloudinaryRoutes(app, {
+      firestoreBase,
+      verifyFirebaseIdToken,
+      verifyBusinessMemberPermission,
+      decodeFirestoreFields,
+      mintAdminAccessToken: async () => {
+        const rawSa =
+          process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';
+        return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
+      },
+      deps: options?.cloudinaryGatewayDeps,
     });
   }
 

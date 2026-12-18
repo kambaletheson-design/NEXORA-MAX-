@@ -460,13 +460,22 @@ export async function uploadChatAttachmentBlob(params: {
   const path = `${params.scopePath}/${params.uid}/${safeTarget}/${safeFile}`;
   const contentType = normalizeUploadMimeType(params.mimeType, params.fileName);
 
-  return uploadBlobWithRetry({
+  const url = await uploadBlobWithRetry({
     path,
     blob: params.blob,
     contentType,
     expectedUid: params.uid,
     onProgress: params.onProgress ? (info) => params.onProgress?.(info.pct) : undefined,
   });
+  void import('./cloudinaryMediaService').then(({ syncEntityMediaReferences }) =>
+    syncEntityMediaReferences({
+      ownerId: params.uid,
+      entityType: 'chat_message',
+      entityId: safeTarget,
+      nextUrls: [url],
+    }),
+  );
+  return url;
 }
 
 // ---------------------------------------------------------------------------

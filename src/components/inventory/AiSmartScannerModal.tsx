@@ -8,6 +8,7 @@ import {
   FileText,
   GitMerge,
   Loader2,
+  MessageCircle,
   Plus,
   ScanLine,
   Trash2,
@@ -36,6 +37,10 @@ import {
   type ScannerMergeAction,
 } from '../../../shared/smartScannerEngine';
 import { AiFormattedMessage } from '../ai/AiFormattedMessage';
+import {
+  WhatsAppDispatchModal,
+  type WhatsAppDispatchModalConfig,
+} from '../whatsapp/WhatsAppDispatchModal';
 
 type ScannerStage = 'capture' | 'scanning' | 'review' | 'done';
 type ReviewFilter = 'all' | 'attention' | 'duplicates' | 'missing_price' | 'new';
@@ -111,6 +116,7 @@ export function AiSmartScannerModal({
   const [brainAnswer, setBrainAnswer] = useState<string | null>(null);
   const [brainLoading, setBrainLoading] = useState(false);
   const [brainError, setBrainError] = useState<string | null>(null);
+  const [waShareConfig, setWaShareConfig] = useState<WhatsAppDispatchModalConfig | null>(null);
 
   const businessId = activeBusiness?.id || '';
   const currency = activeBusiness?.currency || 'TZS';
@@ -133,6 +139,7 @@ export function AiSmartScannerModal({
     setBrainAnswer(null);
     setBrainError(null);
     setBrainLoading(false);
+    setWaShareConfig(null);
   };
 
   // Strict business isolation: reset session whenever activeBusiness changes
@@ -331,6 +338,13 @@ export function AiSmartScannerModal({
         if ('sellingPrice' in patch && patch.sellingPrice !== null) {
           updated.uncertainFields = updated.uncertainFields.filter((f) => f !== 'sellingPrice');
         }
+        if (
+          updated.confidence === 'low' &&
+          updated.uncertainFields.length === 0 &&
+          ('name' in patch || 'quantity' in patch || 'costPrice' in patch || 'sellingPrice' in patch)
+        ) {
+          updated.confidence = 'medium';
+        }
         return updated;
       });
       if ('name' in patch || 'sku' in patch) {
@@ -373,6 +387,7 @@ export function AiSmartScannerModal({
       sourceLabel: t('smartScanner.manualRowLabel'),
       mergeAction: 'create',
       userConfirmedMerge: false,
+      userConfirmedUncertain: false,
       deleted: false,
     };
     setDraftItems((prev) => [newRow, ...prev]);
@@ -389,6 +404,44 @@ export function AiSmartScannerModal({
           : it,
       ),
     );
+  };
+
+  const openWhatsAppShareFromScanner = () => {
+    if (!activeBusiness) return;
+    const shareable = draftItems
+      .filter((i) => !i.deleted && i.mergeAction !== 'skip' && i.name.trim())
+      .map((i) => {
+        const priceNum = i.sellingPrice ?? i.costPrice;
+        return {
+          name: i.name.trim(),
+          quantity: i.quantity !== null && Number.isFinite(i.quantity) ? i.quantity : 1,
+          unit: i.unit || 'pcs',
+          priceLabel: priceNum !== null && Number.isFinite(priceNum) ? fmtMoney(priceNum) : '—',
+        };
+      });
+    if (shareable.length === 0) return;
+
+    const countryLower = String(activeBusiness.country || '').trim().toLowerCase();
+    const dialCode =
+      countryLower.includes('kenya') || countryLower === 'ke'
+        ? '+254'
+        : countryLower.includes('uganda') || countryLower === 'ug'
+          ? '+256'
+          : '+255';
+
+    setWaShareConfig({
+      mode: 'inventory_share',
+      title: t('whatsappBiz.scanner.shareTitle'),
+      initialDialCode: dialCode,
+      payload: {
+        businessId: activeBusiness.id,
+        businessName: activeBusiness.name,
+        title: sourceLabelInput.trim() || docSummary?.supplierName || t('smartScanner.title'),
+        relatedEntityId: docSummary?.invoiceNumber || 'smart_scanner',
+        items: shareable,
+        language,
+      },
+    });
   };
 
   const handleConfirmAndSave = async () => {
@@ -1004,6 +1057,16 @@ export function AiSmartScannerModal({
                     <Upload className="w-3.5 h-3.5" />
                     <span>{t('smartScanner.review.uploadMore')}</span>
                   </button>
+                  {summary.readyToSaveCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={openWhatsAppShareFromScanner}
+                      className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-[#079B87]/40 bg-[#079B87]/10 text-[#067264] dark:text-emerald-300 text-xs font-semibold hover:bg-[#079B87]/20 whitespace-nowrap"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>{t('whatsappBiz.scanner.shareBtn')}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={addManualRow}
@@ -1300,6 +1363,27 @@ export function AiSmartScannerModal({
                             </div>
                           </div>
                         )}
+                        {/* Explicit confirmation gate for uncertain / low-confidence rows */}
+                        {isUncertain && item.mergeAction !== 'skip' && (
+                          <div className="pt-2 border-t border-amber-200 dark:border-amber-900/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="text-amber-800 dark:text-amber-300 text-[11px]">
+                              {t('whatsappBiz.scanner.uncertainGateHint')}
+                            </span>
+                            <label className="inline-flex items-center gap-2 min-h-[36px] px-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-xs font-semibold text-amber-900 dark:text-amber-200 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(item.userConfirmedUncertain)}
+                                onChange={(e) =>
+                                  updateItem(item.tempId, {
+                                    userConfirmedUncertain: e.target.checked,
+                                  })
+                                }
+                                className="w-4 h-4 accent-[#079B87]"
+                              />
+                              <span>{t('whatsappBiz.scanner.confirmUncertainCheck')}</span>
+                            </label>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1378,6 +1462,16 @@ export function AiSmartScannerModal({
               )}
 
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                {draftItems.some((i) => !i.deleted && i.mergeAction !== 'skip' && i.name.trim()) && (
+                  <button
+                    type="button"
+                    onClick={openWhatsAppShareFromScanner}
+                    className="inline-flex items-center gap-2 px-4 min-h-[44px] rounded-xl border border-[#079B87]/40 bg-[#079B87]/10 text-[#067264] dark:text-emerald-300 text-sm font-semibold hover:bg-[#079B87]/20"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>{t('whatsappBiz.scanner.shareBtn')}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={resetAll}
@@ -1462,6 +1556,12 @@ export function AiSmartScannerModal({
           </footer>
         )}
       </div>
+
+      <WhatsAppDispatchModal
+        open={Boolean(waShareConfig)}
+        config={waShareConfig}
+        onClose={() => setWaShareConfig(null)}
+      />
     </div>
   );
 }

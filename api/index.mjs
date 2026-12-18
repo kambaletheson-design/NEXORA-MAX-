@@ -1,6 +1,6 @@
 // api/_app.ts
 import express from "express";
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -4890,6 +4890,7 @@ function normalizeScannedItem(params) {
     sourceLabel: cleanText(sourceLabel, 80) || `Page ${sourcePageIndex + 1}`,
     mergeAction: "create",
     userConfirmedMerge: false,
+    userConfirmedUncertain: false,
     deleted: false
   };
 }
@@ -7826,6 +7827,469 @@ function registerGlobalTrackingRoutes(app, ctx) {
 import crypto3 from "node:crypto";
 import { z as z2 } from "zod";
 
+// shared/receiptPdf.ts
+import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+function sanitizePdfText(raw) {
+  return String(raw || "").replace(/[\r\n\t]+/g, " ").replace(/[^\x20-\xFF]/g, "").trim();
+}
+function truncateToWidth(text, maxChars) {
+  const clean = sanitizePdfText(text);
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, Math.max(1, maxChars - 3))}...`;
+}
+async function generateBrandedReceiptPdf(params) {
+  const langBase = String(params.language || "en").trim().toLowerCase().split(/[-_]/)[0];
+  const labels = langBase === "sw" ? {
+    docTitle: "RISITI YA BIASHARA",
+    receiptNo: "Namba ya Risiti",
+    date: "Tarehe",
+    customer: "Mteja",
+    payment: "Malipo",
+    dueDate: "Mwisho wa Kulipa",
+    item: "Bidhaa",
+    qty: "Idadi",
+    unitPrice: "Bei",
+    total: "Jumla",
+    subtotal: "Jumla Ndogo",
+    discount: "Punguzo",
+    tax: "Kodi",
+    amountPaid: "Kiasi Kilicholipwa",
+    balanceDue: "Baki Linalodaiwa",
+    notes: "Maelezo",
+    footer: "Risiti Rasmi ya Kidijitali \u2014 Imetengenezwa na NEXORA MAX",
+    paid: "IMELIPWA KAMILI",
+    partial: "IMELIPWA NUSU",
+    unpaid: "HAIJALIPWA"
+  } : langBase === "fr" ? {
+    docTitle: "RECU COMMERCIAL",
+    receiptNo: "N\xB0 Re\xE7u",
+    date: "Date",
+    customer: "Client",
+    payment: "Paiement",
+    dueDate: "\xC9ch\xE9ance",
+    item: "Article",
+    qty: "Qt\xE9",
+    unitPrice: "P.U.",
+    total: "Total",
+    subtotal: "Sous-total",
+    discount: "Remise",
+    tax: "Taxe",
+    amountPaid: "Montant pay\xE9",
+    balanceDue: "Solde d\xFB",
+    notes: "Notes",
+    footer: "Re\xE7u num\xE9rique officiel \u2014 Propuls\xE9 par NEXORA MAX",
+    paid: "PAY\xC9",
+    partial: "PARTIEL",
+    unpaid: "IMPAY\xC9"
+  } : {
+    docTitle: "BUSINESS RECEIPT",
+    receiptNo: "Receipt No",
+    date: "Date",
+    customer: "Customer",
+    payment: "Payment",
+    dueDate: "Due Date",
+    item: "Item",
+    qty: "Qty",
+    unitPrice: "Unit Price",
+    total: "Total",
+    subtotal: "Subtotal",
+    discount: "Discount",
+    tax: "Tax",
+    amountPaid: "Amount Paid",
+    balanceDue: "Balance Due",
+    notes: "Notes",
+    footer: "Verified Digital Business Receipt \u2014 Powered by NEXORA MAX",
+    paid: "PAID IN FULL",
+    partial: "PARTIALLY PAID",
+    unpaid: "UNPAID"
+  };
+  const doc = await PDFDocument.create();
+  const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const marginX = 42;
+  const contentWidth = pageWidth - marginX * 2;
+  let embeddedLogo = null;
+  if (params.logoBytes && params.logoBytes.byteLength > 0) {
+    try {
+      const mime = String(params.logoMimeType || "").toLowerCase();
+      const isPng = mime.includes("png") || params.logoBytes[0] === 137 && params.logoBytes[1] === 80;
+      embeddedLogo = isPng ? await doc.embedPng(params.logoBytes) : await doc.embedJpg(params.logoBytes);
+    } catch {
+      embeddedLogo = null;
+    }
+  }
+  let page = doc.addPage([pageWidth, pageHeight]);
+  const navy = rgb(0.063, 0.106, 0.208);
+  const teal = rgb(0.027, 0.608, 0.529);
+  const slateDark = rgb(0.118, 0.161, 0.231);
+  const slateMuted = rgb(0.392, 0.455, 0.545);
+  const borderGray = rgb(0.886, 0.91, 0.941);
+  const softBg = rgb(0.969, 0.976, 0.988);
+  const emerald = rgb(0.02, 0.588, 0.412);
+  const amber = rgb(0.706, 0.325, 0.035);
+  const rose = rgb(0.745, 0.071, 0.235);
+  const white = rgb(1, 1, 1);
+  const headerH = 104;
+  page.drawRectangle({
+    x: 0,
+    y: pageHeight - headerH,
+    width: pageWidth,
+    height: headerH,
+    color: navy
+  });
+  page.drawRectangle({
+    x: 0,
+    y: pageHeight - headerH - 4,
+    width: pageWidth,
+    height: 4,
+    color: teal
+  });
+  const logoSize = 46;
+  const logoX = marginX;
+  const logoY = pageHeight - headerH + 29;
+  if (embeddedLogo) {
+    page.drawRectangle({
+      x: logoX - 2,
+      y: logoY - 2,
+      width: logoSize + 4,
+      height: logoSize + 4,
+      color: white
+    });
+    page.drawImage(embeddedLogo, {
+      x: logoX,
+      y: logoY,
+      width: logoSize,
+      height: logoSize
+    });
+  } else {
+    page.drawRectangle({
+      x: logoX,
+      y: logoY,
+      width: logoSize,
+      height: logoSize,
+      color: teal
+    });
+    const initials = sanitizePdfText(params.businessName || "NX").split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase() || "NX";
+    page.drawText(initials, {
+      x: logoX + (initials.length > 1 ? 11 : 17),
+      y: logoY + 17,
+      size: 16,
+      font: fontBold,
+      color: white
+    });
+  }
+  const bizTextX = logoX + logoSize + 14;
+  page.drawText(truncateToWidth(params.businessName || "NEXORA MAX Business", 32), {
+    x: bizTextX,
+    y: pageHeight - 48,
+    size: 16,
+    font: fontBold,
+    color: white
+  });
+  const subParts = [params.businessSubtitle, params.businessLocation, params.businessPhone].map((v) => sanitizePdfText(v)).filter(Boolean);
+  if (subParts.length > 0) {
+    page.drawText(truncateToWidth(subParts.join("  |  "), 56), {
+      x: bizTextX,
+      y: pageHeight - 66,
+      size: 9,
+      font: fontRegular,
+      color: rgb(0.79, 0.85, 0.92)
+    });
+  }
+  page.drawText("NEXORA MAX", {
+    x: bizTextX,
+    y: pageHeight - 84,
+    size: 8.5,
+    font: fontBold,
+    color: rgb(0.45, 0.92, 0.85)
+  });
+  const rightAnchor = pageWidth - marginX;
+  const docTitleText = labels.docTitle;
+  const docTitleWidth = fontBold.widthOfTextAtSize(docTitleText, 11);
+  page.drawText(docTitleText, {
+    x: rightAnchor - docTitleWidth,
+    y: pageHeight - 42,
+    size: 11,
+    font: fontBold,
+    color: rgb(0.45, 0.92, 0.85)
+  });
+  const recNoText = truncateToWidth(params.receiptNumber, 24);
+  const recNoWidth = fontBold.widthOfTextAtSize(recNoText, 14);
+  page.drawText(recNoText, {
+    x: rightAnchor - recNoWidth,
+    y: pageHeight - 62,
+    size: 14,
+    font: fontBold,
+    color: white
+  });
+  const dateLine = sanitizePdfText(
+    `${params.saleDateTime || params.saleDate}${params.timezone ? ` (${params.timezone})` : ""}`
+  );
+  const dateWidth = fontRegular.widthOfTextAtSize(dateLine, 8.5);
+  page.drawText(dateLine, {
+    x: rightAnchor - dateWidth,
+    y: pageHeight - 80,
+    size: 8.5,
+    font: fontRegular,
+    color: rgb(0.79, 0.85, 0.92)
+  });
+  let cursorY = pageHeight - headerH - 28;
+  page.drawRectangle({
+    x: marginX,
+    y: cursorY - 56,
+    width: contentWidth,
+    height: 62,
+    color: softBg,
+    borderColor: borderGray,
+    borderWidth: 1
+  });
+  page.drawText(labels.customer.toUpperCase(), {
+    x: marginX + 14,
+    y: cursorY - 12,
+    size: 8,
+    font: fontBold,
+    color: slateMuted
+  });
+  page.drawText(truncateToWidth(params.customerName || "Walk-in Customer", 36), {
+    x: marginX + 14,
+    y: cursorY - 28,
+    size: 11.5,
+    font: fontBold,
+    color: slateDark
+  });
+  if (params.customerPhone) {
+    page.drawText(truncateToWidth(params.customerPhone, 30), {
+      x: marginX + 14,
+      y: cursorY - 43,
+      size: 9,
+      font: fontRegular,
+      color: slateMuted
+    });
+  }
+  const statusText = params.paymentStatus === "paid" ? labels.paid : params.paymentStatus === "partial" ? labels.partial : labels.unpaid;
+  const statusColor = params.paymentStatus === "paid" ? emerald : params.paymentStatus === "partial" ? amber : rose;
+  const statusLabelHdr = labels.payment.toUpperCase();
+  const statusLabelHdrW = fontBold.widthOfTextAtSize(statusLabelHdr, 8);
+  page.drawText(statusLabelHdr, {
+    x: rightAnchor - 14 - statusLabelHdrW,
+    y: cursorY - 12,
+    size: 8,
+    font: fontBold,
+    color: slateMuted
+  });
+  const stW = fontBold.widthOfTextAtSize(statusText, 11);
+  page.drawText(statusText, {
+    x: rightAnchor - 14 - stW,
+    y: cursorY - 28,
+    size: 11,
+    font: fontBold,
+    color: statusColor
+  });
+  const methodText = sanitizePdfText(params.paymentMethodLabel);
+  const methodW = fontRegular.widthOfTextAtSize(methodText, 9);
+  page.drawText(methodText, {
+    x: rightAnchor - 14 - methodW,
+    y: cursorY - 43,
+    size: 9,
+    font: fontRegular,
+    color: slateMuted
+  });
+  cursorY -= 78;
+  const drawTableHeader = (yPos) => {
+    page.drawRectangle({
+      x: marginX,
+      y: yPos - 22,
+      width: contentWidth,
+      height: 24,
+      color: navy
+    });
+    page.drawText(labels.item, {
+      x: marginX + 10,
+      y: yPos - 14,
+      size: 9,
+      font: fontBold,
+      color: white
+    });
+    page.drawText(labels.qty, {
+      x: marginX + 275,
+      y: yPos - 14,
+      size: 9,
+      font: fontBold,
+      color: white
+    });
+    const upHdrW = fontBold.widthOfTextAtSize(labels.unitPrice, 9);
+    page.drawText(labels.unitPrice, {
+      x: marginX + 410 - upHdrW,
+      y: yPos - 14,
+      size: 9,
+      font: fontBold,
+      color: white
+    });
+    const totHdrW = fontBold.widthOfTextAtSize(labels.total, 9);
+    page.drawText(labels.total, {
+      x: rightAnchor - 10 - totHdrW,
+      y: yPos - 14,
+      size: 9,
+      font: fontBold,
+      color: white
+    });
+    return yPos - 24;
+  };
+  cursorY = drawTableHeader(cursorY);
+  for (let idx = 0; idx < params.items.length; idx += 1) {
+    const item = params.items[idx];
+    if (cursorY < 165) {
+      page = doc.addPage([pageWidth, pageHeight]);
+      cursorY = pageHeight - 54;
+      cursorY = drawTableHeader(cursorY);
+    }
+    const rowHeight = 24;
+    if (idx % 2 === 1) {
+      page.drawRectangle({
+        x: marginX,
+        y: cursorY - rowHeight,
+        width: contentWidth,
+        height: rowHeight,
+        color: softBg
+      });
+    }
+    page.drawLine({
+      start: { x: marginX, y: cursorY - rowHeight },
+      end: { x: rightAnchor, y: cursorY - rowHeight },
+      thickness: 0.5,
+      color: borderGray
+    });
+    const nameStr = truncateToWidth(`${idx + 1}. ${item.productName}`, 40);
+    page.drawText(nameStr, {
+      x: marginX + 10,
+      y: cursorY - 15,
+      size: 9.5,
+      font: fontRegular,
+      color: slateDark
+    });
+    const qtyStr = truncateToWidth(`${item.quantity}${item.unit ? ` ${item.unit}` : ""}`, 14);
+    page.drawText(qtyStr, {
+      x: marginX + 275,
+      y: cursorY - 15,
+      size: 9.5,
+      font: fontRegular,
+      color: slateDark
+    });
+    const upStr = truncateToWidth(item.unitPriceLabel, 18);
+    const upW = fontRegular.widthOfTextAtSize(upStr, 9.5);
+    page.drawText(upStr, {
+      x: marginX + 410 - upW,
+      y: cursorY - 15,
+      size: 9.5,
+      font: fontRegular,
+      color: slateDark
+    });
+    const lineStr = truncateToWidth(item.lineTotalLabel, 20);
+    const lineW = fontBold.widthOfTextAtSize(lineStr, 9.5);
+    page.drawText(lineStr, {
+      x: rightAnchor - 10 - lineW,
+      y: cursorY - 15,
+      size: 9.5,
+      font: fontBold,
+      color: slateDark
+    });
+    cursorY -= rowHeight;
+  }
+  if (cursorY < 170) {
+    page = doc.addPage([pageWidth, pageHeight]);
+    cursorY = pageHeight - 60;
+  }
+  cursorY -= 16;
+  const summaryWidth = 240;
+  const summaryX = rightAnchor - summaryWidth;
+  const drawSummaryRow = (label, val, opts) => {
+    if (opts?.topBorder) {
+      page.drawLine({
+        start: { x: summaryX, y: cursorY + 8 },
+        end: { x: rightAnchor, y: cursorY + 8 },
+        thickness: 1,
+        color: borderGray
+      });
+      cursorY -= 6;
+    }
+    const f = opts?.bold ? fontBold : fontRegular;
+    const sz = opts?.bold ? 11 : 9.5;
+    const col = opts?.color || slateDark;
+    page.drawText(sanitizePdfText(label), {
+      x: summaryX,
+      y: cursorY - 6,
+      size: sz,
+      font: f,
+      color: col
+    });
+    const cleanVal = sanitizePdfText(val);
+    const vw = f.widthOfTextAtSize(cleanVal, sz);
+    page.drawText(cleanVal, {
+      x: rightAnchor - vw,
+      y: cursorY - 6,
+      size: sz,
+      font: f,
+      color: col
+    });
+    cursorY -= opts?.bold ? 20 : 16;
+  };
+  drawSummaryRow(labels.subtotal, params.subtotalLabel, { color: slateMuted });
+  if (params.discountLabel) {
+    drawSummaryRow(labels.discount, params.discountLabel, { color: slateMuted });
+  }
+  if (params.taxLabel) {
+    drawSummaryRow(labels.tax, params.taxLabel, { color: slateMuted });
+  }
+  drawSummaryRow(labels.total, params.totalLabel, { bold: true, topBorder: true });
+  drawSummaryRow(labels.amountPaid, params.amountPaidLabel, { color: emerald });
+  if (params.balanceDueLabel) {
+    drawSummaryRow(labels.balanceDue, params.balanceDueLabel, { bold: true, color: amber });
+  }
+  if (params.dueDate && params.balanceDueLabel) {
+    page.drawText(sanitizePdfText(`${labels.dueDate}: ${params.dueDate}`), {
+      x: marginX,
+      y: cursorY + 28,
+      size: 9,
+      font: fontBold,
+      color: amber
+    });
+  }
+  if (params.notes) {
+    page.drawText(truncateToWidth(`${labels.notes}: ${params.notes}`, 85), {
+      x: marginX,
+      y: Math.max(76, cursorY - 10),
+      size: 8.5,
+      font: fontRegular,
+      color: slateMuted
+    });
+  }
+  page.drawLine({
+    start: { x: marginX, y: 52 },
+    end: { x: rightAnchor, y: 52 },
+    thickness: 0.75,
+    color: borderGray
+  });
+  page.drawText(labels.footer, {
+    x: marginX,
+    y: 36,
+    size: 8.5,
+    font: fontBold,
+    color: teal
+  });
+  const genText = sanitizePdfText(`ID: ${params.receiptNumber}`);
+  const genW = fontRegular.widthOfTextAtSize(genText, 8);
+  page.drawText(genText, {
+    x: rightAnchor - genW,
+    y: 36,
+    size: 8,
+    font: fontRegular,
+    color: slateMuted
+  });
+  return doc.save();
+}
+
 // shared/whatsappEngine.ts
 var WHATSAPP_CUSTOMER_SERVICE_WINDOW_MS = 24 * 60 * 60 * 1e3;
 var WHATSAPP_TEMPLATE_NAMES = {
@@ -7976,10 +8440,222 @@ function buildWhatsAppTemplatePayload(params) {
     }
   };
 }
+var WHATSAPP_BUSINESS_TEMPLATE_NAMES = {
+  receipt: "nexora_business_receipt",
+  debt_reminder: "nexora_debt_payment_reminder",
+  debt_payment_confirmation: "nexora_debt_payment_confirmation",
+  inventory_share: "nexora_inventory_list_share",
+  connect_message: "nexora_customer_connect_update"
+};
+function buildWhatsAppConversationId(businessId, phoneHash) {
+  const cleanBiz = String(businessId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60);
+  const cleanHash = String(phoneHash || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
+  return `waconv_${cleanBiz}_${cleanHash}`;
+}
+function normalizeLang3(language) {
+  const base = String(language || "en").trim().toLowerCase().split(/[-_]/)[0];
+  if (base === "sw") return "sw";
+  if (base === "fr") return "fr";
+  return "en";
+}
+function buildWhatsAppReceiptTextMessage(params) {
+  const lang = normalizeLang3(params.language);
+  const biz = clampParam(params.businessName, "NEXORA MAX Business", 80);
+  const recNo = clampParam(params.receiptNumber, "RCPT", 48);
+  const cust = clampParam(params.customerName, "Customer", 80);
+  const custPhone = params.customerPhone ? clampParam(params.customerPhone, "", 32) : "";
+  const dtLabel = params.saleTimeLabel ? `${params.saleDate} ${params.saleTimeLabel}` : params.saleDate;
+  const statusText = lang === "sw" ? params.paymentStatus === "paid" ? "IMELIPWA KAMILI" : params.paymentStatus === "partial" ? "IMELIPWA NUSU" : "HAIJALIPWA" : lang === "fr" ? params.paymentStatus === "paid" ? "PAY\xC9" : params.paymentStatus === "partial" ? "PAIEMENT PARTIEL" : "IMPAY\xC9" : params.paymentStatus === "paid" ? "PAID" : params.paymentStatus === "partial" ? "PARTIALLY PAID" : "UNPAID";
+  const maxLines = 18;
+  const shownItems = params.items.slice(0, maxLines);
+  const extraCount = Math.max(0, params.items.length - maxLines);
+  const itemLines = shownItems.map(
+    (it, i) => `${i + 1}. ${clampParam(it.productName, "Item", 60)} \u2014 ${it.quantity}${it.unit ? ` ${it.unit}` : ""} \xD7 ${it.unitPriceLabel} = ${it.lineTotalLabel}`
+  );
+  if (extraCount > 0) {
+    itemLines.push(
+      lang === "sw" ? `...na bidhaa nyingine ${extraCount} (tazama PDF iliyoambatanishwa)` : lang === "fr" ? `...et ${extraCount} autre(s) article(s) (voir le PDF joint)` : `...and ${extraCount} more item(s) (see attached PDF)`
+    );
+  }
+  if (lang === "sw") {
+    return [
+      `\u{1F9FE} *RISITI YA BIASHARA \u2014 ${biz}*`,
+      `_Imethibitishwa na NEXORA MAX_`,
+      `Namba ya Risiti: *${recNo}*`,
+      `Tarehe & Muda: ${dtLabel}`,
+      `Mteja: ${cust}${custPhone ? ` (${custPhone})` : ""}`,
+      `Hali ya Malipo: *${statusText}*${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ""}`,
+      "",
+      `*Bidhaa:*`,
+      ...itemLines,
+      "",
+      `Jumla Kuu: *${params.totalLabel}*`,
+      `Kiasi Kilicholipwa: ${params.amountPaidLabel}`,
+      ...params.balanceDueLabel ? [`Baki Linalodaiwa: *${params.balanceDueLabel}*`] : [],
+      "",
+      `Asante kwa kufanya biashara nasi! Jibu STOP kusitisha taarifa.`
+    ].join("\n");
+  }
+  if (lang === "fr") {
+    return [
+      `\u{1F9FE} *RE\xC7U COMMERCIAL \u2014 ${biz}*`,
+      `_Propuls\xE9 par NEXORA MAX_`,
+      `N\xB0 de re\xE7u : *${recNo}*`,
+      `Date et heure : ${dtLabel}`,
+      `Client : ${cust}${custPhone ? ` (${custPhone})` : ""}`,
+      `Statut : *${statusText}*${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ""}`,
+      "",
+      `*Articles :*`,
+      ...itemLines,
+      "",
+      `Total : *${params.totalLabel}*`,
+      `Montant pay\xE9 : ${params.amountPaidLabel}`,
+      ...params.balanceDueLabel ? [`Solde restant : *${params.balanceDueLabel}*`] : [],
+      "",
+      `Merci pour votre confiance ! R\xE9pondez STOP pour vous d\xE9sabonner.`
+    ].join("\n");
+  }
+  return [
+    `\u{1F9FE} *BUSINESS RECEIPT \u2014 ${biz}*`,
+    `_Powered by NEXORA MAX_`,
+    `Receipt No: *${recNo}*`,
+    `Date & Time: ${dtLabel}`,
+    `Customer: ${cust}${custPhone ? ` (${custPhone})` : ""}`,
+    `Payment Status: *${statusText}*${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ""}`,
+    "",
+    `*Items:*`,
+    ...itemLines,
+    "",
+    `Total Amount: *${params.totalLabel}*`,
+    `Amount Paid: ${params.amountPaidLabel}`,
+    ...params.balanceDueLabel ? [`Balance Due: *${params.balanceDueLabel}*`] : [],
+    "",
+    `Thank you for your business! Reply STOP to opt out.`
+  ].join("\n");
+}
+function buildWhatsAppDebtReminderTextMessage(params) {
+  const lang = normalizeLang3(params.language);
+  const biz = clampParam(params.businessName, "NEXORA MAX Business", 80);
+  const debtor = clampParam(params.debtorName, "Customer", 80);
+  const days = Math.abs(Math.round(params.daysDelta || 0));
+  if (lang === "sw") {
+    const urgencyLine2 = params.isOverdue ? `Kikumbusho: Deni limepita muda wa malipo kwa siku *${days}* (Tarehe ya mwisho ilikuwa ${params.dueDate}).` : `Kikumbusho cha kirafiki: Tarehe ya malipo ni *${params.dueDate}*.`;
+    return [
+      `Habari ${debtor},`,
+      `Hili ni tangazo kutoka *${biz}* kupitia *NEXORA MAX*.`,
+      urgencyLine2,
+      `Kiasi Kinachodaiwa: *${params.remainingBalanceLabel}*`,
+      ...params.invoiceNumber ? [`Kumbukumbu ya Ankara: ${params.invoiceNumber}`] : [],
+      ...params.customNote ? [clampParam(params.customNote, "", 160)] : [],
+      `Tafadhali wasiliana nasi ukishakamilisha malipo. Jibu STOP kusitisha vikumbusho.`
+    ].join("\n");
+  }
+  if (lang === "fr") {
+    const urgencyLine2 = params.isOverdue ? `Rappel : ce solde est en retard de *${days}* jour(s) (\xE9ch\xE9ance le ${params.dueDate}).` : `Rappel courtois : la date d'\xE9ch\xE9ance est le *${params.dueDate}*.`;
+    return [
+      `Bonjour ${debtor},`,
+      `Message de *${biz}* via *NEXORA MAX*.`,
+      urgencyLine2,
+      `Solde restant d\xFB : *${params.remainingBalanceLabel}*`,
+      ...params.invoiceNumber ? [`R\xE9f\xE9rence facture : ${params.invoiceNumber}`] : [],
+      ...params.customNote ? [clampParam(params.customNote, "", 160)] : [],
+      `Merci de nous informer d\xE8s le r\xE8glement effectu\xE9. R\xE9pondez STOP pour vous d\xE9sabonner.`
+    ].join("\n");
+  }
+  const urgencyLine = params.isOverdue ? `Reminder: this balance is overdue by *${days}* day(s) (due date was ${params.dueDate}).` : `Friendly reminder: payment is due on *${params.dueDate}*.`;
+  return [
+    `Hello ${debtor},`,
+    `This is a payment reminder from *${biz}* via *NEXORA MAX*.`,
+    urgencyLine,
+    `Remaining Balance Due: *${params.remainingBalanceLabel}*`,
+    ...params.invoiceNumber ? [`Invoice Ref: ${params.invoiceNumber}`] : [],
+    ...params.customNote ? [clampParam(params.customNote, "", 160)] : [],
+    `Please reply once payment is sent. Reply STOP to opt out.`
+  ].join("\n");
+}
+function buildWhatsAppDebtPaymentConfirmTextMessage(params) {
+  const lang = normalizeLang3(params.language);
+  const biz = clampParam(params.businessName, "NEXORA MAX Business", 80);
+  const debtor = clampParam(params.debtorName, "Customer", 80);
+  if (lang === "sw") {
+    return [
+      `\u2705 *UTHIBITISHO WA MALIPO \u2014 ${biz}*`,
+      `Habari ${debtor}, tumepokea malipo yako ya *${params.amountPaidLabel}*.`,
+      `Tarehe: ${params.paymentDate}${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ""}`,
+      ...params.invoiceNumber ? [`Kumbukumbu: ${params.invoiceNumber}`] : [],
+      params.isSettled ? `Hali ya Deni: *LIMELIPWA KAMILI (Baki: ${params.remainingBalanceLabel})* \u{1F389}` : `Salio Linalobaki: *${params.remainingBalanceLabel}*`,
+      `Asante! \u2014 _NEXORA MAX_`
+    ].join("\n");
+  }
+  if (lang === "fr") {
+    return [
+      `\u2705 *CONFIRMATION DE PAIEMENT \u2014 ${biz}*`,
+      `Bonjour ${debtor}, nous avons bien re\xE7u votre paiement de *${params.amountPaidLabel}*.`,
+      `Date : ${params.paymentDate}${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ""}`,
+      ...params.invoiceNumber ? [`R\xE9f\xE9rence : ${params.invoiceNumber}`] : [],
+      params.isSettled ? `Statut : *ENTI\xC8REMENT SOLD\xC9 (Reste : ${params.remainingBalanceLabel})* \u{1F389}` : `Nouveau solde restant : *${params.remainingBalanceLabel}*`,
+      `Merci ! \u2014 _NEXORA MAX_`
+    ].join("\n");
+  }
+  return [
+    `\u2705 *PAYMENT CONFIRMATION \u2014 ${biz}*`,
+    `Hello ${debtor}, we have received your payment of *${params.amountPaidLabel}*.`,
+    `Date: ${params.paymentDate}${params.paymentMethodLabel ? ` (${params.paymentMethodLabel})` : ""}`,
+    ...params.invoiceNumber ? [`Reference: ${params.invoiceNumber}`] : [],
+    params.isSettled ? `Status: *FULLY PAID (Remaining: ${params.remainingBalanceLabel})* \u{1F389}` : `Updated Remaining Balance: *${params.remainingBalanceLabel}*`,
+    `Thank you! \u2014 _NEXORA MAX_`
+  ].join("\n");
+}
+function buildWhatsAppInventoryShareTextMessage(params) {
+  const lang = normalizeLang3(params.language);
+  const biz = clampParam(params.businessName, "NEXORA MAX Business", 80);
+  const header = params.title ? clampParam(params.title, biz, 80) : lang === "sw" ? `Orodha ya Bidhaa \u2014 ${biz}` : lang === "fr" ? `Catalogue de Produits \u2014 ${biz}` : `Product & Price List \u2014 ${biz}`;
+  const capped = params.items.slice(0, 30);
+  const extra = Math.max(0, params.items.length - 30);
+  const lines = capped.map(
+    (item, idx) => `${idx + 1}. *${clampParam(item.name, "Product", 60)}* \u2014 ${item.quantity}${item.unit ? ` ${item.unit}` : ""} | ${item.priceLabel}`
+  );
+  if (extra > 0) {
+    lines.push(
+      lang === "sw" ? `...na bidhaa nyingine ${extra}` : lang === "fr" ? `...et ${extra} autre(s) article(s)` : `...and ${extra} more product(s)`
+    );
+  }
+  return [
+    `\u{1F4E6} *${header}*`,
+    `_NEXORA MAX_`,
+    "",
+    ...lines,
+    ...params.note ? ["", clampParam(params.note, "", 180)] : []
+  ].join("\n");
+}
+function buildWhatsAppBusinessTemplatePayload(params) {
+  const templateName = WHATSAPP_BUSINESS_TEMPLATE_NAMES[params.templateKey];
+  const languageCode = mapLanguageToWhatsAppTemplateLocale(params.language);
+  return {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: params.toDigits,
+    type: "template",
+    template: {
+      name: templateName,
+      language: { code: languageCode },
+      components: [
+        {
+          type: "body",
+          parameters: params.bodyParameters.slice(0, 6).map((val, i) => ({
+            type: "text",
+            text: clampParam(val, i === 0 ? "Customer" : "NEXORA MAX", 200)
+          }))
+        }
+      ]
+    }
+  };
+}
 
 // api/_whatsappRoutes.ts
+var BUSINESS_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 var sendTrackingSchema = z2.object({
-  businessId: z2.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  businessId: z2.string().trim().min(1).max(128).regex(BUSINESS_ID_REGEX),
   shipmentId: z2.string().trim().min(1).max(128),
   trackingCode: z2.string().trim().max(64).optional(),
   customerPhone: z2.string().trim().min(5).max(32),
@@ -7994,7 +8670,7 @@ var sendTrackingSchema = z2.object({
   idempotencyKey: z2.string().trim().max(160).optional()
 });
 var notifyMilestoneSchema = z2.object({
-  businessId: z2.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  businessId: z2.string().trim().min(1).max(128).regex(BUSINESS_ID_REGEX),
   shipmentId: z2.string().trim().min(1).max(128),
   trackingCode: z2.string().trim().max(64).optional(),
   milestone: z2.enum([
@@ -8015,8 +8691,109 @@ var notifyMilestoneSchema = z2.object({
   consentGranted: z2.boolean(),
   language: z2.string().trim().max(16).optional()
 });
+var receiptItemSchema = z2.object({
+  productName: z2.string().trim().min(1).max(140),
+  sku: z2.string().trim().max(64).optional(),
+  quantity: z2.number().finite().positive(),
+  unit: z2.string().trim().max(32).optional(),
+  unitPriceLabel: z2.string().trim().min(1).max(60),
+  lineTotalLabel: z2.string().trim().min(1).max(60)
+});
+var sendReceiptSchema = z2.object({
+  businessId: z2.string().trim().min(1).max(128).regex(BUSINESS_ID_REGEX),
+  saleId: z2.string().trim().min(1).max(128),
+  receiptNumber: z2.string().trim().min(1).max(64),
+  businessName: z2.string().trim().min(1).max(120),
+  businessSubtitle: z2.string().trim().max(160).optional(),
+  businessPhone: z2.string().trim().max(40).optional(),
+  businessLocation: z2.string().trim().max(160).optional(),
+  businessLogoUrl: z2.string().trim().max(1200).optional(),
+  customerName: z2.string().trim().min(1).max(120),
+  customerPhone: z2.string().trim().min(5).max(32),
+  dialCode: z2.string().trim().max(8).optional(),
+  saleDate: z2.string().trim().min(4).max(32),
+  saleDateTime: z2.string().trim().max(64).optional(),
+  timezone: z2.string().trim().max(64).optional(),
+  paymentStatus: z2.enum(["paid", "partial", "unpaid"]),
+  paymentMethodLabel: z2.string().trim().min(1).max(60),
+  items: z2.array(receiptItemSchema).min(1).max(100),
+  subtotalLabel: z2.string().trim().min(1).max(60),
+  discountLabel: z2.string().trim().max(60).optional(),
+  taxLabel: z2.string().trim().max(60).optional(),
+  totalLabel: z2.string().trim().min(1).max(60),
+  amountPaidLabel: z2.string().trim().min(1).max(60),
+  balanceDueLabel: z2.string().trim().max(60).optional(),
+  dueDate: z2.string().trim().max(32).optional(),
+  notes: z2.string().trim().max(500).optional(),
+  consentGranted: z2.boolean(),
+  attachPdf: z2.boolean().optional(),
+  language: z2.string().trim().max(16).optional(),
+  idempotencyKey: z2.string().trim().max(160).optional()
+});
+var sendDebtSchema = z2.object({
+  businessId: z2.string().trim().min(1).max(128).regex(BUSINESS_ID_REGEX),
+  debtId: z2.string().trim().min(1).max(128),
+  kind: z2.enum(["reminder", "payment_confirmation"]).default("reminder"),
+  businessName: z2.string().trim().min(1).max(120),
+  debtorName: z2.string().trim().min(1).max(120),
+  customerPhone: z2.string().trim().min(5).max(32),
+  dialCode: z2.string().trim().max(8).optional(),
+  remainingBalanceLabel: z2.string().trim().min(1).max(60),
+  dueDate: z2.string().trim().max(32).optional(),
+  isOverdue: z2.boolean().optional(),
+  daysDelta: z2.number().finite().optional(),
+  invoiceNumber: z2.string().trim().max(64).optional(),
+  customNote: z2.string().trim().max(240).optional(),
+  amountPaidLabel: z2.string().trim().max(60).optional(),
+  isSettled: z2.boolean().optional(),
+  paymentDate: z2.string().trim().max(32).optional(),
+  paymentMethodLabel: z2.string().trim().max(60).optional(),
+  consentGranted: z2.boolean(),
+  language: z2.string().trim().max(16).optional(),
+  idempotencyKey: z2.string().trim().max(160).optional()
+});
+var sendInventorySchema = z2.object({
+  businessId: z2.string().trim().min(1).max(128).regex(BUSINESS_ID_REGEX),
+  businessName: z2.string().trim().min(1).max(120),
+  customerPhone: z2.string().trim().min(5).max(32),
+  dialCode: z2.string().trim().max(8).optional(),
+  recipientName: z2.string().trim().max(120).optional(),
+  title: z2.string().trim().max(120).optional(),
+  note: z2.string().trim().max(240).optional(),
+  relatedEntityId: z2.string().trim().max(128).optional(),
+  items: z2.array(
+    z2.object({
+      name: z2.string().trim().min(1).max(140),
+      quantity: z2.number().finite().min(0),
+      unit: z2.string().trim().max(32).optional(),
+      priceLabel: z2.string().trim().min(1).max(60)
+    })
+  ).min(1).max(60),
+  consentGranted: z2.boolean(),
+  language: z2.string().trim().max(16).optional(),
+  idempotencyKey: z2.string().trim().max(160).optional()
+});
+var sendConnectMessageSchema = z2.object({
+  businessId: z2.string().trim().min(1).max(128).regex(BUSINESS_ID_REGEX),
+  businessName: z2.string().trim().max(120).optional(),
+  conversationId: z2.string().trim().max(160).optional(),
+  customerPhone: z2.string().trim().min(5).max(32),
+  dialCode: z2.string().trim().max(8).optional(),
+  customerName: z2.string().trim().max(120).optional(),
+  text: z2.string().trim().max(2e3).optional(),
+  mediaUrl: z2.string().trim().url().max(1200).optional(),
+  mediaType: z2.enum(["document", "image"]).optional(),
+  filename: z2.string().trim().max(140).optional(),
+  messageMode: z2.enum(["auto", "text", "template"]).optional(),
+  consentGranted: z2.boolean(),
+  language: z2.string().trim().max(16).optional(),
+  idempotencyKey: z2.string().trim().max(160).optional()
+});
+var retryMessageSchema = z2.object({
+  businessId: z2.string().trim().min(1).max(128).regex(BUSINESS_ID_REGEX)
+});
 var optOutSchema = z2.object({
-  businessId: z2.string().trim().min(1).max(128).regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  businessId: z2.string().trim().min(1).max(128).regex(BUSINESS_ID_REGEX),
   customerPhone: z2.string().trim().min(5).max(32),
   dialCode: z2.string().trim().max(8).optional(),
   optedOut: z2.boolean(),
@@ -8078,7 +8855,7 @@ function sha256Hex2(raw) {
   return crypto3.createHash("sha256").update(raw, "utf8").digest("hex");
 }
 function buildMessageIdempotencyId(params) {
-  const seed = params.customKey ? `custom:${params.businessId}:${params.customKey}` : `${params.businessId}:${params.shipmentId}:${params.milestone}:${params.recipientDigits}`;
+  const seed = params.customKey ? `custom:${params.businessId}:${params.customKey}` : `${params.businessId}:${params.scopeKey}:${params.recipientDigits}`;
   return `wamsg_${sha256Hex2(seed).slice(0, 32)}`;
 }
 function buildContactDocId(businessId, phoneDigits) {
@@ -8115,6 +8892,17 @@ function encodeFsFields2(obj) {
     if (v !== void 0) fields[k] = encodeFsVal2(v);
   }
   return fields;
+}
+function isAllowedLogoUrl(rawUrl) {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === "res.cloudinary.com" || host === "firebasestorage.googleapis.com" || host.endsWith(".googleusercontent.com");
+  } catch {
+    return false;
+  }
 }
 function registerWhatsAppRoutes(app, ctx) {
   const fetchImpl = ctx.deps?.fetchFn ?? fetch;
@@ -8153,18 +8941,31 @@ function registerWhatsAppRoutes(app, ctx) {
     }
     return { token, account };
   };
-  const verifyLogisticsAccess = async (authToken, uid, businessId) => {
+  const verifyBusinessAccess = async (authToken, uid, businessId, requiredPerm) => {
     if (ctx.deps?.verifyBusinessAccess) {
-      return ctx.deps.verifyBusinessAccess(ctx.firestoreBase, authToken, uid, businessId, "logistics");
+      return ctx.deps.verifyBusinessAccess(
+        ctx.firestoreBase,
+        authToken,
+        uid,
+        businessId,
+        requiredPerm
+      );
     }
     return ctx.verifyBusinessMemberPermission(
       ctx.firestoreBase,
       authToken,
       uid,
       businessId,
-      "logistics",
+      requiredPerm,
       fetchImpl
     );
+  };
+  const verifyFinanceOrSalesAccess = async (authToken, uid, businessId) => {
+    const fin = await verifyBusinessAccess(authToken, uid, businessId, "finance");
+    if (fin.ok) return fin;
+    const sales = await verifyBusinessAccess(authToken, uid, businessId, "sales");
+    if (sales.ok) return sales;
+    return verifyBusinessAccess(authToken, uid, businessId, "customers");
   };
   const getAdminToken = async () => {
     if (ctx.deps?.getServiceAccessToken) {
@@ -8236,6 +9037,7 @@ function registerWhatsAppRoutes(app, ctx) {
     });
     if (!qRes.ok) return null;
     const rows = await qRes.json().catch(() => []);
+    if (!Array.isArray(rows)) return null;
     const hit = rows.find((r) => r.document?.name);
     if (!hit?.document?.fields) return null;
     const docId = hit.document.name.split("/").pop() || "";
@@ -8337,6 +9139,213 @@ function registerWhatsAppRoutes(app, ctx) {
       }
     );
   };
+  const loadConversationById = async (conversationId, authToken) => {
+    if (ctx.deps?.getConversationById) {
+      return ctx.deps.getConversationById(conversationId, authToken);
+    }
+    if (!authToken) return null;
+    const res = await fetchImpl(
+      `${ctx.firestoreBase}/documents/whatsapp_conversations/${encodeURIComponent(conversationId)}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${authToken}` }
+      }
+    );
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    if (!json?.fields) return null;
+    const decoded = ctx.decodeFirestoreFields(json.fields);
+    return {
+      ...decoded,
+      id: String(decoded.id || conversationId)
+    };
+  };
+  const upsertConversationRecord = async (record, authToken) => {
+    if (ctx.deps?.upsertConversationRecord) {
+      await ctx.deps.upsertConversationRecord(record, authToken);
+      return;
+    }
+    if (!authToken) return;
+    await fetchImpl(
+      `${ctx.firestoreBase}/documents/whatsapp_conversations/${encodeURIComponent(record.id)}`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({
+          fields: encodeFsFields2({
+            ...record,
+            createdAt: { __serverTimestamp: true },
+            updatedAt: { __serverTimestamp: true }
+          })
+        })
+      }
+    );
+  };
+  const listConversationsByBusiness = async (businessId, authToken) => {
+    if (ctx.deps?.listConversationsByBusiness) {
+      return ctx.deps.listConversationsByBusiness(businessId, authToken);
+    }
+    if (!authToken) return [];
+    const qRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: "whatsapp_conversations" }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: "businessId" },
+              op: "EQUAL",
+              value: { stringValue: businessId }
+            }
+          },
+          limit: 100
+        }
+      })
+    });
+    if (!qRes.ok) return [];
+    const rows = await qRes.json().catch(() => []);
+    if (!Array.isArray(rows)) return [];
+    return rows.filter((r) => r.document?.name && r.document?.fields).map((r) => {
+      const docId = r.document.name.split("/").pop() || "";
+      const decoded = ctx.decodeFirestoreFields(r.document.fields);
+      return {
+        ...decoded,
+        id: String(decoded.id || docId)
+      };
+    }).sort((a, b) => (b.lastMessageAtIso || "").localeCompare(a.lastMessageAtIso || ""));
+  };
+  const findConversationsByPhoneHash = async (phoneHash, authToken) => {
+    if (ctx.deps?.findConversationsByPhoneHash) {
+      return ctx.deps.findConversationsByPhoneHash(phoneHash, authToken);
+    }
+    if (!authToken || !phoneHash) return [];
+    const qRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: "whatsapp_conversations" }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: "customerPhoneHash" },
+              op: "EQUAL",
+              value: { stringValue: phoneHash }
+            }
+          },
+          limit: 15
+        }
+      })
+    });
+    if (!qRes.ok) return [];
+    const rows = await qRes.json().catch(() => []);
+    if (!Array.isArray(rows)) return [];
+    return rows.filter((r) => r.document?.name && r.document?.fields).map((r) => {
+      const docId = r.document.name.split("/").pop() || "";
+      const decoded = ctx.decodeFirestoreFields(r.document.fields);
+      return {
+        ...decoded,
+        id: String(decoded.id || docId)
+      };
+    }).sort((a, b) => (b.lastMessageAtIso || "").localeCompare(a.lastMessageAtIso || ""));
+  };
+  const listMessagesForFilter = async (params) => {
+    if (params.shipmentId && ctx.deps?.listMessagesByShipment) {
+      return ctx.deps.listMessagesByShipment(
+        params.shipmentId,
+        params.businessId,
+        params.authToken
+      );
+    }
+    if (ctx.deps?.listMessagesByEntity) {
+      return ctx.deps.listMessagesByEntity({
+        businessId: params.businessId,
+        relatedEntityType: params.relatedEntityType,
+        relatedEntityId: params.relatedEntityId,
+        conversationId: params.conversationId,
+        authToken: params.authToken
+      });
+    }
+    if (!params.authToken) return [];
+    const filters = [
+      {
+        fieldFilter: {
+          field: { fieldPath: "businessId" },
+          op: "EQUAL",
+          value: { stringValue: params.businessId }
+        }
+      }
+    ];
+    if (params.shipmentId) {
+      filters.push({
+        fieldFilter: {
+          field: { fieldPath: "shipmentId" },
+          op: "EQUAL",
+          value: { stringValue: params.shipmentId }
+        }
+      });
+    } else if (params.conversationId) {
+      filters.push({
+        fieldFilter: {
+          field: { fieldPath: "conversationId" },
+          op: "EQUAL",
+          value: { stringValue: params.conversationId }
+        }
+      });
+    } else if (params.relatedEntityId) {
+      filters.push({
+        fieldFilter: {
+          field: { fieldPath: "relatedEntityId" },
+          op: "EQUAL",
+          value: { stringValue: params.relatedEntityId }
+        }
+      });
+    }
+    const qRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${params.authToken}`
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: "whatsapp_messages" }],
+          where: filters.length === 1 ? filters[0] : {
+            compositeFilter: {
+              op: "AND",
+              filters
+            }
+          },
+          limit: 100
+        }
+      })
+    });
+    if (!qRes.ok) return [];
+    const rows = await qRes.json().catch(() => []);
+    if (!Array.isArray(rows)) return [];
+    return rows.filter((r) => r.document?.name && r.document?.fields).map((r) => {
+      const docId = r.document.name.split("/").pop() || "";
+      const decoded = ctx.decodeFirestoreFields(r.document.fields);
+      return {
+        ...decoded,
+        id: String(decoded.id || docId)
+      };
+    }).filter((msg) => {
+      if (params.relatedEntityType && msg.relatedEntityType && msg.relatedEntityType !== params.relatedEntityType) {
+        return false;
+      }
+      return true;
+    });
+  };
   const isWebhookProcessed = async (eventId, authToken) => {
     if (ctx.deps?.hasWebhookEventBeenProcessed) {
       return ctx.deps.hasWebhookEventBeenProcessed(eventId, authToken);
@@ -8376,7 +9385,82 @@ function registerWhatsAppRoutes(app, ctx) {
       }
     );
   };
-  const dispatchWhatsAppCloudMessage = async (params) => {
+  const uploadMediaToWhatsAppCloud = async (params) => {
+    try {
+      const form = new FormData();
+      form.append("messaging_product", "whatsapp");
+      form.append(
+        "file",
+        new Blob([Buffer.from(params.bytes)], { type: params.mimeType }),
+        params.filename
+      );
+      const endpoint = `https://graph.facebook.com/${params.cfg.apiVersion}/${encodeURIComponent(
+        params.cfg.phoneNumberId
+      )}/media`;
+      const res = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${params.cfg.accessToken}`
+        },
+        body: form
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.id) {
+        return {
+          ok: false,
+          error: json.error?.message || `Media upload returned HTTP ${res.status}`
+        };
+      }
+      return { ok: true, mediaId: String(json.id) };
+    } catch {
+      return { ok: false, error: "Failed to upload receipt PDF to Meta Cloud API." };
+    }
+  };
+  const fetchLogoBytesBestEffort = async (logoUrl) => {
+    if (!isAllowedLogoUrl(logoUrl)) return null;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      try {
+        const res = await fetchImpl(logoUrl, { signal: controller.signal });
+        if (!res.ok) return null;
+        const ct = String(res.headers.get("content-type") || "").toLowerCase();
+        if (!ct.includes("png") && !ct.includes("jpeg") && !ct.includes("jpg")) return null;
+        const arr = new Uint8Array(await res.arrayBuffer());
+        if (arr.byteLength === 0 || arr.byteLength > 15e5) return null;
+        return { bytes: arr, mimeType: ct };
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      return null;
+    }
+  };
+  const syncConversationAfterMessage = async (params) => {
+    if (!params.msg.conversationId) return;
+    const existing = await loadConversationById(params.msg.conversationId, params.authToken);
+    const nowIso = params.msg.updatedAtIso || new Date(nowFn()).toISOString();
+    const record = {
+      id: params.msg.conversationId,
+      businessId: params.msg.businessId,
+      ownerId: params.msg.ownerId,
+      customerPhoneE164: params.msg.recipientPhoneE164,
+      customerPhoneHash: params.msg.recipientPhoneHash,
+      customerName: params.customerName && params.customerName.trim() || existing?.customerName || maskPhoneForDisplay(params.msg.recipientPhoneE164),
+      optedOut: params.optedOut !== void 0 ? params.optedOut : Boolean(existing?.optedOut),
+      ...params.lastInboundAtIso || existing?.lastInboundAtIso ? { lastInboundAtIso: params.lastInboundAtIso || existing?.lastInboundAtIso } : {},
+      lastMessageAtIso: params.msg.createdAtIso || nowIso,
+      lastMessagePreview: String(params.previewText || "").replace(/\s+/g, " ").trim().slice(0, 140),
+      lastDirection: params.msg.direction === "inbound" ? "inbound" : "outbound",
+      lastCategory: params.msg.category,
+      lastStatus: params.msg.status,
+      unreadCount: params.incrementUnread ? Math.max(1, Number(existing?.unreadCount || 0) + 1) : Number(existing?.unreadCount || 0),
+      ...existing?.linkedCustomerId ? { linkedCustomerId: existing.linkedCustomerId } : {},
+      updatedAtIso: nowIso
+    };
+    await upsertConversationRecord(record, params.authToken);
+  };
+  const dispatchGenericWhatsAppPayload = async (params) => {
     if (!params.consentGranted) {
       return {
         httpStatus: 400,
@@ -8384,7 +9468,7 @@ function registerWhatsAppRoutes(app, ctx) {
           ok: false,
           sent: false,
           errorCode: "CONSENT_REQUIRED",
-          error: "Explicit customer WhatsApp notification consent is required before sending."
+          error: "Explicit customer WhatsApp consent is required before sending."
         }
       };
     }
@@ -8402,40 +9486,35 @@ function registerWhatsAppRoutes(app, ctx) {
       };
     }
     const phoneHash = sha256Hex2(e164);
+    const conversationId = buildWhatsAppConversationId(params.businessId, phoneHash);
     const contactId = buildContactDocId(params.businessId, digits);
     const globalContactId = buildContactDocId(void 0, digits);
-    const [bizContact, globalContact] = await Promise.all([
+    const [bizContact, globalContact] = params.existingContactOpts ? [null, null] : await Promise.all([
       loadContactRecord(contactId, params.authToken),
       loadContactRecord(globalContactId, params.authToken)
     ]);
-    if (bizContact?.optedOut || globalContact?.optedOut) {
-      const msgId2 = buildMessageIdempotencyId({
-        businessId: params.businessId,
-        shipmentId: params.shipment.id,
-        milestone: params.milestone,
-        recipientDigits: digits,
-        customKey: params.customIdempotencyKey
-      });
+    const optedOut = params.existingContactOpts ? params.existingContactOpts.optedOut : Boolean(bizContact?.optedOut || globalContact?.optedOut);
+    const msgId = buildMessageIdempotencyId({
+      businessId: params.businessId,
+      scopeKey: params.idempotencyScopeKey,
+      recipientDigits: digits,
+      customKey: params.customIdempotencyKey
+    });
+    if (optedOut) {
       return {
         httpStatus: 409,
         body: {
           ok: false,
           sent: false,
           optedOut: true,
-          messageId: msgId2,
+          messageId: msgId,
+          conversationId,
           status: "opted_out_blocked",
           errorCode: "RECIPIENT_OPTED_OUT",
           error: "Recipient has opted out of WhatsApp updates (STOP)."
         }
       };
     }
-    const msgId = buildMessageIdempotencyId({
-      businessId: params.businessId,
-      shipmentId: params.shipment.id,
-      milestone: params.milestone,
-      recipientDigits: digits,
-      customKey: params.customIdempotencyKey
-    });
     const existingMsg = await loadMessageById(msgId, params.authToken);
     if (existingMsg && (existingMsg.status === "sent" || existingMsg.status === "delivered" || existingMsg.status === "read")) {
       return {
@@ -8445,10 +9524,13 @@ function registerWhatsAppRoutes(app, ctx) {
           sent: true,
           duplicatePrevented: true,
           messageId: existingMsg.id,
+          conversationId,
           wamid: existingMsg.wamid,
           status: existingMsg.status,
-          templateName: existingMsg.templateName
-        }
+          templateName: existingMsg.templateName,
+          withinServiceWindow: existingMsg.withinServiceWindow
+        },
+        record: existingMsg
       };
     }
     const cfgStatus = getWhatsAppConfigStatus(params.cfg);
@@ -8465,12 +9547,179 @@ function registerWhatsAppRoutes(app, ctx) {
         }
       };
     }
-    const trackingUpper = String(params.shipment.trackingCode || "").trim().toUpperCase();
-    const resolvedPublicUrl = params.publicUrl && /^https:\/\//i.test(params.publicUrl) ? params.publicUrl : `${params.cfg.appUrl}/track/${encodeURIComponent(trackingUpper)}`;
-    const routeLabel = params.routeLabel || `${params.shipment.origin} -> ${params.shipment.destination}`;
+    const nowIso = new Date(nowFn()).toISOString();
+    const endpoint = `https://graph.facebook.com/${params.cfg.apiVersion}/${encodeURIComponent(
+      params.cfg.phoneNumberId
+    )}/messages`;
+    const buildRecord = (status, opts) => ({
+      id: msgId,
+      businessId: params.businessId,
+      ownerId: params.ownerId,
+      category: params.category,
+      direction: "outbound",
+      conversationId,
+      relatedEntityType: params.relatedEntityType,
+      relatedEntityId: params.relatedEntityId,
+      ...params.customerName ? { recipientName: params.customerName } : {},
+      recipientPhoneE164: e164,
+      recipientPhoneHash: phoneHash,
+      templateName: params.templateName,
+      messageType: params.messageType,
+      ...params.bodyText ? { bodyText: params.bodyText.slice(0, 2e3) } : {},
+      ...params.mediaUrl ? { mediaUrl: params.mediaUrl } : {},
+      ...params.mediaType ? { mediaType: params.mediaType } : {},
+      ...params.mediaId ? { mediaId: params.mediaId } : {},
+      ...params.filename ? { filename: params.filename } : {},
+      ...params.receiptNumber ? { receiptNumber: params.receiptNumber } : {},
+      ...params.amountLabel ? { amountLabel: params.amountLabel } : {},
+      ...opts?.wamid ? { wamid: opts.wamid } : {},
+      status,
+      consentGranted: true,
+      withinServiceWindow: params.withinServiceWindow,
+      sentByUid: params.callerUid,
+      ...opts?.errorCode ? { errorCode: opts.errorCode } : {},
+      ...opts?.errorMessage ? { errorMessage: opts.errorMessage } : {},
+      ...params.extraRecordFields || {},
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso
+    });
+    let metaRes;
+    try {
+      metaRes = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${params.cfg.accessToken}`
+        },
+        body: JSON.stringify(params.metaRequestBody)
+      });
+    } catch {
+      const failRecord = buildRecord("failed", {
+        errorCode: "META_NETWORK_ERROR",
+        errorMessage: "Unable to reach Meta Graph API."
+      });
+      await saveMessageRecord(failRecord, params.authToken);
+      await syncConversationAfterMessage({
+        msg: failRecord,
+        customerName: params.customerName,
+        previewText: params.bodyText || params.filename || params.templateName,
+        lastInboundAtIso: params.existingContactOpts?.lastInboundAtIso || bizContact?.lastInboundAtIso || globalContact?.lastInboundAtIso,
+        authToken: params.authToken
+      });
+      return {
+        httpStatus: 502,
+        body: {
+          ok: false,
+          sent: false,
+          messageId: msgId,
+          conversationId,
+          status: "failed",
+          errorCode: "META_NETWORK_ERROR",
+          error: "Unable to reach Meta WhatsApp Cloud API."
+        },
+        record: failRecord
+      };
+    }
+    const metaJson = await metaRes.json().catch(() => ({}));
+    if (!metaRes.ok || !metaJson.messages?.[0]?.id) {
+      const errCode = String(metaJson.error?.code || metaRes.status || "META_API_ERROR");
+      const errMsg = String(
+        metaJson.error?.message || `Meta WhatsApp API returned HTTP ${metaRes.status}.`
+      ).slice(0, 300);
+      const failRecord = buildRecord("failed", { errorCode: errCode, errorMessage: errMsg });
+      await saveMessageRecord(failRecord, params.authToken);
+      await syncConversationAfterMessage({
+        msg: failRecord,
+        customerName: params.customerName,
+        previewText: params.bodyText || params.filename || params.templateName,
+        lastInboundAtIso: params.existingContactOpts?.lastInboundAtIso || bizContact?.lastInboundAtIso || globalContact?.lastInboundAtIso,
+        authToken: params.authToken
+      });
+      return {
+        httpStatus: metaRes.status >= 400 && metaRes.status < 500 ? metaRes.status : 502,
+        body: {
+          ok: false,
+          sent: false,
+          messageId: msgId,
+          conversationId,
+          status: "failed",
+          errorCode: errCode,
+          error: errMsg
+        },
+        record: failRecord
+      };
+    }
+    const wamid = String(metaJson.messages[0].id);
+    const successRecord = buildRecord("sent", { wamid });
+    await saveMessageRecord(successRecord, params.authToken);
+    await syncConversationAfterMessage({
+      msg: successRecord,
+      customerName: params.customerName,
+      previewText: params.bodyText || params.filename || params.templateName,
+      lastInboundAtIso: params.existingContactOpts?.lastInboundAtIso || bizContact?.lastInboundAtIso || globalContact?.lastInboundAtIso,
+      authToken: params.authToken
+    });
+    return {
+      httpStatus: 200,
+      body: {
+        ok: true,
+        sent: true,
+        messageId: msgId,
+        conversationId,
+        wamid,
+        status: "sent",
+        templateName: successRecord.templateName,
+        withinServiceWindow: params.withinServiceWindow,
+        recipientMasked: maskPhoneForDisplay(e164)
+      },
+      record: successRecord
+    };
+  };
+  const dispatchWhatsAppCloudMessage = async (params) => {
+    const e164 = normalizeWhatsAppPhone(params.customerPhone, params.dialCode);
+    const digits = formatWhatsAppPhoneDigits(params.customerPhone, params.dialCode);
+    if (!params.consentGranted) {
+      return {
+        httpStatus: 400,
+        body: {
+          ok: false,
+          sent: false,
+          errorCode: "CONSENT_REQUIRED",
+          error: "Explicit customer WhatsApp notification consent is required before sending."
+        }
+      };
+    }
+    if (!e164 || !digits) {
+      return {
+        httpStatus: 400,
+        body: {
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_WHATSAPP_PHONE",
+          error: "Valid customer WhatsApp phone number in international format is required."
+        }
+      };
+    }
+    const contactId = buildContactDocId(params.businessId, digits);
+    const globalContactId = buildContactDocId(void 0, digits);
+    const [bizContact, globalContact] = await Promise.all([
+      loadContactRecord(contactId, params.authToken),
+      loadContactRecord(globalContactId, params.authToken)
+    ]);
     const lastInboundIso = bizContact?.lastInboundAtIso || globalContact?.lastInboundAtIso;
     const within24h = isWithinCustomerServiceWindow(lastInboundIso, nowFn());
     const useFreeformText = params.messageMode === "text" && within24h;
+    const trackingUpper = String(params.shipment.trackingCode || "").trim().toUpperCase();
+    const resolvedPublicUrl = params.publicUrl && /^https:\/\//i.test(params.publicUrl) ? params.publicUrl : `${params.cfg.appUrl}/track/${encodeURIComponent(trackingUpper)}`;
+    const routeLabel = params.routeLabel || `${params.shipment.origin} -> ${params.shipment.destination}`;
+    const previewBody = buildWhatsAppTrackingTextMessage({
+      businessName: params.businessName,
+      recipientName: params.recipientName || params.shipment.recipientName,
+      trackingCode: trackingUpper,
+      routeLabel,
+      trackingUrl: resolvedPublicUrl,
+      language: params.language
+    });
     const templateName = WHATSAPP_TEMPLATE_NAMES[params.milestone];
     const metaRequestBody = useFreeformText ? {
       messaging_product: "whatsapp",
@@ -8479,14 +9728,7 @@ function registerWhatsAppRoutes(app, ctx) {
       type: "text",
       text: {
         preview_url: true,
-        body: buildWhatsAppTrackingTextMessage({
-          businessName: params.businessName,
-          recipientName: params.recipientName || params.shipment.recipientName,
-          trackingCode: trackingUpper,
-          routeLabel,
-          trackingUrl: resolvedPublicUrl,
-          language: params.language
-        })
+        body: previewBody
       }
     } : buildWhatsAppTemplatePayload({
       milestone: params.milestone,
@@ -8499,126 +9741,38 @@ function registerWhatsAppRoutes(app, ctx) {
       trackingUrl: resolvedPublicUrl,
       language: params.language
     });
-    const nowIso = new Date(nowFn()).toISOString();
-    const endpoint = `https://graph.facebook.com/${params.cfg.apiVersion}/${encodeURIComponent(
-      params.cfg.phoneNumberId
-    )}/messages`;
-    let metaRes;
-    try {
-      metaRes = await fetchImpl(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${params.cfg.accessToken}`
-        },
-        body: JSON.stringify(metaRequestBody)
-      });
-    } catch {
-      const failRecord = {
-        id: msgId,
-        businessId: params.businessId,
-        ownerId: params.ownerId,
-        shipmentId: params.shipment.id,
-        trackingCode: trackingUpper,
-        milestone: params.milestone,
-        recipientPhoneE164: e164,
-        recipientPhoneHash: phoneHash,
-        templateName: useFreeformText ? "freeform_24h_text" : templateName,
-        messageType: useFreeformText ? "text" : "template",
-        status: "failed",
-        consentGranted: true,
-        sentByUid: params.callerUid,
-        publicUrl: resolvedPublicUrl,
-        errorCode: "META_NETWORK_ERROR",
-        errorMessage: "Unable to reach Meta Graph API.",
-        createdAtIso: nowIso,
-        updatedAtIso: nowIso
-      };
-      await saveMessageRecord(failRecord, params.authToken);
-      return {
-        httpStatus: 502,
-        body: {
-          ok: false,
-          sent: false,
-          messageId: msgId,
-          status: "failed",
-          errorCode: "META_NETWORK_ERROR",
-          error: "Unable to reach Meta WhatsApp Cloud API."
-        }
-      };
-    }
-    const metaJson = await metaRes.json().catch(() => ({}));
-    if (!metaRes.ok || !metaJson.messages?.[0]?.id) {
-      const errCode = String(metaJson.error?.code || metaRes.status || "META_API_ERROR");
-      const errMsg = String(
-        metaJson.error?.message || `Meta WhatsApp API returned HTTP ${metaRes.status}.`
-      ).slice(0, 300);
-      const failRecord = {
-        id: msgId,
-        businessId: params.businessId,
-        ownerId: params.ownerId,
-        shipmentId: params.shipment.id,
-        trackingCode: trackingUpper,
-        milestone: params.milestone,
-        recipientPhoneE164: e164,
-        recipientPhoneHash: phoneHash,
-        templateName: useFreeformText ? "freeform_24h_text" : templateName,
-        messageType: useFreeformText ? "text" : "template",
-        status: "failed",
-        consentGranted: true,
-        sentByUid: params.callerUid,
-        publicUrl: resolvedPublicUrl,
-        errorCode: errCode,
-        errorMessage: errMsg,
-        createdAtIso: nowIso,
-        updatedAtIso: nowIso
-      };
-      await saveMessageRecord(failRecord, params.authToken);
-      return {
-        httpStatus: metaRes.status >= 400 && metaRes.status < 500 ? metaRes.status : 502,
-        body: {
-          ok: false,
-          sent: false,
-          messageId: msgId,
-          status: "failed",
-          errorCode: errCode,
-          error: errMsg
-        }
-      };
-    }
-    const wamid = String(metaJson.messages[0].id);
-    const successRecord = {
-      id: msgId,
-      businessId: params.businessId,
+    const outcome = await dispatchGenericWhatsAppPayload({
+      cfg: params.cfg,
+      authToken: params.authToken,
+      callerUid: params.callerUid,
       ownerId: params.ownerId,
-      shipmentId: params.shipment.id,
-      trackingCode: trackingUpper,
-      milestone: params.milestone,
-      recipientPhoneE164: e164,
-      recipientPhoneHash: phoneHash,
-      templateName: useFreeformText ? "freeform_24h_text" : templateName,
+      businessId: params.businessId,
+      category: params.milestone === "shipment_created" ? "tracking_link" : "tracking_milestone",
+      relatedEntityType: "shipment",
+      relatedEntityId: params.shipment.id,
+      customerPhone: params.customerPhone,
+      dialCode: params.dialCode,
+      customerName: params.recipientName || params.shipment.recipientName,
+      consentGranted: params.consentGranted,
+      idempotencyScopeKey: `${params.shipment.id}:${params.milestone}`,
+      customIdempotencyKey: params.customIdempotencyKey,
       messageType: useFreeformText ? "text" : "template",
-      wamid,
-      status: "sent",
-      consentGranted: true,
-      sentByUid: params.callerUid,
-      publicUrl: resolvedPublicUrl,
-      createdAtIso: nowIso,
-      updatedAtIso: nowIso
-    };
-    await saveMessageRecord(successRecord, params.authToken);
-    return {
-      httpStatus: 200,
-      body: {
-        ok: true,
-        sent: true,
-        messageId: msgId,
-        wamid,
-        status: "sent",
-        templateName: successRecord.templateName,
-        recipientMasked: maskPhoneForDisplay(e164)
+      templateName: useFreeformText ? "freeform_24h_text" : templateName,
+      bodyText: previewBody,
+      withinServiceWindow: within24h,
+      metaRequestBody,
+      existingContactOpts: {
+        optedOut: Boolean(bizContact?.optedOut || globalContact?.optedOut),
+        lastInboundAtIso: lastInboundIso
+      },
+      extraRecordFields: {
+        shipmentId: params.shipment.id,
+        trackingCode: trackingUpper,
+        milestone: params.milestone,
+        publicUrl: resolvedPublicUrl
       }
-    };
+    });
+    return { httpStatus: outcome.httpStatus, body: outcome.body };
   };
   app.get("/api/whatsapp/config", async (req, res) => {
     const caller = await requireVerifiedCaller(req, res);
@@ -8686,10 +9840,11 @@ function registerWhatsAppRoutes(app, ctx) {
         });
         return;
       }
-      const accessCheck = await verifyLogisticsAccess(
+      const accessCheck = await verifyBusinessAccess(
         caller.token,
         caller.account.uid,
-        parsed.data.businessId
+        parsed.data.businessId,
+        "logistics"
       );
       if (accessCheck.ok === false) {
         res.status(accessCheck.status).json({
@@ -8768,10 +9923,11 @@ function registerWhatsAppRoutes(app, ctx) {
       const isAssignedDriver = shipment.assignedDriverUid && shipment.assignedDriverUid === caller.account.uid || shipment.assignedDriverEmail && shipment.assignedDriverEmail.toLowerCase() === caller.account.email.toLowerCase();
       let ownerId = shipment.ownerId;
       if (!isAssignedDriver) {
-        const accessCheck = await verifyLogisticsAccess(
+        const accessCheck = await verifyBusinessAccess(
           caller.token,
           caller.account.uid,
-          parsed.data.businessId
+          parsed.data.businessId,
+          "logistics"
         );
         if (accessCheck.ok === false) {
           res.status(accessCheck.status).json({
@@ -8815,6 +9971,838 @@ function registerWhatsAppRoutes(app, ctx) {
       });
     }
   });
+  app.post("/api/whatsapp/send-receipt", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = sendReceiptSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_REQUEST",
+          error: "Valid sale receipt details, customerPhone, and consentGranted are required."
+        });
+        return;
+      }
+      const d = parsed.data;
+      const accessCheck = await verifyBusinessAccess(
+        caller.token,
+        caller.account.uid,
+        d.businessId,
+        "sales"
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({
+          ok: false,
+          sent: false,
+          errorCode: "FORBIDDEN",
+          error: accessCheck.error
+        });
+        return;
+      }
+      const digits = formatWhatsAppPhoneDigits(d.customerPhone, d.dialCode);
+      const e164 = normalizeWhatsAppPhone(d.customerPhone, d.dialCode);
+      if (!digits || !e164) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_WHATSAPP_PHONE",
+          error: "Valid customer WhatsApp phone number is required."
+        });
+        return;
+      }
+      const contactId = buildContactDocId(d.businessId, digits);
+      const globalContactId = buildContactDocId(void 0, digits);
+      const [bizContact, globalContact] = await Promise.all([
+        loadContactRecord(contactId, caller.token),
+        loadContactRecord(globalContactId, caller.token)
+      ]);
+      const lastInboundIso = bizContact?.lastInboundAtIso || globalContact?.lastInboundAtIso;
+      const within24h = isWithinCustomerServiceWindow(lastInboundIso, nowFn());
+      const optedOut = Boolean(bizContact?.optedOut || globalContact?.optedOut);
+      const summaryBody = buildWhatsAppReceiptTextMessage({
+        businessName: d.businessName,
+        receiptNumber: d.receiptNumber,
+        customerName: d.customerName,
+        customerPhone: e164,
+        saleDate: d.saleDate,
+        saleTimeLabel: d.saleDateTime,
+        paymentStatus: d.paymentStatus,
+        paymentMethodLabel: d.paymentMethodLabel,
+        items: d.items,
+        totalLabel: d.totalLabel,
+        amountPaidLabel: d.amountPaidLabel,
+        balanceDueLabel: d.balanceDueLabel,
+        language: d.language
+      });
+      const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+      const cfgStatus = getWhatsAppConfigStatus(cfg);
+      if (optedOut) {
+        res.status(409).json({
+          ok: false,
+          sent: false,
+          optedOut: true,
+          status: "opted_out_blocked",
+          errorCode: "RECIPIENT_OPTED_OUT",
+          error: "Customer has opted out of WhatsApp updates (STOP)."
+        });
+        return;
+      }
+      if (!cfgStatus.configured) {
+        res.status(503).json({
+          ok: false,
+          sent: false,
+          unconfigured: true,
+          errorCode: "WHATSAPP_NOT_CONFIGURED",
+          error: `WhatsApp Cloud API credentials are not configured (${cfgStatus.missingVars.join(", ")}).`,
+          missingVars: cfgStatus.missingVars
+        });
+        return;
+      }
+      const safeFilename = `${d.receiptNumber.replace(/[^a-zA-Z0-9_-]/g, "_")}_Receipt.pdf`;
+      let mediaId;
+      if (within24h && d.attachPdf !== false) {
+        const logoResult = await fetchLogoBytesBestEffort(d.businessLogoUrl);
+        const pdfBytes = await generateBrandedReceiptPdf({
+          businessName: d.businessName,
+          businessSubtitle: d.businessSubtitle,
+          businessPhone: d.businessPhone,
+          businessLocation: d.businessLocation,
+          logoBytes: logoResult?.bytes || null,
+          logoMimeType: logoResult?.mimeType || null,
+          receiptNumber: d.receiptNumber,
+          saleDate: d.saleDate,
+          saleDateTime: d.saleDateTime,
+          timezone: d.timezone,
+          customerName: d.customerName,
+          customerPhone: e164,
+          paymentStatus: d.paymentStatus,
+          paymentMethodLabel: d.paymentMethodLabel,
+          items: d.items,
+          subtotalLabel: d.subtotalLabel,
+          discountLabel: d.discountLabel,
+          taxLabel: d.taxLabel,
+          totalLabel: d.totalLabel,
+          amountPaidLabel: d.amountPaidLabel,
+          balanceDueLabel: d.balanceDueLabel,
+          dueDate: d.dueDate,
+          notes: d.notes,
+          language: d.language
+        });
+        const uploaded = await uploadMediaToWhatsAppCloud({
+          cfg,
+          bytes: pdfBytes,
+          mimeType: "application/pdf",
+          filename: safeFilename
+        });
+        if (uploaded.ok) {
+          mediaId = uploaded.mediaId;
+        }
+      }
+      const sendAsPdf = Boolean(within24h && mediaId);
+      const useFreeText = Boolean(within24h && !sendAsPdf);
+      const metaRequestBody = sendAsPdf ? {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: digits,
+        type: "document",
+        document: {
+          id: mediaId,
+          filename: safeFilename,
+          caption: summaryBody.slice(0, 1024)
+        }
+      } : useFreeText ? {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: digits,
+        type: "text",
+        text: { preview_url: false, body: summaryBody }
+      } : buildWhatsAppBusinessTemplatePayload({
+        templateKey: "receipt",
+        toDigits: digits,
+        language: d.language,
+        bodyParameters: [
+          d.customerName,
+          d.businessName,
+          d.receiptNumber,
+          d.totalLabel,
+          d.paymentStatus.toUpperCase()
+        ]
+      });
+      const outcome = await dispatchGenericWhatsAppPayload({
+        cfg,
+        authToken: caller.token,
+        callerUid: caller.account.uid,
+        ownerId: accessCheck.ownerId,
+        businessId: d.businessId,
+        category: "receipt",
+        relatedEntityType: "sale",
+        relatedEntityId: d.saleId,
+        customerPhone: d.customerPhone,
+        dialCode: d.dialCode,
+        customerName: d.customerName,
+        consentGranted: d.consentGranted,
+        idempotencyScopeKey: `receipt:${d.saleId}`,
+        customIdempotencyKey: d.idempotencyKey,
+        messageType: sendAsPdf ? "document" : useFreeText ? "text" : "template",
+        templateName: sendAsPdf ? "freeform_24h_pdf_receipt" : useFreeText ? "freeform_24h_text" : WHATSAPP_BUSINESS_TEMPLATE_NAMES.receipt,
+        bodyText: summaryBody,
+        mediaId,
+        mediaType: sendAsPdf ? "document" : void 0,
+        filename: sendAsPdf ? safeFilename : void 0,
+        receiptNumber: d.receiptNumber,
+        amountLabel: d.totalLabel,
+        withinServiceWindow: within24h,
+        metaRequestBody,
+        existingContactOpts: { optedOut, lastInboundAtIso: lastInboundIso }
+      });
+      res.status(outcome.httpStatus).json({
+        ...outcome.body,
+        pdfAttached: sendAsPdf
+      });
+    } catch (err) {
+      console.error("WhatsApp send-receipt error:", err instanceof Error ? err.message : "unknown");
+      res.status(500).json({
+        ok: false,
+        sent: false,
+        errorCode: "WHATSAPP_SERVER_ERROR",
+        error: "Unable to send WhatsApp business receipt."
+      });
+    }
+  });
+  app.post("/api/whatsapp/send-debt-reminder", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = sendDebtSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_REQUEST",
+          error: "Valid debt details, customerPhone, and consentGranted are required."
+        });
+        return;
+      }
+      const d = parsed.data;
+      const accessCheck = await verifyFinanceOrSalesAccess(
+        caller.token,
+        caller.account.uid,
+        d.businessId
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({
+          ok: false,
+          sent: false,
+          errorCode: "FORBIDDEN",
+          error: accessCheck.error
+        });
+        return;
+      }
+      const digits = formatWhatsAppPhoneDigits(d.customerPhone, d.dialCode);
+      if (!digits) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_WHATSAPP_PHONE",
+          error: "Valid customer WhatsApp phone number is required."
+        });
+        return;
+      }
+      const contactId = buildContactDocId(d.businessId, digits);
+      const globalContactId = buildContactDocId(void 0, digits);
+      const [bizContact, globalContact] = await Promise.all([
+        loadContactRecord(contactId, caller.token),
+        loadContactRecord(globalContactId, caller.token)
+      ]);
+      const lastInboundIso = bizContact?.lastInboundAtIso || globalContact?.lastInboundAtIso;
+      const within24h = isWithinCustomerServiceWindow(lastInboundIso, nowFn());
+      const optedOut = Boolean(bizContact?.optedOut || globalContact?.optedOut);
+      const isPaymentConfirm = d.kind === "payment_confirmation";
+      const todayYmd = new Date(nowFn()).toISOString().slice(0, 10);
+      const bodyText = isPaymentConfirm ? buildWhatsAppDebtPaymentConfirmTextMessage({
+        businessName: d.businessName,
+        debtorName: d.debtorName,
+        amountPaidLabel: d.amountPaidLabel || d.remainingBalanceLabel,
+        remainingBalanceLabel: d.remainingBalanceLabel,
+        isSettled: Boolean(d.isSettled),
+        paymentDate: d.paymentDate || todayYmd,
+        paymentMethodLabel: d.paymentMethodLabel,
+        invoiceNumber: d.invoiceNumber,
+        language: d.language
+      }) : buildWhatsAppDebtReminderTextMessage({
+        businessName: d.businessName,
+        debtorName: d.debtorName,
+        remainingBalanceLabel: d.remainingBalanceLabel,
+        dueDate: d.dueDate || todayYmd,
+        isOverdue: d.isOverdue,
+        daysDelta: d.daysDelta,
+        invoiceNumber: d.invoiceNumber,
+        customNote: d.customNote,
+        language: d.language
+      });
+      const templateKey = isPaymentConfirm ? "debt_payment_confirmation" : "debt_reminder";
+      const templateName = WHATSAPP_BUSINESS_TEMPLATE_NAMES[templateKey];
+      const metaRequestBody = within24h ? {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: digits,
+        type: "text",
+        text: { preview_url: false, body: bodyText }
+      } : buildWhatsAppBusinessTemplatePayload({
+        templateKey,
+        toDigits: digits,
+        language: d.language,
+        bodyParameters: isPaymentConfirm ? [
+          d.debtorName,
+          d.businessName,
+          d.amountPaidLabel || d.remainingBalanceLabel,
+          d.remainingBalanceLabel
+        ] : [
+          d.debtorName,
+          d.businessName,
+          d.remainingBalanceLabel,
+          d.dueDate || todayYmd
+        ]
+      });
+      const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+      const outcome = await dispatchGenericWhatsAppPayload({
+        cfg,
+        authToken: caller.token,
+        callerUid: caller.account.uid,
+        ownerId: accessCheck.ownerId,
+        businessId: d.businessId,
+        category: isPaymentConfirm ? "debt_payment_confirmation" : "debt_reminder",
+        relatedEntityType: "debt",
+        relatedEntityId: d.debtId,
+        customerPhone: d.customerPhone,
+        dialCode: d.dialCode,
+        customerName: d.debtorName,
+        consentGranted: d.consentGranted,
+        idempotencyScopeKey: isPaymentConfirm ? `debtpay:${d.debtId}:${todayYmd}:${d.amountPaidLabel || "paid"}` : `debtrem:${d.debtId}:${todayYmd}`,
+        customIdempotencyKey: d.idempotencyKey,
+        messageType: within24h ? "text" : "template",
+        templateName: within24h ? "freeform_24h_text" : templateName,
+        bodyText,
+        amountLabel: isPaymentConfirm ? d.amountPaidLabel : d.remainingBalanceLabel,
+        withinServiceWindow: within24h,
+        metaRequestBody,
+        existingContactOpts: { optedOut, lastInboundAtIso: lastInboundIso }
+      });
+      res.status(outcome.httpStatus).json(outcome.body);
+    } catch (err) {
+      console.error("WhatsApp send-debt-reminder error:", err instanceof Error ? err.message : "unknown");
+      res.status(500).json({
+        ok: false,
+        sent: false,
+        errorCode: "WHATSAPP_SERVER_ERROR",
+        error: "Unable to send WhatsApp debt notification."
+      });
+    }
+  });
+  app.post("/api/whatsapp/send-inventory", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = sendInventorySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_REQUEST",
+          error: "Valid inventory items, customerPhone, and consentGranted are required."
+        });
+        return;
+      }
+      const d = parsed.data;
+      const accessCheck = await verifyBusinessAccess(
+        caller.token,
+        caller.account.uid,
+        d.businessId,
+        "inventory"
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({
+          ok: false,
+          sent: false,
+          errorCode: "FORBIDDEN",
+          error: accessCheck.error
+        });
+        return;
+      }
+      const digits = formatWhatsAppPhoneDigits(d.customerPhone, d.dialCode);
+      if (!digits) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_WHATSAPP_PHONE",
+          error: "Valid recipient WhatsApp phone number is required."
+        });
+        return;
+      }
+      const contactId = buildContactDocId(d.businessId, digits);
+      const globalContactId = buildContactDocId(void 0, digits);
+      const [bizContact, globalContact] = await Promise.all([
+        loadContactRecord(contactId, caller.token),
+        loadContactRecord(globalContactId, caller.token)
+      ]);
+      const lastInboundIso = bizContact?.lastInboundAtIso || globalContact?.lastInboundAtIso;
+      const within24h = isWithinCustomerServiceWindow(lastInboundIso, nowFn());
+      const optedOut = Boolean(bizContact?.optedOut || globalContact?.optedOut);
+      const bodyText = buildWhatsAppInventoryShareTextMessage({
+        businessName: d.businessName,
+        title: d.title,
+        items: d.items,
+        note: d.note,
+        language: d.language
+      });
+      const metaRequestBody = within24h ? {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: digits,
+        type: "text",
+        text: { preview_url: false, body: bodyText }
+      } : buildWhatsAppBusinessTemplatePayload({
+        templateKey: "inventory_share",
+        toDigits: digits,
+        language: d.language,
+        bodyParameters: [
+          d.recipientName || "Customer",
+          d.businessName,
+          String(d.items.length),
+          d.items.slice(0, 5).map((it) => `${it.name} (${it.priceLabel})`).join(", ")
+        ]
+      });
+      const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+      const outcome = await dispatchGenericWhatsAppPayload({
+        cfg,
+        authToken: caller.token,
+        callerUid: caller.account.uid,
+        ownerId: accessCheck.ownerId,
+        businessId: d.businessId,
+        category: "inventory_share",
+        relatedEntityType: "inventory",
+        relatedEntityId: d.relatedEntityId || `inv_${d.businessId}`,
+        customerPhone: d.customerPhone,
+        dialCode: d.dialCode,
+        customerName: d.recipientName,
+        consentGranted: d.consentGranted,
+        idempotencyScopeKey: `inv:${d.relatedEntityId || sha256Hex2(bodyText).slice(0, 12)}`,
+        customIdempotencyKey: d.idempotencyKey,
+        messageType: within24h ? "text" : "template",
+        templateName: within24h ? "freeform_24h_text" : WHATSAPP_BUSINESS_TEMPLATE_NAMES.inventory_share,
+        bodyText,
+        withinServiceWindow: within24h,
+        metaRequestBody,
+        existingContactOpts: { optedOut, lastInboundAtIso: lastInboundIso }
+      });
+      res.status(outcome.httpStatus).json(outcome.body);
+    } catch (err) {
+      console.error("WhatsApp send-inventory error:", err instanceof Error ? err.message : "unknown");
+      res.status(500).json({
+        ok: false,
+        sent: false,
+        errorCode: "WHATSAPP_SERVER_ERROR",
+        error: "Unable to share inventory list via WhatsApp."
+      });
+    }
+  });
+  app.get("/api/whatsapp/conversations", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const businessId = String(req.query.businessId || "").trim();
+      if (!businessId || !BUSINESS_ID_REGEX.test(businessId)) {
+        res.status(400).json({ error: "Valid businessId is required." });
+        return;
+      }
+      const accessCheck = await verifyBusinessAccess(caller.token, caller.account.uid, businessId);
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ error: accessCheck.error });
+        return;
+      }
+      const conversations = await listConversationsByBusiness(businessId, caller.token);
+      res.json({ conversations });
+    } catch {
+      res.status(500).json({ error: "Unable to load WhatsApp conversations." });
+    }
+  });
+  app.get("/api/whatsapp/conversations/:conversationId/messages", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const conversationId = String(req.params.conversationId || "").trim();
+      const businessId = String(req.query.businessId || "").trim();
+      if (!conversationId || !businessId || !BUSINESS_ID_REGEX.test(businessId)) {
+        res.status(400).json({ error: "conversationId and businessId are required." });
+        return;
+      }
+      const accessCheck = await verifyBusinessAccess(caller.token, caller.account.uid, businessId);
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ error: accessCheck.error });
+        return;
+      }
+      const conv = await loadConversationById(conversationId, caller.token);
+      if (conv && conv.businessId !== businessId) {
+        res.status(403).json({ error: "Forbidden: Conversation belongs to another workspace." });
+        return;
+      }
+      const messages = (await listMessagesForFilter({
+        businessId,
+        conversationId,
+        authToken: caller.token
+      })).sort((a, b) => (a.createdAtIso || "").localeCompare(b.createdAtIso || ""));
+      let resolvedConv = conv;
+      if (conv && conv.unreadCount > 0 && req.query.markRead !== "0") {
+        resolvedConv = {
+          ...conv,
+          unreadCount: 0,
+          updatedAtIso: new Date(nowFn()).toISOString()
+        };
+        await upsertConversationRecord(resolvedConv, caller.token);
+      }
+      res.json({
+        conversation: resolvedConv,
+        withinServiceWindow: isWithinCustomerServiceWindow(resolvedConv?.lastInboundAtIso, nowFn()),
+        messages
+      });
+    } catch {
+      res.status(500).json({ error: "Unable to load WhatsApp conversation messages." });
+    }
+  });
+  app.post("/api/whatsapp/send-message", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const parsed = sendConnectMessageSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_REQUEST",
+          error: "Valid businessId, customerPhone, consentGranted, and message content are required."
+        });
+        return;
+      }
+      const d = parsed.data;
+      if (!d.text && !d.mediaUrl) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          errorCode: "EMPTY_MESSAGE",
+          error: "Message text or media attachment is required."
+        });
+        return;
+      }
+      const accessCheck = await verifyBusinessAccess(caller.token, caller.account.uid, d.businessId);
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({
+          ok: false,
+          sent: false,
+          errorCode: "FORBIDDEN",
+          error: accessCheck.error
+        });
+        return;
+      }
+      const e164 = normalizeWhatsAppPhone(d.customerPhone, d.dialCode);
+      const digits = formatWhatsAppPhoneDigits(d.customerPhone, d.dialCode);
+      if (!e164 || !digits) {
+        res.status(400).json({
+          ok: false,
+          sent: false,
+          errorCode: "INVALID_WHATSAPP_PHONE",
+          error: "Valid customer WhatsApp phone number is required."
+        });
+        return;
+      }
+      const phoneHash = sha256Hex2(e164);
+      const conversationId = d.conversationId || buildWhatsAppConversationId(d.businessId, phoneHash);
+      const [conv, bizContact, globalContact] = await Promise.all([
+        loadConversationById(conversationId, caller.token),
+        loadContactRecord(buildContactDocId(d.businessId, digits), caller.token),
+        loadContactRecord(buildContactDocId(void 0, digits), caller.token)
+      ]);
+      const lastInboundIso = conv?.lastInboundAtIso || bizContact?.lastInboundAtIso || globalContact?.lastInboundAtIso;
+      const within24h = isWithinCustomerServiceWindow(lastInboundIso, nowFn());
+      const optedOut = Boolean(bizContact?.optedOut || globalContact?.optedOut || conv?.optedOut);
+      const mode = d.messageMode || "auto";
+      if (mode === "text" && !within24h) {
+        res.status(409).json({
+          ok: false,
+          sent: false,
+          outsideServiceWindow: true,
+          conversationId,
+          errorCode: "OUTSIDE_24H_WINDOW",
+          error: "24-hour customer service window has closed. Send a template update to re-open the conversation."
+        });
+        return;
+      }
+      const useTemplate = mode === "template" || !within24h && mode === "auto";
+      let messageType = "text";
+      let metaRequestBody;
+      if (useTemplate) {
+        messageType = "template";
+        metaRequestBody = buildWhatsAppBusinessTemplatePayload({
+          templateKey: "connect_message",
+          toDigits: digits,
+          language: d.language,
+          bodyParameters: [
+            d.customerName || conv?.customerName || "Customer",
+            d.businessName || "NEXORA MAX Business",
+            d.text || d.filename || "New message from business"
+          ]
+        });
+      } else if (d.mediaUrl && d.mediaType === "image") {
+        messageType = "image";
+        metaRequestBody = {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: digits,
+          type: "image",
+          image: {
+            link: d.mediaUrl,
+            ...d.text ? { caption: d.text.slice(0, 1024) } : {}
+          }
+        };
+      } else if (d.mediaUrl && d.mediaType === "document") {
+        messageType = "document";
+        metaRequestBody = {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: digits,
+          type: "document",
+          document: {
+            link: d.mediaUrl,
+            ...d.filename ? { filename: d.filename } : {},
+            ...d.text ? { caption: d.text.slice(0, 1024) } : {}
+          }
+        };
+      } else {
+        messageType = "text";
+        metaRequestBody = {
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to: digits,
+          type: "text",
+          text: { preview_url: true, body: d.text || "" }
+        };
+      }
+      const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+      const outcome = await dispatchGenericWhatsAppPayload({
+        cfg,
+        authToken: caller.token,
+        callerUid: caller.account.uid,
+        ownerId: accessCheck.ownerId,
+        businessId: d.businessId,
+        category: "connect_message",
+        relatedEntityType: "conversation",
+        relatedEntityId: conversationId,
+        customerPhone: e164,
+        dialCode: d.dialCode,
+        customerName: d.customerName || conv?.customerName,
+        consentGranted: d.consentGranted,
+        idempotencyScopeKey: `connect:${conversationId}:${nowFn()}`,
+        customIdempotencyKey: d.idempotencyKey,
+        messageType,
+        templateName: useTemplate ? WHATSAPP_BUSINESS_TEMPLATE_NAMES.connect_message : "freeform_24h_text",
+        bodyText: d.text || d.filename || "",
+        mediaUrl: d.mediaUrl,
+        mediaType: d.mediaType,
+        filename: d.filename,
+        withinServiceWindow: within24h,
+        metaRequestBody,
+        existingContactOpts: { optedOut, lastInboundAtIso: lastInboundIso }
+      });
+      res.status(outcome.httpStatus).json(outcome.body);
+    } catch (err) {
+      console.error("WhatsApp send-message error:", err instanceof Error ? err.message : "unknown");
+      res.status(500).json({
+        ok: false,
+        sent: false,
+        errorCode: "WHATSAPP_SERVER_ERROR",
+        error: "Unable to send WhatsApp message."
+      });
+    }
+  });
+  app.post("/api/whatsapp/retry/:messageId", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const messageId = String(req.params.messageId || "").trim();
+      const parsed = retryMessageSchema.safeParse(req.body);
+      if (!messageId || !parsed.success) {
+        res.status(400).json({ ok: false, sent: false, errorCode: "INVALID_REQUEST", error: "messageId and businessId are required." });
+        return;
+      }
+      const accessCheck = await verifyBusinessAccess(
+        caller.token,
+        caller.account.uid,
+        parsed.data.businessId
+      );
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ ok: false, sent: false, errorCode: "FORBIDDEN", error: accessCheck.error });
+        return;
+      }
+      const existing = await loadMessageById(messageId, caller.token);
+      if (!existing || existing.businessId !== parsed.data.businessId) {
+        res.status(404).json({ ok: false, sent: false, errorCode: "MESSAGE_NOT_FOUND", error: "Message record not found." });
+        return;
+      }
+      if (existing.status !== "failed") {
+        res.status(409).json({
+          ok: false,
+          sent: existing.status === "sent" || existing.status === "delivered" || existing.status === "read",
+          status: existing.status,
+          errorCode: "RETRY_NOT_ALLOWED",
+          error: "Only failed WhatsApp messages can be retried."
+        });
+        return;
+      }
+      const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+      const cfgStatus = getWhatsAppConfigStatus(cfg);
+      if (!cfgStatus.configured) {
+        res.status(503).json({
+          ok: false,
+          sent: false,
+          unconfigured: true,
+          errorCode: "WHATSAPP_NOT_CONFIGURED",
+          error: `WhatsApp Cloud API credentials are not configured (${cfgStatus.missingVars.join(", ")}).`
+        });
+        return;
+      }
+      const digits = formatWhatsAppPhoneDigits(existing.recipientPhoneE164);
+      if (!digits) {
+        res.status(400).json({ ok: false, sent: false, errorCode: "INVALID_WHATSAPP_PHONE", error: "Invalid recipient phone." });
+        return;
+      }
+      const [bizContact, globalContact] = await Promise.all([
+        loadContactRecord(buildContactDocId(existing.businessId, digits), caller.token),
+        loadContactRecord(buildContactDocId(void 0, digits), caller.token)
+      ]);
+      if (bizContact?.optedOut || globalContact?.optedOut) {
+        res.status(409).json({
+          ok: false,
+          sent: false,
+          optedOut: true,
+          errorCode: "RECIPIENT_OPTED_OUT",
+          error: "Recipient has opted out (STOP)."
+        });
+        return;
+      }
+      const within24h = isWithinCustomerServiceWindow(
+        bizContact?.lastInboundAtIso || globalContact?.lastInboundAtIso,
+        nowFn()
+      );
+      const metaRequestBody = within24h && existing.bodyText ? {
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: digits,
+        type: "text",
+        text: { preview_url: Boolean(existing.publicUrl), body: existing.bodyText }
+      } : buildWhatsAppBusinessTemplatePayload({
+        templateKey: existing.category === "receipt" ? "receipt" : existing.category === "debt_reminder" ? "debt_reminder" : existing.category === "debt_payment_confirmation" ? "debt_payment_confirmation" : existing.category === "inventory_share" ? "inventory_share" : "connect_message",
+        toDigits: digits,
+        bodyParameters: [
+          existing.recipientName || "Customer",
+          existing.receiptNumber || existing.trackingCode || "NEXORA MAX",
+          existing.bodyText || existing.amountLabel || "Update"
+        ]
+      });
+      const endpoint = `https://graph.facebook.com/${cfg.apiVersion}/${encodeURIComponent(
+        cfg.phoneNumberId
+      )}/messages`;
+      const metaRes = await fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.accessToken}`
+        },
+        body: JSON.stringify(metaRequestBody)
+      });
+      const metaJson = await metaRes.json().catch(() => ({}));
+      const nowIso = new Date(nowFn()).toISOString();
+      if (!metaRes.ok || !metaJson.messages?.[0]?.id) {
+        const errCode = String(metaJson.error?.code || metaRes.status || "META_API_ERROR");
+        const errMsg = String(metaJson.error?.message || `Meta WhatsApp API returned HTTP ${metaRes.status}.`).slice(0, 300);
+        await updateMessageStatus(
+          existing.id,
+          {
+            status: "failed",
+            retryCount: Number(existing.retryCount || 0) + 1,
+            errorCode: errCode,
+            errorMessage: errMsg,
+            updatedAtIso: nowIso
+          },
+          caller.token
+        );
+        res.status(metaRes.status >= 400 && metaRes.status < 500 ? metaRes.status : 502).json({
+          ok: false,
+          sent: false,
+          messageId: existing.id,
+          status: "failed",
+          errorCode: errCode,
+          error: errMsg
+        });
+        return;
+      }
+      const wamid = String(metaJson.messages[0].id);
+      await updateMessageStatus(
+        existing.id,
+        {
+          status: "sent",
+          wamid,
+          retryCount: Number(existing.retryCount || 0) + 1,
+          errorCode: "",
+          errorMessage: "",
+          updatedAtIso: nowIso
+        },
+        caller.token
+      );
+      if (existing.conversationId) {
+        const conv = await loadConversationById(existing.conversationId, caller.token);
+        if (conv) {
+          await upsertConversationRecord({ ...conv, lastStatus: "sent", updatedAtIso: nowIso }, caller.token);
+        }
+      }
+      res.json({
+        ok: true,
+        sent: true,
+        messageId: existing.id,
+        wamid,
+        status: "sent"
+      });
+    } catch {
+      res.status(500).json({ ok: false, sent: false, errorCode: "WHATSAPP_SERVER_ERROR", error: "Retry failed." });
+    }
+  });
+  app.get("/api/whatsapp/entity-status", async (req, res) => {
+    try {
+      const caller = await requireVerifiedCaller(req, res);
+      if (!caller) return;
+      const businessId = String(req.query.businessId || "").trim();
+      const relatedEntityType = String(req.query.relatedEntityType || "").trim() || void 0;
+      const relatedEntityId = String(req.query.relatedEntityId || "").trim() || void 0;
+      if (!businessId || !BUSINESS_ID_REGEX.test(businessId)) {
+        res.status(400).json({ error: "Valid businessId is required." });
+        return;
+      }
+      const accessCheck = await verifyBusinessAccess(caller.token, caller.account.uid, businessId);
+      if (accessCheck.ok === false) {
+        res.status(accessCheck.status).json({ error: accessCheck.error });
+        return;
+      }
+      const messages = (await listMessagesForFilter({
+        businessId,
+        relatedEntityType,
+        relatedEntityId,
+        authToken: caller.token
+      })).sort((a, b) => (b.createdAtIso || "").localeCompare(a.createdAtIso || ""));
+      res.json({ messages });
+    } catch {
+      res.status(500).json({ error: "Unable to fetch WhatsApp entity logs." });
+    }
+  });
   app.post("/api/whatsapp/opt-out", async (req, res) => {
     try {
       const caller = await requireVerifiedCaller(req, res);
@@ -8824,7 +10812,7 @@ function registerWhatsAppRoutes(app, ctx) {
         res.status(400).json({ errorCode: "INVALID_REQUEST", error: "Invalid opt-out payload." });
         return;
       }
-      const accessCheck = await verifyLogisticsAccess(
+      const accessCheck = await verifyBusinessAccess(
         caller.token,
         caller.account.uid,
         parsed.data.businessId
@@ -8870,63 +10858,21 @@ function registerWhatsAppRoutes(app, ctx) {
         res.status(400).json({ error: "shipmentId and businessId are required." });
         return;
       }
-      const accessCheck = await verifyLogisticsAccess(caller.token, caller.account.uid, businessId);
+      const accessCheck = await verifyBusinessAccess(
+        caller.token,
+        caller.account.uid,
+        businessId,
+        "logistics"
+      );
       if (accessCheck.ok === false) {
         res.status(accessCheck.status).json({ error: accessCheck.error });
         return;
       }
-      if (ctx.deps?.listMessagesByShipment) {
-        const messages2 = await ctx.deps.listMessagesByShipment(shipmentId, businessId, caller.token);
-        res.json({ messages: messages2 });
-        return;
-      }
-      const qRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${caller.token}`
-        },
-        body: JSON.stringify({
-          structuredQuery: {
-            from: [{ collectionId: "whatsapp_messages" }],
-            where: {
-              compositeFilter: {
-                op: "AND",
-                filters: [
-                  {
-                    fieldFilter: {
-                      field: { fieldPath: "businessId" },
-                      op: "EQUAL",
-                      value: { stringValue: businessId }
-                    }
-                  },
-                  {
-                    fieldFilter: {
-                      field: { fieldPath: "shipmentId" },
-                      op: "EQUAL",
-                      value: { stringValue: shipmentId }
-                    }
-                  }
-                ]
-              }
-            },
-            limit: 40
-          }
-        })
-      });
-      if (!qRes.ok) {
-        res.json({ messages: [] });
-        return;
-      }
-      const rows = await qRes.json().catch(() => []);
-      const messages = rows.filter((r) => r.document?.name && r.document?.fields).map((r) => {
-        const docId = r.document.name.split("/").pop() || "";
-        const decoded = ctx.decodeFirestoreFields(r.document.fields);
-        return {
-          ...decoded,
-          id: String(decoded.id || docId)
-        };
-      }).sort((a, b) => (b.createdAtIso || "").localeCompare(a.createdAtIso || ""));
+      const messages = (await listMessagesForFilter({
+        businessId,
+        shipmentId,
+        authToken: caller.token
+      })).sort((a, b) => (b.createdAtIso || "").localeCompare(a.createdAtIso || ""));
       res.json({ messages });
     } catch {
       res.status(500).json({ error: "Unable to fetch WhatsApp delivery logs." });
@@ -8984,6 +10930,12 @@ function registerWhatsAppRoutes(app, ctx) {
         for (const change of entry.changes || []) {
           const value = change.value;
           if (!value) continue;
+          const profileNameByDigits = /* @__PURE__ */ new Map();
+          for (const c of value.contacts || []) {
+            const digits = String(c.wa_id || "").replace(/\D/g, "");
+            const nm = String(c.profile?.name || "").trim();
+            if (digits && nm) profileNameByDigits.set(digits, nm);
+          }
           for (const statusItem of value.statuses || []) {
             const wamid = String(statusItem.id || "").trim();
             const rawStatus = String(statusItem.status || "").trim().toLowerCase();
@@ -9010,6 +10962,15 @@ function registerWhatsAppRoutes(app, ctx) {
                 ).slice(0, 300);
               }
               await updateMessageStatus(existingMsg.id, updates, adminToken);
+              if (existingMsg.conversationId) {
+                const conv = await loadConversationById(existingMsg.conversationId, adminToken);
+                if (conv) {
+                  await upsertConversationRecord(
+                    { ...conv, lastStatus: mappedStatus, updatedAtIso: new Date(nowFn()).toISOString() },
+                    adminToken
+                  );
+                }
+              }
             }
             await markWebhookProcessed(
               eventId,
@@ -9030,28 +10991,71 @@ function registerWhatsAppRoutes(app, ctx) {
               continue;
             }
             const e164 = `+${fromDigits}`;
+            const phoneHash = sha256Hex2(e164);
             const nowIso = inbound.timestamp ? new Date(Number(inbound.timestamp) * 1e3 || nowFn()).toISOString() : new Date(nowFn()).toISOString();
-            const textBody = inbound.text?.body || "";
+            const rawType = String(inbound.type || "text").toLowerCase();
+            const textBody = inbound.text?.body || inbound.image?.caption || inbound.document?.caption || inbound.button?.text || inbound.interactive?.button_reply?.title || inbound.interactive?.list_reply?.title || (rawType === "image" ? "[Image received]" : rawType === "document" ? `[Document: ${inbound.document?.filename || "file"}]` : rawType === "audio" ? "[Voice message]" : `[${rawType}]`);
             const isOptOut = detectWhatsAppOptOutKeyword(textBody);
             const isOptIn = detectWhatsAppOptInKeyword(textBody);
+            const senderDisplay = profileNameByDigits.get(fromDigits);
             const globalContactId = buildContactDocId(void 0, fromDigits);
             const existingGlobal = await loadContactRecord(globalContactId, adminToken);
             const updatedContact = {
               id: globalContactId,
               phoneE164: e164,
-              phoneHash: sha256Hex2(e164),
+              phoneHash,
+              ...senderDisplay ? { customerName: senderDisplay } : {},
               optedOut: isOptOut ? true : isOptIn ? false : Boolean(existingGlobal?.optedOut),
               ...isOptOut ? { optedOutAtIso: nowIso, optedOutReason: "Customer replied STOP" } : {},
               lastInboundAtIso: nowIso,
               updatedAtIso: new Date(nowFn()).toISOString()
             };
             await upsertContactRecord(updatedContact, adminToken);
+            const matchingConvs = await findConversationsByPhoneHash(phoneHash, adminToken);
+            for (const conv of matchingConvs) {
+              const inboundMsgId = `wamsg_${sha256Hex2(`in:${conv.id}:${inboundId || nowIso}`).slice(0, 32)}`;
+              const inboundMsg = {
+                id: inboundMsgId,
+                businessId: conv.businessId,
+                ownerId: conv.ownerId,
+                category: "inbound",
+                direction: "inbound",
+                conversationId: conv.id,
+                relatedEntityType: "conversation",
+                relatedEntityId: conv.id,
+                recipientName: senderDisplay || conv.customerName,
+                recipientPhoneE164: e164,
+                recipientPhoneHash: phoneHash,
+                templateName: "inbound_customer_message",
+                messageType: rawType === "image" ? "image" : rawType === "document" ? "document" : "text",
+                bodyText: textBody.slice(0, 2e3),
+                ...inbound.document?.filename ? { filename: inbound.document.filename } : {},
+                ...inboundId ? { wamid: inboundId } : {},
+                status: "delivered",
+                consentGranted: !updatedContact.optedOut,
+                withinServiceWindow: true,
+                sentByUid: "whatsapp_customer",
+                createdAtIso: nowIso,
+                updatedAtIso: new Date(nowFn()).toISOString()
+              };
+              await saveMessageRecord(inboundMsg, adminToken);
+              await syncConversationAfterMessage({
+                msg: inboundMsg,
+                customerName: senderDisplay || conv.customerName,
+                previewText: textBody,
+                optedOut: updatedContact.optedOut,
+                lastInboundAtIso: nowIso,
+                incrementUnread: true,
+                authToken: adminToken
+              });
+            }
             await markWebhookProcessed(
               eventId,
               {
                 kind: "inbound",
-                phoneHash: sha256Hex2(e164),
-                optedOut: updatedContact.optedOut
+                phoneHash,
+                optedOut: updatedContact.optedOut,
+                conversationsMatched: matchingConvs.length
               },
               adminToken
             );
@@ -9070,6 +11074,798 @@ function registerWhatsAppRoutes(app, ctx) {
         errorCode: "WEBHOOK_PROCESSING_ERROR",
         error: "Unable to process WhatsApp webhook event."
       });
+    }
+  });
+}
+
+// api/_cloudinaryRoutes.ts
+import crypto4 from "node:crypto";
+import { z as z3 } from "zod";
+
+// shared/cloudinaryEngine.ts
+var CLOUDINARY_IMAGE_MIMES = /* @__PURE__ */ new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+  "image/heic",
+  "image/heif"
+]);
+var CLOUDINARY_VIDEO_MIMES = /* @__PURE__ */ new Set([
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/mov",
+  "video/x-m4v",
+  "video/3gpp"
+]);
+var CLOUDINARY_RAW_MIMES = /* @__PURE__ */ new Set([
+  "application/pdf",
+  "text/plain",
+  "text/csv",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+]);
+var CLOUDINARY_SCOPE_MAX_BYTES = {
+  profile_avatar: 10 * 1024 * 1024,
+  business_logo: 10 * 1024 * 1024,
+  business_cover: 10 * 1024 * 1024,
+  business_document: 10 * 1024 * 1024,
+  social_post_image: 10 * 1024 * 1024,
+  social_poster: 10 * 1024 * 1024,
+  social_post_video: 60 * 1024 * 1024,
+  social_status: 40 * 1024 * 1024,
+  marketplace_image: 10 * 1024 * 1024,
+  marketplace_video: 60 * 1024 * 1024,
+  chat_media: 40 * 1024 * 1024
+};
+var VALID_SCOPES = /* @__PURE__ */ new Set([
+  "profile_avatar",
+  "business_logo",
+  "business_cover",
+  "business_document",
+  "social_post_image",
+  "social_post_video",
+  "social_poster",
+  "social_status",
+  "marketplace_image",
+  "marketplace_video",
+  "chat_media"
+]);
+function isValidCloudinaryScope(value) {
+  return typeof value === "string" && VALID_SCOPES.has(value);
+}
+function sanitizeCloudinarySegment(input, fallback = "item", maxLen = 48) {
+  const cleaned = String(input || "").trim().replace(/[^a-zA-Z0-9_-]/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "");
+  if (!cleaned) return fallback;
+  return cleaned.slice(0, maxLen);
+}
+function normalizeCloudinaryMimeType(mimeType, fileName) {
+  const base = String(mimeType || "").split(";")[0].trim().toLowerCase();
+  if (base === "image/jpg") return "image/jpeg";
+  if (base === "video/x-m4v") return "video/mp4";
+  if (base === "video/mov") return "video/quicktime";
+  if (base && base !== "application/octet-stream") {
+    return base;
+  }
+  const ext = String(fileName || "").split(".").pop()?.trim().toLowerCase() || "";
+  switch (ext) {
+    case "jpg":
+    case "jpeg":
+    case "jfif":
+      return "image/jpeg";
+    case "png":
+      return "image/png";
+    case "webp":
+      return "image/webp";
+    case "gif":
+      return "image/gif";
+    case "avif":
+      return "image/avif";
+    case "heic":
+      return "image/heic";
+    case "heif":
+      return "image/heif";
+    case "mp4":
+    case "m4v":
+      return "video/mp4";
+    case "webm":
+      return "video/webm";
+    case "mov":
+      return "video/quicktime";
+    case "3gp":
+    case "3gpp":
+      return "video/3gpp";
+    case "pdf":
+      return "application/pdf";
+    case "doc":
+      return "application/msword";
+    case "docx":
+      return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    case "xls":
+      return "application/vnd.ms-excel";
+    case "xlsx":
+      return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    case "csv":
+      return "text/csv";
+    case "txt":
+      return "text/plain";
+    default:
+      return base || "";
+  }
+}
+function resolveCloudinaryResourceType(scope, mimeType, fileName) {
+  const normalized = normalizeCloudinaryMimeType(mimeType, fileName);
+  if (scope === "profile_avatar" || scope === "business_logo" || scope === "business_cover" || scope === "social_post_image" || scope === "social_poster" || scope === "marketplace_image") {
+    return CLOUDINARY_IMAGE_MIMES.has(normalized) ? "image" : null;
+  }
+  if (scope === "social_post_video" || scope === "marketplace_video") {
+    return CLOUDINARY_VIDEO_MIMES.has(normalized) ? "video" : null;
+  }
+  if (scope === "business_document") {
+    if (CLOUDINARY_IMAGE_MIMES.has(normalized)) return "image";
+    if (CLOUDINARY_RAW_MIMES.has(normalized)) return "raw";
+    return null;
+  }
+  if (scope === "social_status") {
+    if (CLOUDINARY_VIDEO_MIMES.has(normalized)) return "video";
+    if (CLOUDINARY_IMAGE_MIMES.has(normalized)) return "image";
+    return null;
+  }
+  if (scope === "chat_media") {
+    if (CLOUDINARY_IMAGE_MIMES.has(normalized)) return "image";
+    if (CLOUDINARY_VIDEO_MIMES.has(normalized)) return "video";
+    if (CLOUDINARY_RAW_MIMES.has(normalized)) return "raw";
+    return null;
+  }
+  return null;
+}
+function validateCloudinaryUploadRequest(input) {
+  if (!isValidCloudinaryScope(input.scope)) {
+    return {
+      valid: false,
+      errorCode: "INVALID_SCOPE",
+      reason: "Unsupported media upload scope."
+    };
+  }
+  const size = Number(input.sizeBytes);
+  if (!Number.isFinite(size) || size <= 0) {
+    return {
+      valid: false,
+      errorCode: "INVALID_SIZE",
+      reason: "File size must be a positive number."
+    };
+  }
+  const resourceType = resolveCloudinaryResourceType(input.scope, input.mimeType, input.fileName);
+  if (!resourceType) {
+    return {
+      valid: false,
+      errorCode: "UNSUPPORTED_MIME",
+      reason: `Unsupported file type "${input.mimeType || "unknown"}" for ${input.scope}.`
+    };
+  }
+  let maxSizeBytes = CLOUDINARY_SCOPE_MAX_BYTES[input.scope];
+  if (input.scope === "social_status" && resourceType === "image") {
+    maxSizeBytes = 10 * 1024 * 1024;
+  } else if (input.scope === "chat_media") {
+    maxSizeBytes = resourceType === "video" ? 40 * 1024 * 1024 : 10 * 1024 * 1024;
+  }
+  if (size > maxSizeBytes) {
+    const maxMb = Math.round(maxSizeBytes / (1024 * 1024) * 10) / 10;
+    return {
+      valid: false,
+      errorCode: "FILE_TOO_LARGE",
+      reason: `File exceeds maximum allowed size of ${maxMb} MB.`,
+      resourceType,
+      maxSizeBytes
+    };
+  }
+  return {
+    valid: true,
+    resourceType,
+    maxSizeBytes
+  };
+}
+function buildCloudinaryAssetFolder(baseFolder, scope, uid, businessId) {
+  const root = sanitizeCloudinarySegment(baseFolder || "nexoramax", "nexoramax", 32);
+  const safeUid = sanitizeCloudinarySegment(uid, "user", 64);
+  const safeBiz = businessId ? sanitizeCloudinarySegment(businessId, "biz", 64) : "";
+  switch (scope) {
+    case "profile_avatar":
+      return `${root}/users/${safeUid}/avatars`;
+    case "business_logo":
+      return `${root}/businesses/${safeBiz || safeUid}/logos`;
+    case "business_cover":
+      return `${root}/businesses/${safeBiz || safeUid}/covers`;
+    case "business_document":
+      return `${root}/businesses/${safeBiz || safeUid}/documents`;
+    case "marketplace_image":
+    case "marketplace_video":
+      return `${root}/marketplace/${safeUid}/${safeBiz || safeUid}`;
+    case "social_status":
+      return `${root}/social/${safeUid}/statuses`;
+    case "social_poster":
+      return `${root}/social/${safeUid}/posters`;
+    case "chat_media":
+      return `${root}/messaging/${safeUid}`;
+    case "social_post_video":
+    case "social_post_image":
+    default:
+      return `${root}/social/${safeUid}/posts`;
+  }
+}
+function buildCloudinaryCanonicalString(params) {
+  const excluded = /* @__PURE__ */ new Set(["file", "api_key", "resource_type", "signature", "cloud_name"]);
+  const entries = [];
+  for (const [key, raw] of Object.entries(params)) {
+    if (excluded.has(key)) continue;
+    if (raw === void 0 || raw === null) continue;
+    const value = String(raw).trim();
+    if (!value) continue;
+    entries.push([key, value]);
+  }
+  entries.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  return entries.map(([k, v]) => `${k}=${v}`).join("&");
+}
+function toCloudinaryAssetDocId(publicId) {
+  const normalized = String(publicId || "").trim().replace(/^\/+|\/+$/g, "").replace(/\//g, "__").replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (!normalized) return "";
+  if (normalized.length <= 128) return normalized;
+  return normalized.slice(normalized.length - 128);
+}
+function isCloudinaryUrl(url) {
+  const raw = String(url || "").trim();
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" && (parsed.hostname === "res.cloudinary.com" || parsed.hostname.endsWith(".cloudinary.com"));
+  } catch {
+    return false;
+  }
+}
+function parseCloudinaryUrlInfo(url) {
+  if (!isCloudinaryUrl(url)) return null;
+  try {
+    const parsed = new URL(url.trim());
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    if (segments.length < 4) return null;
+    const cloudName = segments[0];
+    const rtRaw = segments[1];
+    const resourceType = rtRaw === "video" ? "video" : rtRaw === "raw" ? "raw" : "image";
+    const uploadIdx = segments.indexOf("upload");
+    if (uploadIdx < 1 || uploadIdx + 1 >= segments.length) return null;
+    let rest = segments.slice(uploadIdx + 1);
+    const versionIdx = rest.findIndex((seg) => /^v\d+$/.test(seg));
+    if (versionIdx >= 0) {
+      rest = rest.slice(versionIdx + 1);
+    } else if (rest.length > 1 && rest[0].includes(",")) {
+      rest = rest.slice(1);
+    }
+    if (rest.length === 0) return null;
+    const joined = rest.join("/");
+    const lastSlash = joined.lastIndexOf("/");
+    const dir = lastSlash >= 0 ? joined.slice(0, lastSlash + 1) : "";
+    const last = lastSlash >= 0 ? joined.slice(lastSlash + 1) : joined;
+    const publicId = resourceType === "raw" ? `${dir}${last}` : `${dir}${last.replace(/\.[a-zA-Z0-9]{1,8}$/, "")}`;
+    const decodedPublicId = decodeURIComponent(publicId);
+    const assetId = toCloudinaryAssetDocId(decodedPublicId);
+    if (!decodedPublicId || !assetId) return null;
+    return {
+      cloudName,
+      resourceType,
+      publicId: decodedPublicId,
+      assetId
+    };
+  } catch {
+    return null;
+  }
+}
+
+// api/_cloudinaryRoutes.ts
+var signUploadRequestSchema = z3.object({
+  scope: z3.enum([
+    "profile_avatar",
+    "business_logo",
+    "business_cover",
+    "business_document",
+    "social_post_image",
+    "social_post_video",
+    "social_poster",
+    "social_status",
+    "marketplace_image",
+    "marketplace_video",
+    "chat_media"
+  ]),
+  mimeType: z3.string().trim().max(120).optional().default(""),
+  fileName: z3.string().trim().max(180).optional(),
+  sizeBytes: z3.number().finite().positive().max(80 * 1024 * 1024),
+  businessId: z3.string().trim().min(1).max(128).optional()
+});
+var deleteMediaRequestSchema = z3.object({
+  publicId: z3.string().trim().min(2).max(256).optional(),
+  url: z3.string().trim().min(10).max(1024).optional(),
+  resourceType: z3.enum(["image", "video", "raw"]).optional(),
+  assetId: z3.string().trim().min(2).max(128).optional()
+});
+var PLACEHOLDER_CLOUDINARY_VALUES = /* @__PURE__ */ new Set([
+  "MY_CLOUDINARY_CLOUD_NAME",
+  "MY_CLOUDINARY_API_KEY",
+  "MY_CLOUDINARY_API_SECRET",
+  "YOUR_CLOUD_NAME",
+  "YOUR_API_KEY",
+  "YOUR_API_SECRET",
+  "CLOUDINARY_CLOUD_NAME",
+  "CLOUDINARY_API_KEY",
+  "CLOUDINARY_API_SECRET"
+]);
+function cleanCloudinaryEnvValue(raw) {
+  const cleaned = String(raw || "").trim().replace(/^["']+|["']+$/g, "").replace(/[\r\n]+/g, "").trim();
+  if (!cleaned) return "";
+  if (PLACEHOLDER_CLOUDINARY_VALUES.has(cleaned.toUpperCase()) || /^<.*>$/.test(cleaned) && cleaned.length <= 64) {
+    return "";
+  }
+  return cleaned;
+}
+function parseCloudinaryUrlEnv(rawUrl) {
+  const cleaned = cleanCloudinaryEnvValue(rawUrl);
+  if (!cleaned) return {};
+  try {
+    const normalized = cleaned.startsWith("cloudinary://") ? cleaned : "";
+    if (!normalized) return {};
+    const parsed = new URL(normalized);
+    const cloudName = decodeURIComponent(parsed.hostname || "").trim();
+    const apiKey = decodeURIComponent(parsed.username || "").trim();
+    const apiSecret = decodeURIComponent(parsed.password || "").trim();
+    return {
+      ...cloudName ? { cloudName } : {},
+      ...apiKey ? { apiKey } : {},
+      ...apiSecret ? { apiSecret } : {}
+    };
+  } catch {
+    return {};
+  }
+}
+function readCloudinaryEnvConfig(override) {
+  const fromUrl = override ? {} : parseCloudinaryUrlEnv(process.env.CLOUDINARY_URL);
+  const cloudName = override && override.cloudName !== void 0 ? cleanCloudinaryEnvValue(override.cloudName) : cleanCloudinaryEnvValue(process.env.CLOUDINARY_CLOUD_NAME) || fromUrl.cloudName || "";
+  const apiKey = override && override.apiKey !== void 0 ? cleanCloudinaryEnvValue(override.apiKey) : cleanCloudinaryEnvValue(process.env.CLOUDINARY_API_KEY) || fromUrl.apiKey || "";
+  const apiSecret = override && override.apiSecret !== void 0 ? cleanCloudinaryEnvValue(override.apiSecret) : cleanCloudinaryEnvValue(process.env.CLOUDINARY_API_SECRET) || fromUrl.apiSecret || "";
+  const baseFolder = cleanCloudinaryEnvValue(override?.baseFolder ?? process.env.CLOUDINARY_UPLOAD_FOLDER) || "nexoramax";
+  return {
+    cloudName,
+    apiKey,
+    apiSecret,
+    baseFolder
+  };
+}
+function listMissingCloudinaryEnvVars(config) {
+  const missing = [];
+  if (!config.cloudName) missing.push("CLOUDINARY_CLOUD_NAME");
+  if (!config.apiKey) missing.push("CLOUDINARY_API_KEY");
+  if (!config.apiSecret) missing.push("CLOUDINARY_API_SECRET");
+  return missing;
+}
+function computeCloudinarySignature(params, apiSecret) {
+  const canonical = buildCloudinaryCanonicalString(params);
+  return crypto4.createHash("sha1").update(`${canonical}${apiSecret}`).digest("hex");
+}
+function extractBearerToken(req) {
+  const authHeader = String(req.headers.authorization || "");
+  return authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+}
+function registerCloudinaryRoutes(app, ctx) {
+  const fetchImpl = ctx.deps?.fetchFn ?? fetch;
+  const nowMs = ctx.deps?.nowMs ?? (() => Date.now());
+  const verifyToken = ctx.deps?.verifyToken ?? ctx.verifyFirebaseIdToken;
+  const verifyBusinessAccess = ctx.deps?.verifyBusinessAccess ?? ctx.verifyBusinessMemberPermission;
+  const getServiceToken = ctx.deps?.getServiceAccessToken ?? ctx.mintAdminAccessToken;
+  const signRateLimiter = new SlidingWindowRateLimiter({
+    windowMs: 6e4,
+    maxRequests: 45,
+    prefix: "media_sign"
+  });
+  const deleteRateLimiter = new SlidingWindowRateLimiter({
+    windowMs: 6e4,
+    maxRequests: 45,
+    prefix: "media_delete"
+  });
+  const readMediaAssetSnapshot = async (assetId, authToken) => {
+    if (ctx.deps?.getMediaAssetById) {
+      return ctx.deps.getMediaAssetById(assetId, authToken);
+    }
+    const tryFetch = async (bearer) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4e3);
+      try {
+        return await fetchImpl(
+          `${ctx.firestoreBase}/documents/media_assets/${encodeURIComponent(assetId)}`,
+          {
+            method: "GET",
+            headers: { Authorization: `Bearer ${bearer}` },
+            signal: controller.signal
+          }
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    let res = await tryFetch(authToken);
+    if ((res.status === 401 || res.status === 403) && getServiceToken) {
+      const adminToken = await getServiceToken().catch(() => null);
+      if (adminToken) {
+        res = await tryFetch(adminToken);
+      }
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new Error(`Firestore read failed with status ${res.status}`);
+    }
+    const json = await res.json().catch(() => ({}));
+    const decoded = ctx.decodeFirestoreFields(json.fields);
+    const refsRaw = Array.isArray(decoded.references) ? decoded.references : [];
+    const references = refsRaw.filter((item) => Boolean(item && typeof item === "object")).map((item) => ({
+      entityType: String(item.entityType || ""),
+      entityId: String(item.entityId || "")
+    })).filter((item) => item.entityType && item.entityId);
+    return {
+      id: String(decoded.id || assetId),
+      publicId: String(decoded.publicId || ""),
+      ownerId: String(decoded.ownerId || ""),
+      businessId: decoded.businessId ? String(decoded.businessId) : void 0,
+      resourceType: decoded.resourceType === "video" ? "video" : decoded.resourceType === "raw" ? "raw" : "image",
+      refCount: typeof decoded.refCount === "number" ? decoded.refCount : references.length,
+      references
+    };
+  };
+  const removeMediaAssetDoc = async (assetId, authToken) => {
+    if (ctx.deps?.deleteMediaAssetDoc) {
+      await ctx.deps.deleteMediaAssetDoc(assetId, authToken);
+      return;
+    }
+    const tryDelete = async (bearer) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4e3);
+      try {
+        return await fetchImpl(
+          `${ctx.firestoreBase}/documents/media_assets/${encodeURIComponent(assetId)}`,
+          {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${bearer}` },
+            signal: controller.signal
+          }
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    let res = await tryDelete(authToken);
+    if ((res.status === 401 || res.status === 403) && getServiceToken) {
+      const adminToken = await getServiceToken().catch(() => null);
+      if (adminToken) {
+        res = await tryDelete(adminToken);
+      }
+    }
+    if (!res.ok && res.status !== 404) {
+      console.warn(`[Cloudinary] Unable to delete media_assets/${assetId}: status ${res.status}`);
+    }
+  };
+  app.get("/api/media/config", async (req, res) => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ errorCode: "UNAUTHORIZED", error: "Authentication required." });
+      return;
+    }
+    const account = await verifyToken(token);
+    if (!account || account.disabled) {
+      res.status(401).json({ errorCode: "UNAUTHORIZED", error: "Invalid or expired authentication session." });
+      return;
+    }
+    const config = readCloudinaryEnvConfig(ctx.deps?.envOverride);
+    const missingVars = listMissingCloudinaryEnvVars(config);
+    res.json({
+      configured: missingVars.length === 0,
+      cloudName: config.cloudName || null,
+      baseFolder: config.baseFolder,
+      missingVars
+    });
+  });
+  app.post("/api/media/sign-upload", async (req, res) => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ errorCode: "UNAUTHORIZED", error: "Authentication required to upload media." });
+      return;
+    }
+    const account = await verifyToken(token);
+    if (!account || account.disabled) {
+      res.status(401).json({ errorCode: "UNAUTHORIZED", error: "Invalid or expired authentication session." });
+      return;
+    }
+    if (!account.emailVerified) {
+      res.status(403).json({
+        errorCode: "EMAIL_NOT_VERIFIED",
+        error: "Please verify your email address before uploading media."
+      });
+      return;
+    }
+    const signRate = signRateLimiter.check(account.uid, nowMs());
+    if (!signRate.allowed) {
+      res.setHeader("Retry-After", String(signRate.retryAfterSec));
+      res.status(429).json({
+        errorCode: "RATE_LIMITED",
+        error: "Too many upload requests. Please wait a moment and try again.",
+        retryAfterSec: signRate.retryAfterSec
+      });
+      return;
+    }
+    const parsed = signUploadRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        errorCode: "INVALID_MEDIA_REQUEST",
+        error: parsed.error.issues[0]?.message || "Invalid media upload request."
+      });
+      return;
+    }
+    const config = readCloudinaryEnvConfig(ctx.deps?.envOverride);
+    const missingVars = listMissingCloudinaryEnvVars(config);
+    if (missingVars.length > 0) {
+      console.warn(
+        `[Cloudinary] /api/media/sign-upload rejected: missing server env vars: ${missingVars.join(", ")}`
+      );
+      res.status(503).json({
+        errorCode: "MEDIA_SERVICE_NOT_CONFIGURED",
+        error: `Cloudinary has not been configured on the server (missing: ${missingVars.join(", ")}).`,
+        missingVars
+      });
+      return;
+    }
+    const { scope, mimeType, fileName, sizeBytes, businessId } = parsed.data;
+    const normalizedMimeType = normalizeCloudinaryMimeType(mimeType, fileName);
+    const validation = validateCloudinaryUploadRequest({
+      scope,
+      mimeType: normalizedMimeType,
+      fileName,
+      sizeBytes
+    });
+    if (!validation.valid || !validation.resourceType) {
+      res.status(400).json({
+        errorCode: validation.errorCode || "INVALID_MEDIA_FILE",
+        error: validation.reason || "Unsupported media file."
+      });
+      return;
+    }
+    if (businessId && businessId !== account.uid && businessId !== `transporter_${account.uid}`) {
+      const access = await verifyBusinessAccess(ctx.firestoreBase, token, account.uid, businessId);
+      if (!access.ok) {
+        const errorCode = access.status === 503 ? "FIREBASE_ACCESS_UNAVAILABLE" : access.status === 404 ? "BUSINESS_NOT_FOUND" : "FORBIDDEN";
+        res.status(access.status).json({
+          errorCode,
+          error: access.error
+        });
+        return;
+      }
+    }
+    const folder = buildCloudinaryAssetFolder(
+      config.baseFolder,
+      scope,
+      account.uid,
+      businessId
+    );
+    const uniqueSuffix = `${nowMs()}_${crypto4.randomBytes(5).toString("hex")}`;
+    const safeScopeTag = sanitizeCloudinarySegment(scope, "media", 24);
+    const publicIdLeaf = `${safeScopeTag}_${uniqueSuffix}`;
+    const publicId = `${folder}/${publicIdLeaf}`;
+    const timestamp = Math.floor(nowMs() / 1e3);
+    const signature = computeCloudinarySignature(
+      {
+        folder,
+        public_id: publicIdLeaf,
+        timestamp
+      },
+      config.apiSecret
+    );
+    res.json({
+      configured: true,
+      cloudName: config.cloudName,
+      apiKey: config.apiKey,
+      timestamp,
+      signature,
+      folder,
+      publicId,
+      publicIdLeaf,
+      assetId: toCloudinaryAssetDocId(publicId),
+      resourceType: validation.resourceType,
+      maxSizeBytes: validation.maxSizeBytes,
+      uploadUrl: `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/${validation.resourceType}/upload`
+    });
+  });
+  app.post("/api/media/delete", async (req, res) => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ errorCode: "UNAUTHORIZED", error: "Authentication required to delete media." });
+      return;
+    }
+    const account = await verifyToken(token);
+    if (!account || account.disabled) {
+      res.status(401).json({ errorCode: "UNAUTHORIZED", error: "Invalid or expired authentication session." });
+      return;
+    }
+    if (!account.emailVerified) {
+      res.status(403).json({
+        errorCode: "EMAIL_NOT_VERIFIED",
+        error: "Please verify your email address before deleting media."
+      });
+      return;
+    }
+    const deleteRate = deleteRateLimiter.check(account.uid, nowMs());
+    if (!deleteRate.allowed) {
+      res.setHeader("Retry-After", String(deleteRate.retryAfterSec));
+      res.status(429).json({
+        errorCode: "RATE_LIMITED",
+        error: "Too many delete requests. Please wait a moment.",
+        retryAfterSec: deleteRate.retryAfterSec
+      });
+      return;
+    }
+    const parsed = deleteMediaRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        errorCode: "INVALID_DELETE_REQUEST",
+        error: "A valid Cloudinary URL or publicId is required."
+      });
+      return;
+    }
+    const config = readCloudinaryEnvConfig(ctx.deps?.envOverride);
+    const missingVars = listMissingCloudinaryEnvVars(config);
+    if (missingVars.length > 0) {
+      console.warn(
+        `[Cloudinary] /api/media/delete rejected: missing server env vars: ${missingVars.join(", ")}`
+      );
+      res.status(503).json({
+        errorCode: "MEDIA_SERVICE_NOT_CONFIGURED",
+        error: `Cloudinary has not been configured on the server (missing: ${missingVars.join(", ")}).`,
+        missingVars
+      });
+      return;
+    }
+    let publicId = parsed.data.publicId || "";
+    let resourceType = parsed.data.resourceType || "image";
+    if (parsed.data.url) {
+      const info = parseCloudinaryUrlInfo(parsed.data.url);
+      if (!info) {
+        res.status(400).json({
+          errorCode: "INVALID_MEDIA_URL",
+          error: "Only Cloudinary media URLs managed by this app can be deleted here."
+        });
+        return;
+      }
+      if (info.cloudName && info.cloudName !== config.cloudName) {
+        res.status(403).json({
+          errorCode: "CLOUD_NAME_MISMATCH",
+          error: "Media asset belongs to an external Cloudinary account."
+        });
+        return;
+      }
+      publicId = publicId || info.publicId;
+      if (!parsed.data.resourceType) {
+        resourceType = info.resourceType;
+      }
+    }
+    if (!publicId) {
+      res.status(400).json({
+        errorCode: "MISSING_PUBLIC_ID",
+        error: "Missing publicId for media deletion."
+      });
+      return;
+    }
+    const assetId = parsed.data.assetId || toCloudinaryAssetDocId(publicId);
+    let snapshot = null;
+    try {
+      snapshot = await readMediaAssetSnapshot(assetId, token);
+    } catch (err) {
+      res.status(503).json({
+        errorCode: "MEDIA_METADATA_UNAVAILABLE",
+        error: err instanceof Error ? err.message : "Unable to verify media ownership right now."
+      });
+      return;
+    }
+    if (snapshot) {
+      let authorized = snapshot.ownerId === account.uid;
+      if (!authorized && snapshot.businessId) {
+        const access = await verifyBusinessAccess(
+          ctx.firestoreBase,
+          token,
+          account.uid,
+          snapshot.businessId
+        );
+        authorized = access.ok && access.isOwner;
+      }
+      if (!authorized) {
+        res.status(403).json({
+          errorCode: "FORBIDDEN",
+          error: "You do not have permission to delete this media asset."
+        });
+        return;
+      }
+      const activeRefs = Math.max(snapshot.refCount, snapshot.references.length);
+      if (activeRefs > 0) {
+        res.status(409).json({
+          deleted: false,
+          errorCode: "MEDIA_STILL_REFERENCED",
+          refCount: activeRefs,
+          error: "Media asset is still referenced by active records and cannot be deleted yet."
+        });
+        return;
+      }
+      resourceType = snapshot.resourceType || resourceType;
+    } else {
+      const safeUid = sanitizeCloudinarySegment(account.uid, "user", 64);
+      if (!publicId.includes(`/${safeUid}/`) && !publicId.startsWith(`${safeUid}/`)) {
+        res.status(403).json({
+          errorCode: "FORBIDDEN",
+          error: "Unauthorized media asset deletion request."
+        });
+        return;
+      }
+    }
+    const timestamp = Math.floor(nowMs() / 1e3);
+    const signature = computeCloudinarySignature(
+      {
+        invalidate: "true",
+        public_id: publicId,
+        timestamp
+      },
+      config.apiSecret
+    );
+    const formBody = new URLSearchParams({
+      public_id: publicId,
+      api_key: config.apiKey,
+      timestamp: String(timestamp),
+      invalidate: "true",
+      signature
+    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1e4);
+    try {
+      const destroyRes = await fetchImpl(
+        `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/${resourceType}/destroy`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: formBody.toString(),
+          signal: controller.signal
+        }
+      );
+      const destroyJson = await destroyRes.json().catch(() => ({}));
+      if (!destroyRes.ok) {
+        res.status(502).json({
+          deleted: false,
+          errorCode: "CLOUDINARY_DELETE_FAILED",
+          error: destroyJson.error?.message || "Cloudinary delete request failed."
+        });
+        return;
+      }
+      if (snapshot) {
+        await removeMediaAssetDoc(assetId, token);
+      }
+      res.json({
+        deleted: true,
+        publicId,
+        assetId,
+        resourceType,
+        result: destroyJson.result || "ok"
+      });
+    } catch (err) {
+      res.status(502).json({
+        deleted: false,
+        errorCode: "CLOUDINARY_DELETE_NETWORK_ERROR",
+        error: err instanceof Error ? err.message : "Unable to reach Cloudinary delete API."
+      });
+    } finally {
+      clearTimeout(timer);
     }
   });
 }
@@ -9706,7 +12502,7 @@ async function verifyFirebaseIdToken(token) {
   if (claimExpMs <= nowMs) {
     return null;
   }
-  const cacheKey = crypto4.createHash("sha256").update(token).digest("hex").slice(0, 32);
+  const cacheKey = crypto5.createHash("sha256").update(token).digest("hex").slice(0, 32);
   const cached = verifiedTokenCache.get(cacheKey);
   if (cached && cached.expiresAtMs > nowMs) {
     return cached.account;
@@ -9877,7 +12673,7 @@ var SERVER_TRACKING_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 function generateServerTrackingCandidate(year, length = 6) {
   let suffix = "";
   for (let i = 0; i < length; i += 1) {
-    suffix += SERVER_TRACKING_ALPHABET[crypto4.randomInt(0, SERVER_TRACKING_ALPHABET.length)];
+    suffix += SERVER_TRACKING_ALPHABET[crypto5.randomInt(0, SERVER_TRACKING_ALPHABET.length)];
   }
   return `NXR-${year}-${suffix}`;
 }
@@ -11047,7 +13843,7 @@ Respond in ${targetLanguage}.`,
           exp: nowSec + 3600
         })
       ).toString("base64url");
-      const signer = crypto4.createSign("RSA-SHA256");
+      const signer = crypto5.createSign("RSA-SHA256");
       signer.update(`${header}.${payload}`);
       const signature = signer.sign(sa.private_key, "base64url");
       const assertion = `${header}.${payload}.${signature}`;
@@ -12967,7 +15763,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           exp: nowSec + 3600
         })
       ).toString("base64url");
-      const signer = crypto4.createSign("RSA-SHA256");
+      const signer = crypto5.createSign("RSA-SHA256");
       signer.update(`${jwtHeader}.${jwtClaim}`);
       const jwtSig = signer.sign(sa.private_key).toString("base64url");
       const tokenRes = await fetch(sa.token_uri || "https://oauth2.googleapis.com/token", {
@@ -13516,7 +16312,7 @@ data: ${JSON.stringify(data)}
         }
         return;
       }
-      const dedupKey = `${verified.uid}:${requestedBusinessId || "none"}:${langCode}:${crypto4.createHash("sha256").update(`${message}::${JSON.stringify(body.history || []).slice(-600)}`).digest("hex").slice(0, 24)}`;
+      const dedupKey = `${verified.uid}:${requestedBusinessId || "none"}:${langCode}:${crypto5.createHash("sha256").update(`${message}::${JSON.stringify(body.history || []).slice(-600)}`).digest("hex").slice(0, 24)}`;
       const existingInFlight = inFlightAiChatRequests.get(dedupKey);
       if (existingInFlight) {
         const outcome2 = await existingInFlight;
@@ -13914,7 +16710,7 @@ ${JSON.stringify(body.report)}`,
           exp: nowSec + 3600
         })
       ).toString("base64url");
-      const signer = crypto4.createSign("RSA-SHA256");
+      const signer = crypto5.createSign("RSA-SHA256");
       signer.update(`${jwtHeader}.${jwtClaim}`);
       const jwtSig = signer.sign(sa.private_key).toString("base64url");
       const tokenRes = await fetch(sa.token_uri || "https://oauth2.googleapis.com/token", {
@@ -14490,7 +17286,7 @@ ${JSON.stringify(compactBrain).slice(0, 14e3)}`,
         return;
       }
       const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
-      const scanNonce = crypto4.randomBytes(4).toString("hex");
+      const scanNonce = crypto5.randomBytes(4).toString("hex");
       const items = rawItems.slice(0, 250).map((rawItem, idx) => {
         const rawPageIdx = Number(rawItem?.sourcePageIndex);
         const pageIdx = Number.isFinite(rawPageIdx) && rawPageIdx >= 0 && rawPageIdx < validatedImages.length ? Math.floor(rawPageIdx) : 0;
@@ -14730,6 +17526,17 @@ ${JSON.stringify(compactBrain).slice(0, 14e3)}`,
         return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
       },
       deps: options?.whatsappGatewayDeps
+    });
+    registerCloudinaryRoutes(app, {
+      firestoreBase,
+      verifyFirebaseIdToken,
+      verifyBusinessMemberPermission,
+      decodeFirestoreFields,
+      mintAdminAccessToken: async () => {
+        const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
+        return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
+      },
+      deps: options?.cloudinaryGatewayDeps
     });
   }
   app.use((err, _req, res, _next) => {

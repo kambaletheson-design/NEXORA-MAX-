@@ -11,11 +11,11 @@ export const FEATURE_FLAGS = {
   ENABLE_DELIVERY_MODULE: false,
   ENABLE_TRANSPORTATION_MODULE: false,
   ENABLE_LIVE_TRACKING: true,
-  ENABLE_NEXORA_SOCIAL: false,
-  ENABLE_MARKETPLACE: false,
+  ENABLE_NEXORA_SOCIAL: true,
+  ENABLE_MARKETPLACE: true,
   ENABLE_COMMUNITY: false,
   ENABLE_AGRICULTURE_MODULE: false,
-  ENABLE_PROFILE_PHOTO_UPLOAD: false,
+  ENABLE_PROFILE_PHOTO_UPLOAD: true,
 } as const;
 
 export function isLiveTrackingOnlyMode(): boolean {

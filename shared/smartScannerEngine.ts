@@ -55,6 +55,7 @@ export interface ScannedProductDraft {
   matchCandidate?: ScannedProductMatchCandidate;
   mergeAction: ScannerMergeAction;
   userConfirmedMerge: boolean;
+  userConfirmedUncertain?: boolean;
   deleted?: boolean;
 }
 
@@ -118,6 +119,7 @@ export interface ScannerValidationResult {
     code:
       | 'EMPTY_LIST'
       | 'UNCONFIRMED_MERGES'
+      | 'UNCONFIRMED_UNCERTAIN'
       | 'MISSING_NAMES'
       | 'NEGATIVE_VALUES'
       | 'BUSINESS_MISMATCH';
@@ -443,6 +445,7 @@ export function normalizeScannedItem(params: {
     sourceLabel: cleanText(sourceLabel, 80) || `Page ${sourcePageIndex + 1}`,
     mergeAction: 'create',
     userConfirmedMerge: false,
+    userConfirmedUncertain: false,
     deleted: false,
   };
 }
@@ -711,6 +714,22 @@ export function validateScannerSaveReadiness(
           : base === 'fr'
             ? `Confirmez la fusion de ${unconfirmedMerges.length} produit(s) existant(s) avant d'enregistrer.`
             : `Please confirm merging ${unconfirmedMerges.length} matched existing product(s) before saving.`,
+    });
+  }
+
+  const unconfirmedUncertain = active.filter(
+    (i) => (i.confidence === 'low' || i.uncertainFields.length > 0) && !i.userConfirmedUncertain,
+  );
+  if (unconfirmedUncertain.length > 0) {
+    blockers.push({
+      code: 'UNCONFIRMED_UNCERTAIN',
+      count: unconfirmedUncertain.length,
+      message:
+        base === 'sw'
+          ? `Kagua, hariri au thibitisha bidhaa ${unconfirmedUncertain.length} zenye uhakika mdogo kabla ya kuhifadhi.`
+          : base === 'fr'
+            ? `Vérifiez, corrigez ou confirmez ${unconfirmedUncertain.length} produit(s) incertain(s) avant d'enregistrer.`
+            : `Please edit or confirm ${unconfirmedUncertain.length} uncertain/low-confidence item(s) before saving.`,
     });
   }
 

@@ -5,6 +5,11 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createApiApp } from '../api/_app.js';
 import {
+  buildWhatsAppConversationId,
+  buildWhatsAppDebtPaymentConfirmTextMessage,
+  buildWhatsAppDebtReminderTextMessage,
+  buildWhatsAppInventoryShareTextMessage,
+  buildWhatsAppReceiptTextMessage,
   buildWhatsAppTemplatePayload,
   buildWhatsAppTrackingTextMessage,
   detectWhatsAppOptInKeyword,
@@ -18,6 +23,10 @@ import {
   WHATSAPP_CUSTOMER_SERVICE_WINDOW_MS,
   WHATSAPP_TEMPLATE_NAMES,
 } from '../shared/whatsappEngine.js';
+import { generateBrandedReceiptPdf } from '../shared/receiptPdf.js';
+import { en } from '../src/locales/en.js';
+import { sw } from '../src/locales/sw.js';
+import { fr } from '../src/locales/fr.js';
 import { GPSLogger } from '../src/services/gpsLogger.js';
 import {
   flushOfflineGpsQueue,
@@ -29,6 +38,7 @@ import {
 import type {
   Shipment,
   WhatsAppContactRecord,
+  WhatsAppConversationRecord,
   WhatsAppMessageRecord,
 } from '../src/types/domain.js';
 
@@ -271,6 +281,7 @@ async function runTests() {
   // ---------------------------------------------------------------------------
   await test('3. POST /api/whatsapp/send-tracking validates consent, avoids duplicates, blocks opt-out, and dispatches Meta Cloud API', async () => {
     const messagesById = new Map<string, WhatsAppMessageRecord>();
+    const conversationsById = new Map<string, WhatsAppConversationRecord>();
     const contactsById = new Map<string, WhatsAppContactRecord>();
     const metaPayloads: Array<Record<string, unknown>> = [];
     const shipment = makeSampleShipment();
@@ -308,9 +319,15 @@ async function runTests() {
         upsertContactRecord: async (rec) => {
           contactsById.set(rec.id, rec);
         },
-        fetchFn: (async (_url, init) => {
+        getConversationById: async (id) => conversationsById.get(id) ?? null,
+        upsertConversationRecord: async (rec) => {
+          conversationsById.set(rec.id, rec);
+        },
+        fetchFn: (async (url, init) => {
           const parsedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
-          metaPayloads.push(parsedBody);
+          if (String(url).includes('graph.facebook.com')) {
+            metaPayloads.push(parsedBody);
+          }
           return new Response(
             JSON.stringify({
               messaging_product: 'whatsapp',
@@ -529,12 +546,17 @@ async function runTests() {
         upsertContactRecord: async (rec) => {
           contactsById.set(rec.id, rec);
         },
+        getConversationById: async () => null,
+        upsertConversationRecord: async () => undefined,
+        findConversationsByPhoneHash: async () => [],
         hasWebhookEventBeenProcessed: async (eventId) => processedEvents.has(eventId),
         markWebhookEventProcessed: async (eventId) => {
           processedEvents.add(eventId);
         },
-        fetchFn: (async (_url, init) => {
-          metaPayloads.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+        fetchFn: (async (url, init) => {
+          if (String(url).includes('graph.facebook.com')) {
+            metaPayloads.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+          }
           return new Response(
             JSON.stringify({ messages: [{ id: `wamid.driver.${metaPayloads.length}` }] }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -873,6 +895,504 @@ async function runTests() {
     const drawerSrc = fs.readFileSync('src/components/logistics/ShipmentDetailDrawer.tsx', 'utf8');
     assert.ok(drawerSrc.includes('fetchShipmentWhatsAppLogsApi'));
     assert.ok(drawerSrc.includes('sendTrackingLinkWhatsAppApi'));
+    assert.ok(rulesSrc.includes('match /whatsapp_conversations/{conversationId}'));
+  });
+
+  // ---------------------------------------------------------------------------
+  // 7. Branded Receipt PDF Generator & Business Message Builders
+  // ---------------------------------------------------------------------------
+  await test('7. generateBrandedReceiptPdf creates valid PDF bytes and trilingual business text builders format accurately', async () => {
+    const pdfBytes = await generateBrandedReceiptPdf({
+      businessName: 'Kariakoo Traders Ltd',
+      businessSubtitle: 'Retail & Wholesale · Wholesale Electronics',
+      businessPhone: '+255712345678',
+      businessLocation: 'Dar es Salaam',
+      receiptNumber: 'RCP-2026-0042',
+      saleDate: '2026-12-18',
+      customerName: 'Amina Hassan',
+      customerPhone: '+255755112233',
+      paymentStatus: 'partial',
+      paymentMethodLabel: 'M-Pesa / Mobile Money',
+      items: [
+        {
+          productName: 'Kilombero Sugar 1kg',
+          sku: 'SUG-001',
+          quantity: 4,
+          unit: 'kg',
+          unitPriceLabel: 'TZS 3,500',
+          lineTotalLabel: 'TZS 14,000',
+        },
+        {
+          productName: 'Mchele Super 5kg',
+          sku: 'RIC-005',
+          quantity: 2,
+          unit: 'bag',
+          unitPriceLabel: 'TZS 15,000',
+          lineTotalLabel: 'TZS 30,000',
+        },
+      ],
+      subtotalLabel: 'TZS 44,000',
+      discountLabel: 'TZS 2,000',
+      taxLabel: 'TZS 0',
+      totalLabel: 'TZS 42,000',
+      amountPaidLabel: 'TZS 30,000',
+      balanceDueLabel: 'TZS 12,000',
+      dueDate: '2026-12-25',
+      language: 'sw',
+    });
+    const pdfHeader = Buffer.from(pdfBytes.slice(0, 5)).toString('ascii');
+    assert.equal(pdfHeader, '%PDF-');
+    assert.ok(pdfBytes.length > 1000);
+
+    const receiptMsg = buildWhatsAppReceiptTextMessage({
+      businessName: 'Kariakoo Traders Ltd',
+      receiptNumber: 'RCP-2026-0042',
+      customerName: 'Amina Hassan',
+      saleDate: '2026-12-18',
+      totalLabel: 'TZS 42,000',
+      amountPaidLabel: 'TZS 30,000',
+      balanceDueLabel: 'TZS 12,000',
+      paymentStatus: 'partial',
+      paymentMethodLabel: 'Mobile Money',
+      items: [
+        {
+          productName: 'Kilombero Sugar 1kg',
+          quantity: 4,
+          unitPriceLabel: 'TZS 3,500',
+          lineTotalLabel: 'TZS 14,000',
+        },
+      ],
+      language: 'en',
+    });
+    assert.ok(receiptMsg.includes('RCP-2026-0042'));
+    assert.ok(receiptMsg.includes('TZS 42,000'));
+    assert.ok(receiptMsg.includes('NEXORA MAX'));
+
+    const reminderMsg = buildWhatsAppDebtReminderTextMessage({
+      businessName: 'Kariakoo Traders Ltd',
+      debtorName: 'Juma Ally',
+      remainingBalanceLabel: 'TZS 85,000',
+      dueDate: '2026-12-16',
+      isOverdue: true,
+      daysDelta: -2,
+      language: 'sw',
+    });
+    assert.ok(reminderMsg.includes('TZS 85,000'));
+    assert.ok(reminderMsg.includes('Juma Ally'));
+
+    const confirmMsg = buildWhatsAppDebtPaymentConfirmTextMessage({
+      businessName: 'Kariakoo Traders Ltd',
+      debtorName: 'Juma Ally',
+      amountPaidLabel: 'TZS 85,000',
+      remainingBalanceLabel: 'TZS 0',
+      isSettled: true,
+      paymentDate: '2026-12-18',
+      paymentMethodLabel: 'Cash',
+      language: 'fr',
+    });
+    assert.ok(confirmMsg.includes('TZS 85,000'));
+
+    const invShareMsg = buildWhatsAppInventoryShareTextMessage({
+      businessName: 'Kariakoo Traders Ltd',
+      title: 'Weekly Stock Catalog',
+      items: [{ name: 'Kilombero Sugar', quantity: 40, unit: 'kg', priceLabel: 'TZS 3,500' }],
+      language: 'en',
+    });
+    assert.ok(invShareMsg.includes('Kilombero Sugar'));
+    assert.ok(invShareMsg.includes('TZS 3,500'));
+  });
+
+  // ---------------------------------------------------------------------------
+  // 8. Business Automation Routes: Receipts, Debt Reminders, Inventory, Connect Inbox & Retry
+  // ---------------------------------------------------------------------------
+  await test('8. Business WhatsApp routes handle PDF receipt, debt reminder/confirm, inventory, 24h inbox, retry, and inbound conversations', async () => {
+    const messagesById = new Map<string, WhatsAppMessageRecord>();
+    const conversationsById = new Map<string, WhatsAppConversationRecord>();
+    const contactsById = new Map<string, WhatsAppContactRecord>();
+    const processedEvents = new Set<string>();
+    const metaCalls: Array<{ url: string; body: Record<string, unknown> | null }> = [];
+    let nowFixedMs = Date.UTC(2026, 11, 18, 10, 0, 0);
+    const appSecret = 'biz_app_secret_001';
+
+    const app = createApiApp({
+      whatsappGatewayDeps: {
+        envOverride: {
+          accessToken: 'EAAG_BIZ_SECRET',
+          phoneNumberId: '9988776655',
+          businessAccountId: '5544332211',
+          appSecret,
+          webhookVerifyToken: 'biz_verify_001',
+          appUrl: 'https://nexora-max-ebon.vercel.app',
+        },
+        nowMs: () => nowFixedMs,
+        verifyToken: async (tok) =>
+          tok === 'owner_tok'
+            ? { uid: 'uid_owner_1', email: 'owner@nexora.test', emailVerified: true, disabled: false }
+            : null,
+        verifyBusinessAccess: async (_b, _t, uid, bizId) =>
+          uid === 'uid_owner_1' && bizId === 'biz_wa_1'
+            ? { ok: true, ownerId: 'uid_owner_1', isOwner: true }
+            : { ok: false, status: 403, error: 'Forbidden' },
+        getServiceAccessToken: async () => 'service_admin_tok',
+        getMessageById: async (id) => messagesById.get(id) ?? null,
+        findMessageByWamid: async (wamid) =>
+          Array.from(messagesById.values()).find((m) => m.wamid === wamid) ?? null,
+        saveMessageRecord: async (rec) => {
+          messagesById.set(rec.id, rec);
+        },
+        updateMessageStatusById: async (id, updates) => {
+          const cur = messagesById.get(id);
+          if (cur) messagesById.set(id, { ...cur, ...updates });
+        },
+        getContactRecord: async (id) => contactsById.get(id) ?? null,
+        upsertContactRecord: async (rec) => {
+          contactsById.set(rec.id, rec);
+        },
+        getConversationById: async (id) => conversationsById.get(id) ?? null,
+        upsertConversationRecord: async (rec) => {
+          conversationsById.set(rec.id, rec);
+        },
+        listConversationsByBusiness: async (bizId) =>
+          Array.from(conversationsById.values()).filter((c) => c.businessId === bizId),
+        listMessagesByEntity: async ({ businessId, relatedEntityType, relatedEntityId, conversationId }) =>
+          Array.from(messagesById.values()).filter(
+            (m) =>
+              m.businessId === businessId &&
+              (!relatedEntityType || m.relatedEntityType === relatedEntityType) &&
+              (!relatedEntityId || m.relatedEntityId === relatedEntityId) &&
+              (!conversationId || m.conversationId === conversationId),
+          ),
+        findConversationsByPhoneHash: async (phoneHash) =>
+          Array.from(conversationsById.values()).filter((c) => c.customerPhoneHash === phoneHash),
+        hasWebhookEventBeenProcessed: async (eid) => processedEvents.has(eid),
+        markWebhookEventProcessed: async (eid) => {
+          processedEvents.add(eid);
+        },
+        fetchFn: (async (url, init) => {
+          const urlStr = String(url);
+          if (urlStr.endsWith('/media')) {
+            metaCalls.push({ url: urlStr, body: null });
+            return new Response(JSON.stringify({ id: 'media_pdf_123' }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          const bodyObj =
+            typeof init?.body === 'string'
+              ? (JSON.parse(init.body) as Record<string, unknown>)
+              : null;
+          metaCalls.push({ url: urlStr, body: bodyObj });
+          if (metaCalls.length === 999) {
+            return new Response(JSON.stringify({ error: { message: 'Temporary error' } }), {
+              status: 500,
+            });
+          }
+          return new Response(
+            JSON.stringify({ messages: [{ id: `wamid.biz.${metaCalls.length}` }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }) as typeof fetch,
+      },
+    });
+
+    await withTestServer(app, async (baseUrl) => {
+      // A. Receipt outside 24h CSW falls back cleanly to template (no PDF document upload)
+      const rcptOutside = await fetch(`${baseUrl}/api/whatsapp/send-receipt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          saleId: 'sale_1',
+          receiptNumber: 'RCP-001',
+          businessName: 'Kariakoo Traders',
+          customerName: 'Neema Mushi',
+          customerPhone: '0712999888',
+          dialCode: '+255',
+          saleDate: '2026-12-18',
+          paymentStatus: 'paid',
+          paymentMethodLabel: 'Cash',
+          items: [
+            {
+              productName: 'Sugar 1kg',
+              quantity: 2,
+              unit: 'kg',
+              unitPriceLabel: 'TZS 3,500',
+              lineTotalLabel: 'TZS 7,000',
+            },
+          ],
+          subtotalLabel: 'TZS 7,000',
+          totalLabel: 'TZS 7,000',
+          amountPaidLabel: 'TZS 7,000',
+          consentGranted: true,
+          attachPdf: true,
+          language: 'en',
+        }),
+      });
+      assert.equal(rcptOutside.status, 200);
+      const rcptOutsideJson = (await rcptOutside.json()) as {
+        sent: boolean;
+        conversationId: string;
+        pdfAttached: boolean;
+        withinServiceWindow: boolean;
+      };
+      assert.equal(rcptOutsideJson.sent, true);
+      assert.equal(rcptOutsideJson.withinServiceWindow, false);
+      assert.equal(rcptOutsideJson.pdfAttached, false);
+
+      // B. Send-message inside NEXORA CONNECT blocks free-form text when outside 24h CSW
+      const convId = rcptOutsideJson.conversationId;
+      const blockedText = await fetch(`${baseUrl}/api/whatsapp/send-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          conversationId: convId,
+          customerPhone: '+255712999888',
+          customerName: 'Neema Mushi',
+          text: 'Free text outside 24h',
+          messageMode: 'text',
+          consentGranted: true,
+        }),
+      });
+      assert.equal(blockedText.status, 409);
+      const blockedTextJson = (await blockedText.json()) as { errorCode: string };
+      assert.equal(blockedTextJson.errorCode, 'OUTSIDE_24H_WINDOW');
+
+      // C. Customer sends inbound WhatsApp message via webhook -> populates conversation + opens 24h CSW
+      const inboundStr = JSON.stringify({
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  contacts: [{ wa_id: '255712999888', profile: { name: 'Neema Mushi' } }],
+                  messages: [
+                    {
+                      id: 'wamid.inbound.neema.1',
+                      from: '255712999888',
+                      timestamp: String(Math.floor(nowFixedMs / 1000)),
+                      type: 'text',
+                      text: { body: 'Asante, tafadhali nitumie risiti ya PDF.' },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const hookInbound = await fetch(`${baseUrl}/api/whatsapp/webhook`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Hub-Signature-256': signMetaPayload(appSecret, inboundStr),
+        },
+        body: inboundStr,
+      });
+      assert.equal(hookInbound.status, 200);
+
+      // Verify conversations endpoint returns unread thread & thread messages include inbound reply
+      const convListRes = await fetch(
+        `${baseUrl}/api/whatsapp/conversations?businessId=biz_wa_1`,
+        { headers: { Authorization: 'Bearer owner_tok' } },
+      );
+      assert.equal(convListRes.status, 200);
+      const convListJson = (await convListRes.json()) as {
+        conversations: WhatsAppConversationRecord[];
+        totalUnread: number;
+      };
+      assert.equal(convListJson.conversations.length, 1);
+      assert.equal(convListJson.conversations[0].id, convId);
+      assert.equal(convListJson.conversations[0].unreadCount, 1);
+
+      const threadRes = await fetch(
+        `${baseUrl}/api/whatsapp/conversations/${encodeURIComponent(convId)}/messages?businessId=biz_wa_1&markRead=true`,
+        { headers: { Authorization: 'Bearer owner_tok' } },
+      );
+      assert.equal(threadRes.status, 200);
+      const threadJson = (await threadRes.json()) as {
+        conversation: WhatsAppConversationRecord;
+        messages: WhatsAppMessageRecord[];
+      };
+      assert.equal(threadJson.conversation.unreadCount, 0);
+      assert.ok(threadJson.messages.some((m) => m.direction === 'inbound'));
+
+      // D. Now inside 24h CSW: send-receipt uploads branded A4 PDF and sends document message!
+      const rcptInside = await fetch(`${baseUrl}/api/whatsapp/send-receipt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          saleId: 'sale_2',
+          receiptNumber: 'RCP-002',
+          businessName: 'Kariakoo Traders',
+          customerName: 'Neema Mushi',
+          customerPhone: '0712999888',
+          dialCode: '+255',
+          saleDate: '2026-12-18',
+          paymentStatus: 'paid',
+          paymentMethodLabel: 'Mobile Money',
+          items: [
+            {
+              productName: 'Sugar 1kg',
+              quantity: 5,
+              unit: 'kg',
+              unitPriceLabel: 'TZS 3,500',
+              lineTotalLabel: 'TZS 17,500',
+            },
+          ],
+          subtotalLabel: 'TZS 17,500',
+          totalLabel: 'TZS 17,500',
+          amountPaidLabel: 'TZS 17,500',
+          consentGranted: true,
+          attachPdf: true,
+          language: 'sw',
+        }),
+      });
+      assert.equal(rcptInside.status, 200);
+      const rcptInsideJson = (await rcptInside.json()) as {
+        sent: boolean;
+        pdfAttached: boolean;
+        withinServiceWindow: boolean;
+      };
+      assert.equal(rcptInsideJson.sent, true);
+      assert.equal(rcptInsideJson.withinServiceWindow, true);
+      assert.equal(rcptInsideJson.pdfAttached, true);
+
+      // E. Debt reminder + payment confirmation + Inventory share + free-form Connect reply
+      const debtRemRes = await fetch(`${baseUrl}/api/whatsapp/send-debt-reminder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          debtId: 'debt_1',
+          kind: 'reminder',
+          businessName: 'Kariakoo Traders',
+          debtorName: 'Neema Mushi',
+          customerPhone: '0712999888',
+          dialCode: '+255',
+          remainingBalanceLabel: 'TZS 20,000',
+          dueDate: '2026-12-20',
+          consentGranted: true,
+          language: 'sw',
+        }),
+      });
+      assert.equal(debtRemRes.status, 200);
+
+      const debtPayRes = await fetch(`${baseUrl}/api/whatsapp/send-debt-reminder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          debtId: 'debt_1',
+          kind: 'payment_confirmation',
+          businessName: 'Kariakoo Traders',
+          debtorName: 'Neema Mushi',
+          customerPhone: '0712999888',
+          dialCode: '+255',
+          amountPaidLabel: 'TZS 20,000',
+          remainingBalanceLabel: 'TZS 0',
+          isSettled: true,
+          paymentMethodLabel: 'Cash',
+          consentGranted: true,
+          language: 'sw',
+        }),
+      });
+      assert.equal(debtPayRes.status, 200);
+
+      const invRes = await fetch(`${baseUrl}/api/whatsapp/send-inventory`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          businessName: 'Kariakoo Traders',
+          customerPhone: '0712999888',
+          dialCode: '+255',
+          title: 'Daily Price List',
+          items: [{ name: 'Rice 5kg', quantity: 10, unit: 'bag', priceLabel: 'TZS 15,000' }],
+          consentGranted: true,
+          language: 'en',
+        }),
+      });
+      assert.equal(invRes.status, 200);
+
+      const connectReply = await fetch(`${baseUrl}/api/whatsapp/send-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          conversationId: convId,
+          customerPhone: '+255712999888',
+          customerName: 'Neema Mushi',
+          text: 'Risiti yako na uthibitisho wa malipo vimetumwa.',
+          messageMode: 'text',
+          consentGranted: true,
+        }),
+      });
+      assert.equal(connectReply.status, 200);
+
+      // F. Retry failed message updates status to sent
+      messagesById.set('wamsg_failed_seed', {
+        id: 'wamsg_failed_seed',
+        businessId: 'biz_wa_1',
+        ownerId: 'uid_owner_1',
+        category: 'connect_message',
+        direction: 'outbound',
+        conversationId: convId,
+        relatedEntityType: 'conversation',
+        relatedEntityId: convId,
+        recipientName: 'Neema Mushi',
+        recipientPhoneE164: '+255712999888',
+        recipientPhoneHash: 'hash_neema',
+        templateName: '',
+        messageType: 'text',
+        bodyText: 'Retry hello from business!',
+        status: 'failed',
+        consentGranted: true,
+        withinServiceWindow: true,
+        sentByUid: 'uid_owner_1',
+        errorCode: 'META_500',
+        errorMessage: 'Temporary upstream timeout',
+        createdAtIso: new Date(nowFixedMs).toISOString(),
+        updatedAtIso: new Date(nowFixedMs).toISOString(),
+      });
+      const retryRes = await fetch(`${baseUrl}/api/whatsapp/retry/wamsg_failed_seed`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({ businessId: 'biz_wa_1' }),
+      });
+      assert.equal(retryRes.status, 200);
+      assert.equal(messagesById.get('wamsg_failed_seed')?.status, 'sent');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 9. Locale Key Parity & Frontend Secret Isolation Sweep
+  // ---------------------------------------------------------------------------
+  await test('9. Trilingual locale parity (en/sw/fr) for whatsappBiz and zero server secrets in src/', () => {
+    const flattenKeys = (obj: unknown, prefix = ''): string[] => {
+      if (!obj || typeof obj !== 'object') return [prefix];
+      return Object.entries(obj as Record<string, unknown>).flatMap(([k, v]) =>
+        flattenKeys(v, prefix ? `${prefix}.${k}` : k),
+      );
+    };
+    const enKeys = flattenKeys(en.whatsappBiz).sort();
+    const swKeys = flattenKeys(sw.whatsappBiz).sort();
+    const frKeys = flattenKeys(fr.whatsappBiz).sort();
+    assert.deepEqual(swKeys, enKeys);
+    assert.deepEqual(frKeys, enKeys);
+    assert.equal(en.messages.tabs.whatsapp, 'WhatsApp');
+    assert.equal(sw.messages.tabs.whatsapp, 'WhatsApp');
+    assert.equal(fr.messages.tabs.whatsapp, 'WhatsApp');
+
+    const modalSrc = fs.readFileSync('src/components/whatsapp/WhatsAppDispatchModal.tsx', 'utf8');
+    const waServiceSrc = fs.readFileSync('src/services/whatsappService.ts', 'utf8');
+    const msgSrc = fs.readFileSync('src/pages/MessagesPage.tsx', 'utf8');
+    for (const s of [modalSrc, waServiceSrc, msgSrc]) {
+      assert.ok(!s.includes('WHATSAPP_ACCESS_TOKEN'));
+      assert.ok(!s.includes('WHATSAPP_APP_SECRET'));
+      assert.ok(!s.includes('WHATSAPP_WEBHOOK_VERIFY_TOKEN'));
+    }
   });
 
   console.log(`\nALL WHATSAPP CLOUD API & OFFLINE GPS TESTS PASSED (${passed}/${passed}).`);

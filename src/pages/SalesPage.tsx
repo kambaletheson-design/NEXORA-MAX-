@@ -9,6 +9,7 @@ import {
   Download,
   FileText,
   Lock,
+  MessageCircle,
   Minus,
   Plus,
   Receipt,
@@ -22,6 +23,10 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { InvoiceModal } from '../components/ui/InvoiceModal';
+import {
+  WhatsAppDispatchModal,
+  type WhatsAppDispatchModalConfig,
+} from '../components/whatsapp/WhatsAppDispatchModal';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
@@ -46,8 +51,12 @@ import {
 } from '../../shared/inventoryHelpers';
 import { computeSalesAggregation } from '../../shared/salesAggregation';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../lib/draftStorage';
-import { recordDebtPaymentAtomic, recordSaleAtomic } from '../services/firestoreService';
+import { recordDebtPaymentAtomic, recordSaleAtomic, updateSaleWhatsAppReceiptStatus } from '../services/firestoreService';
 import { emitNewSaleNotification } from '../services/smartAlertsService';
+import {
+  buildReceiptDispatchPayloadFromSale,
+  downloadBrandedReceiptPdfFile,
+} from '../services/whatsappService';
 import type { PaymentMethod, Product, Sale } from '../types/domain';
 
 const SALES_PAGE_SIZE = 20;
@@ -158,6 +167,8 @@ export function SalesPage() {
   const isSubmittingSaleRef = useRef(false);
 
   const [invoiceSale, setInvoiceSale] = useState<Sale | null>(null);
+  const [waReceiptSale, setWaReceiptSale] = useState<Sale | null>(null);
+  const [justCompletedSale, setJustCompletedSale] = useState<Sale | null>(null);
   const [paymentSale, setPaymentSale] = useState<Sale | null>(null);
   const [debtPaymentAmount, setDebtPaymentAmount] = useState<number | ''>('');
   const [debtPaymentMethod, setDebtPaymentMethod] = useState<PaymentMethod>('cash');
@@ -165,6 +176,27 @@ export function SalesPage() {
   const saleClientTxIdRef = useRef<string>('');
   const debtClientTxIdRef = useRef<string>('');
   const mutation = useMutationStatus();
+
+  const openWhatsAppForSale = (s: Sale) => {
+    setWaReceiptSale(s);
+  };
+
+  const waModalConfig: WhatsAppDispatchModalConfig | null = useMemo(() => {
+    if (!waReceiptSale || !activeBusiness) return null;
+    const payload = buildReceiptDispatchPayloadFromSale({
+      sale: waReceiptSale,
+      business: activeBusiness,
+      paymentMethodLabel: t(`sales.methods.${waReceiptSale.paymentMethod}`),
+      language: i18n.language || 'en',
+    });
+    return {
+      mode: 'receipt',
+      initialPhone: waReceiptSale.customerPhone || '',
+      initialDialCode: payload.dialCode || '+255',
+      customerName: waReceiptSale.customerName,
+      payload,
+    };
+  }, [waReceiptSale, activeBusiness, i18n.language, t]);
 
   const activeProducts = useMemo(
     () => products.filter((p) => p.status !== 'archived' && p.quantity > 0),
@@ -740,6 +772,43 @@ export function SalesPage() {
         },
         res.entityId,
       );
+      const completedSnapshot: Sale = {
+        id: res.entityId,
+        businessId: activeBusiness.id,
+        ownerId: activeBusiness.ownerId,
+        invoiceNumber: res.invoiceNumber || `INV-${res.entityId.slice(-6).toUpperCase()}`,
+        receiptNumber: res.invoiceNumber || `RCP-${res.entityId.slice(-6).toUpperCase()}`,
+        customerName: confirmingSale.effectiveCustomerName,
+        customerPhone: confirmingSale.customerPhone,
+        items: confirmingSale.items.map(({ product, quantity, unitPrice, lineTotal }) => ({
+          productId: product.id,
+          productName: product.name,
+          sku: product.sku,
+          unit: product.unit,
+          quantity,
+          unitPrice,
+          costPrice: product.costPrice,
+          lineTotal,
+        })),
+        subtotal: confirmingSale.subtotal,
+        taxAmount: 0,
+        discountAmount: confirmingSale.discountAmount,
+        totalAmount: confirmingSale.totalAmount,
+        totalCost: confirmingSale.items.reduce(
+          (sum, { product, quantity }) => sum + (Number(product.costPrice) || 0) * quantity,
+          0,
+        ),
+        amountPaid: confirmingSale.amountPaid,
+        balanceDue: confirmingSale.balanceDue,
+        paymentStatus: confirmingSale.paymentStatus,
+        paymentMethod: confirmingSale.paymentMethod,
+        currency: activeBusiness.currency,
+        saleDate: confirmingSale.saleDate,
+        dueDate: confirmingSale.dueDate,
+        notes: confirmingSale.notes,
+        createdBy: user.uid,
+      };
+      setJustCompletedSale(completedSnapshot);
       saleClientTxIdRef.current = '';
       if (saleDraftKey) {
         clearFormDraft(saleDraftKey);
@@ -900,6 +969,63 @@ export function SalesPage() {
       />
 
       <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
+
+      {justCompletedSale && (
+        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/35 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>
+                {t('whatsappBiz.receipt.readyTitle')} · {justCompletedSale.receiptNumber || justCompletedSale.invoiceNumber}
+              </span>
+            </div>
+            <p className="text-xs text-emerald-800/85 dark:text-emerald-300/85 mt-0.5 truncate">
+              {justCompletedSale.customerName} · {fmtMoney(justCompletedSale.totalAmount, justCompletedSale.currency)}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openWhatsAppForSale(justCompletedSale)}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold shadow-xs"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              {t('whatsappBiz.actions.sendViaWhatsApp')}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void downloadBrandedReceiptPdfFile({
+                  sale: justCompletedSale,
+                  business: activeBusiness,
+                  paymentMethodLabel: t(`sales.methods.${justCompletedSale.paymentMethod}`),
+                  language: i18n.language || 'en',
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs font-semibold text-emerald-900 dark:text-emerald-200 hover:bg-emerald-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {t('whatsappBiz.actions.downloadPdf')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setInvoiceSale(justCompletedSale)}
+              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              {t('sales.viewInvoice')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setJustCompletedSale(null)}
+              aria-label={t('common.close')}
+              className="p-1.5 rounded-lg text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Live Business Sales Aggregation Cards (From Individual Saved Transactions) */}
       <section aria-label={t('salesSummary.periodOverviewTitle')} className="space-y-2.5">
@@ -1160,7 +1286,7 @@ export function SalesPage() {
                         setDebtPaymentMethod('cash');
                         setDebtError(null);
                       }}
-                      className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
+                      className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
                     >
                       <CreditCard className="w-3.5 h-3.5 shrink-0" />
                       <span>{t('sales.recordPayment')}</span>
@@ -1168,8 +1294,21 @@ export function SalesPage() {
                   )}
                   <button
                     type="button"
+                    onClick={() => openWhatsAppForSale(s)}
+                    className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-[#079B87]/10 border border-[#079B87]/35 text-[#067264] dark:text-emerald-300 text-xs font-semibold hover:bg-[#079B87]/20"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>WhatsApp</span>
+                    {s.receiptWhatsAppStatus && (
+                      <span className="text-[10px] uppercase font-mono-tabular opacity-80">
+                        · {s.receiptWhatsAppStatus}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setInvoiceSale(s)}
-                    className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+                    className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
                   >
                     <FileText className="w-3.5 h-3.5 shrink-0" />
                     <span>{t('sales.viewInvoice')}</span>
@@ -1249,7 +1388,7 @@ export function SalesPage() {
                       )}
                     </td>
                     <td className="py-3 px-4 text-end">
-                      <div className="inline-flex items-center gap-2">
+                      <div className="inline-flex items-center gap-1.5">
                         {s.paymentStatus !== 'paid' && (
                           <button
                             type="button"
@@ -1266,6 +1405,21 @@ export function SalesPage() {
                             {t('sales.recordPayment')}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => openWhatsAppForSale(s)}
+                          title={t('whatsappBiz.actions.sendViaWhatsApp')}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors ${
+                            s.receiptWhatsAppStatus === 'failed'
+                              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                              : s.receiptWhatsAppStatus
+                                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                                : 'border-[#079B87]/35 bg-[#079B87]/10 text-[#067264] dark:text-emerald-300 hover:bg-[#079B87]/20'
+                          }`}
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>{s.receiptWhatsAppStatus ? s.receiptWhatsAppStatus.toUpperCase() : 'WA'}</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => setInvoiceSale(s)}
@@ -2208,6 +2362,33 @@ export function SalesPage() {
         sale={invoiceSale}
         business={activeBusiness}
         onClose={() => setInvoiceSale(null)}
+      />
+
+      <WhatsAppDispatchModal
+        open={Boolean(waReceiptSale && waModalConfig)}
+        config={waModalConfig}
+        onClose={() => setWaReceiptSale(null)}
+        onResult={(res) => {
+          if (waReceiptSale && (res.sent || res.status === 'failed')) {
+            const receiptNo = waReceiptSale.receiptNumber || waReceiptSale.invoiceNumber;
+            const status =
+              res.status === 'delivered' || res.status === 'read' || res.status === 'failed'
+                ? res.status
+                : res.sent
+                  ? 'sent'
+                  : 'failed';
+            void updateSaleWhatsAppReceiptStatus({
+              saleId: waReceiptSale.id,
+              businessId: activeBusiness.id,
+              receiptNumber: receiptNo,
+              status,
+              sentAtIso: new Date().toISOString(),
+            });
+            setJustCompletedSale((prev) =>
+              prev && prev.id === waReceiptSale.id ? { ...prev, receiptWhatsAppStatus: status } : prev,
+            );
+          }
+        }}
       />
     </div>
   );

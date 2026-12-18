@@ -98,7 +98,7 @@ async function runTests() {
 
     const enFriendly = getFriendlyStorageErrorMessage(missingBucketErr, 'en');
     const swFriendly = getFriendlyStorageErrorMessage(missingBucketErr, 'sw');
-    assert.ok(enFriendly.includes('Media file storage is not initialized'));
+    assert.ok(enFriendly.includes('Central media storage (Cloudinary) is not configured'));
     assert.ok(swFriendly.includes('Huduma ya kuhifadhi picha na video'));
     assert.equal(containsSensitiveOrTechnicalDetails(enFriendly), false);
     assert.equal(containsSensitiveOrTechnicalDetails(swFriendly), false);
@@ -228,7 +228,7 @@ async function runTests() {
     const enMismatch = getFriendlyStorageErrorMessage(mismatch, 'en');
     const swMismatch = getFriendlyStorageErrorMessage(mismatch, 'sw');
     const frMismatch = getFriendlyStorageErrorMessage(mismatch, 'fr');
-    assert.ok(enMismatch.includes('configuration mismatch'));
+    assert.ok(enMismatch.includes('Central media upload configuration is incomplete'));
     assert.notEqual(enMismatch, swMismatch);
     assert.notEqual(enMismatch, frMismatch);
     assert.equal(containsSensitiveOrTechnicalDetails(enMismatch), false);

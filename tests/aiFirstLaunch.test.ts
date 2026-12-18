@@ -3,11 +3,12 @@ import { test } from 'node:test';
 import { FEATURE_FLAGS } from '../src/config/featureFlags.ts';
 import { formatAiErrorForUser, normalizeAiLanguage } from '../src/lib/aiClient.ts';
 
-test('AI-first launch feature flags keep core live tracking on and hide Marketplace, Community, Social', () => {
+test('launch feature flags keep live tracking, Marketplace, and Social active while hiding legacy Community and Logistics modules', () => {
   assert.equal(FEATURE_FLAGS.ENABLE_LIVE_TRACKING, true);
-  assert.equal(FEATURE_FLAGS.ENABLE_MARKETPLACE, false);
+  assert.equal(FEATURE_FLAGS.ENABLE_MARKETPLACE, true);
   assert.equal(FEATURE_FLAGS.ENABLE_COMMUNITY, false);
-  assert.equal(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL, false);
+  assert.equal(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL, true);
+  assert.equal(FEATURE_FLAGS.ENABLE_PROFILE_PHOTO_UPLOAD, true);
   assert.equal(FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE, false);
   assert.equal(FEATURE_FLAGS.ENABLE_DELIVERY_MODULE, false);
   assert.equal(FEATURE_FLAGS.ENABLE_TRANSPORTATION_MODULE, false);

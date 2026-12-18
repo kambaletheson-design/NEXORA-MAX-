@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -36,6 +36,7 @@ import {
 } from '../../shared/nexoraSocialEngine';
 import {
   blockSocialBusinessOwner,
+  deleteSocialNotification,
   deleteSocialPost,
   extractSocialErrorMessage,
   fetchMySocialInquiries,
@@ -109,6 +110,7 @@ interface CachedSocialFeedPayload {
 
 export function SocialPage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, profile, activeBusiness, products: inventoryProducts, isAdmin, fmtDateTime, isOnline } =
     useAuth();
@@ -743,12 +745,22 @@ export function SocialPage() {
           ) : (
             <ul className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
               {socialNotifications.map((n) => (
-                <li key={n.id}>
+                <li key={n.id} className="flex items-start gap-1">
                   <button
                     type="button"
                     onClick={() => {
                       if (!n.isRead) void markSocialNotificationRead(n.id);
-                      if (n.businessId && n.type === 'follow') {
+                      if (n.type === 'connect_request') {
+                        setNotifOpen(false);
+                        navigate('/messages?tab=invites&from=social');
+                      } else if (n.type === 'connect_accepted') {
+                        setNotifOpen(false);
+                        navigate(
+                          n.actorUid
+                            ? `/messages?dm=${encodeURIComponent(n.actorUid)}&from=social`
+                            : '/messages?from=social',
+                        );
+                      } else if (n.businessId && n.type === 'follow') {
                         setNotifOpen(false);
                         void handleOpenProfile(n.businessId);
                       } else if (n.postId) {
@@ -756,10 +768,16 @@ export function SocialPage() {
                         if (targetPost) {
                           setNotifOpen(false);
                           setCommentsPost(targetPost);
+                        } else if (n.businessId) {
+                          setNotifOpen(false);
+                          void handleOpenProfile(n.businessId);
                         }
+                      } else if (n.businessId) {
+                        setNotifOpen(false);
+                        void handleOpenProfile(n.businessId);
                       }
                     }}
-                    className={`w-full text-start px-3 py-2.5 rounded-lg flex items-start gap-2.5 transition-colors ${
+                    className={`flex-1 min-w-0 text-start px-3 py-2.5 rounded-lg flex items-start gap-2.5 transition-colors ${
                       n.isRead
                         ? 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                         : 'bg-teal-50/60 dark:bg-teal-950/25 hover:bg-teal-50 dark:hover:bg-teal-950/40'
@@ -786,6 +804,14 @@ export function SocialPage() {
                         {fmtDateTime(n.createdAtIso || n.createdAt)}
                       </div>
                     </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void deleteSocialNotification(n.id)}
+                    aria-label={t('common.delete')}
+                    className="p-2 mt-1.5 text-slate-400 hover:text-rose-600 rounded-lg shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </li>
               ))}

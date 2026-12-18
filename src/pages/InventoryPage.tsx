@@ -13,6 +13,7 @@ import {
   Image as ImageIcon,
   Layers,
   Loader2,
+  MessageCircle,
   Package,
   PackagePlus,
   ScanLine,
@@ -34,6 +35,10 @@ import {
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { AiSmartScannerModal } from '../components/inventory/AiSmartScannerModal';
+import {
+  WhatsAppDispatchModal,
+  type WhatsAppDispatchModalConfig,
+} from '../components/whatsapp/WhatsAppDispatchModal';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import {
@@ -104,6 +109,8 @@ export function InventoryPage() {
   const [lowStockOnly, setLowStockOnly] = useState(false);
   const [expiringOnly, setExpiringOnly] = useState(() => searchParams.get('filter') === 'expiring');
   const [inventoryPage, setInventoryPage] = useState(1);
+  const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(new Set());
+  const [waShareConfig, setWaShareConfig] = useState<WhatsAppDispatchModalConfig | null>(null);
 
   const [scannerOpen, setScannerOpen] = useState(() => searchParams.get('scan') === '1');
   const [modalOpen, setModalOpen] = useState(false);
@@ -679,6 +686,57 @@ export function InventoryPage() {
             </button>
             <button
               type="button"
+              onClick={() => {
+                if (!activeBusiness) return;
+                const chosen =
+                  selectedProductIds.size > 0
+                    ? filteredProducts.filter((p) => selectedProductIds.has(p.id))
+                    : filteredProducts;
+                if (chosen.length === 0) return;
+                const countryLower = String(activeBusiness.country || '').trim().toLowerCase();
+                const dialCode =
+                  countryLower.includes('kenya') || countryLower === 'ke'
+                    ? '+254'
+                    : countryLower.includes('uganda') || countryLower === 'ug'
+                      ? '+256'
+                      : '+255';
+                setWaShareConfig({
+                  mode: 'inventory_share',
+                  title:
+                    selectedProductIds.size > 0
+                      ? t('whatsappBiz.inventory.shareSelectedTitle', { count: chosen.length })
+                      : t('whatsappBiz.inventory.shareCatalogTitle'),
+                  initialDialCode: dialCode,
+                  payload: {
+                    businessId: activeBusiness.id,
+                    businessName: activeBusiness.name,
+                    title:
+                      selectedProductIds.size > 0
+                        ? t('whatsappBiz.inventory.selectedListHeading')
+                        : categoryFilter !== 'all'
+                          ? `${t('inventory.title')} — ${categoryFilter}`
+                          : t('inventory.title'),
+                    items: chosen.slice(0, 40).map((p) => ({
+                      name: p.name,
+                      quantity: p.quantity,
+                      unit: p.unit,
+                      priceLabel: fmtMoney(p.sellingPrice),
+                    })),
+                  },
+                });
+              }}
+              disabled={filteredProducts.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl border border-[#079B87]/40 bg-[#079B87]/10 text-[#067264] dark:text-emerald-300 text-xs font-semibold hover:bg-[#079B87]/20 disabled:opacity-45 whitespace-nowrap transition-colors"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>
+                {selectedProductIds.size > 0
+                  ? t('whatsappBiz.inventory.shareSelectedBtn', { count: selectedProductIds.size })
+                  : t('whatsappBiz.inventory.shareBtn')}
+              </span>
+            </button>
+            <button
+              type="button"
               onClick={() => setScannerOpen(true)}
               className="inline-flex items-center gap-1.5 px-3.5 min-h-[42px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors shadow-xs"
             >
@@ -849,6 +907,20 @@ export function InventoryPage() {
                   }`}
                 >
                   <div className="flex items-start gap-3">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${p.name}`}
+                      checked={selectedProductIds.has(p.id)}
+                      onChange={(e) => {
+                        setSelectedProductIds((prev) => {
+                          const next = new Set(prev);
+                          if (e.target.checked) next.add(p.id);
+                          else next.delete(p.id);
+                          return next;
+                        });
+                      }}
+                      className="mt-1 w-4 h-4 accent-[#079B87] shrink-0"
+                    />
                     {p.imageUrl ? (
                       <img
                         src={p.imageUrl}
@@ -992,6 +1064,28 @@ export function InventoryPage() {
               <table className="w-full text-sm">
                 <thead className="bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                   <tr>
+                    <th className="py-3 ps-4 pe-1 w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible products"
+                        checked={
+                          pagedProducts.length > 0 &&
+                          pagedProducts.every((p) => selectedProductIds.has(p.id))
+                        }
+                        onChange={(e) => {
+                          setSelectedProductIds((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) {
+                              pagedProducts.forEach((p) => next.add(p.id));
+                            } else {
+                              pagedProducts.forEach((p) => next.delete(p.id));
+                            }
+                            return next;
+                          });
+                        }}
+                        className="w-4 h-4 accent-[#079B87]"
+                      />
+                    </th>
                     <th className="text-start py-3 px-4 font-medium">{t('inventory.name')}</th>
                     <th className="text-start py-3 px-4 font-medium">{t('inventory.category')}</th>
                     <th className="text-end py-3 px-4 font-medium">{t('inventory.costPrice')}</th>
@@ -1016,6 +1110,22 @@ export function InventoryPage() {
                             : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                         }
                       >
+                        <td className="py-3 ps-4 pe-1 w-8">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${p.name}`}
+                            checked={selectedProductIds.has(p.id)}
+                            onChange={(e) => {
+                              setSelectedProductIds((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(p.id);
+                                else next.delete(p.id);
+                                return next;
+                              });
+                            }}
+                            className="w-4 h-4 accent-[#079B87]"
+                          />
+                        </td>
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-3">
                             {p.imageUrl ? (
@@ -1601,6 +1711,12 @@ export function InventoryPage() {
           setScannerOpen(false);
           navigate('/ai?tab=chat');
         }}
+      />
+
+      <WhatsAppDispatchModal
+        open={Boolean(waShareConfig)}
+        config={waShareConfig}
+        onClose={() => setWaShareConfig(null)}
       />
     </div>
   );

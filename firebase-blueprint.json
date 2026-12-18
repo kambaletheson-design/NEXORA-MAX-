@@ -163,6 +163,9 @@
         "dueDate": { "type": "string", "minLength": 8, "maxLength": 32 },
         "linkedDebtId": { "type": "string", "maxLength": 128 },
         "notes": { "type": "string", "maxLength": 500 },
+        "receiptNumber": { "type": "string", "maxLength": 64 },
+        "receiptWhatsAppStatus": { "type": "string", "enum": ["queued", "sent", "delivered", "read", "failed", "opted_out_blocked"] },
+        "receiptWhatsAppSentAtIso": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1370,7 +1373,7 @@
     },
     "SocialFollow": {
       "title": "SocialFollow",
-      "description": "Follow link between user and business social profile indexed as businessId_uid.",
+      "description": "One-way follow link between user and business or user profile indexed as targetId_uid.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
@@ -1379,6 +1382,8 @@
         "businessOwnerId": { "type": "string" },
         "followerUid": { "type": "string" },
         "followerName": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["business", "user"] },
+        "targetId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "businessId", "businessName", "businessOwnerId", "followerUid", "followerName", "createdAt"]
@@ -1474,14 +1479,14 @@
     },
     "SocialNotification": {
       "title": "SocialNotification",
-      "description": "Recipient-scoped notifications for Nexora Social follows, likes, comments, replies, messages, and group events.",
+      "description": "Recipient-scoped notifications for Nexora Social follows, connections, likes, comments, replies, business updates, messages, and group events.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "type": { "type": "string", "enum": ["follow", "like", "comment", "reply", "message", "group"] },
+        "type": { "type": "string", "enum": ["follow", "like", "comment", "reply", "message", "group", "connect_request", "connect_accepted", "post_update"] },
         "postId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "preview": { "type": "string", "maxLength": 240 },
@@ -1547,6 +1552,11 @@
         "registeredAtIso": { "type": "string", "maxLength": 40 },
         "lastPaymentDate": { "type": "string", "maxLength": 32 },
         "lastPaymentMethod": { "type": "string", "enum": ["cash", "mobile_money", "bank_transfer", "card"] },
+        "whatsappReminderOptIn": { "type": "boolean" },
+        "autoReminderEnabled": { "type": "boolean" },
+        "lastWhatsappReminderAtIso": { "type": "string", "maxLength": 64 },
+        "lastWhatsappStatus": { "type": "string", "enum": ["queued", "sent", "delivered", "read", "failed", "opted_out_blocked"] },
+        "lastWhatsappPaymentConfirmAtIso": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1578,7 +1588,7 @@
     },
     "MessagingProfile": {
       "title": "MessagingProfile",
-      "description": "Non-PII directory profile for user search, avatars, and real-time online status.",
+      "description": "Non-PII directory profile for user search, avatars, social followers, tagline, and real-time online status.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -1587,6 +1597,8 @@
         "photoUrl": { "type": "string", "maxLength": 1500 },
         "role": { "type": "string", "enum": ["business_owner", "employee", "farmer", "buyer", "supplier", "driver", "logistics_manager"] },
         "businessName": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 160 },
+        "followerCount": { "type": "integer", "minimum": 0 },
         "country": { "type": "string", "maxLength": 80 },
         "isOnline": { "type": "boolean" },
         "lastSeenAtIso": { "type": "string", "maxLength": 40 },
@@ -2226,24 +2238,36 @@
     },
     "WhatsAppMessage": {
       "title": "WhatsAppMessage",
-      "description": "Official Meta WhatsApp Business Cloud API shipment tracking/milestone dispatch and webhook status lifecycle record.",
+      "description": "Official Meta WhatsApp Business Cloud API business/tracking/debt/receipt dispatch, inbound customer reply, and webhook status lifecycle record.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "shipmentId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "trackingCode": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "category": { "type": "string", "enum": ["tracking_link", "tracking_milestone", "receipt", "debt_reminder", "debt_payment_confirmation", "inventory_share", "connect_message", "inbound"] },
+        "direction": { "type": "string", "enum": ["outbound", "inbound"] },
+        "conversationId": { "type": "string", "maxLength": 180 },
+        "relatedEntityType": { "type": "string", "enum": ["shipment", "sale", "debt", "inventory", "conversation"] },
+        "relatedEntityId": { "type": "string", "maxLength": 128 },
+        "shipmentId": { "type": "string", "maxLength": 128 },
+        "trackingCode": { "type": "string", "maxLength": 64 },
         "milestone": { "type": "string", "enum": ["shipment_created", "picked_up", "in_transit", "out_for_delivery", "delayed", "delivered"] },
+        "recipientName": { "type": "string", "maxLength": 120 },
         "recipientPhoneHash": { "type": "string", "minLength": 16, "maxLength": 128 },
         "recipientMasked": { "type": "string", "maxLength": 32 },
         "templateName": { "type": "string", "maxLength": 128 },
-        "messageType": { "type": "string", "enum": ["template", "text"] },
+        "messageType": { "type": "string", "enum": ["template", "text", "document", "image"] },
+        "bodyPreview": { "type": "string", "maxLength": 1000 },
+        "mediaUrl": { "type": "string", "maxLength": 1500 },
+        "attachmentFilename": { "type": "string", "maxLength": 200 },
+        "receiptNumber": { "type": "string", "maxLength": 64 },
         "wamid": { "type": "string", "maxLength": 256 },
         "status": { "type": "string", "enum": ["queued", "sent", "delivered", "read", "failed", "opted_out_blocked"] },
         "consentGranted": { "type": "boolean" },
+        "withinServiceWindow": { "type": "boolean" },
         "sentByUid": { "type": "string", "maxLength": 128 },
         "publicUrl": { "type": "string", "maxLength": 512 },
+        "retryCount": { "type": "integer" },
         "errorCode": { "type": "string", "maxLength": 64 },
         "errorMessage": { "type": "string", "maxLength": 500 },
         "createdAtIso": { "type": "string", "maxLength": 40 },
@@ -2253,7 +2277,30 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "businessId", "ownerId", "shipmentId", "trackingCode", "milestone", "recipientPhoneHash", "templateName", "messageType", "status", "consentGranted", "sentByUid", "publicUrl", "createdAtIso", "updatedAtIso"]
+      "required": ["id", "businessId", "ownerId", "recipientPhoneHash", "messageType", "status", "consentGranted", "sentByUid", "createdAtIso", "updatedAtIso"]
+    },
+    "WhatsAppConversation": {
+      "title": "WhatsAppConversation",
+      "description": "Business-scoped WhatsApp conversation thread for NEXORA CONNECT with 24h customer service window and unread tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerPhoneE164": { "type": "string", "maxLength": 40 },
+        "customerPhoneHash": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "optedOut": { "type": "boolean" },
+        "lastInboundAtIso": { "type": "string", "maxLength": 40 },
+        "lastMessageAtIso": { "type": "string", "maxLength": 40 },
+        "lastMessagePreview": { "type": "string", "maxLength": 400 },
+        "lastDirection": { "type": "string", "enum": ["outbound", "inbound"] },
+        "lastCategory": { "type": "string", "maxLength": 64 },
+        "lastStatus": { "type": "string", "enum": ["queued", "sent", "delivered", "read", "failed", "opted_out_blocked"] },
+        "unreadCount": { "type": "integer" },
+        "updatedAtIso": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "businessId", "ownerId", "customerPhoneHash", "customerName", "optedOut", "lastMessageAtIso", "lastDirection", "unreadCount", "updatedAtIso"]
     },
     "WhatsAppWebhookEvent": {
       "title": "WhatsAppWebhookEvent",
@@ -2282,6 +2329,49 @@
         "updatedAtIso": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "phoneHash", "optedOut", "updatedAtIso"]
+    },
+    "MediaAsset": {
+      "title": "MediaAsset",
+      "description": "Central Cloudinary media asset reference tracker ensuring safe deletion only when reference count reaches zero.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "publicId": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "url": { "type": "string", "minLength": 12, "maxLength": 1500 },
+        "resourceType": { "type": "string", "enum": ["image", "video", "raw"] },
+        "scope": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "mimeType": { "type": "string", "maxLength": 80 },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "refCount": { "type": "integer", "minimum": 0 },
+        "references": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "publicId", "url", "resourceType", "scope", "ownerId", "sizeBytes", "refCount", "references", "createdAt", "updatedAt"]
+    },
+    "ConnectRequest": {
+      "title": "ConnectRequest",
+      "description": "Mutual 2-way business/user connection workflow indexed symmetrically as minUid_maxUid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260 },
+        "participantUids": { "type": "array" },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requesterPhotoUrl": { "type": "string", "maxLength": 1500 },
+        "requesterBusinessName": { "type": "string", "maxLength": 120 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "recipientPhotoUrl": { "type": "string", "maxLength": 1500 },
+        "recipientBusinessName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "note": { "type": "string", "maxLength": 280 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participantUids", "requesterUid", "requesterName", "recipientUid", "recipientName", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -2382,8 +2472,11 @@
     "/geofences/{geofenceId}": { "schema": { "$ref": "#/entities/GeofenceZone" }, "description": "Configured circular geofence zones and corridor rules per business." },
     "/security_audit_logs/{logId}": { "schema": { "$ref": "#/entities/SecurityAuditLogRecord" }, "description": "Immutable tracking security and anti-fraud audit trail." },
     "/referrals/{referralId}": { "schema": { "$ref": "#/entities/Referral" }, "description": "Viral business referral attribution keyed by referred user UID." },
-    "/whatsapp_messages/{messageId}": { "schema": { "$ref": "#/entities/WhatsAppMessage" }, "description": "Official WhatsApp Cloud API outbound dispatch and delivery status logs." },
+    "/whatsapp_messages/{messageId}": { "schema": { "$ref": "#/entities/WhatsAppMessage" }, "description": "Official WhatsApp Cloud API outbound dispatch, inbound message, and delivery status logs." },
+    "/whatsapp_conversations/{conversationId}": { "schema": { "$ref": "#/entities/WhatsAppConversation" }, "description": "Business-scoped WhatsApp inbox conversation threads for NEXORA CONNECT." },
     "/whatsapp_webhook_events/{eventId}": { "schema": { "$ref": "#/entities/WhatsAppWebhookEvent" }, "description": "Server-only webhook idempotency and deduplication markers." },
-    "/whatsapp_contacts/{contactId}": { "schema": { "$ref": "#/entities/WhatsAppContact" }, "description": "Server-managed recipient opt-out and 24-hour customer service window records." }
+    "/whatsapp_contacts/{contactId}": { "schema": { "$ref": "#/entities/WhatsAppContact" }, "description": "Server-managed recipient opt-out and 24-hour customer service window records." },
+    "/media_assets/{assetId}": { "schema": { "$ref": "#/entities/MediaAsset" }, "description": "Central Cloudinary media asset tracking and reference counting registry." },
+    "/connect_requests/{reqId}": { "schema": { "$ref": "#/entities/ConnectRequest" }, "description": "Mutual 2-way connection requests and accepted connections between users." }
   }
 }

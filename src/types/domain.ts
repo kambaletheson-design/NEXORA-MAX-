@@ -701,6 +701,9 @@ export interface Sale {
   dueDate?: string;
   linkedDebtId?: string;
   notes?: string;
+  receiptNumber?: string;
+  receiptWhatsAppStatus?: WhatsAppMessageStatus;
+  receiptWhatsAppSentAtIso?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -2156,6 +2159,11 @@ export interface DebtRecord {
   registeredAtIso?: string;
   lastPaymentDate?: string;
   lastPaymentMethod?: DebtPaymentMethod;
+  whatsappReminderOptIn?: boolean;
+  autoReminderEnabled?: boolean;
+  lastWhatsappReminderAtIso?: string;
+  lastWhatsappStatus?: WhatsAppMessageStatus;
+  lastWhatsappPaymentConfirmAtIso?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -2796,11 +2804,16 @@ export interface SocialFollow {
   businessOwnerId: string;
   followerUid: string;
   followerName: string;
+  targetType?: 'business' | 'user';
+  targetId?: string;
   createdAt?: unknown;
 }
 
 export type SocialNotificationType =
   | 'follow'
+  | 'connect_request'
+  | 'connect_accepted'
+  | 'post_update'
   | 'like'
   | 'comment'
   | 'reply'
@@ -2921,7 +2934,9 @@ export interface MessagingProfile {
   photoUrl?: string;
   role: UserRole;
   businessName?: string;
+  tagline?: string;
   country?: string;
+  followerCount?: number;
   isOnline: boolean;
   lastSeenAtIso: string;
   createdAt?: unknown;
@@ -3105,22 +3120,47 @@ export type WhatsAppMilestoneKey =
   | 'delayed'
   | 'delivered';
 
+export type WhatsAppMessageCategory =
+  | 'tracking_link'
+  | 'tracking_milestone'
+  | 'receipt'
+  | 'debt_reminder'
+  | 'debt_payment_confirmation'
+  | 'inventory_share'
+  | 'connect_message'
+  | 'inbound';
+
 export interface WhatsAppMessageRecord {
   id: string;
   businessId: string;
   ownerId: string;
-  shipmentId: string;
-  trackingCode: string;
-  milestone: WhatsAppMilestoneKey;
+  category?: WhatsAppMessageCategory;
+  direction?: 'outbound' | 'inbound';
+  conversationId?: string;
+  relatedEntityType?: 'shipment' | 'sale' | 'debt' | 'inventory' | 'conversation';
+  relatedEntityId?: string;
+  shipmentId?: string;
+  trackingCode?: string;
+  milestone?: WhatsAppMilestoneKey;
+  recipientName?: string;
   recipientPhoneE164: string;
   recipientPhoneHash: string;
   templateName: string;
-  messageType: 'template' | 'text';
+  messageType: 'template' | 'text' | 'document' | 'image';
+  bodyText?: string;
+  mediaUrl?: string;
+  mediaType?: 'document' | 'image' | 'audio' | 'video';
+  mediaId?: string;
+  filename?: string;
+  receiptNumber?: string;
+  amountLabel?: string;
   wamid?: string;
   status: WhatsAppMessageStatus;
   consentGranted: boolean;
+  withinServiceWindow?: boolean;
   sentByUid: string;
-  publicUrl: string;
+  publicUrl?: string;
+  retryCount?: number;
   errorCode?: string;
   errorMessage?: string;
   createdAtIso: string;
@@ -3131,12 +3171,34 @@ export interface WhatsAppMessageRecord {
   updatedAt?: unknown;
 }
 
+export interface WhatsAppConversationRecord {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  customerPhoneE164: string;
+  customerPhoneHash: string;
+  customerName: string;
+  optedOut: boolean;
+  lastInboundAtIso?: string;
+  lastMessageAtIso: string;
+  lastMessagePreview: string;
+  lastDirection: 'outbound' | 'inbound';
+  lastCategory?: WhatsAppMessageCategory;
+  lastStatus?: WhatsAppMessageStatus;
+  unreadCount: number;
+  linkedCustomerId?: string;
+  updatedAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface WhatsAppContactRecord {
   id: string;
   businessId?: string;
   ownerId?: string;
   phoneE164: string;
   phoneHash: string;
+  customerName?: string;
   optedOut: boolean;
   optedOutAtIso?: string;
   optedOutReason?: string;
@@ -3168,3 +3230,57 @@ export interface ReferralRecord {
   createdAt?: unknown;
   updatedAt?: unknown;
 }
+
+// ---------------------------------------------------------------------------
+// CENTRAL MEDIA SYSTEM (CLOUDINARY + REFERENCE COUNTING) & MUTUAL CONNECT
+// ---------------------------------------------------------------------------
+
+export type MediaAssetEntityType =
+  | 'user_avatar'
+  | 'business_logo'
+  | 'business_cover'
+  | 'social_post'
+  | 'social_status'
+  | 'marketplace_listing'
+  | 'chat_message';
+
+export interface MediaAssetReference {
+  entityType: MediaAssetEntityType;
+  entityId: string;
+}
+
+export interface MediaAssetRecord {
+  id: string;
+  publicId: string;
+  url: string;
+  resourceType: 'image' | 'video' | 'raw';
+  scope: string;
+  ownerId: string;
+  businessId?: string;
+  mimeType?: string;
+  sizeBytes: number;
+  refCount: number;
+  references: MediaAssetReference[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type ConnectRequestStatus = 'pending' | 'accepted' | 'declined';
+
+export interface ConnectRequestRecord {
+  id: string;
+  participantUids: string[];
+  requesterUid: string;
+  requesterName: string;
+  requesterPhotoUrl?: string;
+  requesterBusinessName?: string;
+  recipientUid: string;
+  recipientName: string;
+  recipientPhotoUrl?: string;
+  recipientBusinessName?: string;
+  status: ConnectRequestStatus;
+  note?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

@@ -14,17 +14,22 @@ import {
   FileText,
   Film,
   Flag,
+  Handshake,
   Info,
   Loader2,
+  MessageCircle,
   Moon,
   Package,
+  Phone,
   Plus,
   RefreshCw,
   Reply,
   RotateCcw,
   Search,
+  Send,
   Sun,
   Trash2,
+  UserCheck,
   UserPlus,
   WifiOff,
   X,
@@ -95,6 +100,25 @@ import {
   unblockMessagingUser,
 } from '../services/messagingService';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
+import {
+  acceptConnectRequest,
+  declineConnectRequest,
+  removeConnectionOrCancelRequest,
+  resolveConnectionRelationship,
+  sendConnectRequest,
+  subscribeMyConnectRequests,
+} from '../services/connectService';
+import {
+  fetchSocialFollowingForUser,
+  toggleSocialFollow,
+} from '../services/nexoraSocialService';
+import {
+  fetchWhatsAppConversationMessagesApi,
+  fetchWhatsAppConversationsApi,
+  retryWhatsAppMessageApi,
+  sendConnectWhatsAppMessageApi,
+} from '../services/whatsappService';
+import { isWithinCustomerServiceWindow } from '../../shared/whatsappEngine';
 import type {
   BusinessGroup,
   BusinessGroupMember,
@@ -102,17 +126,21 @@ import type {
   ChatMessageType,
   ChatReplySnapshot,
   ChatSharedBusinessRef,
+  ConnectRequestRecord,
   DirectConversation,
   DirectConversationParticipantSnapshot,
   GroupInvite,
   MessagingProfile,
+  WhatsAppConversationRecord,
+  WhatsAppMessageRecord,
 } from '../types/domain';
 
-type SidebarTab = 'chats' | 'groups' | 'invites' | 'contacts';
+type SidebarTab = 'chats' | 'groups' | 'invites' | 'contacts' | 'whatsapp';
 
 type ActiveThread =
   | { kind: 'direct'; conversationId: string; peerUid: string }
   | { kind: 'group'; groupId: string }
+  | { kind: 'whatsapp'; conversationId: string }
   | null;
 
 function AvatarBox({
@@ -229,13 +257,39 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   // Tab & Thread state
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(() => {
     const tParam = searchParams.get('tab');
-    if (tParam === 'groups' || tParam === 'invites' || tParam === 'contacts') return tParam;
+    if (
+      tParam === 'groups' ||
+      tParam === 'invites' ||
+      tParam === 'contacts' ||
+      tParam === 'whatsapp'
+    ) {
+      return tParam;
+    }
+    if (searchParams.get('wa')) return 'whatsapp';
     if (searchParams.get('group')) return 'groups';
     return 'chats';
   });
   const [activeThread, setActiveThread] = useState<ActiveThread>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showBlockedList, setShowBlockedList] = useState(false);
+
+  // Business WhatsApp Inbox state
+  const [waConversations, setWaConversations] = useState<WhatsAppConversationRecord[]>([]);
+  const [waLoadingConversations, setWaLoadingConversations] = useState(false);
+  const [waActiveConv, setWaActiveConv] = useState<WhatsAppConversationRecord | null>(null);
+  const [waMessages, setWaMessages] = useState<WhatsAppMessageRecord[]>([]);
+  const [waWithinWindow, setWaWithinWindow] = useState(false);
+  const [waLoadingMessages, setWaLoadingMessages] = useState(false);
+  const [waDraftText, setWaDraftText] = useState('');
+  const [waMediaUrl, setWaMediaUrl] = useState('');
+  const [waMediaType, setWaMediaType] = useState<'document' | 'image'>('document');
+  const [waShowMediaInput, setWaShowMediaInput] = useState(false);
+  const [waSending, setWaSending] = useState(false);
+  const [waRetryingId, setWaRetryingId] = useState<string | null>(null);
+  const [waNewOpen, setWaNewOpen] = useState(false);
+  const [waNewPhone, setWaNewPhone] = useState('');
+  const [waNewName, setWaNewName] = useState('');
+  const [waNewConsent, setWaNewConsent] = useState(true);
 
   // Thread real-time data
   const [serverMessages, setServerMessages] = useState<ChatMessage[]>([]);
@@ -275,6 +329,9 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     targetPreview: string;
   } | null>(null);
   const [inviteActionId, setInviteActionId] = useState<string | null>(null);
+  const [connectRequests, setConnectRequests] = useState<ConnectRequestRecord[]>([]);
+  const [connectActionId, setConnectActionId] = useState<string | null>(null);
+  const [followedTargetIds, setFollowedTargetIds] = useState<Set<string>>(new Set());
   const [userOutboxItems, setUserOutboxItems] = useState<MessagingOutboxItem[]>([]);
   const [syncingOutbox, setSyncingOutbox] = useState(false);
   const [outboxActionId, setOutboxActionId] = useState<string | null>(null);
@@ -346,13 +403,23 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     if (!myUid) return;
     const chatParam = searchParams.get('chat');
     const groupParam = searchParams.get('group');
+    const waParam = searchParams.get('wa');
     const tabParam = searchParams.get('tab');
 
-    if (tabParam === 'chats' || tabParam === 'groups' || tabParam === 'invites' || tabParam === 'contacts') {
+    if (
+      tabParam === 'chats' ||
+      tabParam === 'groups' ||
+      tabParam === 'invites' ||
+      tabParam === 'contacts' ||
+      tabParam === 'whatsapp'
+    ) {
       setSidebarTab(tabParam);
     }
 
-    if (groupParam) {
+    if (waParam) {
+      setSidebarTab('whatsapp');
+      setActiveThread({ kind: 'whatsapp', conversationId: waParam });
+    } else if (groupParam) {
       setSidebarTab('groups');
       setActiveThread({ kind: 'group', groupId: groupParam });
     } else if (chatParam) {
@@ -376,6 +443,57 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     }
   }, [myUid, searchParams, directConversations]);
 
+  // Fetch WhatsApp conversations scoped strictly to activeBusiness
+  const loadWaConversations = useCallback(async () => {
+    if (!activeBusiness?.id) {
+      setWaConversations([]);
+      return;
+    }
+    setWaLoadingConversations(true);
+    try {
+      const list = await fetchWhatsAppConversationsApi(activeBusiness.id);
+      setWaConversations(list);
+    } finally {
+      setWaLoadingConversations(false);
+    }
+  }, [activeBusiness?.id]);
+
+  useEffect(() => {
+    void loadWaConversations();
+  }, [loadWaConversations]);
+
+  useEffect(() => {
+    if (!activeBusiness?.id) return;
+    if (sidebarTab !== 'whatsapp' && activeThread?.kind !== 'whatsapp') return;
+    const timer = window.setInterval(() => {
+      void loadWaConversations();
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [activeBusiness?.id, sidebarTab, activeThread, loadWaConversations]);
+
+  const loadActiveWaThread = useCallback(
+    async (conversationId: string, showSpinner = false) => {
+      if (!activeBusiness?.id) return;
+      if (showSpinner) setWaLoadingMessages(true);
+      try {
+        const res = await fetchWhatsAppConversationMessagesApi({
+          businessId: activeBusiness.id,
+          conversationId,
+          markRead: true,
+        });
+        setWaActiveConv(res.conversation);
+        setWaWithinWindow(res.withinServiceWindow);
+        setWaMessages(res.messages);
+        setWaConversations((prev) =>
+          prev.map((c) => (c.id === conversationId ? { ...c, unreadCount: 0 } : c)),
+        );
+      } finally {
+        if (showSpinner) setWaLoadingMessages(false);
+      }
+    },
+    [activeBusiness?.id],
+  );
+
   // Subscribe to active thread messages
   useEffect(() => {
     setServerMessages([]);
@@ -383,6 +501,12 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     setActiveGroupDoc(null);
     setActiveGroupMembers([]);
     setActiveGroupInvites([]);
+    setWaActiveConv(null);
+    setWaMessages([]);
+    setWaWithinWindow(false);
+    setWaDraftText('');
+    setWaMediaUrl('');
+    setWaShowMediaInput(false);
     setReplyTo(null);
     setVoiceMode(false);
     setDirectInfoOpen(false);
@@ -391,6 +515,14 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     isNearBottomRef.current = true;
 
     if (!activeThread || !myUid) return;
+
+    if (activeThread.kind === 'whatsapp') {
+      void loadActiveWaThread(activeThread.conversationId, true);
+      const timer = window.setInterval(() => {
+        void loadActiveWaThread(activeThread.conversationId, false);
+      }, 12000);
+      return () => window.clearInterval(timer);
+    }
 
     if (activeThread.kind === 'direct') {
       const unsubMsgs = subscribeConversationMessages(activeThread.conversationId, setServerMessages);
@@ -407,7 +539,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
       unsubMsgs();
       unsubInvites();
     };
-  }, [activeThread, myUid]);
+  }, [activeThread, myUid, loadActiveWaThread]);
 
   // Load IndexedDB outbox items across all conversations & pending messages for active thread
   const revokePendingObjectUrls = useCallback((urls: string[]) => {
@@ -434,7 +566,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     const allOutbox = await listMessagingOutboxForUser(myUid);
     setUserOutboxItems(allOutbox);
 
-    if (!activeThread) {
+    if (!activeThread || activeThread.kind === 'whatsapp') {
       revokePendingObjectUrls(pendingObjectUrlsRef.current);
       pendingObjectUrlsRef.current = [];
       setPendingMessages([]);
@@ -524,34 +656,43 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     const threadKey = activeThread
       ? activeThread.kind === 'direct'
         ? `d:${activeThread.conversationId}`
-        : `g:${activeThread.groupId}`
+        : activeThread.kind === 'group'
+          ? `g:${activeThread.groupId}`
+          : `w:${activeThread.conversationId}`
       : '';
 
+    const activeCount = activeThread?.kind === 'whatsapp' ? waMessages.length : mergedMessages.length;
     const threadChanged = prevThreadKeyRef.current !== threadKey;
     const prevCount = prevMessageCountRef.current;
     prevThreadKeyRef.current = threadKey;
-    prevMessageCountRef.current = mergedMessages.length;
+    prevMessageCountRef.current = activeCount;
 
-    if (!activeThread || mergedMessages.length === 0) return;
+    if (!activeThread || activeCount === 0) return;
 
     if (threadChanged) {
       window.requestAnimationFrame(() => scrollMessagesToBottom('auto'));
       return;
     }
 
-    if (mergedMessages.length > prevCount) {
-      const latest = mergedMessages[mergedMessages.length - 1];
-      if (isNearBottomRef.current || latest?.senderUid === myUid) {
-        window.requestAnimationFrame(() => scrollMessagesToBottom('smooth'));
+    if (activeCount > prevCount) {
+      if (activeThread.kind === 'whatsapp') {
+        if (isNearBottomRef.current) {
+          window.requestAnimationFrame(() => scrollMessagesToBottom('smooth'));
+        }
       } else {
-        setNewMessagesBelowCount((c) => c + (mergedMessages.length - prevCount));
+        const latest = mergedMessages[mergedMessages.length - 1];
+        if (isNearBottomRef.current || latest?.senderUid === myUid) {
+          window.requestAnimationFrame(() => scrollMessagesToBottom('smooth'));
+        } else {
+          setNewMessagesBelowCount((c) => c + (mergedMessages.length - prevCount));
+        }
       }
     }
-  }, [mergedMessages, activeThread, myUid, scrollMessagesToBottom]);
+  }, [mergedMessages, waMessages, activeThread, myUid, scrollMessagesToBottom]);
 
   // Mark messages delivered & read when viewing active thread
   useEffect(() => {
-    if (!myUid || !activeThread || serverMessages.length === 0) return;
+    if (!myUid || !activeThread || activeThread.kind === 'whatsapp' || serverMessages.length === 0) return;
 
     if (activeThread.kind === 'direct') {
       const conv = directConversations.find((c) => c.id === activeThread.conversationId);
@@ -665,13 +806,30 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     [messagingBlocks, myUid],
   );
 
+  const filteredWaConversations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return waConversations;
+    return waConversations.filter((c) =>
+      `${c.customerName || ''} ${c.customerPhoneE164} ${c.lastMessagePreview || ''}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [waConversations, searchQuery]);
+
+  const waUnreadTotal = useMemo(
+    () => waConversations.reduce((acc, c) => acc + Math.max(0, Number(c.unreadCount) || 0), 0),
+    [waConversations],
+  );
+
   // Handlers
   const syncThreadParams = useCallback(
-    (next: { chat?: string; group?: string }) => {
+    (next: { chat?: string; group?: string; wa?: string; tab?: SidebarTab }) => {
       const params = new URLSearchParams();
       if (fromSource) params.set('from', fromSource);
+      if (next.tab) params.set('tab', next.tab);
       if (next.chat) params.set('chat', next.chat);
       if (next.group) params.set('group', next.group);
+      if (next.wa) params.set('wa', next.wa);
       setSearchParams(params);
     },
     [fromSource, setSearchParams],
@@ -700,6 +858,100 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     }
   };
 
+  useEffect(() => {
+    if (!myUid) {
+      setConnectRequests([]);
+      setFollowedTargetIds(new Set());
+      return;
+    }
+    const unsub = subscribeMyConnectRequests(myUid, setConnectRequests);
+    void fetchSocialFollowingForUser(myUid)
+      .then((rows) => setFollowedTargetIds(new Set(rows.map((r) => r.targetId || r.businessId))))
+      .catch(() => undefined);
+    return () => unsub();
+  }, [myUid]);
+
+  const incomingConnectRequests = useMemo(
+    () =>
+      connectRequests.filter(
+        (r) => r.status === 'pending' && r.recipientUid === myUid,
+      ),
+    [connectRequests, myUid],
+  );
+
+  const dmParamUid = searchParams.get('dm')?.trim() || '';
+  const handledDmRef = useRef<string>('');
+  useEffect(() => {
+    if (!myUid || !dmParamUid || dmParamUid === myUid) return;
+    if (handledDmRef.current === dmParamUid) return;
+    const peer = profileMap.get(dmParamUid);
+    if (peer) {
+      handledDmRef.current = dmParamUid;
+      void openDirectChatWithUser(peer);
+    }
+  }, [myUid, dmParamUid, profileMap]);
+
+  const handleConnectToggle = async (target: MessagingProfile) => {
+    if (!myUid || target.uid === myUid) return;
+    const rel = resolveConnectionRelationship(connectRequests, myUid, target.uid);
+    const key = rel.request?.id || target.uid;
+    setConnectActionId(key);
+    try {
+      if (rel.state === 'incoming_pending' && rel.request) {
+        await acceptConnectRequest({
+          requestId: rel.request.id,
+          responderUid: myUid,
+          responderName: mySnapshot.displayName,
+          responderBusinessName: mySnapshot.businessName,
+        });
+        showToast(t('connect.acceptedToast', 'Connection accepted.'));
+      } else if ((rel.state === 'outgoing_pending' || rel.state === 'connected') && rel.request) {
+        await removeConnectionOrCancelRequest(rel.request.id);
+      } else {
+        await sendConnectRequest({
+          requesterUid: myUid,
+          requesterName: mySnapshot.displayName,
+          requesterPhotoUrl: mySnapshot.photoUrl,
+          requesterBusinessName: mySnapshot.businessName,
+          recipientUid: target.uid,
+          recipientName: target.displayName,
+          recipientPhotoUrl: target.photoUrl,
+          recipientBusinessName: target.businessName,
+        });
+        showToast(t('connect.requestSentToast', 'Connection request sent.'));
+      }
+    } catch (err) {
+      showToast(getFriendlyErrorMessage(err), 'error');
+    } finally {
+      setConnectActionId(null);
+    }
+  };
+
+  const handleToggleFollowUser = async (target: MessagingProfile) => {
+    if (!myUid || target.uid === myUid) return;
+    const currentlyFollowing = followedTargetIds.has(target.uid);
+    setFollowedTargetIds((prev) => {
+      const next = new Set(prev);
+      if (currentlyFollowing) next.delete(target.uid);
+      else next.add(target.uid);
+      return next;
+    });
+    try {
+      await toggleSocialFollow({
+        businessId: target.uid,
+        businessName: target.businessName || target.displayName,
+        businessOwnerId: target.uid,
+        followerUid: myUid,
+        followerName: mySnapshot.displayName,
+        currentlyFollowing,
+        targetType: 'user',
+        targetId: target.uid,
+      });
+    } catch (err) {
+      showToast(getFriendlyErrorMessage(err), 'error');
+    }
+  };
+
   const openExistingConversation = (conv: DirectConversation) => {
     const peerUid = conv.participantUids.find((u) => u !== myUid) || '';
     if (!peerUid) return;
@@ -710,6 +962,119 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   const openGroupChat = (groupId: string) => {
     setActiveThread({ kind: 'group', groupId });
     syncThreadParams({ group: groupId });
+  };
+
+  const openWhatsAppThread = (conv: WhatsAppConversationRecord) => {
+    setSidebarTab('whatsapp');
+    setActiveThread({ kind: 'whatsapp', conversationId: conv.id });
+    syncThreadParams({ tab: 'whatsapp', wa: conv.id });
+  };
+
+  const handleSendWhatsAppMessage = async (modeOverride?: 'template' | 'auto' | 'text') => {
+    if (
+      !activeBusiness?.id ||
+      activeThread?.kind !== 'whatsapp' ||
+      !waActiveConv ||
+      waSending
+    ) {
+      return;
+    }
+    const mode = modeOverride || (waWithinWindow ? 'text' : 'template');
+    const cleanText = waDraftText.trim();
+    const cleanMedia = waMediaUrl.trim();
+    if (mode === 'text' && !cleanText && !cleanMedia) return;
+
+    setWaSending(true);
+    try {
+      const res = await sendConnectWhatsAppMessageApi({
+        businessId: activeBusiness.id,
+        businessName: activeBusiness.name,
+        conversationId: waActiveConv.id,
+        customerPhone: waActiveConv.customerPhoneE164,
+        customerName: waActiveConv.customerName,
+        text: cleanText || undefined,
+        mediaUrl: cleanMedia || undefined,
+        mediaType: cleanMedia ? waMediaType : undefined,
+        messageMode: mode,
+        consentGranted: true,
+        language,
+        idempotencyKey: `inbox_${waActiveConv.id}_${Date.now()}`,
+      });
+      if (res.sent) {
+        setWaDraftText('');
+        setWaMediaUrl('');
+        setWaShowMediaInput(false);
+        showToast(t('whatsappBiz.status.sentSuccess'));
+        await Promise.all([
+          loadActiveWaThread(waActiveConv.id, false),
+          loadWaConversations(),
+        ]);
+      } else {
+        showToast(res.error || t('whatsappBiz.status.failed'), 'error');
+        await loadActiveWaThread(waActiveConv.id, false);
+      }
+    } finally {
+      setWaSending(false);
+    }
+  };
+
+  const handleStartNewWhatsAppChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeBusiness?.id || !waNewPhone.trim() || !waNewConsent || waSending) return;
+    setWaSending(true);
+    try {
+      const countryLower = String(activeBusiness.country || '').trim().toLowerCase();
+      const dialCode =
+        countryLower.includes('kenya') || countryLower === 'ke'
+          ? '+254'
+          : countryLower.includes('uganda') || countryLower === 'ug'
+            ? '+256'
+            : '+255';
+      const phoneClean = waNewPhone.trim();
+      const res = await sendConnectWhatsAppMessageApi({
+        businessId: activeBusiness.id,
+        businessName: activeBusiness.name,
+        customerPhone: phoneClean,
+        dialCode: phoneClean.startsWith('+') ? undefined : dialCode,
+        customerName: waNewName.trim() || undefined,
+        messageMode: 'template',
+        consentGranted: waNewConsent,
+        language,
+        idempotencyKey: `new_inbox_${Date.now()}`,
+      });
+      if (res.sent && res.conversationId) {
+        setWaNewOpen(false);
+        setWaNewPhone('');
+        setWaNewName('');
+        showToast(t('whatsappBiz.status.sentSuccess'));
+        await loadWaConversations();
+        setActiveThread({ kind: 'whatsapp', conversationId: res.conversationId });
+        syncThreadParams({ tab: 'whatsapp', wa: res.conversationId });
+      } else {
+        showToast(res.error || t('whatsappBiz.status.failed'), 'error');
+      }
+    } finally {
+      setWaSending(false);
+    }
+  };
+
+  const handleRetryWaMessage = async (msgId: string) => {
+    if (!activeBusiness?.id || activeThread?.kind !== 'whatsapp' || waRetryingId) return;
+    setWaRetryingId(msgId);
+    try {
+      const res = await retryWhatsAppMessageApi({
+        messageId: msgId,
+        businessId: activeBusiness.id,
+      });
+      if (res.sent) {
+        showToast(t('whatsappBiz.status.sentSuccess'));
+      } else {
+        showToast(res.error || t('whatsappBiz.status.failed'), 'error');
+      }
+      await loadActiveWaThread(activeThread.conversationId, false);
+    } finally {
+      setWaRetryingId(null);
+    }
   };
 
   const handleSelectAttachment = (
@@ -856,7 +1221,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   };
 
   const handleDeleteMessage = async (msg: ChatMessage) => {
-    if (!activeThread || msg.pendingOffline || msg.isDeleted) return;
+    if (!activeThread || activeThread.kind === 'whatsapp' || msg.pendingOffline || msg.isDeleted) return;
     try {
       await softDeleteChatMessage({
         scope: activeThread.kind,
@@ -1170,8 +1535,8 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
               />
             </div>
 
-            {/* 4 Navigation Tabs */}
-            <div className="grid grid-cols-4 gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
+            {/* 5 Navigation Tabs (Chats, Groups, Invites, Directory, Business WhatsApp) */}
+            <div className="grid grid-cols-5 gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
               {(
                 [
                   {
@@ -1185,9 +1550,16 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                     count: messagingUnreadSummary.unreadGroupCount,
                   },
                   {
+                    id: 'whatsapp',
+                    label: t('messages.tabs.whatsapp'),
+                    count: waUnreadTotal,
+                  },
+                  {
                     id: 'invites',
                     label: t('messages.tabs.invites'),
-                    count: messagingUnreadSummary.pendingInvitesCount,
+                    count:
+                      messagingUnreadSummary.pendingInvitesCount +
+                      incomingConnectRequests.length,
                   },
                   {
                     id: 'contacts',
@@ -1201,8 +1573,11 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setSidebarTab(tab.id)}
-                    className={`min-h-[34px] px-1.5 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+                    onClick={() => {
+                      setSidebarTab(tab.id);
+                      if (tab.id === 'whatsapp') void loadWaConversations();
+                    }}
+                    className={`min-h-[34px] px-1 rounded-lg text-[10px] sm:text-[11px] font-semibold flex items-center justify-center gap-0.5 transition-colors ${
                       active
                         ? 'bg-[#101B35] text-white dark:bg-[#079B87]'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -1211,7 +1586,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                     <span className="truncate">{tab.label}</span>
                     {tab.count > 0 && (
                       <span
-                        className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono-tabular font-bold ${
+                        className={`px-1 py-0.2 rounded-md text-[9px] font-mono-tabular font-bold ${
                           active ? 'bg-white/20 text-white' : 'bg-[#079B87] text-white'
                         }`}
                       >
@@ -1400,7 +1775,82 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
 
             {sidebarTab === 'invites' && (
               <>
-                {pendingGroupInvites.length === 0 ? (
+                {incomingConnectRequests.length > 0 && (
+                  <div className="p-3 bg-teal-50/50 dark:bg-teal-950/20 space-y-2.5 border-b border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-teal-800 dark:text-teal-300 flex items-center gap-1.5">
+                      <Handshake className="w-3.5 h-3.5" />
+                      <span>{t('connect.incomingRequestsTitle', 'Connection Requests')}</span>
+                    </div>
+                    {incomingConnectRequests.map((reqItem) => {
+                      const busy = connectActionId === reqItem.id;
+                      return (
+                        <div
+                          key={reqItem.id}
+                          className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <AvatarBox
+                              name={reqItem.requesterName}
+                              photoUrl={reqItem.requesterPhotoUrl}
+                              size="sm"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-semibold text-[#101B35] dark:text-white truncate">
+                                {reqItem.requesterName}
+                              </div>
+                              {reqItem.requesterBusinessName && (
+                                <div className="text-[11px] text-slate-500 truncate">
+                                  {reqItem.requesterBusinessName}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setConnectActionId(reqItem.id);
+                                void acceptConnectRequest({
+                                  requestId: reqItem.id,
+                                  responderUid: myUid,
+                                  responderName: mySnapshot.displayName,
+                                  responderBusinessName: mySnapshot.businessName,
+                                })
+                                  .then(() =>
+                                    showToast(t('connect.acceptedToast', 'Connection accepted.')),
+                                  )
+                                  .catch((err) => showToast(getFriendlyErrorMessage(err), 'error'))
+                                  .finally(() => setConnectActionId(null));
+                              }}
+                              className="flex-1 min-h-[36px] rounded-lg bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold disabled:opacity-50"
+                            >
+                              {t('connect.acceptBtn', 'Accept')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setConnectActionId(reqItem.id);
+                                void declineConnectRequest({
+                                  requestId: reqItem.id,
+                                  responderUid: myUid,
+                                })
+                                  .catch((err) => showToast(getFriendlyErrorMessage(err), 'error'))
+                                  .finally(() => setConnectActionId(null));
+                              }}
+                              className="flex-1 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                            >
+                              {t('connect.declineBtn', 'Decline')}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {pendingGroupInvites.length === 0 && incomingConnectRequests.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
                     {t('messages.groups.emptyInvites')}
                   </div>
@@ -1496,28 +1946,240 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                 ) : (
                   filteredContacts.map((prof) => {
                     const online = isUserEffectivelyOnline(prof.isOnline, prof.lastSeenAtIso);
+                    const rel = resolveConnectionRelationship(connectRequests, myUid, prof.uid);
+                    const isFollowingPeer = followedTargetIds.has(prof.uid);
+                    const connectBusy =
+                      connectActionId === (rel.request?.id || prof.uid);
+                    return (
+                      <div
+                        key={prof.uid}
+                        className="p-3.5 space-y-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void openDirectChatWithUser(prof)}
+                            className="flex items-center gap-3 min-w-0 flex-1 text-start"
+                          >
+                            <AvatarBox name={prof.displayName} photoUrl={prof.photoUrl} online={online} />
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-[#101B35] dark:text-white truncate">
+                                {prof.displayName}
+                              </div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                {prof.businessName || t(`roles.${prof.role}`)}
+                                {prof.country ? ` · ${prof.country}` : ''}
+                              </div>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void openDirectChatWithUser(prof)}
+                            className="px-2.5 min-h-[34px] rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-[#079B87] hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
+                          >
+                            {online ? t('messages.onlineLabel') : t('messages.messageBtn')}
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2 ps-13">
+                          <button
+                            type="button"
+                            disabled={connectBusy}
+                            onClick={() => void handleConnectToggle(prof)}
+                            className={`inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg border text-[11px] font-semibold transition-colors ${
+                              rel.state === 'connected'
+                                ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                : rel.state === 'incoming_pending'
+                                  ? 'border-teal-600 bg-teal-600 text-white'
+                                  : rel.state === 'outgoing_pending'
+                                    ? 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <Handshake className="w-3 h-3" />
+                            <span>
+                              {rel.state === 'connected'
+                                ? t('connect.connectedBadge', 'Connected')
+                                : rel.state === 'incoming_pending'
+                                  ? t('connect.acceptBtn', 'Accept')
+                                  : rel.state === 'outgoing_pending'
+                                    ? t('connect.pendingBtn', 'Pending')
+                                    : t('connect.connectBtn', 'Connect')}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleFollowUser(prof)}
+                            className={`inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg text-[11px] font-semibold transition-colors ${
+                              isFollowingPeer
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                                : 'bg-[#101B35] dark:bg-slate-700 text-white'
+                            }`}
+                          >
+                            {isFollowingPeer ? (
+                              <>
+                                <UserCheck className="w-3 h-3" />
+                                <span>{t('social.followingBtn', 'Following')}</span>
+                              </>
+                            ) : (
+                              <>
+                                <UserPlus className="w-3 h-3" />
+                                <span>{t('social.followBtn', 'Follow')}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {sidebarTab === 'whatsapp' && (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                <div className="p-3 bg-emerald-50/50 dark:bg-emerald-950/20 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#101B35] dark:text-white truncate flex items-center gap-1.5">
+                      <MessageCircle className="w-3.5 h-3.5 text-[#079B87]" />
+                      <span>{t('whatsappBiz.inbox.title')}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {activeBusiness?.name || t('whatsappBiz.inbox.noBusinessSelected')}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void loadWaConversations()}
+                      title={t('common.refresh', { defaultValue: 'Refresh' })}
+                      className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-[#079B87]"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${waLoadingConversations ? 'animate-spin' : ''}`} />
+                    </button>
+                    {activeBusiness && (
+                      <button
+                        type="button"
+                        onClick={() => setWaNewOpen((v) => !v)}
+                        className="inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg bg-[#079B87] hover:bg-[#068271] text-white text-[11px] font-semibold"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{t('whatsappBiz.inbox.newChatBtn')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {waNewOpen && activeBusiness && (
+                  <form onSubmit={handleStartNewWhatsAppChat} className="p-3 bg-slate-50 dark:bg-slate-900/70 space-y-2">
+                    <input
+                      type="tel"
+                      required
+                      value={waNewPhone}
+                      onChange={(e) => setWaNewPhone(e.target.value)}
+                      placeholder="+255 712 345 678"
+                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono-tabular"
+                    />
+                    <input
+                      type="text"
+                      value={waNewName}
+                      onChange={(e) => setWaNewName(e.target.value)}
+                      placeholder={`${t('whatsappBiz.modal.recipientNameLabel')} (${t('common.optional')})`}
+                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                    />
+                    <label className="flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={waNewConsent}
+                        onChange={(e) => setWaNewConsent(e.target.checked)}
+                        className="mt-0.5 w-3.5 h-3.5 accent-[#079B87]"
+                      />
+                      <span>{t('whatsappBiz.modal.consentLabel')}</span>
+                    </label>
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setWaNewOpen(false)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={waSending || !waNewPhone.trim() || !waNewConsent}
+                        className="px-3 py-1.5 rounded-lg bg-[#079B87] text-white text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        {waSending ? '...' : t('whatsappBiz.inbox.startTemplateBtn')}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {!activeBusiness ? (
+                  <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {t('whatsappBiz.inbox.noBusinessSelected')}
+                  </div>
+                ) : waLoadingConversations && waConversations.length === 0 ? (
+                  <div className="p-6 flex items-center justify-center gap-2 text-xs text-slate-500">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#079B87]" />
+                    <span>{t('common.loading')}</span>
+                  </div>
+                ) : filteredWaConversations.length === 0 ? (
+                  <div className="p-6 text-center space-y-2 text-xs text-slate-500 dark:text-slate-400">
+                    <p>{t('whatsappBiz.inbox.emptyList')}</p>
+                  </div>
+                ) : (
+                  filteredWaConversations.map((conv) => {
+                    const selected =
+                      activeThread?.kind === 'whatsapp' && activeThread.conversationId === conv.id;
+                    const cswActive =
+                      !conv.optedOut && isWithinCustomerServiceWindow(conv.lastInboundAtIso);
                     return (
                       <button
-                        key={prof.uid}
+                        key={conv.id}
                         type="button"
-                        onClick={() => void openDirectChatWithUser(prof)}
-                        className="w-full p-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                        onClick={() => openWhatsAppThread(conv)}
+                        className={`w-full p-3.5 flex items-center gap-3 text-start transition-colors ${
+                          selected
+                            ? 'bg-emerald-50/80 dark:bg-emerald-950/30'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                        }`}
                       >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <AvatarBox name={prof.displayName} photoUrl={prof.photoUrl} online={online} />
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold text-[#101B35] dark:text-white truncate">
-                              {prof.displayName}
-                            </div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {prof.businessName || t(`roles.${prof.role}`)}
-                              {prof.country ? ` · ${prof.country}` : ''}
+                        <AvatarBox
+                          name={conv.customerName || conv.customerPhoneE164}
+                          online={Boolean(cswActive)}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-semibold text-[#101B35] dark:text-white truncate">
+                              {conv.customerName || conv.customerPhoneE164}
+                            </span>
+                            {conv.lastMessageAtIso && (
+                              <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
+                                {fmtDateTime(conv.lastMessageAtIso)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 mt-0.5">
+                            <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                              {conv.lastDirection === 'outbound' ? 'You: ' : ''}
+                              {conv.lastMessagePreview || conv.customerPhoneE164}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {conv.optedOut && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[9px] font-bold">
+                                  STOP
+                                </span>
+                              )}
+                              {conv.unreadCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold">
+                                  {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
-                        <span className="text-[11px] font-semibold text-[#079B87] shrink-0">
-                          {online ? t('messages.onlineLabel') : t('messages.messageBtn')}
-                        </span>
                       </button>
                     );
                   })
@@ -1580,7 +2242,29 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                     <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
                   </button>
 
-                  {activeThread.kind === 'direct' && activeDirectPeer ? (
+                  {activeThread.kind === 'whatsapp' ? (
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                      <AvatarBox
+                        name={waActiveConv?.customerName || waActiveConv?.customerPhoneE164 || 'WA'}
+                        online={waWithinWindow && !waActiveConv?.optedOut}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-white truncate">
+                          {waActiveConv?.customerName ||
+                            waActiveConv?.customerPhoneE164 ||
+                            'WhatsApp Customer'}
+                        </h2>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono-tabular">
+                          {waActiveConv?.customerPhoneE164 || ''}
+                          {waActiveConv?.optedOut
+                            ? ` · ${t('whatsappBiz.inbox.optedOutTag')}`
+                            : waWithinWindow
+                              ? ` · ${t('whatsappBiz.inbox.windowActiveTag')}`
+                              : ` · ${t('whatsappBiz.inbox.templateOnlyTag')}`}
+                        </p>
+                      </div>
+                    </div>
+                  ) : activeThread.kind === 'direct' && activeDirectPeer ? (
                     <button
                       type="button"
                       onClick={() => setDirectInfoOpen(true)}
@@ -1632,6 +2316,17 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
 
                 {/* Thread Actions */}
                 <div className="flex items-center gap-1 shrink-0">
+                  {activeThread.kind === 'whatsapp' && (
+                    <button
+                      type="button"
+                      onClick={() => void loadActiveWaThread(activeThread.conversationId, true)}
+                      title={t('common.refresh', { defaultValue: 'Refresh' })}
+                      className="w-10 h-10 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${waLoadingMessages ? 'animate-spin' : ''}`} />
+                    </button>
+                  )}
+
                   {activeThread.kind === 'direct' && activeDirectPeer && (
                     <>
                       <button
@@ -1719,7 +2414,215 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                 </div>
               )}
 
-              {/* Message Feed */}
+              {activeThread.kind === 'whatsapp' ? (
+                <>
+                  <div className="relative flex-1 min-h-0 flex flex-col">
+                    <div
+                      ref={messagesScrollRef}
+                      onScroll={handleMessagesScroll}
+                      className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-4 py-3.5 space-y-2.5 bg-[#EDF2F7]/75 dark:bg-slate-950/80"
+                    >
+                      {waLoadingMessages && waMessages.length === 0 ? (
+                        <div className="h-full flex items-center justify-center gap-2 text-xs text-slate-500">
+                          <Loader2 className="w-4 h-4 animate-spin text-[#079B87]" />
+                          <span>{t('common.loading')}</span>
+                        </div>
+                      ) : waMessages.length === 0 ? (
+                        <div className="h-full flex items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400 px-4">
+                          {t('whatsappBiz.inbox.emptyMessages')}
+                        </div>
+                      ) : (
+                        waMessages.map((wm, idx) => {
+                          const isOut = wm.direction !== 'inbound';
+                          const tsIso = wm.createdAtIso || wm.deliveredAtIso || wm.updatedAtIso;
+                          const msgDateKey = formatChatDateKey(tsIso);
+                          const prevDateKey =
+                            idx > 0
+                              ? formatChatDateKey(
+                                  waMessages[idx - 1].createdAtIso ||
+                                    waMessages[idx - 1].deliveredAtIso ||
+                                    waMessages[idx - 1].updatedAtIso,
+                                )
+                              : '';
+                          const showDateDivider = Boolean(msgDateKey && msgDateKey !== prevDateKey);
+                          const dateDividerLabel = showDateDivider
+                            ? formatChatDateDivider(tsIso, language)
+                            : '';
+                          const displayBody =
+                            wm.bodyText ||
+                            (wm.templateName ? `[${wm.templateName}]` : wm.messageType);
+
+                          return (
+                            <div key={wm.id} className="space-y-2.5">
+                              {showDateDivider && dateDividerLabel && (
+                                <div className="flex justify-center py-1">
+                                  <span className="px-3 py-1 rounded-full bg-white/90 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shadow-2xs">
+                                    {dateDividerLabel}
+                                  </span>
+                                </div>
+                              )}
+                              <div className={`flex ${isOut ? 'justify-end' : 'justify-start'}`}>
+                                <div
+                                  className={`max-w-[88%] sm:max-w-[74%] rounded-2xl px-3.5 py-2.5 border shadow-[0_1px_1px_rgba(16,27,53,0.06)] space-y-1.5 ${
+                                    isOut
+                                      ? 'rounded-ee-sm bg-[#101B35] text-white border-[#101B35] dark:bg-teal-900/90 dark:border-teal-700'
+                                      : 'rounded-es-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-slate-200/80 dark:border-slate-800'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase opacity-75">
+                                    <Phone className="w-2.5 h-2.5" />
+                                    <span>
+                                      {wm.relatedEntityType || wm.messageType || 'whatsapp'}
+                                    </span>
+                                  </div>
+                                  {wm.mediaUrl && (
+                                    <a
+                                      href={wm.mediaUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="flex items-center gap-2 p-2 rounded-xl bg-black/15 text-xs underline"
+                                    >
+                                      <FileText className="w-4 h-4 shrink-0" />
+                                      <span className="truncate">
+                                        {wm.filename || 'Media attachment'}
+                                      </span>
+                                    </a>
+                                  )}
+                                  <p className="text-[14px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                                    {displayBody}
+                                  </p>
+                                  {wm.status === 'failed' && wm.errorMessage && (
+                                    <div className="pt-1 text-[11px] text-rose-200 flex items-center justify-between gap-2">
+                                      <span className="truncate">{wm.errorMessage}</span>
+                                      <button
+                                        type="button"
+                                        disabled={waRetryingId === wm.id}
+                                        onClick={() => void handleRetryWaMessage(wm.id)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 text-white text-[10px] font-semibold shrink-0"
+                                      >
+                                        <RotateCcw className="w-3 h-3" />
+                                        {t('whatsappBiz.actions.retryBtn')}
+                                      </button>
+                                    </div>
+                                  )}
+                                  <div className="flex items-center justify-end gap-1 text-[10px] font-mono-tabular opacity-85">
+                                    <span>{formatMessageTime(tsIso)}</span>
+                                    {isOut && (
+                                      wm.status === 'failed' ? (
+                                        <AlertCircle className="w-3.5 h-3.5 text-rose-400" />
+                                      ) : wm.status === 'read' ? (
+                                        <CheckCheck className="w-3.5 h-3.5 text-teal-400" />
+                                      ) : wm.status === 'delivered' ? (
+                                        <CheckCheck className="w-3.5 h-3.5 text-slate-300" />
+                                      ) : (
+                                        <Check className="w-3.5 h-3.5 text-slate-300" />
+                                      )
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                      <div ref={messagesEndRef} />
+                    </div>
+                  </div>
+
+                  {/* Business WhatsApp Composer (Respects 24h CSW & Opt-Out) */}
+                  <div className="shrink-0 p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                    {waActiveConv?.optedOut ? (
+                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+                        {t('whatsappBiz.status.optedOut')}
+                      </div>
+                    ) : !waWithinWindow ? (
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-600 dark:text-slate-300">
+                          {t('whatsappBiz.inbox.outsideWindowHint')}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={waSending}
+                          onClick={() => void handleSendWhatsAppMessage('template')}
+                          className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold disabled:opacity-50"
+                        >
+                          {waSending ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          <span>{t('whatsappBiz.inbox.sendTemplateBtn')}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleSendWhatsAppMessage('text');
+                        }}
+                        className="space-y-2"
+                      >
+                        {waShowMediaInput && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              value={waMediaType}
+                              onChange={(e) =>
+                                setWaMediaType(e.target.value === 'image' ? 'image' : 'document')
+                              }
+                              className="min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                            >
+                              <option value="document">PDF / Document URL</option>
+                              <option value="image">Image URL</option>
+                            </select>
+                            <input
+                              type="url"
+                              value={waMediaUrl}
+                              onChange={(e) => setWaMediaUrl(e.target.value)}
+                              placeholder="https://..."
+                              className="flex-1 min-w-[180px] min-h-[38px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                            />
+                          </div>
+                        )}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setWaShowMediaInput((v) => !v)}
+                            title="Attach public HTTPS media URL"
+                            className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                              waShowMediaInput
+                                ? 'border-[#079B87] bg-[#079B87]/10 text-[#079B87]'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            <FileText className="w-4 h-4" />
+                          </button>
+                          <input
+                            type="text"
+                            value={waDraftText}
+                            onChange={(e) => setWaDraftText(e.target.value)}
+                            placeholder={t('whatsappBiz.inbox.replyPlaceholder')}
+                            className="flex-1 min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                          />
+                          <button
+                            type="submit"
+                            disabled={waSending || (!waDraftText.trim() && !waMediaUrl.trim())}
+                            className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold disabled:opacity-50 shrink-0"
+                          >
+                            {waSending ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Send className="w-4 h-4" />
+                            )}
+                            <span className="hidden sm:inline">{t('whatsappBiz.actions.sendNowBtn')}</span>
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Message Feed */}
               <div className="relative flex-1 min-h-0 flex flex-col">
                 <div
                   ref={messagesScrollRef}
@@ -2134,6 +3037,8 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                     : undefined
                 }
               />
+                </>
+              )}
             </>
           )}
         </section>

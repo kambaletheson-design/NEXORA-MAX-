@@ -9,6 +9,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -17,7 +18,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { deleteStorageMediaUrls } from '../lib/storageUpload';
+import { syncEntityMediaReferences } from './cloudinaryMediaService';
 import {
   compute24HourExpiryIso,
   isSafeHttpUrl,
@@ -203,10 +204,29 @@ export async function upsertSocialBusinessProfile(params: {
       });
       await setDoc(ref, payload);
       invalidateSocialCaches();
+      if (safeLogo) {
+        void syncEntityMediaReferences({
+          ownerId: params.ownerId,
+          businessId: params.businessId,
+          entityType: 'business_logo',
+          entityId: params.businessId,
+          nextUrls: [safeLogo],
+        });
+      }
+      if (safeCover) {
+        void syncEntityMediaReferences({
+          ownerId: params.ownerId,
+          businessId: params.businessId,
+          entityType: 'business_cover',
+          entityId: params.businessId,
+          nextUrls: [safeCover],
+        });
+      }
       const created = await fetchSocialBusinessProfile(params.businessId, true);
       return created || (payload as unknown as SocialBusinessProfile);
     }
 
+    const prevData = existing.data() as SocialBusinessProfile;
     const updatePayload = clean({
       businessName,
       ...(safeLogo ? { logoUrl: safeLogo } : {}),
@@ -224,6 +244,26 @@ export async function upsertSocialBusinessProfile(params: {
       updatedAt: serverTimestamp(),
     });
     await updateDoc(ref, updatePayload);
+    if (safeLogo && safeLogo !== prevData.logoUrl) {
+      void syncEntityMediaReferences({
+        ownerId: params.ownerId,
+        businessId: params.businessId,
+        entityType: 'business_logo',
+        entityId: params.businessId,
+        nextUrls: [safeLogo],
+        previousUrls: prevData.logoUrl ? [prevData.logoUrl] : [],
+      });
+    }
+    if (safeCover && safeCover !== prevData.coverUrl) {
+      void syncEntityMediaReferences({
+        ownerId: params.ownerId,
+        businessId: params.businessId,
+        entityType: 'business_cover',
+        entityId: params.businessId,
+        nextUrls: [safeCover],
+        previousUrls: prevData.coverUrl ? [prevData.coverUrl] : [],
+      });
+    }
     invalidateSocialCaches();
     const updated = await fetchSocialBusinessProfile(params.businessId, true);
     return updated!;
@@ -458,6 +498,28 @@ export async function createSocialPost(params: {
     }
     await batch.commit();
     invalidateSocialCaches();
+    void syncEntityMediaReferences({
+      ownerId: params.ownerId,
+      businessId: params.businessId,
+      entityType: 'social_post',
+      entityId: postId,
+      nextUrls: [
+        safeMediaUrl,
+        ...safeMediaUrls,
+        safePosterUrl,
+        ...sanitizedProducts.map((p) => p.imageUrl),
+      ],
+    });
+    if (params.visibility === 'public' || params.visibility === 'followers') {
+      void notifyFollowersOfBusinessUpdate({
+        businessId: params.businessId,
+        businessOwnerId: params.ownerId,
+        actorUid: params.authorUid,
+        businessName,
+        postId,
+        preview: caption,
+      });
+    }
     return {
       ...(docData as unknown as SocialPost),
       createdAt: new Date().toISOString(),
@@ -516,11 +578,19 @@ export async function deleteSocialPost(postId: string): Promise<void> {
     await deleteDoc(doc(db, 'social_posts', postId));
     invalidateSocialCaches();
     if (existingData) {
-      void deleteStorageMediaUrls([
-        existingData.mediaUrl,
-        ...(existingData.mediaUrls || []),
-        existingData.posterUrl,
-      ]);
+      void syncEntityMediaReferences({
+        ownerId: existingData.ownerId,
+        businessId: existingData.businessId,
+        entityType: 'social_post',
+        entityId: postId,
+        nextUrls: [],
+        previousUrls: [
+          existingData.mediaUrl,
+          ...(existingData.mediaUrls || []),
+          existingData.posterUrl,
+          ...(existingData.products || []).map((p) => p.imageUrl),
+        ],
+      });
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
@@ -640,51 +710,75 @@ export async function toggleSocialFollow(params: {
   followerUid: string;
   followerName: string;
   currentlyFollowing: boolean;
+  targetType?: 'business' | 'user';
+  targetId?: string;
 }): Promise<boolean> {
-  const followId = `${params.businessId}_${params.followerUid}`;
+  const targetType: 'business' | 'user' = params.targetType === 'user' ? 'user' : 'business';
+  const targetId = params.targetId || params.businessId;
+  const followId = `${targetId}_${params.followerUid}`;
   const path = `social_follows/${followId}`;
   try {
-    const batch = writeBatch(db);
     const followRef = doc(db, 'social_follows', followId);
-    const bizRef = doc(db, 'social_business_profiles', params.businessId);
-    const bizSnap = await getDoc(bizRef);
+    const targetRef =
+      targetType === 'business'
+        ? doc(db, 'social_business_profiles', targetId)
+        : doc(db, 'messaging_profiles', targetId);
 
-    if (params.currentlyFollowing) {
-      batch.delete(followRef);
-      if (bizSnap.exists()) {
-        batch.update(bizRef, { followerCount: increment(-1) });
+    const nextFollowingState = await runTransaction(db, async (tx) => {
+      const [followSnap, targetSnap] = await Promise.all([tx.get(followRef), tx.get(targetRef)]);
+      const alreadyFollowing = followSnap.exists();
+
+      if (params.currentlyFollowing || alreadyFollowing) {
+        if (!params.currentlyFollowing && alreadyFollowing) {
+          // Already followed atomically — prevent duplicate follow
+          return true;
+        }
+        if (alreadyFollowing) {
+          tx.delete(followRef);
+        }
+        if (targetSnap.exists()) {
+          const currentCount = Number((targetSnap.data() as { followerCount?: number }).followerCount || 0);
+          tx.update(targetRef, { followerCount: Math.max(0, currentCount - 1) });
+        }
+        return false;
       }
-      await batch.commit();
-      invalidateSocialCaches();
-      return false;
-    } else {
-      const followDoc: SocialFollow = {
+
+      const followDoc: SocialFollow = clean({
         id: followId,
         businessId: params.businessId,
-        businessName: sanitizePublicText(params.businessName, 120),
+        businessName: sanitizePublicText(params.businessName, 120) || 'Member',
         businessOwnerId: params.businessOwnerId,
         followerUid: params.followerUid,
         followerName: sanitizePublicText(params.followerName, 100) || 'Member',
+        targetType,
+        targetId,
         createdAt: serverTimestamp(),
-      };
-      batch.set(followRef, followDoc);
-      if (bizSnap.exists()) {
-        batch.update(bizRef, { followerCount: increment(1) });
-      }
-      await batch.commit();
-      invalidateSocialCaches();
-      if (params.businessOwnerId && params.businessOwnerId !== params.followerUid) {
-        void emitSocialNotification({
-          recipientUid: params.businessOwnerId,
-          actorUid: params.followerUid,
-          actorName: params.followerName,
-          type: 'follow',
-          businessId: params.businessId,
-          preview: params.businessName,
-        });
+      });
+      tx.set(followRef, followDoc);
+      if (targetSnap.exists()) {
+        const currentCount = Number((targetSnap.data() as { followerCount?: number }).followerCount || 0);
+        tx.update(targetRef, { followerCount: currentCount + 1 });
       }
       return true;
+    });
+
+    invalidateSocialCaches();
+    if (
+      nextFollowingState &&
+      !params.currentlyFollowing &&
+      params.businessOwnerId &&
+      params.businessOwnerId !== params.followerUid
+    ) {
+      void emitSocialNotification({
+        recipientUid: params.businessOwnerId,
+        actorUid: params.followerUid,
+        actorName: params.followerName,
+        type: 'follow',
+        businessId: params.businessId,
+        preview: params.businessName,
+      });
     }
+    return nextFollowingState;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -969,6 +1063,13 @@ export async function createSocialStatus(params: {
 
   try {
     await setDoc(doc(db, 'social_statuses', statusId), docData);
+    void syncEntityMediaReferences({
+      ownerId: params.ownerId,
+      businessId: params.businessId,
+      entityType: 'social_status',
+      entityId: statusId,
+      nextUrls: [safeMedia, safePoster],
+    });
     return {
       ...(docData as unknown as SocialStatus),
       createdAt: new Date().toISOString(),
@@ -982,7 +1083,19 @@ export async function createSocialStatus(params: {
 export async function deleteSocialStatus(statusId: string): Promise<void> {
   const path = `social_statuses/${statusId}`;
   try {
+    const snap = await getDoc(doc(db, 'social_statuses', statusId)).catch(() => null);
+    const existing = snap?.exists() ? (snap.data() as SocialStatus) : null;
     await deleteDoc(doc(db, 'social_statuses', statusId));
+    if (existing) {
+      void syncEntityMediaReferences({
+        ownerId: existing.ownerId,
+        businessId: existing.businessId,
+        entityType: 'social_status',
+        entityId: statusId,
+        nextUrls: [],
+        previousUrls: [existing.mediaUrl, existing.posterUrl],
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -1324,6 +1437,48 @@ export async function markSocialNotificationRead(notificationId: string): Promis
     await updateDoc(doc(db, 'social_notifications', notificationId), { isRead: true });
   } catch {
     // Ignore transient failure; next snapshot stays honest
+  }
+}
+
+export async function notifyFollowersOfBusinessUpdate(params: {
+  businessId: string;
+  businessOwnerId: string;
+  actorUid: string;
+  businessName: string;
+  postId: string;
+  preview?: string;
+}): Promise<void> {
+  if (!params.businessId || !params.businessOwnerId) return;
+  try {
+    const followers = await fetchSocialFollowersForOwner(params.businessId, params.businessOwnerId);
+    const targets = followers
+      .map((f) => f.followerUid)
+      .filter((uid) => Boolean(uid && uid !== params.actorUid && uid !== params.businessOwnerId))
+      .slice(0, 25);
+    await Promise.allSettled(
+      targets.map((recipientUid) =>
+        emitSocialNotification({
+          recipientUid,
+          actorUid: params.actorUid,
+          actorName: params.businessName,
+          type: 'post_update',
+          postId: params.postId,
+          businessId: params.businessId,
+          preview: params.preview || '',
+        }),
+      ),
+    );
+  } catch {
+    // Non-blocking fan-out so publishing posts never slows or fails
+  }
+}
+
+export async function deleteSocialNotification(notificationId: string): Promise<void> {
+  if (!notificationId) return;
+  try {
+    await deleteDoc(doc(db, 'social_notifications', notificationId));
+  } catch {
+    // Ignore transient failure
   }
 }
 

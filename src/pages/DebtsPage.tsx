@@ -14,14 +14,21 @@ import {
   Edit3,
   ExternalLink,
   History,
+  Loader2,
+  MessageCircle,
   Plus,
   Search,
+  Send,
   Trash2,
   Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
+import {
+  WhatsAppDispatchModal,
+  type WhatsAppDispatchModalConfig,
+} from '../components/whatsapp/WhatsAppDispatchModal';
 import { CurrencyInput } from '../components/ui/CurrencyInput';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import {
@@ -47,7 +54,9 @@ import {
   deleteDebt,
   recordDebtEntryPaymentAtomic,
   updateDebtDetails,
+  updateDebtWhatsAppStatus,
 } from '../services/firestoreService';
+import { sendDebtWhatsAppApi } from '../services/whatsappService';
 import type {
   DebtPaymentMethod,
   DebtRecord,
@@ -109,6 +118,8 @@ export function DebtsPage() {
   const [newDebtDate, setNewDebtDate] = useState(todayBizDate);
   const [newDueDate, setNewDueDate] = useState(todayBizDate);
   const [newNotes, setNewNotes] = useState('');
+  const [newWaOptIn, setNewWaOptIn] = useState(true);
+  const [newAutoReminder, setNewAutoReminder] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const createTxIdRef = useRef<string>('');
 
@@ -118,6 +129,8 @@ export function DebtsPage() {
   const [editPhone, setEditPhone] = useState('');
   const [editDueDate, setEditDueDate] = useState('');
   const [editNotes, setEditNotes] = useState('');
+  const [editWaOptIn, setEditWaOptIn] = useState(true);
+  const [editAutoReminder, setEditAutoReminder] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
   // Record Payment Modal state
@@ -128,6 +141,20 @@ export function DebtsPage() {
   const [payNotes, setPayNotes] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
   const payTxIdRef = useRef<string>('');
+
+  // WhatsApp Reminder / Confirmation Modal & Batch state
+  const [waModalConfig, setWaModalConfig] = useState<WhatsAppDispatchModalConfig | null>(null);
+  const [waTargetDebt, setWaTargetDebt] = useState<{
+    debtId: string;
+    kind: 'reminder' | 'payment_confirmation';
+  } | null>(null);
+  const [batchSending, setBatchSending] = useState(false);
+  const [batchSummary, setBatchSummary] = useState<{
+    sent: number;
+    failed: number;
+    skipped: number;
+    error?: string;
+  } | null>(null);
 
   // Payment History Modal state
   const [historyDebt, setHistoryDebt] = useState<DebtRecord | null>(null);
@@ -162,6 +189,8 @@ export function DebtsPage() {
       setNewDebtDate(todayBizDate);
       setNewDueDate(todayBizDate);
       setNewNotes('');
+      setNewWaOptIn(true);
+      setNewAutoReminder(false);
       setCreateError(null);
       setCreateOpen(true);
       const next = new URLSearchParams(searchParams);
@@ -264,6 +293,8 @@ export function DebtsPage() {
     setNewDebtDate(todayBizDate);
     setNewDueDate(todayBizDate);
     setNewNotes('');
+    setNewWaOptIn(true);
+    setNewAutoReminder(false);
     setCreateError(null);
     setCreateOpen(true);
   };
@@ -285,7 +316,125 @@ export function DebtsPage() {
     setEditPhone(debt.phone || '');
     setEditDueDate(debt.dueDate);
     setEditNotes(debt.notes || '');
+    setEditWaOptIn(debt.whatsappReminderOptIn !== false);
+    setEditAutoReminder(Boolean(debt.autoReminderEnabled));
     setEditError(null);
+  };
+
+  const countryLower = String(activeBusiness.country || '').trim().toLowerCase();
+  const defaultDialCode =
+    countryLower.includes('kenya') || countryLower === 'ke'
+      ? '+254'
+      : countryLower.includes('uganda') || countryLower === 'ug'
+        ? '+256'
+        : countryLower.includes('rwanda') || countryLower === 'rw'
+          ? '+250'
+          : '+255';
+
+  const openDebtWhatsAppReminder = (debt: DebtRecord) => {
+    const remaining = Math.max(0, safeSubtractMoney(debt.originalAmount, debt.amountPaid));
+    const daysRem = isValidIsoDateYmd(debt.dueDate)
+      ? diffDaysBetweenYmd(todayBizDate, debt.dueDate)
+      : null;
+    const isOverdue = daysRem !== null && daysRem < 0;
+    const cur = debt.currency || activeBusiness.currency;
+
+    setWaTargetDebt({ debtId: debt.id, kind: 'reminder' });
+    setWaModalConfig({
+      mode: 'debt_reminder',
+      initialPhone: debt.phone || '',
+      initialDialCode: defaultDialCode,
+      customerName: debt.counterpartyName,
+      initialConsent: debt.whatsappReminderOptIn !== false,
+      payload: {
+        businessId: activeBusiness.id,
+        debtId: debt.id,
+        kind: 'reminder',
+        businessName: activeBusiness.name,
+        debtorName: debt.counterpartyName,
+        remainingBalanceLabel: fmtMoney(remaining, cur),
+        dueDate: fmtDate(debt.dueDate),
+        isOverdue,
+        daysDelta: daysRem !== null ? Math.abs(daysRem) : undefined,
+        invoiceNumber: debt.invoiceNumber,
+        language: i18n.language || 'en',
+      },
+    });
+  };
+
+  const handleSendDueWhatsAppReminders = async () => {
+    if (batchSending || debtReminders.length === 0) return;
+    setBatchSending(true);
+    setBatchSummary(null);
+    let sent = 0;
+    let failed = 0;
+    let skipped = 0;
+    let fatalError: string | undefined;
+
+    try {
+      for (const rem of debtReminders) {
+        if (rem.debtType !== 'customer') {
+          skipped += 1;
+          continue;
+        }
+        const targetDebt = debts.find((d) => d.id === rem.debtId);
+        if (!targetDebt || !targetDebt.phone || targetDebt.whatsappReminderOptIn === false) {
+          skipped += 1;
+          continue;
+        }
+        if ((targetDebt.lastWhatsappReminderAtIso || '').startsWith(todayBizDate)) {
+          skipped += 1;
+          continue;
+        }
+        const cur = targetDebt.currency || activeBusiness.currency;
+        const res = await sendDebtWhatsAppApi({
+          businessId: activeBusiness.id,
+          debtId: targetDebt.id,
+          kind: 'reminder',
+          businessName: activeBusiness.name,
+          debtorName: targetDebt.counterpartyName,
+          customerPhone: targetDebt.phone,
+          dialCode: targetDebt.phone.startsWith('+') ? undefined : defaultDialCode,
+          remainingBalanceLabel: fmtMoney(rem.remainingBalance, cur),
+          dueDate: fmtDate(targetDebt.dueDate),
+          isOverdue: rem.urgency === 'overdue',
+          daysDelta: Math.abs(rem.daysRemaining),
+          invoiceNumber: targetDebt.invoiceNumber,
+          consentGranted: true,
+          language: i18n.language || 'en',
+          idempotencyKey: `batch_${targetDebt.id}_${todayBizDate}`,
+        });
+
+        if (res.unconfigured) {
+          fatalError = res.error;
+          failed += 1;
+          break;
+        }
+        if (res.sent) {
+          sent += 1;
+          const mappedStatus =
+            res.status === 'delivered' || res.status === 'read' || res.status === 'failed'
+              ? res.status
+              : 'sent';
+          void updateDebtWhatsAppStatus({
+            debtId: targetDebt.id,
+            status: mappedStatus,
+            kind: 'reminder',
+            sentAtIso: new Date().toISOString(),
+          });
+        } else {
+          failed += 1;
+          void updateDebtWhatsAppStatus({
+            debtId: targetDebt.id,
+            status: 'failed',
+            kind: 'reminder',
+          });
+        }
+      }
+      setBatchSummary({ sent, failed, skipped, error: fatalError });
+    } finally {
+      setBatchSending(false);
+    }
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
@@ -329,6 +478,8 @@ export function DebtsPage() {
         debtDate: newDebtDate,
         dueDate: newDueDate,
         notes: newNotes.trim() || undefined,
+        whatsappReminderOptIn: newWaOptIn,
+        autoReminderEnabled: newAutoReminder,
         clientTxId: txId,
       });
       mutation.applyOutcome(
@@ -395,7 +546,36 @@ export function DebtsPage() {
         payDebt.id,
       );
       payTxIdRef.current = '';
+      const paidTarget = payDebt;
+      const remainingAfter = Math.max(0, safeSubtractMoney(remaining, amt));
+      const cur = paidTarget.currency || activeBusiness.currency;
       setPayDebt(null);
+
+      if (paidTarget.debtType === 'customer' || paidTarget.phone) {
+        setWaTargetDebt({ debtId: paidTarget.id, kind: 'payment_confirmation' });
+        setWaModalConfig({
+          mode: 'debt_payment_confirmation',
+          title: t('whatsappBiz.modal.paymentConfirmTitle'),
+          initialPhone: paidTarget.phone || '',
+          initialDialCode: defaultDialCode,
+          customerName: paidTarget.counterpartyName,
+          initialConsent: paidTarget.whatsappReminderOptIn !== false,
+          payload: {
+            businessId: activeBusiness.id,
+            debtId: paidTarget.id,
+            kind: 'payment_confirmation',
+            businessName: activeBusiness.name,
+            debtorName: paidTarget.counterpartyName,
+            amountPaidLabel: fmtMoney(amt, cur),
+            remainingBalanceLabel: fmtMoney(remainingAfter, cur),
+            isSettled: remainingAfter === 0,
+            paymentDate: fmtDate(safeDate),
+            paymentMethodLabel: t(`sales.methods.${payMethod}`),
+            invoiceNumber: paidTarget.invoiceNumber,
+            language: i18n.language || 'en',
+          },
+        });
+      }
     } catch (err) {
       const msg = getFriendlyErrorMessage(err, {
         allowCleanValidationMessage: true,
@@ -438,6 +618,8 @@ export function DebtsPage() {
           phone: editPhone.trim() || undefined,
           dueDate: editDueDate,
           notes: editNotes.trim() || undefined,
+          whatsappReminderOptIn: editWaOptIn,
+          autoReminderEnabled: editAutoReminder,
         },
         user.uid,
       );
@@ -648,10 +830,53 @@ export function DebtsPage() {
               </p>
             </div>
           </div>
-          <span className="text-xs font-mono-tabular font-semibold text-slate-600 dark:text-slate-300">
-            {fmtNum(debtReminders.length)}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {debtReminders.some((r) => r.debtType === 'customer') && (
+              <button
+                type="button"
+                disabled={batchSending}
+                onClick={() => void handleSendDueWhatsAppReminders()}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+              >
+                {batchSending ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {batchSending
+                    ? t('whatsappBiz.actions.sendingBtn')
+                    : t('whatsappBiz.debts.sendDueBatchBtn')}
+                </span>
+              </button>
+            )}
+            <span className="text-xs font-mono-tabular font-semibold text-slate-600 dark:text-slate-300">
+              {fmtNum(debtReminders.length)}
+            </span>
+          </div>
         </div>
+
+        {batchSummary && (
+          <div className="px-4 sm:px-5 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-700 dark:text-slate-200 font-medium">
+              {batchSummary.error
+                ? batchSummary.error
+                : t('whatsappBiz.debts.batchResult', {
+                    sent: batchSummary.sent,
+                    failed: batchSummary.failed,
+                    skipped: batchSummary.skipped,
+                  })}
+            </span>
+            <button
+              type="button"
+              onClick={() => setBatchSummary(null)}
+              className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              aria-label={t('common.close')}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {debtReminders.length === 0 ? (
           <div className="px-5 py-4 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -704,10 +929,20 @@ export function DebtsPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
                     <span className="text-xs font-mono-tabular font-bold text-[#101B35] dark:text-slate-100 me-1">
                       {fmtMoney(rem.remainingBalance, rem.currency)}
                     </span>
+                    {targetDebt && rem.debtType === 'customer' && (
+                      <button
+                        type="button"
+                        onClick={() => openDebtWhatsAppReminder(targetDebt)}
+                        className="inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg bg-[#079B87]/10 border border-[#079B87]/35 text-[#067264] dark:text-emerald-300 text-xs font-semibold whitespace-nowrap shrink-0 hover:bg-[#079B87]/20 transition-colors"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>{t('whatsappBiz.debts.remindWhatsAppBtn')}</span>
+                      </button>
+                    )}
                     {targetDebt && (
                       <button
                         type="button"
@@ -968,6 +1203,17 @@ export function DebtsPage() {
                               <span>{t('debts.recordPaymentBtn')}</span>
                             </button>
                           )}
+                          {d.remainingBalance > 0 && d.dynamicStatus !== 'paid' && (
+                            <button
+                              type="button"
+                              onClick={() => openDebtWhatsAppReminder(d)}
+                              title={t('whatsappBiz.debts.remindWhatsAppBtn')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#079B87]/35 bg-[#079B87]/10 text-[#067264] dark:text-emerald-300 text-xs font-semibold hover:bg-[#079B87]/20"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>{d.lastWhatsappStatus ? d.lastWhatsappStatus.toUpperCase() : 'WA'}</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setHistoryDebt(d)}
@@ -1196,6 +1442,31 @@ export function DebtsPage() {
                 </div>
               </div>
 
+              <div className="space-y-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newWaOptIn}
+                    onChange={(e) => setNewWaOptIn(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-[#079B87]"
+                  />
+                  <span className="text-xs text-slate-700 dark:text-slate-200">
+                    {t('whatsappBiz.debts.optInLabel')}
+                  </span>
+                </label>
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newAutoReminder}
+                    onChange={(e) => setNewAutoReminder(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-[#079B87]"
+                  />
+                  <span className="text-xs text-slate-600 dark:text-slate-400">
+                    {t('whatsappBiz.debts.autoReminderLabel')}
+                  </span>
+                </label>
+              </div>
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -1293,6 +1564,31 @@ export function DebtsPage() {
                   onChange={(e) => setEditNotes(e.target.value)}
                   className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                 />
+              </div>
+
+              <div className="space-y-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editWaOptIn}
+                    onChange={(e) => setEditWaOptIn(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-[#079B87]"
+                  />
+                  <span className="text-xs text-slate-700 dark:text-slate-200">
+                    {t('whatsappBiz.debts.optInLabel')}
+                  </span>
+                </label>
+                <label className="flex items-start gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editAutoReminder}
+                    onChange={(e) => setEditAutoReminder(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 accent-[#079B87]"
+                  />
+                  <span className="text-xs text-slate-600 dark:text-slate-400">
+                    {t('whatsappBiz.debts.autoReminderLabel')}
+                  </span>
+                </label>
               </div>
 
               <div className="flex justify-end gap-2 pt-2">
@@ -1674,6 +1970,30 @@ export function DebtsPage() {
           </div>
         </div>
       )}
+      <WhatsAppDispatchModal
+        open={Boolean(waModalConfig)}
+        config={waModalConfig}
+        onClose={() => {
+          setWaModalConfig(null);
+          setWaTargetDebt(null);
+        }}
+        onResult={(res) => {
+          if (waTargetDebt && (res.sent || res.status === 'failed')) {
+            const mappedStatus =
+              res.status === 'delivered' || res.status === 'read' || res.status === 'failed'
+                ? res.status
+                : res.sent
+                  ? 'sent'
+                  : 'failed';
+            void updateDebtWhatsAppStatus({
+              debtId: waTargetDebt.debtId,
+              status: mappedStatus,
+              kind: waTargetDebt.kind,
+              sentAtIso: new Date().toISOString(),
+            });
+          }
+        }}
+      />
     </div>
   );
 }

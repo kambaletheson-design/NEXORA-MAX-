@@ -101,6 +101,10 @@ service cloud.firestore {
         && (d.permissions.reports == true || d.permissions.sales == true || d.permissions.inventory == true || d.permissions.finance == true || d.permissions.logistics == true);
     }
 
+    function canWaRead() {
+      return isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || ('businessId' in resource.data && isActiveBusinessMember(resource.data.businessId)));
+    }
+
     function matchesBusinessOwner(data) {
       let bPath = /databases/$(database)/documents/businesses/$(data.businessId);
       return exists(bPath) && data.ownerId == get(bPath).data.ownerId;
@@ -385,7 +389,7 @@ service cloud.firestore {
         );
         allow create: if isVerifiedUser()
           && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'saleDate', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'linkedDebtId', 'notes', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'linkedDebtId', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'createdAt', 'updatedAt'])
           && incoming().id == saleId && isValidId(saleId) && incoming().businessId == businessId
           && incoming().items is list && incoming().items.size() >= 1 && incoming().items.size() <= 100
           && isNum(incoming().totalAmount) && isNum(incoming().amountPaid) && incoming().amountPaid <= incoming().totalAmount
@@ -396,12 +400,17 @@ service cloud.firestore {
         allow update: if isVerifiedUser() && (
           isAdminCore() || (
             (existing().ownerId == request.auth.uid || hasAnyMemberPerm2(businessId, 'sales', 'finance'))
-            && existing().paymentStatus != 'paid' && sameBizCore() && incoming().businessId == businessId
-            && isNum(incoming().amountPaid) && incoming().amountPaid <= existing().totalAmount
-            && isNum(incoming().balanceDue) && incoming().balanceDue <= existing().totalAmount
-            && incoming().paymentStatus in ['paid', 'partial', 'unpaid']
-            && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'updatedAt'])
+            && sameBizCore() && incoming().businessId == businessId
+            && (
+              (
+                existing().paymentStatus != 'paid'
+                && isNum(incoming().amountPaid) && incoming().amountPaid <= existing().totalAmount
+                && isNum(incoming().balanceDue) && incoming().balanceDue <= existing().totalAmount
+                && incoming().paymentStatus in ['paid', 'partial', 'unpaid']
+                && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
+                && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
+              ) || incoming().diff(existing()).affectedKeys().hasOnly(['receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
+            )
           )
         );
         allow delete: if isAdmin();
@@ -502,7 +511,7 @@ service cloud.firestore {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || hasAnyMemberPerm3(resource.data.businessId, 'sales', 'finance', 'reports'));
       allow create: if isVerifiedUser()
         && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'saleDate', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'linkedDebtId', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'linkedDebtId', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'createdAt', 'updatedAt'])
         && incoming().id == saleId && isValidId(saleId)
         && incoming().items is list && incoming().items.size() >= 1 && incoming().items.size() <= 100
         && isNum(incoming().totalAmount) && isNum(incoming().amountPaid) && incoming().amountPaid <= incoming().totalAmount
@@ -513,12 +522,17 @@ service cloud.firestore {
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasAnyMemberPerm2(existing().businessId, 'sales', 'finance'))
-          && existing().paymentStatus != 'paid' && sameBizCore()
-          && isNum(incoming().amountPaid) && incoming().amountPaid <= existing().totalAmount
-          && isNum(incoming().balanceDue) && incoming().balanceDue <= existing().totalAmount
-          && incoming().paymentStatus in ['paid', 'partial', 'unpaid']
-          && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'updatedAt'])
+          && sameBizCore()
+          && (
+            (
+              existing().paymentStatus != 'paid'
+              && isNum(incoming().amountPaid) && incoming().amountPaid <= existing().totalAmount
+              && isNum(incoming().balanceDue) && incoming().balanceDue <= existing().totalAmount
+              && incoming().paymentStatus in ['paid', 'partial', 'unpaid']
+              && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
+            ) || incoming().diff(existing()).affectedKeys().hasOnly(['receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
+          )
         )
       );
       allow delete: if isAdmin();
@@ -528,7 +542,7 @@ service cloud.firestore {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || hasDebtMemberPerm(resource.data.businessId, true));
       allow create: if isVerifiedUser()
         && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'originalAmount', 'amountPaid', 'remainingBalance', 'debtDate', 'dueDate', 'status', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'phone', 'originalAmount', 'amountPaid', 'remainingBalance', 'currency', 'debtDate', 'dueDate', 'status', 'notes', 'saleId', 'invoiceNumber', 'registeredAtIso', 'lastPaymentDate', 'lastPaymentMethod', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'phone', 'originalAmount', 'amountPaid', 'remainingBalance', 'currency', 'debtDate', 'dueDate', 'status', 'notes', 'saleId', 'invoiceNumber', 'registeredAtIso', 'lastPaymentDate', 'lastPaymentMethod', 'whatsappReminderOptIn', 'autoReminderEnabled', 'lastWhatsappReminderAtIso', 'lastWhatsappStatus', 'lastWhatsappPaymentConfirmAtIso', 'createdAt', 'updatedAt'])
         && incoming().id == debtId && isValidId(debtId)
         && incoming().debtType in ['customer', 'business'] && isNum(incoming().originalAmount) && incoming().originalAmount > 0
         && isNum(incoming().amountPaid) && incoming().amountPaid <= incoming().originalAmount
@@ -544,7 +558,7 @@ service cloud.firestore {
           && isNum(incoming().amountPaid) && incoming().amountPaid >= existing().amountPaid && incoming().amountPaid <= existing().originalAmount
           && isNum(incoming().remainingBalance) && incoming().remainingBalance <= existing().remainingBalance
           && incoming().status in ['new', 'pending', 'due_soon', 'overdue', 'partial', 'paid']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['counterpartyName', 'phone', 'amountPaid', 'remainingBalance', 'dueDate', 'status', 'notes', 'lastPaymentDate', 'lastPaymentMethod', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['counterpartyName', 'phone', 'amountPaid', 'remainingBalance', 'dueDate', 'status', 'notes', 'lastPaymentDate', 'lastPaymentMethod', 'whatsappReminderOptIn', 'autoReminderEnabled', 'lastWhatsappReminderAtIso', 'lastWhatsappStatus', 'lastWhatsappPaymentConfirmAtIso', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();
@@ -832,7 +846,7 @@ service cloud.firestore {
     }
 
     match /marketplace_listings/{listingId} {
-      allow read: if (isSignedIn() && resource.data.status == 'active' && (!('moderationStatus' in resource.data) || resource.data.moderationStatus == 'active')) || canBizRead('sales') || isAdminCore();
+      allow read: if (isSignedIn() && resource.data.status == 'active' && (!('moderationStatus' in resource.data) || resource.data.moderationStatus == 'active')) || canBizRead('sales');
       allow create: if isVerifiedUser() && isNotSuspended()
         && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'sellerName', 'originCountry', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'sellerName', 'originCountry', 'currency', 'status', 'description', 'imageUrls', 'thumbnailUrl', 'videoUrl', 'videoPosterUrl', 'city', 'contactPhone', 'contactEmail', 'contactWhatsApp', 'availability', 'moderationStatus', 'avgRating', 'reviewCount', 'createdAt', 'updatedAt'])
@@ -860,7 +874,7 @@ service cloud.firestore {
           && isNum(incoming().unitPrice) && incoming().unitPrice >= 0
           && isNum(incoming().availableQty) && incoming().availableQty >= 0
           && incoming().status in ['active', 'paused', 'sold_out']
-          && (!('description' in incoming()) || (incoming().description is string && incoming().description.size() <= 2000))
+          && isOptStr('description', 2000)
           && (!('imageUrls' in incoming()) || (incoming().imageUrls is list && incoming().imageUrls.size() <= 8))
           && (!('availability' in incoming()) || incoming().availability in ['in_stock', 'low_stock', 'out_of_stock', 'made_to_order']))
       );
@@ -1037,154 +1051,70 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /community_profiles/{userId} {
       allow read: if isSignedIn();
-      allow create: if isVerifiedUser() && isOwner(userId)
-        && incoming().keys().hasAll(['uid', 'displayName', 'role', 'country', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['uid', 'displayName', 'role', 'country', 'businessName', 'bio', 'expertise', 'createdAt', 'updatedAt'])
-        && incoming().uid == userId && isValidId(userId)
-        && incoming().role in ['business_owner', 'employee', 'farmer', 'buyer', 'supplier', 'driver', 'logistics_manager']
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser() && (
-        isAdminCore() || (
-          isOwner(userId) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'country', 'businessName', 'bio', 'expertise', 'updatedAt'])
-        )
-      );
+      allow create: if isVerifiedUser() && isOwner(userId) && incoming().uid == userId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (isAdminCore() || (isOwner(userId) && incoming().uid == existing().uid && incoming().updatedAt == request.time));
       allow delete: if isVerifiedUser() && (isOwner(userId) || isAdminCore());
     }
 
     match /community_posts/{postId} {
       allow get, list: if isSignedIn();
-      allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'authorUid', 'authorName', 'authorRole', 'category', 'postType', 'country', 'title', 'content', 'likesCount', 'commentsCount', 'sharesCount', 'isResolved', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'authorUid', 'authorName', 'authorRole', 'authorBusinessName', 'category', 'postType', 'country', 'groupId', 'groupName', 'title', 'content', 'imageUrl', 'partnershipNeed', 'likesCount', 'commentsCount', 'sharesCount', 'isResolved', 'acceptedCommentId', 'createdAt', 'updatedAt'])
-        && incoming().id == postId && isValidId(postId) && incoming().authorUid == request.auth.uid
-        && incoming().category in ['Agriculture', 'Transport', 'Logistics', 'Retail', 'Wholesale', 'Technology', 'Finance', 'Entrepreneurship']
-        && incoming().postType in ['discussion', 'partnership', 'qa']
-        && incoming().likesCount == 0 && incoming().commentsCount == 0 && incoming().sharesCount == 0 && incoming().isResolved == false
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time && isNotSuspended();
-      allow update: if isVerifiedUser() && (
-        isAdminCore() || (
-          incoming().id == existing().id && incoming().authorUid == existing().authorUid && incoming().createdAt == existing().createdAt
-          && (
-            (existing().authorUid == request.auth.uid && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'postType', 'country', 'groupId', 'groupName', 'imageUrl', 'partnershipNeed', 'isResolved', 'acceptedCommentId', 'updatedAt']))
-            || isCounterStep('likesCount', true)
-            || isCounterStep('commentsCount', true)
-            || isCounterStep('sharesCount', false)
-          )
-        )
-      );
+      allow create: if isVerifiedUser() && isNotSuspended() && incoming().id == postId && incoming().authorUid == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (isAdminCore() || (incoming().authorUid == existing().authorUid && (existing().authorUid == request.auth.uid || isCounterStep('likesCount', true) || isCounterStep('commentsCount', true) || isCounterStep('sharesCount', false))));
       allow delete: if isVerifiedUser() && (existing().authorUid == request.auth.uid || isAdminCore());
     }
 
     match /community_likes/{likeId} {
       allow get, list: if isSignedIn();
-      allow create: if isVerifiedUser() && incoming().keys().hasAll(['id', 'postId', 'userId', 'createdAt']) && incoming().keys().hasOnly(['id', 'postId', 'userId', 'createdAt'])
-        && incoming().id == likeId && isValidCompositeId(likeId) && incoming().userId == request.auth.uid && likeId == (incoming().postId + '_' + request.auth.uid) && incoming().createdAt == request.time;
+      allow create: if isVerifiedUser() && incoming().id == likeId && incoming().userId == request.auth.uid && likeId == (incoming().postId + '_' + request.auth.uid) && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdminCore());
     }
 
     match /community_comments/{commentId} {
       allow get, list: if isSignedIn();
-      allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'postId', 'authorUid', 'authorName', 'authorRole', 'content', 'isAcceptedAnswer', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'postId', 'parentCommentId', 'authorUid', 'authorName', 'authorRole', 'content', 'isAcceptedAnswer', 'createdAt', 'updatedAt'])
-        && incoming().id == commentId && isValidId(commentId) && incoming().authorUid == request.auth.uid
-        && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 2000
-        && incoming().isAcceptedAnswer == false && incoming().createdAt == request.time && incoming().updatedAt == request.time && isNotSuspended();
-      allow update: if isVerifiedUser() && (
-        isAdminCore() || (
-          incoming().id == existing().id && incoming().postId == existing().postId && incoming().authorUid == existing().authorUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-          && (
-            (existing().authorUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']))
-            || (incoming().diff(existing()).affectedKeys().hasOnly(['isAcceptedAnswer', 'updatedAt']) && exists(/databases/$(database)/documents/community_posts/$(existing().postId)) && get(/databases/$(database)/documents/community_posts/$(existing().postId)).data.authorUid == request.auth.uid)
-          )
-        )
-      );
+      allow create: if isVerifiedUser() && isNotSuspended() && incoming().id == commentId && incoming().authorUid == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (isAdminCore() || (existing().authorUid == request.auth.uid && incoming().updatedAt == request.time));
       allow delete: if isVerifiedUser() && (existing().authorUid == request.auth.uid || isAdminCore());
     }
 
     match /community_groups/{groupId} {
       allow get, list: if isSignedIn();
-      allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'name', 'description', 'category', 'country', 'createdBy', 'creatorName', 'membersCount', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'name', 'description', 'category', 'country', 'createdBy', 'creatorName', 'membersCount', 'createdAt', 'updatedAt'])
-        && incoming().id == groupId && isValidId(groupId) && incoming().createdBy == request.auth.uid && incoming().membersCount == 1
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time && isNotSuspended();
-      allow update: if isVerifiedUser() && (
-        isAdminCore() || (
-          incoming().id == existing().id && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-          && (
-            (existing().createdBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'country', 'updatedAt']))
-            || (incoming().diff(existing()).affectedKeys().hasOnly(['membersCount', 'updatedAt']) && (incoming().membersCount == existing().membersCount + 1 || incoming().membersCount == existing().membersCount - 1) && incoming().membersCount >= 0)
-          )
-        )
-      );
+      allow create: if isVerifiedUser() && isNotSuspended() && incoming().id == groupId && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (isAdminCore() || (existing().createdBy == request.auth.uid && incoming().updatedAt == request.time) || isCounterStep('membersCount', true));
       allow delete: if isVerifiedUser() && (existing().createdBy == request.auth.uid || isAdminCore());
     }
 
     match /community_group_members/{membershipId} {
       allow get, list: if isSignedIn();
-      allow create: if isVerifiedUser() && incoming().keys().hasAll(['id', 'groupId', 'userId', 'userName', 'userRole', 'joinedAt']) && incoming().keys().hasOnly(['id', 'groupId', 'userId', 'userName', 'userRole', 'joinedAt'])
-        && incoming().id == membershipId && isValidCompositeId(membershipId) && incoming().userId == request.auth.uid && membershipId == (incoming().groupId + '_' + request.auth.uid) && incoming().joinedAt == request.time;
+      allow create: if isVerifiedUser() && incoming().id == membershipId && incoming().userId == request.auth.uid && membershipId == (incoming().groupId + '_' + request.auth.uid);
       allow update: if false;
       allow delete: if isVerifiedUser() && (existing().userId == request.auth.uid || isAdminCore());
     }
 
     match /community_conversations/{conversationId} {
-      allow read: if isSignedIn() && (request.auth.uid in resource.data.participants || isAdmin());
-      allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'participants', 'participantProfiles', 'lastMessage', 'lastSenderUid', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'participants', 'participantProfiles', 'lastMessage', 'lastSenderUid', 'lastMessageAt', 'createdAt', 'updatedAt'])
-        && incoming().id == conversationId && isValidCompositeId(conversationId)
-        && incoming().participants is list && incoming().participants.size() == 2 && request.auth.uid in incoming().participants
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser() && (
-        isAdminCore() || (
-          request.auth.uid in existing().participants && incoming().id == existing().id && incoming().participants == existing().participants
-          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderUid', 'lastMessageAt', 'participantProfiles', 'updatedAt'])
-        )
-      );
+      allow read: if isSignedIn() && (request.auth.uid in resource.data.participants || isAdminCore());
+      allow create: if isVerifiedUser() && incoming().id == conversationId && incoming().participants is list && request.auth.uid in incoming().participants && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (isAdminCore() || (request.auth.uid in existing().participants && incoming().participants == existing().participants && incoming().updatedAt == request.time));
       allow delete: if isAdmin();
     }
 
     match /community_messages/{messageId} {
-      allow read: if isSignedIn() && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'conversationId', 'senderUid', 'senderName', 'recipientUid', 'text', 'createdAt'])
-        && incoming().keys().hasOnly(['id', 'conversationId', 'senderUid', 'senderName', 'recipientUid', 'text', 'createdAt'])
-        && incoming().id == messageId && isValidId(messageId) && incoming().senderUid == request.auth.uid
-        && incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 2000
-        && incoming().createdAt == request.time && isNotSuspended()
-        && exists(/databases/$(database)/documents/community_conversations/$(incoming().conversationId))
-        && request.auth.uid in get(/databases/$(database)/documents/community_conversations/$(incoming().conversationId)).data.participants;
+      allow read: if isSignedIn() && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid || isAdminCore());
+      allow create: if isVerifiedUser() && isNotSuspended() && incoming().id == messageId && incoming().senderUid == request.auth.uid && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isVerifiedUser() && (existing().senderUid == request.auth.uid || isAdminCore());
     }
 
     match /community_notifications/{notificationId} {
-      allow read: if isSignedIn() && (resource.data.recipientUid == request.auth.uid || isAdmin());
-      allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'recipientUid', 'actorUid', 'actorName', 'type', 'entityId', 'preview', 'isRead', 'createdAt'])
-        && incoming().keys().hasOnly(['id', 'recipientUid', 'actorUid', 'actorName', 'type', 'entityId', 'preview', 'isRead', 'createdAt'])
-        && incoming().id == notificationId && isValidId(notificationId) && incoming().actorUid == request.auth.uid
-        && incoming().type in ['comment', 'reply', 'like', 'follow', 'group_activity', 'message', 'qa_accepted']
-        && incoming().isRead == false && incoming().createdAt == request.time;
-      allow update: if isVerifiedUser() && (
-        isAdminCore() || (
-          existing().recipientUid == request.auth.uid && incoming().id == existing().id && incoming().recipientUid == existing().recipientUid
-          && incoming().actorUid == existing().actorUid && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])
-        )
-      );
+      allow read: if isSignedIn() && (resource.data.recipientUid == request.auth.uid || isAdminCore());
+      allow create: if isVerifiedUser() && incoming().id == notificationId && incoming().actorUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser() && (isAdminCore() || (existing().recipientUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])));
       allow delete: if isVerifiedUser() && (existing().recipientUid == request.auth.uid || isAdminCore());
     }
 
     match /community_follows/{followId} {
       allow get, list: if isSignedIn();
-      allow create: if isVerifiedUser() && incoming().keys().hasAll(['id', 'followerUid', 'followerName', 'followingUid', 'followingName', 'createdAt']) && incoming().keys().hasOnly(['id', 'followerUid', 'followerName', 'followingUid', 'followingName', 'createdAt'])
-        && incoming().id == followId && isValidCompositeId(followId) && incoming().followerUid == request.auth.uid && incoming().followerUid != incoming().followingUid && followId == (request.auth.uid + '_' + incoming().followingUid) && incoming().createdAt == request.time && isNotSuspended();
+      allow create: if isVerifiedUser() && isNotSuspended() && incoming().id == followId && incoming().followerUid == request.auth.uid && followId == (request.auth.uid + '_' + incoming().followingUid) && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isVerifiedUser() && (existing().followerUid == request.auth.uid || isAdminCore());
     }
@@ -1553,10 +1483,7 @@ service cloud.firestore {
       allow create: if isVerifiedUser() && isNotSuspended()
         && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'businessName', 'bio', 'category', 'location', 'country', 'currency', 'followerCount', 'postCount', 'videoCount', 'verified', 'inquiryEnabled', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'businessName', 'logoUrl', 'coverUrl', 'bio', 'category', 'location', 'country', 'currency', 'contactPhone', 'contactWhatsApp', 'contactEmail', 'showContactPublicly', 'followerCount', 'postCount', 'videoCount', 'verified', 'inquiryEnabled', 'createdAt', 'updatedAt'])
-        && (!('coverUrl' in incoming()) || (incoming().coverUrl is string && incoming().coverUrl.size() <= 1500))
-        && (!('contactPhone' in incoming()) || (incoming().contactPhone is string && incoming().contactPhone.size() <= 40))
-        && (!('contactWhatsApp' in incoming()) || (incoming().contactWhatsApp is string && incoming().contactWhatsApp.size() <= 40))
-        && (!('contactEmail' in incoming()) || (incoming().contactEmail is string && incoming().contactEmail.size() <= 160))
+        && isOptStr('coverUrl', 1500) && isOptStr('contactPhone', 40) && isOptStr('contactWhatsApp', 40) && isOptStr('contactEmail', 160)
         && (!('showContactPublicly' in incoming()) || incoming().showContactPublicly is bool)
         && incoming().id == businessId && incoming().businessId == businessId
         && incoming().ownerId == request.auth.uid && isBusinessOwner(businessId)
@@ -1662,8 +1589,11 @@ service cloud.firestore {
       allow read: if isSignedIn() && (resource.data.followerUid == request.auth.uid || resource.data.businessOwnerId == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser() && isNotSuspended()
         && incoming().keys().hasAll(['id', 'businessId', 'businessName', 'businessOwnerId', 'followerUid', 'followerName', 'createdAt'])
-        && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'businessOwnerId', 'followerUid', 'followerName', 'createdAt'])
-        && incoming().id == followId && incoming().followerUid == request.auth.uid && followId == (incoming().businessId + '_' + request.auth.uid) && incoming().createdAt == request.time;
+        && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'businessOwnerId', 'followerUid', 'followerName', 'targetType', 'targetId', 'createdAt'])
+        && (!('targetType' in incoming()) || incoming().targetType in ['business', 'user'])
+        && incoming().id == followId && incoming().followerUid == request.auth.uid
+        && followId == ((('targetId' in incoming()) ? incoming().targetId : incoming().businessId) + '_' + request.auth.uid)
+        && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isVerifiedUser() && (existing().followerUid == request.auth.uid || isAdminCore());
     }
@@ -1736,14 +1666,13 @@ service cloud.firestore {
       allow create: if isVerifiedUser() && isNotSuspended()
         && incoming().keys().hasAll(['id', 'recipientUid', 'actorUid', 'actorName', 'type', 'preview', 'isRead', 'createdAtIso', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'recipientUid', 'actorUid', 'actorName', 'type', 'postId', 'businessId', 'preview', 'isRead', 'createdAtIso', 'createdAt'])
-        && incoming().id == notificationId && isValidId(notificationId)
+        && incoming().id == notificationId && notificationId.size() <= 128
         && incoming().actorUid == request.auth.uid
-        && incoming().recipientUid is string && isValidId(incoming().recipientUid)
+        && incoming().recipientUid is string && incoming().recipientUid.size() >= 1 && incoming().recipientUid.size() <= 128
         && incoming().recipientUid != request.auth.uid
         && incoming().actorName is string && incoming().actorName.size() >= 1 && incoming().actorName.size() <= 120
-        && incoming().type in ['follow', 'like', 'comment', 'reply', 'message', 'group']
-        && (!('postId' in incoming()) || isValidId(incoming().postId))
-        && (!('businessId' in incoming()) || isValidId(incoming().businessId))
+        && incoming().type in ['follow', 'like', 'comment', 'reply', 'message', 'group', 'connect_request', 'connect_accepted', 'post_update']
+        && isOptStr('postId', 128) && isOptStr('businessId', 128)
         && incoming().preview is string && incoming().preview.size() <= 240
         && incoming().isRead == false
         && incoming().createdAtIso is string && incoming().createdAtIso.size() <= 40
@@ -1775,13 +1704,28 @@ service cloud.firestore {
     }
 
     match /messaging_profiles/{userId} {
-      allow read: if request.auth != null;
-      allow create: if isVerifiedUser() && request.auth.uid == userId
-        && request.resource.data.uid == userId && request.resource.data.keys().size() <= 12
-        && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
-      allow update: if isVerifiedUser() && request.auth.uid == userId
-        && request.resource.data.uid == resource.data.uid && request.resource.data.updatedAt == request.time
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'displayNameLower', 'photoUrl', 'role', 'businessName', 'country', 'isOnline', 'lastSeenAtIso', 'updatedAt']);
+      allow read: if isSignedIn();
+      allow create: if isVerifiedUser() && isOwner(userId) && isValidId(userId)
+        && incoming().keys().hasAll(['uid', 'displayName', 'displayNameLower', 'role', 'isOnline', 'lastSeenAtIso', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'displayName', 'displayNameLower', 'photoUrl', 'role', 'businessName', 'tagline', 'followerCount', 'country', 'isOnline', 'lastSeenAtIso', 'createdAt', 'updatedAt'])
+        && incoming().uid == userId
+        && incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 120
+        && (!('followerCount' in incoming()) || (incoming().followerCount is int && incoming().followerCount == 0))
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (
+        (
+          isOwner(userId) && incoming().uid == existing().uid && incoming().updatedAt == request.time
+          && (!('tagline' in incoming()) || (incoming().tagline is string && incoming().tagline.size() <= 160))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'displayNameLower', 'photoUrl', 'role', 'businessName', 'tagline', 'country', 'isOnline', 'lastSeenAtIso', 'updatedAt'])
+        ) || (
+          isNotSuspended() && incoming().diff(existing()).affectedKeys().hasOnly(['followerCount'])
+          && incoming().followerCount is int && incoming().followerCount >= 0
+          && (
+            (incoming().followerCount == existing().get('followerCount', 0) + 1 && existsAfter(/databases/$(database)/documents/social_follows/$(userId + '_' + request.auth.uid)))
+            || (incoming().followerCount == existing().get('followerCount', 0) - 1 && !existsAfter(/databases/$(database)/documents/social_follows/$(userId + '_' + request.auth.uid)))
+          )
+        )
+      );
       allow delete: if false;
     }
 
@@ -2169,7 +2113,12 @@ service cloud.firestore {
     }
 
     match /whatsapp_messages/{messageId} {
-      allow read: if canBizRead('logistics');
+      allow read: if canWaRead();
+      allow write: if false;
+    }
+
+    match /whatsapp_conversations/{conversationId} {
+      allow read: if canWaRead();
       allow write: if false;
     }
 
@@ -2178,8 +2127,62 @@ service cloud.firestore {
     }
 
     match /whatsapp_contacts/{contactId} {
-      allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || ('businessId' in resource.data && hasMemberPerm(resource.data.businessId, 'logistics')));
+      allow read: if canWaRead();
       allow write: if false;
+    }
+
+    match /media_assets/{assetId} {
+      allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || isAdminCore());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdminCore());
+      allow create: if isVerifiedUser() && isNotSuspended() && assetId.size() >= 1 && assetId.size() <= 128
+        && incoming().keys().hasAll(['id', 'publicId', 'url', 'resourceType', 'scope', 'ownerId', 'sizeBytes', 'refCount', 'references', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'publicId', 'url', 'resourceType', 'scope', 'ownerId', 'businessId', 'mimeType', 'sizeBytes', 'refCount', 'references', 'createdAt', 'updatedAt'])
+        && incoming().id == assetId && incoming().ownerId == request.auth.uid
+        && incoming().resourceType in ['image', 'video', 'raw']
+        && incoming().sizeBytes is int && incoming().sizeBytes >= 0 && incoming().sizeBytes <= 62914560
+        && incoming().refCount is int && incoming().refCount >= 0 && incoming().refCount <= 25
+        && incoming().references is list && incoming().references.size() <= 25
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (
+        isAdminCore() || (
+          existing().ownerId == request.auth.uid
+          && incoming().updatedAt == request.time
+          && incoming().refCount is int && incoming().refCount >= 0 && incoming().refCount <= 25
+          && incoming().references is list && incoming().references.size() <= 25
+          && incoming().diff(existing()).affectedKeys().hasOnly(['references', 'refCount', 'updatedAt'])
+        )
+      );
+      allow delete: if isVerifiedUser() && ((existing().ownerId == request.auth.uid && existing().refCount == 0) || isAdminCore());
+    }
+
+    match /connect_requests/{reqId} {
+      allow get: if isSignedIn() && (resource == null || request.auth.uid in existing().participantUids || isAdminCore());
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.participantUids || isAdminCore());
+      allow create: if isVerifiedUser() && isNotSuspended() && reqId.size() >= 3 && reqId.size() <= 260
+        && incoming().keys().hasAll(['id', 'participantUids', 'requesterUid', 'requesterName', 'recipientUid', 'recipientName', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'participantUids', 'requesterUid', 'requesterName', 'requesterPhotoUrl', 'requesterBusinessName', 'recipientUid', 'recipientName', 'recipientPhotoUrl', 'recipientBusinessName', 'status', 'note', 'createdAt', 'updatedAt'])
+        && incoming().id == reqId && incoming().requesterUid == request.auth.uid
+        && incoming().recipientUid is string && incoming().recipientUid != request.auth.uid
+        && incoming().participantUids is list && incoming().participantUids.size() == 2
+        && request.auth.uid in incoming().participantUids && incoming().recipientUid in incoming().participantUids
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && (
+        isAdminCore() || (
+          existing().status == 'pending' && existing().recipientUid == request.auth.uid
+          && incoming().status in ['accepted', 'declined']
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        ) || (
+          isNotSuspended() && existing().status == 'declined' && request.auth.uid in existing().participantUids
+          && incoming().status == 'pending' && incoming().requesterUid == request.auth.uid
+          && incoming().recipientUid in existing().participantUids && incoming().recipientUid != request.auth.uid
+          && incoming().participantUids == existing().participantUids
+          && incoming().diff(existing()).affectedKeys().hasOnly(['requesterUid', 'requesterName', 'requesterPhotoUrl', 'requesterBusinessName', 'recipientUid', 'recipientName', 'recipientPhotoUrl', 'recipientBusinessName', 'status', 'note', 'createdAt', 'updatedAt'])
+          && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isVerifiedUser() && (request.auth.uid in existing().participantUids || isAdminCore());
     }
   }
 }
