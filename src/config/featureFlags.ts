@@ -16,6 +16,8 @@ export const FEATURE_FLAGS = {
   ENABLE_COMMUNITY: false,
   ENABLE_AGRICULTURE_MODULE: false,
   ENABLE_PROFILE_PHOTO_UPLOAD: true,
+  /** Temporarily disabled — WhatsApp Cloud API is the sole active customer messaging channel. */
+  ENABLE_SMS_CHANNEL: false,
 } as const;
 
 export function isLiveTrackingOnlyMode(): boolean {

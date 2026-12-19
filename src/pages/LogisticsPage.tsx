@@ -1684,7 +1684,7 @@ export function LogisticsPage() {
                             </a>
                             <button
                               type="button"
-                              title={t('communications.modal.trackingTitle', { defaultValue: 'Send Tracking Link (WA / SMS)' })}
+                              title={t('communications.modal.trackingTitle', { defaultValue: 'Send Tracking Link via WhatsApp' })}
                               onClick={() => {
                                 if (!activeBusiness) return;
                                 setTrackCommConfig({

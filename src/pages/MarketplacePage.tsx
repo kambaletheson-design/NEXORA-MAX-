@@ -1183,7 +1183,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                     <div className="inline-flex items-center justify-end gap-1">
                       <button
                         type="button"
-                        title={t('communications.modal.orderUpdateTitle', { defaultValue: 'Notify Customer (WA / SMS)' })}
+                        title={t('communications.modal.orderUpdateTitle', { defaultValue: 'Notify Customer via WhatsApp' })}
                         onClick={() => {
                           if (!activeBusiness) return;
                           setNotifyOrderConfig({

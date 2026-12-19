@@ -311,6 +311,7 @@ async function runTests() {
 
   const app = createApiApp({
     communicationGatewayDeps: {
+      smsEnabled: true,
       fetchFn: mockFetch,
       whatsappEnv: {
         accessToken: 'wa_tok',
@@ -360,7 +361,7 @@ async function runTests() {
   await withTestServer(app, async (baseUrl) => {
     const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer valid_tok' };
 
-    // Config endpoint
+    // Config endpoint (when smsEnabled=true)
     const cfgRes = await fetch(`${baseUrl}/api/communications/config`, { headers });
     const cfgJson = (await cfgRes.json()) as { unifiedReady: boolean; sms: { activeProvider: string } };
     assert.equal(cfgRes.status, 200);
@@ -447,6 +448,174 @@ async function runTests() {
     assert.equal(statsJson.stats.deliveredCount, 1);
     assert.equal(statsJson.stats.optedOutBlockedCount, 1);
     assert.equal(statsJson.stats.costByCurrency.TZS, 30);
+  });
+
+  // 9b. Default WhatsApp-only mode (SMS temporarily disabled by default)
+  const waOnlyLogs = new Map<string, CommunicationMessageRecord>();
+  const smsProviderCalls: string[] = [];
+  const waOnlyFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('beem.africa') || url.includes('africastalking.com') || url.includes('twilio.com')) {
+      smsProviderCalls.push(url);
+      return new Response(JSON.stringify({}), { status: 500 });
+    }
+    if (url.includes('graph.facebook.com')) {
+      return new Response(JSON.stringify({ error: { code: 131047, message: 'Re-engagement message required' } }), { status: 400 });
+    }
+    return new Response(JSON.stringify({}), { status: 200 });
+  };
+  const waOnlyApp = createApiApp({
+    communicationGatewayDeps: {
+      fetchFn: waOnlyFetch,
+      whatsappEnv: {
+        accessToken: 'wa_tok',
+        phoneNumberId: '123456',
+        businessAccountId: 'waba_123',
+        apiVersion: 'v21.0',
+      },
+      smsEnv: {
+        preferredProvider: 'africastalking',
+        atApiKey: 'atk',
+        atUsername: 'sandbox',
+        webhookSecret: 'dlr_secret_99',
+      },
+      verifyToken: async (token) =>
+        token === 'valid_tok'
+          ? { uid: 'uid_owner', email: 'owner@test.com', emailVerified: true }
+          : null,
+      verifyBusinessAccess: async (_base, _tok, uid, bizId) =>
+        uid === 'uid_owner' && bizId === 'biz_1'
+          ? { ok: true, ownerId: 'uid_owner', isOwner: true }
+          : { ok: false, status: 403, error: 'Forbidden' },
+      getServiceAccessToken: async () => 'srv_tok',
+      saveLogRecord: async (rec) => { waOnlyLogs.set(rec.id, rec); },
+      getLogById: async (id) => waOnlyLogs.get(id) || null,
+      findLogByIdempotencyKey: async (bizId, key) =>
+        [...waOnlyLogs.values()].find((l) => l.businessId === bizId && l.idempotencyKey === key) || null,
+      findLogByProviderMessageId: async (pmid) =>
+        [...waOnlyLogs.values()].find((l) => l.providerMessageId === pmid) || null,
+      listLogsByBusiness: async (bizId) => [...waOnlyLogs.values()].filter((l) => l.businessId === bizId),
+      updateLogById: async (id, updates) => {
+        const cur = waOnlyLogs.get(id);
+        if (cur) waOnlyLogs.set(id, { ...cur, ...updates });
+      },
+      getPreferenceById: async () => null,
+      savePreference: async () => {},
+      listPreferencesByBusiness: async () => [],
+      getSettingsByBusiness: async () => null,
+      saveSettings: async () => {},
+      hasWebhookEvent: async () => false,
+      markWebhookEvent: async () => {},
+      getLegacyWaContact: async () => null,
+      saveWaMessage: async () => {},
+      upsertWaConversation: async () => {},
+    },
+  });
+
+  await withTestServer(waOnlyApp, async (baseUrl) => {
+    const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer valid_tok' };
+
+    // Config reports SMS disabled with no missingVars and unifiedReady tied to WA only
+    const cfgRes = await fetch(`${baseUrl}/api/communications/config`, { headers });
+    const cfgJson = (await cfgRes.json()) as {
+      unifiedReady: boolean;
+      whatsapp: { configured: boolean };
+      sms: { disabled?: boolean; configured: boolean; missingVars: string[]; activeProvider: string };
+    };
+    assert.equal(cfgRes.status, 200);
+    assert.equal(cfgJson.sms.disabled, true);
+    assert.equal(cfgJson.sms.configured, false);
+    assert.equal(cfgJson.sms.activeProvider, 'none');
+    assert.deepEqual(cfgJson.sms.missingVars, []);
+    assert.equal(cfgJson.unifiedReady, cfgJson.whatsapp.configured);
+
+    // Test SMS endpoint returns 403 SMS_CHANNEL_DISABLED
+    const testSmsRes = await fetch(`${baseUrl}/api/communications/test-sms`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ businessId: 'biz_1', to: '+255712345678' }),
+    });
+    const testSmsJson = (await testSmsRes.json()) as { errorCode?: string };
+    assert.equal(testSmsRes.status, 403);
+    assert.equal(testSmsJson.errorCode, 'SMS_CHANNEL_DISABLED');
+
+    // sms_only send returns 403 SMS_CHANNEL_DISABLED
+    const smsOnlyRes = await fetch(`${baseUrl}/api/communications/send`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        businessId: 'biz_1',
+        customerPhone: '+255712345678',
+        category: 'sale_receipt',
+        deliveryMode: 'sms_only',
+        smsText: 'Should be blocked',
+        consentGranted: true,
+      }),
+    });
+    const smsOnlyJson = (await smsOnlyRes.json()) as { errorCode?: string };
+    assert.equal(smsOnlyRes.status, 403);
+    assert.equal(smsOnlyJson.errorCode, 'SMS_CHANNEL_DISABLED');
+
+    // whatsapp_first_sms_fallback forces whatsapp_only and NEVER calls SMS provider on WA failure
+    const fallbackBlockedRes = await fetch(`${baseUrl}/api/communications/send`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        businessId: 'biz_1',
+        customerPhone: '+255712345678',
+        category: 'sale_receipt',
+        deliveryMode: 'whatsapp_first_sms_fallback',
+        whatsappText: 'Receipt #2002',
+        smsText: 'Should never be sent',
+        consentGranted: true,
+      }),
+    });
+    const fallbackBlockedJson = (await fallbackBlockedRes.json()) as {
+      fallbackUsed: boolean;
+      results: Array<{ channel: string }>;
+    };
+    assert.equal(fallbackBlockedJson.fallbackUsed, false);
+    assert.equal(fallbackBlockedJson.results.every((r) => r.channel === 'whatsapp'), true);
+    assert.equal(smsProviderCalls.length, 0, 'SMS provider must NEVER be called when SMS is disabled');
+
+    // SMS webhook returns 503 SMS_CHANNEL_DISABLED
+    const dlrDisabledRes = await fetch(`${baseUrl}/api/sms/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messageId: 'ATX_77', status: 'delivered' }),
+    });
+    const dlrDisabledJson = (await dlrDisabledRes.json()) as { errorCode?: string };
+    assert.equal(dlrDisabledRes.status, 503);
+    assert.equal(dlrDisabledJson.errorCode, 'SMS_CHANNEL_DISABLED');
+
+    // Retrying a legacy SMS log returns 403 SMS_CHANNEL_DISABLED
+    waOnlyLogs.set('legacy_sms_1', {
+      id: 'legacy_sms_1',
+      businessId: 'biz_1',
+      ownerId: 'uid_owner',
+      createdBy: 'uid_owner',
+      channel: 'sms',
+      deliveryMode: 'sms_only',
+      provider: 'africastalking',
+      category: 'sale_receipt',
+      recipientPhoneE164: '+255712345678',
+      recipientPhoneHash: 'h',
+      bodyText: 'Old failed SMS',
+      segments: 1,
+      status: 'failed',
+      consentGranted: true,
+      retryCount: 0,
+      createdAtIso: new Date().toISOString(),
+      updatedAtIso: new Date().toISOString(),
+    });
+    const retrySmsRes = await fetch(`${baseUrl}/api/communications/retry/legacy_sms_1`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ businessId: 'biz_1' }),
+    });
+    const retrySmsJson = (await retrySmsRes.json()) as { errorCode?: string };
+    assert.equal(retrySmsRes.status, 403);
+    assert.equal(retrySmsJson.errorCode, 'SMS_CHANNEL_DISABLED');
   });
 
   // 10. Dashboard stats aggregator direct check

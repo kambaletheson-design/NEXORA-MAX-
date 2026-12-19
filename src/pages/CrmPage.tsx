@@ -512,7 +512,7 @@ export function CrmPage() {
                                 },
                               });
                             }}
-                            title={t('communications.sendNowBtn', { defaultValue: 'Send WA / SMS' })}
+                            title={t('communications.sendNowBtn', { defaultValue: 'Send WhatsApp Message' })}
                             className="text-[#079B87] hover:text-teal-700"
                           >
                             <Send className="w-3.5 h-3.5 inline" />

@@ -159,7 +159,7 @@ export function MorePage() {
           },
           {
             id: 'communicationsHub',
-            label: t('communications.hub.title', { defaultValue: 'WhatsApp & SMS Hub' }),
+            label: t('communications.hub.title', { defaultValue: 'WhatsApp Business Hub' }),
             to: '/communications',
             icon: Layers,
             module: 'messages',

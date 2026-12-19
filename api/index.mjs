@@ -12586,6 +12586,7 @@ function mapTwilioOrGenericDlrStatus(raw) {
 function registerCommunicationRoutes(app, ctx) {
   const fetchImpl = ctx.deps?.fetchFn ?? fetch;
   const nowFn = () => ctx.deps?.nowMs ? ctx.deps.nowMs() : Date.now();
+  const isSmsEnabled = () => typeof ctx.deps?.smsEnabled === "boolean" ? ctx.deps.smsEnabled : process.env.ENABLE_SMS_CHANNEL === "true";
   const sendRateLimiter = new SlidingWindowRateLimiter({
     windowMs: 6e4,
     maxRequests: 60,
@@ -13220,17 +13221,36 @@ function registerCommunicationRoutes(app, ctx) {
     const auth = await requireVerifiedCaller(req, res);
     if (!auth) return;
     const waStatus = getWhatsAppConfigStatus(resolveWhatsAppEnvConfig(ctx.deps?.whatsappEnv));
-    const smsStatus = getSmsConfigStatus(resolveSmsEnvConfig(ctx.deps?.smsEnv));
+    const smsEnabled = isSmsEnabled();
+    const smsStatus = smsEnabled ? getSmsConfigStatus(resolveSmsEnvConfig(ctx.deps?.smsEnv)) : {
+      configured: false,
+      disabled: true,
+      activeProvider: "none",
+      availableProviders: [],
+      webhookSecretConfigured: false,
+      missingVars: [],
+      mode: "unconfigured"
+    };
     const status = {
       whatsapp: waStatus,
       sms: smsStatus,
-      unifiedReady: waStatus.configured || smsStatus.configured
+      unifiedReady: waStatus.configured || smsEnabled && smsStatus.configured
     };
     res.json({ ok: true, ...status });
   });
   app.post("/api/communications/test-sms", async (req, res) => {
     const auth = await requireVerifiedCaller(req, res);
     if (!auth) return;
+    if (!isSmsEnabled()) {
+      res.status(403).json({
+        ok: false,
+        provider: "none",
+        disabled: true,
+        errorCode: "SMS_CHANNEL_DISABLED",
+        error: "SMS channel is temporarily disabled. WhatsApp is the active channel."
+      });
+      return;
+    }
     const rl = sendRateLimiter.check(`test-sms:${auth.account.uid}`);
     if (!rl.allowed) {
       res.status(429).json({ ok: false, errorCode: "RATE_LIMITED", error: "Too many requests." });
@@ -13308,13 +13328,24 @@ function registerCommunicationRoutes(app, ctx) {
     ]);
     const legacyWaOptedOut = Boolean(bizWaContact?.optedOut || globalWaContact?.optedOut);
     const waCfg = resolveWhatsAppEnvConfig(ctx.deps?.whatsappEnv);
+    const smsEnabled = isSmsEnabled();
     const smsCfg = resolveSmsEnvConfig(ctx.deps?.smsEnv);
     const waConfigured = getWhatsAppConfigStatus(waCfg).configured;
-    const smsConfigured = getSmsConfigStatus(smsCfg).configured;
-    const effectiveRequestedMode = requestedMode || settings?.defaultDeliveryMode || void 0;
+    const smsConfigured = smsEnabled && getSmsConfigStatus(smsCfg).configured;
+    if (!smsEnabled && requestedMode === "sms_only") {
+      res.status(403).json({
+        ok: false,
+        sent: false,
+        disabled: true,
+        errorCode: "SMS_CHANNEL_DISABLED",
+        error: "SMS channel is temporarily disabled. Please send via WhatsApp."
+      });
+      return;
+    }
+    const effectiveRequestedMode = smsEnabled ? requestedMode || settings?.defaultDeliveryMode || void 0 : "whatsapp_only";
     const plan = resolveChannelPlan({
       requestedMode: effectiveRequestedMode,
-      customerPreference: preference,
+      customerPreference: smsEnabled ? preference : { preferredChannel: "whatsapp" },
       whatsappConfigured: waConfigured,
       smsConfigured
     });
@@ -13505,6 +13536,16 @@ function registerCommunicationRoutes(app, ctx) {
     }
     const nowIso = new Date(nowFn()).toISOString();
     if (existing.channel === "sms") {
+      if (!isSmsEnabled()) {
+        res.status(403).json({
+          ok: false,
+          sent: false,
+          disabled: true,
+          errorCode: "SMS_CHANNEL_DISABLED",
+          error: "SMS channel is temporarily disabled. Retries for SMS messages are paused."
+        });
+        return;
+      }
       const smsCfg = resolveSmsEnvConfig(ctx.deps?.smsEnv);
       const retryRes = await dispatchSmsViaProvider({
         cfg: smsCfg,
@@ -13678,7 +13719,7 @@ function registerCommunicationRoutes(app, ctx) {
     const existing = await getPreference(prefId, adminToken);
     const nowIso = new Date(nowFn()).toISOString();
     const rawPreferred = String(body.preferredChannel || existing?.preferredChannel || "whatsapp");
-    const preferredChannel = rawPreferred === "sms" || rawPreferred === "both" ? rawPreferred : "whatsapp";
+    const preferredChannel = !isSmsEnabled() ? "whatsapp" : rawPreferred === "sms" || rawPreferred === "both" ? rawPreferred : "whatsapp";
     const record = {
       id: prefId,
       businessId,
@@ -13717,14 +13758,19 @@ function registerCommunicationRoutes(app, ctx) {
     const adminToken = await getAdminToken(auth.token);
     const existing = await getSettings(businessId, adminToken);
     const nowIso = new Date(nowFn()).toISOString();
+    const smsEnabled = isSmsEnabled();
     res.json({
       ok: true,
-      settings: existing || {
+      settings: existing ? {
+        ...existing,
+        defaultDeliveryMode: smsEnabled ? existing.defaultDeliveryMode : "whatsapp_only",
+        enableSmsFallback: smsEnabled ? existing.enableSmsFallback : false
+      } : {
         id: businessId,
         businessId,
         ownerId: access.ownerId,
-        defaultDeliveryMode: "whatsapp_first_sms_fallback",
-        enableSmsFallback: true,
+        defaultDeliveryMode: smsEnabled ? "whatsapp_first_sms_fallback" : "whatsapp_only",
+        enableSmsFallback: smsEnabled,
         autoSendReceipts: false,
         autoSendDebtAlerts: false,
         autoSendOrderUpdates: false,
@@ -13751,19 +13797,22 @@ function registerCommunicationRoutes(app, ctx) {
     const adminToken = await getAdminToken(auth.token);
     const existing = await getSettings(businessId, adminToken);
     const nowIso = new Date(nowFn()).toISOString();
-    const rawMode = String(body.defaultDeliveryMode || existing?.defaultDeliveryMode || "whatsapp_first_sms_fallback");
-    const defaultDeliveryMode = VALID_MODES.has(rawMode) ? rawMode : "whatsapp_first_sms_fallback";
+    const smsEnabled = isSmsEnabled();
+    const rawMode = String(
+      body.defaultDeliveryMode || existing?.defaultDeliveryMode || "whatsapp_only"
+    );
+    const defaultDeliveryMode = !smsEnabled ? "whatsapp_only" : VALID_MODES.has(rawMode) ? rawMode : "whatsapp_first_sms_fallback";
     const record = {
       id: businessId,
       businessId,
       ownerId: access.ownerId,
       defaultDeliveryMode,
-      enableSmsFallback: typeof body.enableSmsFallback === "boolean" ? body.enableSmsFallback : existing?.enableSmsFallback !== false,
+      enableSmsFallback: smsEnabled ? typeof body.enableSmsFallback === "boolean" ? body.enableSmsFallback : existing?.enableSmsFallback !== false : false,
       autoSendReceipts: Boolean(body.autoSendReceipts ?? existing?.autoSendReceipts ?? false),
       autoSendDebtAlerts: Boolean(body.autoSendDebtAlerts ?? existing?.autoSendDebtAlerts ?? false),
       autoSendOrderUpdates: Boolean(body.autoSendOrderUpdates ?? existing?.autoSendOrderUpdates ?? false),
       autoSendTrackingLinks: Boolean(body.autoSendTrackingLinks ?? existing?.autoSendTrackingLinks ?? false),
-      ...body.smsSenderIdLabel ? { smsSenderIdLabel: String(body.smsSenderIdLabel).trim().slice(0, 11) } : {},
+      ...smsEnabled && body.smsSenderIdLabel ? { smsSenderIdLabel: String(body.smsSenderIdLabel).trim().slice(0, 11) } : existing?.smsSenderIdLabel ? { smsSenderIdLabel: existing.smsSenderIdLabel } : {},
       updatedBy: auth.account.uid,
       createdAtIso: existing?.createdAtIso || nowIso,
       updatedAtIso: nowIso
@@ -13772,6 +13821,15 @@ function registerCommunicationRoutes(app, ctx) {
     res.json({ ok: true, settings: record });
   });
   app.post("/api/sms/webhook", async (req, res) => {
+    if (!isSmsEnabled()) {
+      res.status(503).json({
+        ok: false,
+        disabled: true,
+        errorCode: "SMS_CHANNEL_DISABLED",
+        error: "SMS webhook is temporarily disabled."
+      });
+      return;
+    }
     const rl = webhookRateLimiter.check(`sms-dlr:${req.ip || "unknown"}`);
     if (!rl.allowed) {
       res.status(429).json({ ok: false, error: "Too many webhook requests." });

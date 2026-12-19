@@ -3414,6 +3414,7 @@ export interface BusinessCommunicationSettings {
 
 export interface SmsConfigStatus {
   configured: boolean;
+  disabled?: boolean;
   activeProvider: SmsProviderKey;
   availableProviders: SmsProviderKey[];
   senderId?: string;

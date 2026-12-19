@@ -85,6 +85,8 @@ export interface CommunicationGatewayDeps {
   nowMs?: () => number;
   smsEnv?: Partial<SmsEnvConfig>;
   whatsappEnv?: Partial<WhatsAppEnvConfig>;
+  /** Feature flag to re-enable SMS channel (defaults to false; WhatsApp is sole active channel). */
+  smsEnabled?: boolean;
   verifyToken?: (token: string) => Promise<VerifiedCommAccount | null>;
   verifyBusinessAccess?: (
     firestoreBase: string,
@@ -256,6 +258,10 @@ export function registerCommunicationRoutes(
 ): void {
   const fetchImpl = ctx.deps?.fetchFn ?? fetch;
   const nowFn = () => (ctx.deps?.nowMs ? ctx.deps.nowMs() : Date.now());
+  const isSmsEnabled = () =>
+    typeof ctx.deps?.smsEnabled === 'boolean'
+      ? ctx.deps.smsEnabled
+      : process.env.ENABLE_SMS_CHANNEL === 'true';
 
   const sendRateLimiter = new SlidingWindowRateLimiter({
     windowMs: 60_000,
@@ -1052,11 +1058,22 @@ export function registerCommunicationRoutes(
     if (!auth) return;
 
     const waStatus = getWhatsAppConfigStatus(resolveWhatsAppEnvConfig(ctx.deps?.whatsappEnv));
-    const smsStatus = getSmsConfigStatus(resolveSmsEnvConfig(ctx.deps?.smsEnv));
+    const smsEnabled = isSmsEnabled();
+    const smsStatus = smsEnabled
+      ? getSmsConfigStatus(resolveSmsEnvConfig(ctx.deps?.smsEnv))
+      : {
+          configured: false,
+          disabled: true,
+          activeProvider: 'none' as const,
+          availableProviders: [],
+          webhookSecretConfigured: false,
+          missingVars: [],
+          mode: 'unconfigured' as const,
+        };
     const status: CommunicationConfigStatus = {
       whatsapp: waStatus,
       sms: smsStatus,
-      unifiedReady: waStatus.configured || smsStatus.configured,
+      unifiedReady: waStatus.configured || (smsEnabled && smsStatus.configured),
     };
     res.json({ ok: true, ...status });
   });
@@ -1067,6 +1084,17 @@ export function registerCommunicationRoutes(
   app.post('/api/communications/test-sms', async (req: Request, res: Response) => {
     const auth = await requireVerifiedCaller(req, res);
     if (!auth) return;
+
+    if (!isSmsEnabled()) {
+      res.status(403).json({
+        ok: false,
+        provider: 'none',
+        disabled: true,
+        errorCode: 'SMS_CHANNEL_DISABLED',
+        error: 'SMS channel is temporarily disabled. WhatsApp is the active channel.',
+      });
+      return;
+    }
 
     const rl = sendRateLimiter.check(`test-sms:${auth.account.uid}`);
     if (!rl.allowed) {
@@ -1162,16 +1190,29 @@ export function registerCommunicationRoutes(
 
     const legacyWaOptedOut = Boolean(bizWaContact?.optedOut || globalWaContact?.optedOut);
     const waCfg = resolveWhatsAppEnvConfig(ctx.deps?.whatsappEnv);
+    const smsEnabled = isSmsEnabled();
     const smsCfg = resolveSmsEnvConfig(ctx.deps?.smsEnv);
     const waConfigured = getWhatsAppConfigStatus(waCfg).configured;
-    const smsConfigured = getSmsConfigStatus(smsCfg).configured;
+    const smsConfigured = smsEnabled && getSmsConfigStatus(smsCfg).configured;
 
-    const effectiveRequestedMode: CommunicationDeliveryMode | undefined =
-      requestedMode || settings?.defaultDeliveryMode || undefined;
+    if (!smsEnabled && requestedMode === 'sms_only') {
+      res.status(403).json({
+        ok: false,
+        sent: false,
+        disabled: true,
+        errorCode: 'SMS_CHANNEL_DISABLED',
+        error: 'SMS channel is temporarily disabled. Please send via WhatsApp.',
+      });
+      return;
+    }
+
+    const effectiveRequestedMode: CommunicationDeliveryMode | undefined = smsEnabled
+      ? requestedMode || settings?.defaultDeliveryMode || undefined
+      : 'whatsapp_only';
 
     const plan = resolveChannelPlan({
       requestedMode: effectiveRequestedMode,
-      customerPreference: preference,
+      customerPreference: smsEnabled ? preference : { preferredChannel: 'whatsapp' },
       whatsappConfigured: waConfigured,
       smsConfigured,
     });
@@ -1394,6 +1435,16 @@ export function registerCommunicationRoutes(
 
     const nowIso = new Date(nowFn()).toISOString();
     if (existing.channel === 'sms') {
+      if (!isSmsEnabled()) {
+        res.status(403).json({
+          ok: false,
+          sent: false,
+          disabled: true,
+          errorCode: 'SMS_CHANNEL_DISABLED',
+          error: 'SMS channel is temporarily disabled. Retries for SMS messages are paused.',
+        });
+        return;
+      }
       const smsCfg = resolveSmsEnvConfig(ctx.deps?.smsEnv);
       const retryRes = await dispatchSmsViaProvider({
         cfg: smsCfg,
@@ -1592,8 +1643,11 @@ export function registerCommunicationRoutes(
     const nowIso = new Date(nowFn()).toISOString();
 
     const rawPreferred = String(body.preferredChannel || existing?.preferredChannel || 'whatsapp');
-    const preferredChannel: CustomerCommunicationPreference['preferredChannel'] =
-      rawPreferred === 'sms' || rawPreferred === 'both' ? rawPreferred : 'whatsapp';
+    const preferredChannel: CustomerCommunicationPreference['preferredChannel'] = !isSmsEnabled()
+      ? 'whatsapp'
+      : rawPreferred === 'sms' || rawPreferred === 'both'
+        ? rawPreferred
+        : 'whatsapp';
 
     const record: CustomerCommunicationPreference = {
       id: prefId,
@@ -1651,22 +1705,28 @@ export function registerCommunicationRoutes(
     const adminToken = await getAdminToken(auth.token);
     const existing = await getSettings(businessId, adminToken);
     const nowIso = new Date(nowFn()).toISOString();
+    const smsEnabled = isSmsEnabled();
     res.json({
       ok: true,
-      settings:
-        existing || {
-          id: businessId,
-          businessId,
-          ownerId: access.ownerId,
-          defaultDeliveryMode: 'whatsapp_first_sms_fallback',
-          enableSmsFallback: true,
-          autoSendReceipts: false,
-          autoSendDebtAlerts: false,
-          autoSendOrderUpdates: false,
-          autoSendTrackingLinks: false,
-          createdAtIso: nowIso,
-          updatedAtIso: nowIso,
-        },
+      settings: existing
+        ? {
+            ...existing,
+            defaultDeliveryMode: smsEnabled ? existing.defaultDeliveryMode : 'whatsapp_only',
+            enableSmsFallback: smsEnabled ? existing.enableSmsFallback : false,
+          }
+        : {
+            id: businessId,
+            businessId,
+            ownerId: access.ownerId,
+            defaultDeliveryMode: smsEnabled ? 'whatsapp_first_sms_fallback' : 'whatsapp_only',
+            enableSmsFallback: smsEnabled,
+            autoSendReceipts: false,
+            autoSendDebtAlerts: false,
+            autoSendOrderUpdates: false,
+            autoSendTrackingLinks: false,
+            createdAtIso: nowIso,
+            updatedAtIso: nowIso,
+          },
     });
   });
 
@@ -1688,26 +1748,36 @@ export function registerCommunicationRoutes(
     const adminToken = await getAdminToken(auth.token);
     const existing = await getSettings(businessId, adminToken);
     const nowIso = new Date(nowFn()).toISOString();
+    const smsEnabled = isSmsEnabled();
 
-    const rawMode = String(body.defaultDeliveryMode || existing?.defaultDeliveryMode || 'whatsapp_first_sms_fallback');
-    const defaultDeliveryMode: CommunicationDeliveryMode = VALID_MODES.has(rawMode as CommunicationDeliveryMode)
-      ? (rawMode as CommunicationDeliveryMode)
-      : 'whatsapp_first_sms_fallback';
+    const rawMode = String(
+      body.defaultDeliveryMode || existing?.defaultDeliveryMode || 'whatsapp_only',
+    );
+    const defaultDeliveryMode: CommunicationDeliveryMode = !smsEnabled
+      ? 'whatsapp_only'
+      : VALID_MODES.has(rawMode as CommunicationDeliveryMode)
+        ? (rawMode as CommunicationDeliveryMode)
+        : 'whatsapp_first_sms_fallback';
 
     const record: BusinessCommunicationSettings = {
       id: businessId,
       businessId,
       ownerId: access.ownerId,
       defaultDeliveryMode,
-      enableSmsFallback:
-        typeof body.enableSmsFallback === 'boolean'
+      enableSmsFallback: smsEnabled
+        ? typeof body.enableSmsFallback === 'boolean'
           ? body.enableSmsFallback
-          : existing?.enableSmsFallback !== false,
+          : existing?.enableSmsFallback !== false
+        : false,
       autoSendReceipts: Boolean(body.autoSendReceipts ?? existing?.autoSendReceipts ?? false),
       autoSendDebtAlerts: Boolean(body.autoSendDebtAlerts ?? existing?.autoSendDebtAlerts ?? false),
       autoSendOrderUpdates: Boolean(body.autoSendOrderUpdates ?? existing?.autoSendOrderUpdates ?? false),
       autoSendTrackingLinks: Boolean(body.autoSendTrackingLinks ?? existing?.autoSendTrackingLinks ?? false),
-      ...(body.smsSenderIdLabel ? { smsSenderIdLabel: String(body.smsSenderIdLabel).trim().slice(0, 11) } : {}),
+      ...(smsEnabled && body.smsSenderIdLabel
+        ? { smsSenderIdLabel: String(body.smsSenderIdLabel).trim().slice(0, 11) }
+        : existing?.smsSenderIdLabel
+          ? { smsSenderIdLabel: existing.smsSenderIdLabel }
+          : {}),
       updatedBy: auth.account.uid,
       createdAtIso: existing?.createdAtIso || nowIso,
       updatedAtIso: nowIso,
@@ -1721,6 +1791,16 @@ export function registerCommunicationRoutes(
   // 9. POST /api/sms/webhook — secure DLR & inbound STOP/START webhook
   // =========================================================================
   app.post('/api/sms/webhook', async (req: Request, res: Response) => {
+    if (!isSmsEnabled()) {
+      res.status(503).json({
+        ok: false,
+        disabled: true,
+        errorCode: 'SMS_CHANNEL_DISABLED',
+        error: 'SMS webhook is temporarily disabled.',
+      });
+      return;
+    }
+
     const rl = webhookRateLimiter.check(`sms-dlr:${req.ip || 'unknown'}`);
     if (!rl.allowed) {
       res.status(429).json({ ok: false, error: 'Too many webhook requests.' });

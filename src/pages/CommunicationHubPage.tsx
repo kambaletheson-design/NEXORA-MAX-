@@ -6,7 +6,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
-  Layers,
   Loader2,
   MessageCircle,
   RefreshCw,
@@ -20,6 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import { ModuleHeader, ModuleStatCard, StatusBadge } from '../components/ui/ModuleChrome';
 import {
   fetchBusinessCommSettingsApi,
@@ -33,6 +33,7 @@ import {
   testSmsConnectivityApi,
   upsertCustomerPreferenceApi,
 } from '../services/communicationService';
+import { testWhatsAppConnectivityApi } from '../services/whatsappService';
 import {
   buildSmsBusinessEventMessage,
   buildWhatsAppBusinessEventMessage,
@@ -53,6 +54,7 @@ type HubTab = 'overview' | 'compose' | 'preferences' | 'settings';
 export function CommunicationHubPage() {
   const { t, i18n } = useTranslation();
   const { activeBusiness, customers, fmtNum, fmtDateTime } = useAuth();
+  const smsEnabled = FEATURE_FLAGS.ENABLE_SMS_CHANNEL;
   const businessId = activeBusiness?.id || '';
 
   const [tab, setTab] = useState<HubTab>('overview');
@@ -64,10 +66,12 @@ export function CommunicationHubPage() {
   const [settings, setSettings] = useState<BusinessCommunicationSettings | null>(null);
 
   // Filters
-  const [channelFilter, setChannelFilter] = useState('all');
+  const [channelFilter, setChannelFilter] = useState(smsEnabled ? 'all' : 'whatsapp');
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [testingWa, setTestingWa] = useState(false);
+  const [waTestBanner, setWaTestBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingSms, setTestingSms] = useState(false);
   const [smsTestBanner, setSmsTestBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ ok: boolean; text: string } | null>(null);
@@ -75,7 +79,9 @@ export function CommunicationHubPage() {
   // Quick Compose state
   const [composePhone, setComposePhone] = useState('');
   const [composeName, setComposeName] = useState('');
-  const [composeMode, setComposeMode] = useState<CommunicationDeliveryMode>('whatsapp_first_sms_fallback');
+  const [composeMode, setComposeMode] = useState<CommunicationDeliveryMode>(
+    smsEnabled ? 'whatsapp_first_sms_fallback' : 'whatsapp_only',
+  );
   const [composeCategory, setComposeCategory] = useState<CommunicationCategory>('business_announcement');
   const [composeTitle, setComposeTitle] = useState('');
   const [composeMessage, setComposeMessage] = useState('');
@@ -104,7 +110,7 @@ export function CommunicationHubPage() {
         fetchCommunicationStatsApi(businessId),
         fetchCommunicationLogsApi({
           businessId,
-          channel: channelFilter,
+          channel: smsEnabled ? channelFilter : 'whatsapp',
           status: statusFilter,
           search: search.trim() || undefined,
           limit: 150,
@@ -124,19 +130,19 @@ export function CommunicationHubPage() {
       if (prefRes.ok) setPreferences(prefRes.preferences);
       if (setRes.ok && setRes.settings) {
         setSettings(setRes.settings);
-        setComposeMode(setRes.settings.defaultDeliveryMode);
+        setComposeMode(smsEnabled ? setRes.settings.defaultDeliveryMode : 'whatsapp_only');
       }
     } finally {
       setLoading(false);
     }
-  }, [businessId, channelFilter, statusFilter, search]);
+  }, [businessId, channelFilter, statusFilter, search, smsEnabled]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
   const smsPreview = useMemo(() => {
-    if (!composeMessage.trim()) return '';
+    if (!smsEnabled || !composeMessage.trim()) return '';
     return buildSmsBusinessEventMessage({
       businessName: activeBusiness?.name || 'NEXORA MAX',
       category:
@@ -150,7 +156,7 @@ export function CommunicationHubPage() {
       message: composeMessage,
       language: i18n.language || 'en',
     });
-  }, [activeBusiness?.name, composeCategory, composeName, composeTitle, composeMessage, i18n.language]);
+  }, [smsEnabled, activeBusiness?.name, composeCategory, composeName, composeTitle, composeMessage, i18n.language]);
 
   const smsSeg = useMemo(() => estimateSmsSegments(smsPreview), [smsPreview]);
 
@@ -171,7 +177,26 @@ export function CommunicationHubPage() {
     }
   };
 
+  const handleTestWhatsApp = async () => {
+    setTestingWa(true);
+    setWaTestBanner(null);
+    try {
+      const res = await testWhatsAppConnectivityApi();
+      setWaTestBanner({
+        ok: res.ok,
+        text: res.ok
+          ? `${res.verifiedName || 'Meta Cloud API'}${res.displayPhoneNumber ? ` · ${res.displayPhoneNumber}` : ''}${res.qualityRating ? ` (${res.qualityRating})` : ''}`
+          : res.missingVars?.length
+            ? `Missing server env: ${res.missingVars.join(', ')}`
+            : res.error || 'WhatsApp Cloud API connectivity check failed.',
+      });
+    } finally {
+      setTestingWa(false);
+    }
+  };
+
   const handleTestSms = async () => {
+    if (!smsEnabled) return;
     setTestingSms(true);
     setSmsTestBanner(null);
     try {
@@ -212,9 +237,9 @@ export function CommunicationHubPage() {
         customerPhone: composePhone.trim(),
         recipientName: composeName.trim() || undefined,
         category: composeCategory,
-        deliveryMode: composeMode,
+        deliveryMode: smsEnabled ? composeMode : 'whatsapp_only',
         whatsappText: waText,
-        smsText: smsPreview,
+        ...(smsEnabled ? { smsText: smsPreview } : {}),
         consentGranted: composeConsent,
         isPromotional: composeCategory === 'promotional_update',
         language: i18n.language || 'en',
@@ -222,7 +247,7 @@ export function CommunicationHubPage() {
       setStatusBanner({
         ok: res.sent,
         text: res.sent
-          ? `Sent via ${res.results.filter((r) => r.status === 'sent' || r.status === 'queued' || r.status === 'delivered').map((r) => r.channel.toUpperCase()).join(' + ')}${res.fallbackUsed ? ' (SMS Fallback)' : ''}`
+          ? `Sent via ${res.results.filter((r) => r.status === 'sent' || r.status === 'queued' || r.status === 'delivered').map((r) => r.channel.toUpperCase()).join(' + ')}`
           : res.error || res.results.map((r) => `${r.channel}: ${r.error || r.status}`).join(' | '),
       });
       if (res.sent) {
@@ -245,11 +270,11 @@ export function CommunicationHubPage() {
         businessId,
         phone: prefPhone.trim(),
         customerName: prefName.trim() || undefined,
-        preferredChannel: prefChannel,
+        preferredChannel: smsEnabled ? prefChannel : 'whatsapp',
         allowTransactional: prefTx,
         allowPromotional: prefPromo,
         whatsappOptedOut: prefWaOptOut,
-        smsOptedOut: prefSmsOptOut,
+        smsOptedOut: smsEnabled ? prefSmsOptOut : false,
       });
       setStatusBanner({
         ok: res.ok,
@@ -275,13 +300,13 @@ export function CommunicationHubPage() {
     try {
       const res = await saveBusinessCommSettingsApi({
         businessId,
-        defaultDeliveryMode: settings.defaultDeliveryMode,
-        enableSmsFallback: settings.enableSmsFallback,
+        defaultDeliveryMode: smsEnabled ? settings.defaultDeliveryMode : 'whatsapp_only',
+        enableSmsFallback: smsEnabled ? settings.enableSmsFallback : false,
         autoSendReceipts: settings.autoSendReceipts,
         autoSendDebtAlerts: settings.autoSendDebtAlerts,
         autoSendOrderUpdates: settings.autoSendOrderUpdates,
         autoSendTrackingLinks: settings.autoSendTrackingLinks,
-        smsSenderIdLabel: settings.smsSenderIdLabel,
+        ...(smsEnabled ? { smsSenderIdLabel: settings.smsSenderIdLabel } : {}),
       });
       setStatusBanner({
         ok: res.ok,
@@ -302,13 +327,6 @@ export function CommunicationHubPage() {
     return 'danger' as const;
   };
 
-  const costLabel = useMemo(() => {
-    if (!stats || Object.keys(stats.costByCurrency).length === 0) return '—';
-    return Object.entries(stats.costByCurrency)
-      .map(([cur, amt]) => `${cur} ${amt.toFixed(2)}`)
-      .join(' · ');
-  }, [stats]);
-
   if (!activeBusiness) {
     return (
       <div className="p-8 text-center text-sm text-slate-500">
@@ -321,10 +339,10 @@ export function CommunicationHubPage() {
     <div className="space-y-6 max-w-6xl">
       <ModuleHeader
         module="messages"
-        icon={Layers}
-        title={t('communications.hub.title', { defaultValue: 'WhatsApp & SMS Hub' })}
+        icon={MessageCircle}
+        title={t('communications.hub.title', { defaultValue: 'WhatsApp Business Hub' })}
         subtitle={t('communications.hub.subtitle', {
-          defaultValue: 'Unified customer notifications, delivery analytics, SMS fallback, and consent preferences.',
+          defaultValue: 'Official Meta WhatsApp Cloud API messaging, delivery analytics, retries, and consent preferences.',
         })}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -356,7 +374,7 @@ export function CommunicationHubPage() {
             { id: 'overview', icon: Activity, label: t('communications.hub.tabOverview', { defaultValue: 'Overview & Logs' }) },
             { id: 'compose', icon: Send, label: t('communications.hub.tabCompose', { defaultValue: 'Send Message' }) },
             { id: 'preferences', icon: Users, label: t('communications.hub.tabPreferences', { defaultValue: 'Customer Preferences' }) },
-            { id: 'settings', icon: Settings2, label: t('communications.hub.tabSettings', { defaultValue: 'Channel Settings' }) },
+            { id: 'settings', icon: Settings2, label: t('communications.hub.tabSettings', { defaultValue: 'Settings' }) },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -394,75 +412,93 @@ export function CommunicationHubPage() {
       {/* TAB 1: OVERVIEW & LOGS */}
       {tab === 'overview' && (
         <div className="space-y-5">
-          {/* Provider Readiness Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-start justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <MessageCircle className="w-4 h-4 text-emerald-600" />
-                  <h3 className="text-sm font-bold text-[#101B35] dark:text-white">
-                    Meta WhatsApp Cloud API
-                  </h3>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {config?.whatsapp.configured
-                    ? `API ${config.whatsapp.apiVersion} · Ready`
-                    : `Missing env: ${(config?.whatsapp.missingVars || ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID']).join(', ')}`}
-                </p>
-              </div>
-              <StatusBadge tone={config?.whatsapp.configured ? 'success' : 'warning'}>
-                {config?.whatsapp.configured ? 'Configured' : 'Unconfigured'}
-              </StatusBadge>
-            </div>
-
-            <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5">
+          {/* WhatsApp Provider Readiness Card (SMS hidden while disabled) */}
+          <div className={`grid grid-cols-1 ${smsEnabled ? 'md:grid-cols-2' : ''} gap-4`}>
+            <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="space-y-1 min-w-0">
                   <div className="flex items-center gap-2">
-                    <Smartphone className="w-4 h-4 text-sky-600" />
+                    <MessageCircle className="w-4 h-4 text-emerald-600" />
                     <h3 className="text-sm font-bold text-[#101B35] dark:text-white">
-                      SMS Gateway ({config?.sms.activeProvider?.toUpperCase() || 'NONE'})
+                      Meta WhatsApp Cloud API
                     </h3>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {config?.sms.configured
-                      ? `Mode: ${config.sms.mode}${config.sms.senderId ? ` · Sender: ${config.sms.senderId}` : ''}`
-                      : 'Configure BEEM_*, AFRICASTALKING_*, or TWILIO_* env vars on server.'}
+                    {config?.whatsapp.configured
+                      ? `API ${config.whatsapp.apiVersion} · Primary active channel · Webhook ${config.whatsapp.webhookConfigured ? 'ready' : 'incomplete'}`
+                      : `Missing server env: ${(config?.whatsapp.missingVars || ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_BUSINESS_ACCOUNT_ID', 'WHATSAPP_APP_SECRET', 'WHATSAPP_WEBHOOK_VERIFY_TOKEN']).join(', ')}`}
                   </p>
                 </div>
-                <StatusBadge tone={config?.sms.configured ? 'success' : 'warning'}>
-                  {config?.sms.configured ? config.sms.mode : 'Unconfigured'}
+                <StatusBadge tone={config?.whatsapp.configured ? 'success' : 'warning'}>
+                  {config?.whatsapp.configured ? 'Configured' : 'Unconfigured'}
                 </StatusBadge>
               </div>
-              <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={testingSms}
-                  onClick={() => void handleTestSms()}
+                  disabled={testingWa}
+                  onClick={() => void handleTestWhatsApp()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
                 >
-                  {testingSms ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3 text-[#079B87]" />}
-                  <span>{t('communications.hub.testSmsBtn', { defaultValue: 'Test SMS Gateway' })}</span>
+                  {testingWa ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3 text-[#079B87]" />}
+                  <span>{t('communications.hub.testWaBtn', { defaultValue: 'Verify WhatsApp Connection' })}</span>
                 </button>
-                {smsTestBanner && (
-                  <span className={`text-[11px] font-medium truncate ${smsTestBanner.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
-                    {smsTestBanner.text}
+                {waTestBanner && (
+                  <span className={`text-[11px] font-medium truncate ${waTestBanner.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
+                    {waTestBanner.text}
                   </span>
                 )}
               </div>
             </div>
+
+            {smsEnabled && (
+              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <Smartphone className="w-4 h-4 text-sky-600" />
+                      <h3 className="text-sm font-bold text-[#101B35] dark:text-white">
+                        SMS Gateway ({config?.sms.activeProvider?.toUpperCase() || 'NONE'})
+                      </h3>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {config?.sms.configured
+                        ? `Mode: ${config.sms.mode}${config.sms.senderId ? ` · Sender: ${config.sms.senderId}` : ''}`
+                        : 'Configure SMS gateway environment variables on the server.'}
+                    </p>
+                  </div>
+                  <StatusBadge tone={config?.sms.configured ? 'success' : 'warning'}>
+                    {config?.sms.configured ? config.sms.mode : 'Unconfigured'}
+                  </StatusBadge>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={testingSms}
+                    onClick={() => void handleTestSms()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    {testingSms ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3 text-[#079B87]" />}
+                    <span>Test SMS Gateway</span>
+                  </button>
+                  {smsTestBanner && (
+                    <span className={`text-[11px] font-medium truncate ${smsTestBanner.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      {smsTestBanner.text}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* KPI Grid */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <ModuleStatCard module="messages" label={t('communications.stats.totalSent', { defaultValue: 'Total Sent' })} value={fmtNum(stats?.totalSent || 0)} />
-            <ModuleStatCard module="messages" label={t('communications.stats.whatsapp', { defaultValue: 'WhatsApp' })} value={fmtNum(stats?.whatsappCount || 0)} />
-            <ModuleStatCard module="messages" label={t('communications.stats.sms', { defaultValue: 'SMS' })} value={fmtNum(stats?.smsCount || 0)} />
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <ModuleStatCard module="messages" label={t('communications.stats.totalSent', { defaultValue: 'Total Sent' })} value={fmtNum(stats?.whatsappCount || 0)} />
             <ModuleStatCard module="messages" label={t('communications.stats.delivered', { defaultValue: 'Delivered' })} value={fmtNum(stats?.deliveredCount || 0)} />
-            <ModuleStatCard module="messages" label={t('communications.stats.failed', { defaultValue: 'Failed' })} value={fmtNum(stats?.failedCount || 0)} />
+            <ModuleStatCard module="messages" label={t('communications.stats.read', { defaultValue: 'Read' })} value={fmtNum(stats?.readCount || 0)} />
             <ModuleStatCard module="messages" label={t('communications.stats.pending', { defaultValue: 'Pending' })} value={fmtNum(stats?.pendingCount || 0)} />
-            <ModuleStatCard module="messages" label={t('communications.stats.fallbacks', { defaultValue: 'SMS Fallbacks' })} value={fmtNum(stats?.fallbackUsedCount || 0)} />
-            <ModuleStatCard module="messages" label={t('communications.stats.cost', { defaultValue: 'Tracked Cost' })} value={costLabel} />
+            <ModuleStatCard module="messages" label={t('communications.stats.failed', { defaultValue: 'Failed' })} value={fmtNum(stats?.failedCount || 0)} />
+            <ModuleStatCard module="messages" label={t('communications.stats.optedOut', { defaultValue: 'Opted-Out Blocked' })} value={fmtNum(stats?.optedOutBlockedCount || 0)} />
           </div>
 
           {/* Delivery History Table */}
@@ -478,15 +514,17 @@ export function CommunicationHubPage() {
                   className="w-full ps-8 pe-3 min-h-[38px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
                 />
               </div>
-              <select
-                value={channelFilter}
-                onChange={(e) => setChannelFilter(e.target.value)}
-                className="min-h-[38px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-              >
-                <option value="all">All Channels</option>
-                <option value="whatsapp">WhatsApp</option>
-                <option value="sms">SMS</option>
-              </select>
+              {smsEnabled && (
+                <select
+                  value={channelFilter}
+                  onChange={(e) => setChannelFilter(e.target.value)}
+                  className="min-h-[38px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                >
+                  <option value="all">All Channels</option>
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="sms">SMS</option>
+                </select>
+              )}
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
@@ -494,6 +532,7 @@ export function CommunicationHubPage() {
               >
                 <option value="all">All Statuses</option>
                 <option value="delivered">Delivered</option>
+                <option value="read">Read</option>
                 <option value="sent">Sent</option>
                 <option value="pending">Pending</option>
                 <option value="failed">Failed</option>
@@ -503,14 +542,13 @@ export function CommunicationHubPage() {
 
             {logs.length === 0 ? (
               <div className="p-10 text-center text-xs text-slate-500">
-                {t('communications.hub.emptyLogs', { defaultValue: 'No communication logs recorded yet for this business.' })}
+                {t('communications.hub.emptyLogs', { defaultValue: 'No WhatsApp communication logs recorded yet for this business.' })}
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-start">
                   <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 border-b border-slate-200 dark:border-slate-800">
                     <tr>
-                      <th className="px-4 py-2.5 font-semibold text-start">Channel</th>
                       <th className="px-4 py-2.5 font-semibold text-start">Recipient</th>
                       <th className="px-4 py-2.5 font-semibold text-start">Category</th>
                       <th className="px-4 py-2.5 font-semibold text-start">Status</th>
@@ -521,21 +559,6 @@ export function CommunicationHubPage() {
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {logs.map((row) => (
                       <tr key={row.id}>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          <span className="inline-flex items-center gap-1.5 font-semibold">
-                            {row.channel === 'whatsapp' ? (
-                              <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <Smartphone className="w-3.5 h-3.5 text-sky-600" />
-                            )}
-                            {row.channel.toUpperCase()}
-                            {row.fallbackUsed && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200">
-                                Fallback
-                              </span>
-                            )}
-                          </span>
-                        </td>
                         <td className="px-4 py-3">
                           <div className="font-semibold text-[#101B35] dark:text-slate-100">
                             {row.recipientName || '—'}
@@ -547,24 +570,19 @@ export function CommunicationHubPage() {
                         <td className="px-4 py-3">
                           <div className="font-medium">{row.category.replace(/_/g, ' ')}</div>
                           {row.errorMessage && (
-                            <div className="text-[11px] text-rose-600 dark:text-rose-400 truncate max-w-[220px]">
+                            <div className="text-[11px] text-rose-600 dark:text-rose-400 truncate max-w-[260px]">
                               {row.errorMessage}
                             </div>
                           )}
                         </td>
                         <td className="px-4 py-3">
                           <StatusBadge tone={statusTone(row.status)}>{row.status}</StatusBadge>
-                          {row.costAmount !== undefined && (
-                            <div className="text-[10px] font-mono-tabular text-slate-500 mt-0.5">
-                              {row.costCurrency || ''} {row.costAmount}
-                            </div>
-                          )}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap text-slate-500">
                           {fmtDateTime(row.createdAtIso)}
                         </td>
                         <td className="px-4 py-3 text-end whitespace-nowrap">
-                          {row.status === 'failed' && (
+                          {row.status === 'failed' && row.channel === 'whatsapp' && (
                             <button
                               type="button"
                               disabled={retryingId === row.id}
@@ -594,7 +612,7 @@ export function CommunicationHubPage() {
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold mb-1">Customer Phone *</label>
+              <label className="block text-xs font-semibold mb-1">WhatsApp Number *</label>
               <input
                 type="tel"
                 required
@@ -627,7 +645,7 @@ export function CommunicationHubPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className={`grid grid-cols-1 ${smsEnabled ? 'sm:grid-cols-2' : ''} gap-3`}>
             <div>
               <label className="block text-xs font-semibold mb-1">Notification Type</label>
               <select
@@ -642,19 +660,21 @@ export function CommunicationHubPage() {
                 <option value="promotional_update">Promotional Update (Requires Opt-in)</option>
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">Delivery Mode</label>
-              <select
-                value={composeMode}
-                onChange={(e) => setComposeMode(e.target.value as CommunicationDeliveryMode)}
-                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-              >
-                <option value="whatsapp_first_sms_fallback">WhatsApp + SMS Fallback</option>
-                <option value="whatsapp_only">WhatsApp Only</option>
-                <option value="sms_only">SMS Only</option>
-                <option value="both">Both (WhatsApp & SMS)</option>
-              </select>
-            </div>
+            {smsEnabled && (
+              <div>
+                <label className="block text-xs font-semibold mb-1">Delivery Mode</label>
+                <select
+                  value={composeMode}
+                  onChange={(e) => setComposeMode(e.target.value as CommunicationDeliveryMode)}
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                >
+                  <option value="whatsapp_first_sms_fallback">WhatsApp + SMS Fallback</option>
+                  <option value="whatsapp_only">WhatsApp Only</option>
+                  <option value="sms_only">SMS Only</option>
+                  <option value="both">Both (WhatsApp & SMS)</option>
+                </select>
+              </div>
+            )}
           </div>
 
           <div>
@@ -671,7 +691,7 @@ export function CommunicationHubPage() {
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="text-xs font-semibold">Message *</label>
-              {smsPreview && (
+              {smsEnabled && smsPreview && (
                 <span className="text-[11px] font-mono-tabular text-slate-500">
                   {smsSeg.charCount} chars · {smsSeg.segments} SMS ({smsSeg.encoding.toUpperCase()})
                 </span>
@@ -683,7 +703,7 @@ export function CommunicationHubPage() {
               maxLength={480}
               value={composeMessage}
               onChange={(e) => setComposeMessage(e.target.value)}
-              placeholder="Write your customer message..."
+              placeholder="Write your WhatsApp message..."
               className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
             />
           </div>
@@ -697,7 +717,7 @@ export function CommunicationHubPage() {
             />
             <span>
               I confirm this customer consented to receive this{' '}
-              {composeCategory === 'promotional_update' ? 'promotional message' : 'business notification'}.
+              {composeCategory === 'promotional_update' ? 'promotional WhatsApp message' : 'WhatsApp business notification'}.
             </span>
           </label>
 
@@ -707,7 +727,7 @@ export function CommunicationHubPage() {
             className="inline-flex items-center gap-2 px-5 min-h-[44px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold disabled:opacity-50"
           >
             {composeSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            <span>{composeSending ? 'Sending...' : 'Send Notification'}</span>
+            <span>{composeSending ? 'Sending...' : 'Send via WhatsApp'}</span>
           </button>
         </form>
       )}
@@ -720,7 +740,7 @@ export function CommunicationHubPage() {
             className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3.5"
           >
             <h3 className="text-sm font-bold text-[#101B35] dark:text-white">
-              Add / Update Customer Preference
+              Add / Update Customer Consent
             </h3>
             <input
               type="tel"
@@ -737,22 +757,24 @@ export function CommunicationHubPage() {
               placeholder="Customer name (optional)"
               className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
             />
-            <div>
-              <label className="block text-[11px] font-semibold mb-1">Preferred Channel</label>
-              <select
-                value={prefChannel}
-                onChange={(e) => setPrefChannel(e.target.value as 'whatsapp' | 'sms' | 'both')}
-                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-              >
-                <option value="whatsapp">WhatsApp</option>
-                <option value="sms">SMS</option>
-                <option value="both">Both (WhatsApp + SMS)</option>
-              </select>
-            </div>
+            {smsEnabled && (
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">Preferred Channel</label>
+                <select
+                  value={prefChannel}
+                  onChange={(e) => setPrefChannel(e.target.value as 'whatsapp' | 'sms' | 'both')}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                >
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="sms">SMS</option>
+                  <option value="both">Both (WhatsApp + SMS)</option>
+                </select>
+              </div>
+            )}
             <div className="space-y-2 text-xs">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={prefTx} onChange={(e) => setPrefTx(e.target.checked)} className="accent-[#079B87]" />
-                <span>Allow transactional alerts (receipts, orders, tracking)</span>
+                <span>Allow transactional WhatsApp alerts (receipts, orders, tracking)</span>
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={prefPromo} onChange={(e) => setPrefPromo(e.target.checked)} className="accent-[#079B87]" />
@@ -762,10 +784,12 @@ export function CommunicationHubPage() {
                 <input type="checkbox" checked={prefWaOptOut} onChange={(e) => setPrefWaOptOut(e.target.checked)} className="accent-rose-600" />
                 <span>Opted out of WhatsApp (STOP)</span>
               </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" checked={prefSmsOptOut} onChange={(e) => setPrefSmsOptOut(e.target.checked)} className="accent-rose-600" />
-                <span>Opted out of SMS (STOP)</span>
-              </label>
+              {smsEnabled && (
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={prefSmsOptOut} onChange={(e) => setPrefSmsOptOut(e.target.checked)} className="accent-rose-600" />
+                  <span>Opted out of SMS (STOP)</span>
+                </label>
+              )}
             </div>
             <button
               type="submit"
@@ -791,7 +815,7 @@ export function CommunicationHubPage() {
                         {p.customerName || p.phoneMasked || p.phoneE164}
                       </div>
                       <div className="text-[11px] font-mono-tabular text-slate-500">
-                        {p.phoneMasked || p.phoneE164} · Pref: {p.preferredChannel.toUpperCase()}
+                        {p.phoneMasked || p.phoneE164}
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
@@ -802,7 +826,6 @@ export function CommunicationHubPage() {
                         Promo: {p.allowPromotional ? 'ON' : 'OFF'}
                       </StatusBadge>
                       {p.whatsappOptedOut && <StatusBadge tone="danger">WA STOP</StatusBadge>}
-                      {p.smsOptedOut && <StatusBadge tone="danger">SMS STOP</StatusBadge>}
                     </div>
                   </div>
                 ))}
@@ -812,48 +835,52 @@ export function CommunicationHubPage() {
         </div>
       )}
 
-      {/* TAB 4: CHANNEL SETTINGS */}
+      {/* TAB 4: SETTINGS */}
       {tab === 'settings' && settings && (
         <form
           onSubmit={handleSaveSettings}
           className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4 max-w-xl"
         >
-          <div>
-            <label className="block text-xs font-semibold mb-1">Default Delivery Mode</label>
-            <select
-              value={settings.defaultDeliveryMode}
-              onChange={(e) =>
-                setSettings({ ...settings, defaultDeliveryMode: e.target.value as CommunicationDeliveryMode })
-              }
-              className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
-            >
-              <option value="whatsapp_first_sms_fallback">WhatsApp Primary + SMS Fallback</option>
-              <option value="whatsapp_only">WhatsApp Only</option>
-              <option value="sms_only">SMS Only</option>
-              <option value="both">Both (WhatsApp + SMS)</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold mb-1">SMS Sender ID Label (optional, max 11 chars)</label>
-            <input
-              type="text"
-              maxLength={11}
-              value={settings.smsSenderIdLabel || ''}
-              onChange={(e) => setSettings({ ...settings, smsSenderIdLabel: e.target.value })}
-              placeholder="NEXORAMAX"
-              className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
-            />
-          </div>
+          {smsEnabled && (
+            <>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Default Delivery Mode</label>
+                <select
+                  value={settings.defaultDeliveryMode}
+                  onChange={(e) =>
+                    setSettings({ ...settings, defaultDeliveryMode: e.target.value as CommunicationDeliveryMode })
+                  }
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                >
+                  <option value="whatsapp_first_sms_fallback">WhatsApp Primary + SMS Fallback</option>
+                  <option value="whatsapp_only">WhatsApp Only</option>
+                  <option value="sms_only">SMS Only</option>
+                  <option value="both">Both (WhatsApp + SMS)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">SMS Sender ID Label (optional, max 11 chars)</label>
+                <input
+                  type="text"
+                  maxLength={11}
+                  value={settings.smsSenderIdLabel || ''}
+                  onChange={(e) => setSettings({ ...settings, smsSenderIdLabel: e.target.value })}
+                  placeholder="NEXORAMAX"
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono"
+                />
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer text-xs">
+                <input
+                  type="checkbox"
+                  checked={settings.enableSmsFallback}
+                  onChange={(e) => setSettings({ ...settings, enableSmsFallback: e.target.checked })}
+                  className="accent-[#079B87]"
+                />
+                <span>Enable automatic SMS fallback when WhatsApp delivery fails</span>
+              </label>
+            </>
+          )}
           <div className="space-y-2.5 text-xs">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settings.enableSmsFallback}
-                onChange={(e) => setSettings({ ...settings, enableSmsFallback: e.target.checked })}
-                className="accent-[#079B87]"
-              />
-              <span>Enable automatic SMS fallback when WhatsApp delivery fails</span>
-            </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
@@ -861,7 +888,7 @@ export function CommunicationHubPage() {
                 onChange={(e) => setSettings({ ...settings, autoSendReceipts: e.target.checked })}
                 className="accent-[#079B87]"
               />
-              <span>Default on: Sales Receipts prompt</span>
+              <span>Default on: Sales Receipts via WhatsApp</span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
@@ -870,7 +897,7 @@ export function CommunicationHubPage() {
                 onChange={(e) => setSettings({ ...settings, autoSendDebtAlerts: e.target.checked })}
                 className="accent-[#079B87]"
               />
-              <span>Default on: Debt Reminders</span>
+              <span>Default on: Debt Reminders via WhatsApp</span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
@@ -879,7 +906,7 @@ export function CommunicationHubPage() {
                 onChange={(e) => setSettings({ ...settings, autoSendOrderUpdates: e.target.checked })}
                 className="accent-[#079B87]"
               />
-              <span>Default on: Marketplace Order Updates</span>
+              <span>Default on: Marketplace Order Updates via WhatsApp</span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer">
               <input
@@ -888,7 +915,7 @@ export function CommunicationHubPage() {
                 onChange={(e) => setSettings({ ...settings, autoSendTrackingLinks: e.target.checked })}
                 className="accent-[#079B87]"
               />
-              <span>Default on: NEXORA TRACK Links</span>
+              <span>Default on: NEXORA TRACK Links via WhatsApp</span>
             </label>
           </div>
           <button

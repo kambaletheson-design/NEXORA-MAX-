@@ -49,6 +49,7 @@ import {
   sendUnifiedCommunicationApi,
   type UnifiedChannelResult,
 } from '../../services/communicationService';
+import { FEATURE_FLAGS } from '../../config/featureFlags';
 import type { CommunicationCategory, CommunicationDeliveryMode } from '../../types/domain';
 
 export type WhatsAppDispatchModalConfig =
@@ -176,6 +177,7 @@ export function WhatsAppDispatchModal({
   onResult,
 }: WhatsAppDispatchModalProps) {
   const { t, i18n } = useTranslation();
+  const smsEnabled = FEATURE_FLAGS.ENABLE_SMS_CHANNEL;
   const [phoneInput, setPhoneInput] = useState('');
   const [dialCode, setDialCode] = useState('+255');
   const [recipientName, setRecipientName] = useState('');
@@ -184,7 +186,9 @@ export function WhatsAppDispatchModal({
   const [attachPdf, setAttachPdf] = useState(true);
   const [consentGranted, setConsentGranted] = useState(true);
   const [isPromotional, setIsPromotional] = useState(false);
-  const [deliveryMode, setDeliveryMode] = useState<CommunicationDeliveryMode>('whatsapp_first_sms_fallback');
+  const [deliveryMode, setDeliveryMode] = useState<CommunicationDeliveryMode>(
+    smsEnabled ? 'whatsapp_first_sms_fallback' : 'whatsapp_only',
+  );
   const [previewTab, setPreviewTab] = useState<'whatsapp' | 'sms'>('whatsapp');
   const [sending, setSending] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -218,21 +222,27 @@ export function WhatsAppDispatchModal({
     setResult(null);
     setChannelResults([]);
     setPreviewTab('whatsapp');
+    setDeliveryMode(smsEnabled ? 'whatsapp_first_sms_fallback' : 'whatsapp_only');
 
-    // Load business default delivery mode silently
-    if (config.payload.businessId) {
+    if (smsEnabled && config.payload.businessId) {
       void fetchBusinessCommSettingsApi(config.payload.businessId).then((res) => {
         if (res.ok && res.settings?.defaultDeliveryMode) {
           setDeliveryMode(res.settings.defaultDeliveryMode);
         }
       });
     }
-  }, [open, config]);
+  }, [open, config, smsEnabled]);
 
   useEffect(() => {
+    if (!smsEnabled) {
+      setPreviewTab('whatsapp');
+      return;
+    }
     if (deliveryMode === 'sms_only') setPreviewTab('sms');
     else if (deliveryMode === 'whatsapp_only') setPreviewTab('whatsapp');
-  }, [deliveryMode]);
+  }, [deliveryMode, smsEnabled]);
+
+  const activeDeliveryMode: CommunicationDeliveryMode = smsEnabled ? deliveryMode : 'whatsapp_only';
 
   const lang = useMemo(() => {
     if (!config) return i18n.language || 'en';
@@ -336,8 +346,9 @@ export function WhatsAppDispatchModal({
     return '';
   }, [config, recipientName, phoneInput, customNote, customEventBody, isPromotional, lang]);
 
+  // Preserved for future SMS reactivation
   const smsPreviewText = useMemo(() => {
-    if (!config) return '';
+    if (!smsEnabled || !config) return '';
     if (config.mode === 'receipt') {
       const p = config.payload;
       const itemsSummary = p.items
@@ -429,7 +440,7 @@ export function WhatsAppDispatchModal({
       });
     }
     return '';
-  }, [config, recipientName, customNote, customEventBody, isPromotional, lang]);
+  }, [smsEnabled, config, recipientName, customNote, customEventBody, isPromotional, lang]);
 
   const smsEstimate = useMemo(() => estimateSmsSegments(smsPreviewText), [smsPreviewText]);
 
@@ -478,11 +489,11 @@ export function WhatsAppDispatchModal({
     setSending(true);
     setResult(null);
     setChannelResults([]);
-    const idempotencyKey = `ui_${config.mode}_${deliveryMode}_${Date.now()}`;
+    const idempotencyKey = `ui_${config.mode}_${activeDeliveryMode}_${Date.now()}`;
     try {
-      // Preserve dedicated branded A4 PDF WhatsApp endpoint when sending WhatsApp-only receipts/debts/inventory
+      // Dedicated WhatsApp Cloud API endpoints (branded A4 PDF receipts, debts, inventory)
       const canUseLegacyWaEndpoint =
-        deliveryMode === 'whatsapp_only' &&
+        activeDeliveryMode === 'whatsapp_only' &&
         (config.mode === 'receipt' ||
           config.mode === 'debt_reminder' ||
           config.mode === 'debt_payment_confirmation' ||
@@ -529,7 +540,7 @@ export function WhatsAppDispatchModal({
         return;
       }
 
-      // Unified orchestrator for SMS Only, WhatsApp + SMS Fallback, Both, Marketplace, Tracking, Events
+      // Unified orchestrator (strictly WhatsApp-only while SMS flag is disabled)
       const entity = resolveRelatedEntity();
       const unified = await sendUnifiedCommunicationApi({
         businessId: config.payload.businessId,
@@ -538,9 +549,9 @@ export function WhatsAppDispatchModal({
         dialCode: cleanPhone.startsWith('+') ? undefined : dialCode,
         recipientName: recipientName.trim() || undefined,
         category: resolveUnifiedCategory(),
-        deliveryMode,
+        deliveryMode: activeDeliveryMode,
         whatsappText: whatsappPreviewText,
-        smsText: smsPreviewText,
+        ...(smsEnabled ? { smsText: smsPreviewText } : {}),
         relatedEntityType: entity.type,
         relatedEntityId: entity.id,
         consentGranted,
@@ -614,20 +625,20 @@ export function WhatsAppDispatchModal({
     config.title ||
     (config.mode === 'receipt'
       ? config.isCorrection
-        ? t('communications.modal.correctedReceiptTitle', { defaultValue: 'Send Updated Receipt' })
+        ? t('communications.modal.correctedReceiptTitle', { defaultValue: 'Send Updated Receipt via WhatsApp' })
         : t('whatsappBiz.modal.receiptTitle')
       : config.mode === 'debt_created'
-        ? t('communications.modal.debtCreatedTitle', { defaultValue: 'Send Credit Debt Notice' })
+        ? t('communications.modal.debtCreatedTitle', { defaultValue: 'Send Credit Debt Notice via WhatsApp' })
         : config.mode === 'debt_payment_confirmation'
           ? t('whatsappBiz.modal.paymentConfirmTitle')
           : config.mode === 'debt_reminder'
             ? t('whatsappBiz.modal.debtReminderTitle')
             : config.mode === 'marketplace_order'
-              ? t('communications.modal.orderUpdateTitle', { defaultValue: 'Notify Customer About Order' })
+              ? t('communications.modal.orderUpdateTitle', { defaultValue: 'Notify Customer via WhatsApp' })
               : config.mode === 'tracking_link'
-                ? t('communications.modal.trackingTitle', { defaultValue: 'Send Tracking Link (WA / SMS)' })
+                ? t('communications.modal.trackingTitle', { defaultValue: 'Send Tracking Link via WhatsApp' })
                 : config.mode === 'business_event'
-                  ? t('communications.modal.eventTitle', { defaultValue: 'Send Customer Notification' })
+                  ? t('communications.modal.eventTitle', { defaultValue: 'Send Customer WhatsApp Notice' })
                   : t('whatsappBiz.modal.inventoryShareTitle'));
 
   return (
@@ -639,8 +650,8 @@ export function WhatsAppDispatchModal({
       <div className="w-full max-h-[94dvh] sm:max-w-lg bg-white dark:bg-slate-900 sm:rounded-2xl border-t sm:border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
         <header className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-[#101B35] text-white flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-teal-500/20 border border-teal-400/40 text-teal-300 flex items-center justify-center shrink-0">
-              {deliveryMode === 'sms_only' ? (
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center justify-center shrink-0">
+              {smsEnabled && activeDeliveryMode === 'sms_only' ? (
                 <Smartphone className="w-4 h-4" />
               ) : (
                 <MessageCircle className="w-4 h-4" />
@@ -651,7 +662,8 @@ export function WhatsAppDispatchModal({
                 {modalHeading}
               </h2>
               <p className="text-[11px] text-slate-300 truncate">
-                {config.payload.businessName} · WhatsApp & SMS
+                {config.payload.businessName} ·{' '}
+                {smsEnabled ? 'WhatsApp & SMS' : 'WhatsApp Cloud API'}
               </p>
             </div>
           </div>
@@ -666,33 +678,35 @@ export function WhatsAppDispatchModal({
         </header>
 
         <form onSubmit={handleSend} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {/* Unified Delivery Channel Selector */}
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              {t('communications.deliveryModeLabel', { defaultValue: 'Delivery Channel' })}
+          {/* Delivery Channel Selector — hidden while SMS is temporarily disabled */}
+          {smsEnabled && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {t('communications.deliveryModeLabel', { defaultValue: 'Delivery Channel' })}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {DELIVERY_MODES.map((m) => {
+                  const Icon = m.icon;
+                  const active = activeDeliveryMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setDeliveryMode(m.id)}
+                      className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors text-start ${
+                        active
+                          ? 'bg-[#079B87] border-[#079B87] text-white'
+                          : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{t(m.labelKey, { defaultValue: m.fallbackLabel })}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {DELIVERY_MODES.map((m) => {
-                const Icon = m.icon;
-                const active = deliveryMode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setDeliveryMode(m.id)}
-                    className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors text-start ${
-                      active
-                        ? 'bg-[#079B87] border-[#079B87] text-white'
-                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{t(m.labelKey, { defaultValue: m.fallbackLabel })}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          )}
 
           {/* Recipient Name */}
           {(config.mode === 'inventory_share' ||
@@ -713,10 +727,12 @@ export function WhatsAppDispatchModal({
             </div>
           )}
 
-          {/* Customer Phone Number */}
+          {/* Customer WhatsApp Number */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              {t('communications.phoneLabel', { defaultValue: 'Customer Phone Number (WhatsApp / SMS)' })}{' '}
+              {smsEnabled
+                ? t('communications.phoneLabel', { defaultValue: 'Customer Phone Number (WhatsApp / SMS)' })
+                : t('whatsappBiz.modal.phoneLabel')}{' '}
               <span className="text-rose-500">*</span>
             </label>
             <div className="flex gap-2">
@@ -748,8 +764,8 @@ export function WhatsAppDispatchModal({
             </p>
           </div>
 
-          {/* PDF Receipt Toggle (WhatsApp-only receipt mode) */}
-          {config.mode === 'receipt' && deliveryMode === 'whatsapp_only' && (
+          {/* PDF Receipt Toggle */}
+          {config.mode === 'receipt' && activeDeliveryMode === 'whatsapp_only' && (
             <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer">
               <input
                 type="checkbox"
@@ -822,47 +838,53 @@ export function WhatsAppDispatchModal({
             </label>
           )}
 
-          {/* Dual Formatted Message Preview */}
+          {/* Formatted WhatsApp Preview (SMS tab shown only when SMS flag is enabled) */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setPreviewTab('whatsapp')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                    previewTab === 'whatsapp'
-                      ? 'bg-emerald-600 text-white'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  WhatsApp
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewTab('sms')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                    previewTab === 'sms'
-                      ? 'bg-[#101B35] text-white'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  SMS
-                </button>
-              </div>
-              {previewTab === 'sms' && (
+              {smsEnabled ? (
+                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewTab('whatsapp')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      previewTab === 'whatsapp'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    WhatsApp
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewTab('sms')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      previewTab === 'sms'
+                        ? 'bg-[#101B35] text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    SMS
+                  </button>
+                </div>
+              ) : (
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  {t('whatsappBiz.modal.previewLabel')}
+                </div>
+              )}
+              {smsEnabled && previewTab === 'sms' && (
                 <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
                   {smsEstimate.charCount} chars · {smsEstimate.segments} SMS ({smsEstimate.encoding.toUpperCase()})
                 </span>
               )}
             </div>
             <div
-              className={`p-3.5 rounded-xl border text-xs whitespace-pre-wrap leading-relaxed max-h-44 overflow-y-auto ${
-                previewTab === 'whatsapp'
+              className={`p-3.5 rounded-xl border text-xs whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto ${
+                !smsEnabled || previewTab === 'whatsapp'
                   ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 text-slate-800 dark:text-slate-200 font-sans'
                   : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-800 dark:text-slate-200 font-mono'
               }`}
             >
-              {previewTab === 'whatsapp' ? whatsappPreviewText : smsPreviewText}
+              {!smsEnabled || previewTab === 'whatsapp' ? whatsappPreviewText : smsPreviewText}
             </div>
           </div>
 
@@ -875,14 +897,15 @@ export function WhatsAppDispatchModal({
               className="mt-0.5 w-4 h-4 accent-[#079B87]"
             />
             <span className="text-xs text-slate-700 dark:text-slate-300 leading-snug">
-              {t('communications.consentLabel', {
-                defaultValue:
-                  'Customer consented to receive business notifications via WhatsApp / SMS.',
-              })}
+              {smsEnabled
+                ? t('communications.consentLabel', {
+                    defaultValue: 'Customer consented to receive business notifications via WhatsApp / SMS.',
+                  })
+                : t('whatsappBiz.modal.consentLabel')}
             </span>
           </label>
 
-          {/* Unified Per-Channel Results Breakdown */}
+          {/* Unified Channel Result Breakdown */}
           {channelResults.length > 0 && (
             <div className="space-y-2" role="status">
               {channelResults.map((row) => {
@@ -914,12 +937,11 @@ export function WhatsAppDispatchModal({
                       </span>
                       <span className="text-[10px] font-mono-tabular opacity-80">
                         {row.provider}
-                        {row.costAmount !== undefined ? ` · ${row.costCurrency || ''} ${row.costAmount}` : ''}
                       </span>
                     </div>
                     {row.error && <p className="opacity-90 break-words">{row.error}</p>}
                     <div className="flex flex-wrap gap-2">
-                      {!okRow && row.status !== 'opted_out_blocked' && (
+                      {!okRow && row.status !== 'opted_out_blocked' && row.errorCode !== 'WHATSAPP_NOT_CONFIGURED' && (
                         <button
                           type="button"
                           disabled={retrying}
@@ -947,7 +969,7 @@ export function WhatsAppDispatchModal({
             </div>
           )}
 
-          {/* Legacy Single-Channel Result Banner */}
+          {/* Direct WhatsApp Result Banner */}
           {result && channelResults.length === 0 && (
             <div
               role="status"
@@ -980,6 +1002,12 @@ export function WhatsAppDispatchModal({
                           : t('whatsappBiz.status.failed')}
                   </div>
                   {result.error && <p className="opacity-90 break-words">{result.error}</p>}
+                  {result.templateName && result.sent && (
+                    <p className="text-[11px] opacity-80 font-mono-tabular">
+                      {result.withinServiceWindow ? '24h Session' : result.templateName}
+                      {result.status ? ` · ${result.status.toUpperCase()}` : ''}
+                    </p>
+                  )}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1011,7 +1039,7 @@ export function WhatsAppDispatchModal({
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
             <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
               <ShieldCheck className="w-3.5 h-3.5 text-[#079B87]" />
-              <span>Unified WA & SMS</span>
+              <span>{smsEnabled ? 'Unified WA & SMS' : 'Meta Cloud API'}</span>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -1030,7 +1058,9 @@ export function WhatsAppDispatchModal({
                 <span>
                   {sending
                     ? t('whatsappBiz.actions.sendingBtn')
-                    : t('communications.sendNowBtn', { defaultValue: 'Send Notification' })}
+                    : result?.sent
+                      ? t('whatsappBiz.actions.resendBtn')
+                      : t('whatsappBiz.actions.sendNowBtn')}
                 </span>
               </button>
             </div>
