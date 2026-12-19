@@ -3209,12 +3209,37 @@ export interface WhatsAppContactRecord {
 }
 
 export interface WhatsAppConfigStatus {
+  /** True when outgoing sending credentials (access token + phone number ID) are present. */
   configured: boolean;
+  sendingConfigured: boolean;
+  businessAccountConfigured: boolean;
   webhookConfigured: boolean;
+  webhookVerifyConfigured: boolean;
   signatureVerificationConfigured: boolean;
   apiVersion: string;
   missingVars: string[];
+  missingSendingVars: string[];
+  missingWebhookVars: string[];
   webhookPath: string;
+  variables: {
+    WHATSAPP_ACCESS_TOKEN: boolean;
+    WHATSAPP_PHONE_NUMBER_ID: boolean;
+    WHATSAPP_BUSINESS_ACCOUNT_ID: boolean;
+    WHATSAPP_APP_SECRET: boolean;
+    WHATSAPP_WEBHOOK_VERIFY_TOKEN: boolean;
+  };
+}
+
+export interface WhatsAppDiagnosticsResponse extends WhatsAppConfigStatus {
+  ok: boolean;
+  checkedAtIso: string;
+  runtime: {
+    isVercel: boolean;
+    vercelEnv: string;
+    nodeEnv: string;
+    region: string;
+  };
+  caseMismatchHints: string[];
 }
 
 export interface ReferralRecord {

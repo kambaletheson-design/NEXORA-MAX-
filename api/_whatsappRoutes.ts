@@ -320,21 +320,65 @@ export function resolveWhatsAppEnvConfig(override?: Partial<WhatsAppEnvConfig>):
 }
 
 export function getWhatsAppConfigStatus(cfg: WhatsAppEnvConfig): WhatsAppConfigStatus {
+  const variables = {
+    WHATSAPP_ACCESS_TOKEN: Boolean(cfg.accessToken),
+    WHATSAPP_PHONE_NUMBER_ID: Boolean(cfg.phoneNumberId),
+    WHATSAPP_BUSINESS_ACCOUNT_ID: Boolean(cfg.businessAccountId),
+    WHATSAPP_APP_SECRET: Boolean(cfg.appSecret),
+    WHATSAPP_WEBHOOK_VERIFY_TOKEN: Boolean(cfg.webhookVerifyToken),
+  };
+
+  const missingSendingVars: string[] = [];
+  if (!variables.WHATSAPP_ACCESS_TOKEN) missingSendingVars.push('WHATSAPP_ACCESS_TOKEN');
+  if (!variables.WHATSAPP_PHONE_NUMBER_ID) missingSendingVars.push('WHATSAPP_PHONE_NUMBER_ID');
+
+  const missingWebhookVars: string[] = [];
+  if (!variables.WHATSAPP_APP_SECRET) missingWebhookVars.push('WHATSAPP_APP_SECRET');
+  if (!variables.WHATSAPP_WEBHOOK_VERIFY_TOKEN) missingWebhookVars.push('WHATSAPP_WEBHOOK_VERIFY_TOKEN');
+
   const missingVars: string[] = [];
-  if (!cfg.accessToken) missingVars.push('WHATSAPP_ACCESS_TOKEN');
-  if (!cfg.phoneNumberId) missingVars.push('WHATSAPP_PHONE_NUMBER_ID');
-  if (!cfg.businessAccountId) missingVars.push('WHATSAPP_BUSINESS_ACCOUNT_ID');
-  if (!cfg.appSecret) missingVars.push('WHATSAPP_APP_SECRET');
-  if (!cfg.webhookVerifyToken) missingVars.push('WHATSAPP_WEBHOOK_VERIFY_TOKEN');
+  if (!variables.WHATSAPP_ACCESS_TOKEN) missingVars.push('WHATSAPP_ACCESS_TOKEN');
+  if (!variables.WHATSAPP_PHONE_NUMBER_ID) missingVars.push('WHATSAPP_PHONE_NUMBER_ID');
+  if (!variables.WHATSAPP_BUSINESS_ACCOUNT_ID) missingVars.push('WHATSAPP_BUSINESS_ACCOUNT_ID');
+  if (!variables.WHATSAPP_APP_SECRET) missingVars.push('WHATSAPP_APP_SECRET');
+  if (!variables.WHATSAPP_WEBHOOK_VERIFY_TOKEN) missingVars.push('WHATSAPP_WEBHOOK_VERIFY_TOKEN');
+
+  const sendingConfigured = variables.WHATSAPP_ACCESS_TOKEN && variables.WHATSAPP_PHONE_NUMBER_ID;
 
   return {
-    configured: Boolean(cfg.accessToken && cfg.phoneNumberId && cfg.businessAccountId),
-    webhookConfigured: Boolean(cfg.appSecret && cfg.webhookVerifyToken),
-    signatureVerificationConfigured: Boolean(cfg.appSecret),
+    // Outgoing Meta Cloud API messaging requires only access token + phone number ID.
+    configured: sendingConfigured,
+    sendingConfigured,
+    businessAccountConfigured: variables.WHATSAPP_BUSINESS_ACCOUNT_ID,
+    webhookConfigured: variables.WHATSAPP_APP_SECRET && variables.WHATSAPP_WEBHOOK_VERIFY_TOKEN,
+    webhookVerifyConfigured: variables.WHATSAPP_WEBHOOK_VERIFY_TOKEN,
+    signatureVerificationConfigured: variables.WHATSAPP_APP_SECRET,
     apiVersion: cfg.apiVersion,
     missingVars,
+    missingSendingVars,
+    missingWebhookVars,
     webhookPath: '/api/whatsapp/webhook',
+    variables,
   };
+}
+
+function detectWhatsAppEnvCaseMismatches(): string[] {
+  const expected = new Set([
+    'WHATSAPP_ACCESS_TOKEN',
+    'WHATSAPP_PHONE_NUMBER_ID',
+    'WHATSAPP_BUSINESS_ACCOUNT_ID',
+    'WHATSAPP_APP_SECRET',
+    'WHATSAPP_WEBHOOK_VERIFY_TOKEN',
+  ]);
+  const expectedLower = new Set([...expected].map((k) => k.toLowerCase()));
+  const hints: string[] = [];
+  for (const key of Object.keys(process.env)) {
+    const trimmed = key.trim();
+    if (!expected.has(trimmed) && expectedLower.has(trimmed.toLowerCase())) {
+      hints.push(trimmed);
+    }
+  }
+  return hints;
 }
 
 export function verifyMetaWebhookSignature(params: {
@@ -1262,7 +1306,7 @@ export function registerWhatsAppRoutes(
     }
 
     const cfgStatus = getWhatsAppConfigStatus(params.cfg);
-    if (!cfgStatus.configured) {
+    if (!cfgStatus.sendingConfigured) {
       return {
         httpStatus: 503,
         body: {
@@ -1270,8 +1314,8 @@ export function registerWhatsAppRoutes(
           sent: false,
           unconfigured: true,
           errorCode: 'WHATSAPP_NOT_CONFIGURED',
-          error: `WhatsApp Cloud API credentials are not fully configured (${cfgStatus.missingVars.join(', ')}).`,
-          missingVars: cfgStatus.missingVars,
+          error: `WhatsApp Cloud API sending credentials are missing (${cfgStatus.missingSendingVars.join(', ')}).`,
+          missingVars: cfgStatus.missingSendingVars,
         },
       };
     }
@@ -1558,22 +1602,47 @@ export function registerWhatsAppRoutes(
   app.get('/api/whatsapp/config', async (req, res) => {
     const caller = await requireVerifiedCaller(req, res);
     if (!caller) return;
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
     res.json(getWhatsAppConfigStatus(cfg));
+  });
+
+  // 1b. Secure server-side diagnostics (variable NAMES only, never values)
+  app.get('/api/whatsapp/diagnostics', async (req, res) => {
+    const caller = await requireVerifiedCaller(req, res);
+    if (!caller) return;
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
+    const status = getWhatsAppConfigStatus(cfg);
+    res.json({
+      ok: true,
+      ...status,
+      checkedAtIso: new Date(nowFn()).toISOString(),
+      runtime: {
+        isVercel: Boolean(process.env.VERCEL),
+        vercelEnv: String(process.env.VERCEL_ENV || 'unknown'),
+        nodeEnv: String(process.env.NODE_ENV || 'unknown'),
+        region: String(process.env.VERCEL_REGION || 'unknown'),
+      },
+      caseMismatchHints: detectWhatsAppEnvCaseMismatches(),
+    });
   });
 
   // 2. Live Meta Graph API connectivity test (verifies phone number ID + token)
   app.post('/api/whatsapp/test-connectivity', async (req, res) => {
     const caller = await requireVerifiedCaller(req, res);
     if (!caller) return;
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
     const status = getWhatsAppConfigStatus(cfg);
-    if (!cfg.accessToken || !cfg.phoneNumberId) {
+    if (!status.sendingConfigured) {
       res.status(503).json({
         ok: false,
         configured: false,
-        missingVars: status.missingVars,
-        error: 'WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID must be configured on the server.',
+        sendingConfigured: false,
+        webhookConfigured: status.webhookConfigured,
+        missingVars: status.missingSendingVars,
+        error: `Missing required sending variables: ${status.missingSendingVars.join(', ')}.`,
       });
       return;
     }
@@ -1595,14 +1664,18 @@ export function registerWhatsAppRoutes(
       if (!graphRes.ok) {
         res.status(502).json({
           ok: false,
-          configured: status.configured,
+          configured: status.sendingConfigured,
+          sendingConfigured: status.sendingConfigured,
+          webhookConfigured: status.webhookConfigured,
           error: graphJson.error?.message || `Meta Graph API returned HTTP ${graphRes.status}.`,
         });
         return;
       }
       res.json({
         ok: true,
-        configured: status.configured,
+        configured: status.sendingConfigured,
+        sendingConfigured: status.sendingConfigured,
+        webhookConfigured: status.webhookConfigured,
         displayPhoneNumber: graphJson.display_phone_number,
         verifiedName: graphJson.verified_name,
         qualityRating: graphJson.quality_rating,
@@ -1610,7 +1683,9 @@ export function registerWhatsAppRoutes(
     } catch {
       res.status(502).json({
         ok: false,
-        configured: status.configured,
+        configured: status.sendingConfigured,
+        sendingConfigured: status.sendingConfigured,
+        webhookConfigured: status.webhookConfigured,
         error: 'Failed to reach Meta Graph API.',
       });
     }
@@ -1861,14 +1936,14 @@ export function registerWhatsAppRoutes(
         });
         return;
       }
-      if (!cfgStatus.configured) {
+      if (!cfgStatus.sendingConfigured) {
         res.status(503).json({
           ok: false,
           sent: false,
           unconfigured: true,
           errorCode: 'WHATSAPP_NOT_CONFIGURED',
-          error: `WhatsApp Cloud API credentials are not configured (${cfgStatus.missingVars.join(', ')}).`,
-          missingVars: cfgStatus.missingVars,
+          error: `WhatsApp Cloud API sending credentials are missing (${cfgStatus.missingSendingVars.join(', ')}).`,
+          missingVars: cfgStatus.missingSendingVars,
         });
         return;
       }
@@ -2606,13 +2681,14 @@ export function registerWhatsAppRoutes(
 
       const cfg = resolveWhatsAppEnvConfig(ctx.deps?.envOverride);
       const cfgStatus = getWhatsAppConfigStatus(cfg);
-      if (!cfgStatus.configured) {
+      if (!cfgStatus.sendingConfigured) {
         res.status(503).json({
           ok: false,
           sent: false,
           unconfigured: true,
           errorCode: 'WHATSAPP_NOT_CONFIGURED',
-          error: `WhatsApp Cloud API credentials are not configured (${cfgStatus.missingVars.join(', ')}).`,
+          error: `WhatsApp Cloud API sending credentials are missing (${cfgStatus.missingSendingVars.join(', ')}).`,
+          missingVars: cfgStatus.missingSendingVars,
         });
         return;
       }

@@ -73,21 +73,35 @@ export async function fetchCommunicationConfigApi(): Promise<
     const res = await fetch('/api/communications/config', {
       method: 'GET',
       headers: await getAuthHeaders(),
+      cache: 'no-store',
     });
     const json = (await res.json().catch(() => ({}))) as CommunicationConfigStatus & {
       ok?: boolean;
       error?: string;
     };
+    const emptyWaStatus = {
+      configured: false,
+      sendingConfigured: false,
+      businessAccountConfigured: false,
+      webhookConfigured: false,
+      webhookVerifyConfigured: false,
+      signatureVerificationConfigured: false,
+      apiVersion: 'v21.0',
+      missingVars: [],
+      missingSendingVars: [],
+      missingWebhookVars: [],
+      webhookPath: '/api/whatsapp/webhook',
+      variables: {
+        WHATSAPP_ACCESS_TOKEN: false,
+        WHATSAPP_PHONE_NUMBER_ID: false,
+        WHATSAPP_BUSINESS_ACCOUNT_ID: false,
+        WHATSAPP_APP_SECRET: false,
+        WHATSAPP_WEBHOOK_VERIFY_TOKEN: false,
+      },
+    };
     return {
       ok: Boolean(res.ok && json.ok),
-      whatsapp: json.whatsapp || {
-        configured: false,
-        webhookConfigured: false,
-        signatureVerificationConfigured: false,
-        apiVersion: 'v21.0',
-        missingVars: [],
-        webhookPath: '/api/whatsapp/webhook',
-      },
+      whatsapp: json.whatsapp || emptyWaStatus,
       sms: json.sms || {
         configured: false,
         activeProvider: 'none',
@@ -105,11 +119,23 @@ export async function fetchCommunicationConfigApi(): Promise<
       unifiedReady: false,
       whatsapp: {
         configured: false,
+        sendingConfigured: false,
+        businessAccountConfigured: false,
         webhookConfigured: false,
+        webhookVerifyConfigured: false,
         signatureVerificationConfigured: false,
         apiVersion: 'v21.0',
         missingVars: [],
+        missingSendingVars: [],
+        missingWebhookVars: [],
         webhookPath: '/api/whatsapp/webhook',
+        variables: {
+          WHATSAPP_ACCESS_TOKEN: false,
+          WHATSAPP_PHONE_NUMBER_ID: false,
+          WHATSAPP_BUSINESS_ACCOUNT_ID: false,
+          WHATSAPP_APP_SECRET: false,
+          WHATSAPP_WEBHOOK_VERIFY_TOKEN: false,
+        },
       },
       sms: {
         configured: false,

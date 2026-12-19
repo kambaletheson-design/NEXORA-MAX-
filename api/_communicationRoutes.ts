@@ -801,7 +801,7 @@ export function registerCommunicationRoutes(
       createdBy: params.callerUid,
       channel: 'whatsapp',
       deliveryMode: params.deliveryMode,
-      provider: waStatus.configured ? 'meta_whatsapp_cloud' : 'none',
+      provider: waStatus.sendingConfigured ? 'meta_whatsapp_cloud' : 'none',
       category: params.category,
       isPromotional: params.isPromotional,
       recipientPhoneE164: params.e164,
@@ -821,11 +821,11 @@ export function registerCommunicationRoutes(
       updatedAtIso: nowIso,
     };
 
-    if (!waStatus.configured) {
+    if (!waStatus.sendingConfigured) {
       const rec: CommunicationMessageRecord = {
         ...baseLog,
         errorCode: 'WHATSAPP_NOT_CONFIGURED',
-        errorMessage: `WhatsApp Cloud API is not configured. Missing: ${waStatus.missingVars.join(', ')}`,
+        errorMessage: `WhatsApp Cloud API sending credentials are missing (${waStatus.missingSendingVars.join(', ')}).`,
         failedAtIso: nowIso,
       };
       await saveLog(rec, params.adminToken);
@@ -1056,6 +1056,7 @@ export function registerCommunicationRoutes(
   app.get('/api/communications/config', async (req: Request, res: Response) => {
     const auth = await requireVerifiedCaller(req, res);
     if (!auth) return;
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
 
     const waStatus = getWhatsAppConfigStatus(resolveWhatsAppEnvConfig(ctx.deps?.whatsappEnv));
     const smsEnabled = isSmsEnabled();
@@ -1073,7 +1074,7 @@ export function registerCommunicationRoutes(
     const status: CommunicationConfigStatus = {
       whatsapp: waStatus,
       sms: smsStatus,
-      unifiedReady: waStatus.configured || (smsEnabled && smsStatus.configured),
+      unifiedReady: waStatus.sendingConfigured || (smsEnabled && smsStatus.configured),
     };
     res.json({ ok: true, ...status });
   });
@@ -1192,7 +1193,7 @@ export function registerCommunicationRoutes(
     const waCfg = resolveWhatsAppEnvConfig(ctx.deps?.whatsappEnv);
     const smsEnabled = isSmsEnabled();
     const smsCfg = resolveSmsEnvConfig(ctx.deps?.smsEnv);
-    const waConfigured = getWhatsAppConfigStatus(waCfg).configured;
+    const waConfigured = getWhatsAppConfigStatus(waCfg).sendingConfigured;
     const smsConfigured = smsEnabled && getSmsConfigStatus(smsCfg).configured;
 
     if (!smsEnabled && requestedMode === 'sms_only') {
@@ -1481,13 +1482,14 @@ export function registerCommunicationRoutes(
     // WhatsApp retry
     const waCfg = resolveWhatsAppEnvConfig(ctx.deps?.whatsappEnv);
     const waStatus = getWhatsAppConfigStatus(waCfg);
-    if (!waStatus.configured) {
+    if (!waStatus.sendingConfigured) {
       res.status(503).json({
         ok: false,
         sent: false,
         unconfigured: true,
         errorCode: 'WHATSAPP_NOT_CONFIGURED',
-        error: `WhatsApp Cloud API is not configured. Missing: ${waStatus.missingVars.join(', ')}`,
+        error: `WhatsApp Cloud API sending credentials are missing (${waStatus.missingSendingVars.join(', ')}).`,
+        missingVars: waStatus.missingSendingVars,
       });
       return;
     }

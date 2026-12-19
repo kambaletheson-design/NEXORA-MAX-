@@ -273,6 +273,106 @@ async function runTests() {
       const connJson = (await connOk.json()) as { ok: boolean; verifiedName?: string };
       assert.equal(connJson.ok, true);
       assert.equal(connJson.verifiedName, 'NEXORA MAX Logistics');
+      assert.match(cfgRes.headers.get('cache-control') || '', /no-store/i);
+
+      // Diagnostics endpoint requires auth and never leaks secret values
+      const diagUnauth = await fetch(`${baseUrl}/api/whatsapp/diagnostics`);
+      assert.equal(diagUnauth.status, 401);
+      const diagRes = await fetch(`${baseUrl}/api/whatsapp/diagnostics`, {
+        headers: { Authorization: 'Bearer valid_tok' },
+      });
+      assert.equal(diagRes.status, 200);
+      assert.match(diagRes.headers.get('cache-control') || '', /no-store/i);
+      const diagText = await diagRes.text();
+      assert.ok(!diagText.includes('EAAG_SUPER_SECRET_TOKEN'));
+      assert.ok(!diagText.includes('meta_app_secret_xyz'));
+      assert.ok(!diagText.includes('verify_tok_xyz'));
+      const diagJson = JSON.parse(diagText) as {
+        ok: boolean;
+        sendingConfigured: boolean;
+        webhookConfigured: boolean;
+        variables: Record<string, boolean>;
+      };
+      assert.equal(diagJson.ok, true);
+      assert.equal(diagJson.sendingConfigured, true);
+      assert.equal(diagJson.webhookConfigured, true);
+      assert.equal(diagJson.variables.WHATSAPP_ACCESS_TOKEN, true);
+      assert.equal(diagJson.variables.WHATSAPP_PHONE_NUMBER_ID, true);
+    });
+
+    // Sending-only config: missing WABA ID and webhook vars MUST NOT block outgoing messages
+    const sendOnlyApp = createApiApp({
+      whatsappGatewayDeps: {
+        envOverride: {
+          accessToken: 'EAAG_SEND_ONLY_TOKEN',
+          phoneNumberId: '555666777',
+          businessAccountId: '',
+          appSecret: '',
+          webhookVerifyToken: '',
+        },
+        verifyToken: async () => ({
+          uid: 'uid_owner_1',
+          email: 'owner@nexora.test',
+          emailVerified: true,
+          disabled: false,
+        }),
+        verifyBusinessAccess: async () => ({ ok: true, ownerId: 'uid_owner_1', isOwner: true }),
+        getConversationById: async () => null,
+        upsertConversationRecord: async () => {},
+        getContactRecord: async () => null,
+        upsertContactRecord: async () => {},
+        getMessageById: async () => null,
+        saveMessageRecord: async () => {},
+        fetchFn: (async () =>
+          new Response(
+            JSON.stringify({ messaging_product: 'whatsapp', messages: [{ id: 'wamid.sendonly.1' }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )) as typeof fetch,
+      },
+    });
+    await withTestServer(sendOnlyApp, async (baseUrl) => {
+      const cfgRes = await fetch(`${baseUrl}/api/whatsapp/config`, {
+        headers: { Authorization: 'Bearer valid_tok' },
+      });
+      const cfgJson = (await cfgRes.json()) as {
+        configured: boolean;
+        sendingConfigured: boolean;
+        businessAccountConfigured: boolean;
+        webhookConfigured: boolean;
+        missingSendingVars: string[];
+        missingWebhookVars: string[];
+      };
+      assert.equal(cfgJson.configured, true);
+      assert.equal(cfgJson.sendingConfigured, true);
+      assert.equal(cfgJson.businessAccountConfigured, false);
+      assert.equal(cfgJson.webhookConfigured, false);
+      assert.deepEqual(cfgJson.missingSendingVars, []);
+      assert.deepEqual(cfgJson.missingWebhookVars, ['WHATSAPP_APP_SECRET', 'WHATSAPP_WEBHOOK_VERIFY_TOKEN']);
+
+      const sendRes = await fetch(`${baseUrl}/api/whatsapp/send-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_1',
+          customerPhone: '+255712345678',
+          text: 'Hello without webhook vars!',
+          messageMode: 'auto',
+          consentGranted: true,
+        }),
+      });
+      assert.equal(sendRes.status, 200);
+      const sendJson = (await sendRes.json()) as { sent: boolean };
+      assert.equal(sendJson.sent, true);
+
+      // Webhook endpoints still enforce their own required variables
+      const whGet = await fetch(`${baseUrl}/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=t&hub.challenge=c`);
+      assert.equal(whGet.status, 503);
+      const whPost = await fetch(`${baseUrl}/api/whatsapp/webhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(whPost.status, 503);
     });
   });
 

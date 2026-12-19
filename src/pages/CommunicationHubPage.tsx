@@ -33,7 +33,10 @@ import {
   testSmsConnectivityApi,
   upsertCustomerPreferenceApi,
 } from '../services/communicationService';
-import { testWhatsAppConnectivityApi } from '../services/whatsappService';
+import {
+  fetchWhatsAppDiagnosticsApi,
+  testWhatsAppConnectivityApi,
+} from '../services/whatsappService';
 import {
   buildSmsBusinessEventMessage,
   buildWhatsAppBusinessEventMessage,
@@ -47,6 +50,7 @@ import type {
   CommunicationDeliveryMode,
   CommunicationMessageRecord,
   CustomerCommunicationPreference,
+  WhatsAppDiagnosticsResponse,
 } from '../types/domain';
 
 type HubTab = 'overview' | 'compose' | 'preferences' | 'settings';
@@ -60,6 +64,7 @@ export function CommunicationHubPage() {
   const [tab, setTab] = useState<HubTab>('overview');
   const [loading, setLoading] = useState(false);
   const [config, setConfig] = useState<CommunicationConfigStatus | null>(null);
+  const [waDiag, setWaDiag] = useState<WhatsAppDiagnosticsResponse | null>(null);
   const [stats, setStats] = useState<CommunicationDashboardStats | null>(null);
   const [logs, setLogs] = useState<CommunicationMessageRecord[]>([]);
   const [preferences, setPreferences] = useState<CustomerCommunicationPreference[]>([]);
@@ -105,8 +110,9 @@ export function CommunicationHubPage() {
     if (!businessId) return;
     setLoading(true);
     try {
-      const [cfgRes, statsRes, logsRes, prefRes, setRes] = await Promise.all([
+      const [cfgRes, diagRes, statsRes, logsRes, prefRes, setRes] = await Promise.all([
         fetchCommunicationConfigApi(),
+        fetchWhatsAppDiagnosticsApi(),
         fetchCommunicationStatsApi(businessId),
         fetchCommunicationLogsApi({
           businessId,
@@ -125,6 +131,7 @@ export function CommunicationHubPage() {
           unifiedReady: cfgRes.unifiedReady,
         });
       }
+      if (diagRes) setWaDiag(diagRes);
       if (statsRes.ok && statsRes.stats) setStats(statsRes.stats);
       if (logsRes.ok) setLogs(logsRes.logs);
       if (prefRes.ok) setPreferences(prefRes.preferences);
@@ -415,40 +422,91 @@ export function CommunicationHubPage() {
           {/* WhatsApp Provider Readiness Card (SMS hidden while disabled) */}
           <div className={`grid grid-cols-1 ${smsEnabled ? 'md:grid-cols-2' : ''} gap-4`}>
             <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <MessageCircle className="w-4 h-4 text-emerald-600" />
-                    <h3 className="text-sm font-bold text-[#101B35] dark:text-white">
-                      Meta WhatsApp Cloud API
-                    </h3>
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {config?.whatsapp.configured
-                      ? `API ${config.whatsapp.apiVersion} · Primary active channel · Webhook ${config.whatsapp.webhookConfigured ? 'ready' : 'incomplete'}`
-                      : `Missing server env: ${(config?.whatsapp.missingVars || ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_BUSINESS_ACCOUNT_ID', 'WHATSAPP_APP_SECRET', 'WHATSAPP_WEBHOOK_VERIFY_TOKEN']).join(', ')}`}
-                  </p>
-                </div>
-                <StatusBadge tone={config?.whatsapp.configured ? 'success' : 'warning'}>
-                  {config?.whatsapp.configured ? 'Configured' : 'Unconfigured'}
-                </StatusBadge>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={testingWa}
-                  onClick={() => void handleTestWhatsApp()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  {testingWa ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3 text-[#079B87]" />}
-                  <span>{t('communications.hub.testWaBtn', { defaultValue: 'Verify WhatsApp Connection' })}</span>
-                </button>
-                {waTestBanner && (
-                  <span className={`text-[11px] font-medium truncate ${waTestBanner.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
-                    {waTestBanner.text}
-                  </span>
-                )}
-              </div>
+              {(() => {
+                const waStatus = waDiag || config?.whatsapp;
+                const sendingReady = Boolean(waStatus?.sendingConfigured ?? waStatus?.configured);
+                const webhookReady = Boolean(waStatus?.webhookConfigured);
+                const missingSending = waStatus?.missingSendingVars || [];
+                const missingWebhook = waStatus?.missingWebhookVars || [];
+                const varEntries: Array<[string, boolean]> = waStatus?.variables
+                  ? [
+                      ['WHATSAPP_ACCESS_TOKEN', waStatus.variables.WHATSAPP_ACCESS_TOKEN],
+                      ['WHATSAPP_PHONE_NUMBER_ID', waStatus.variables.WHATSAPP_PHONE_NUMBER_ID],
+                      ['WHATSAPP_BUSINESS_ACCOUNT_ID', waStatus.variables.WHATSAPP_BUSINESS_ACCOUNT_ID],
+                      ['WHATSAPP_APP_SECRET', waStatus.variables.WHATSAPP_APP_SECRET],
+                      ['WHATSAPP_WEBHOOK_VERIFY_TOKEN', waStatus.variables.WHATSAPP_WEBHOOK_VERIFY_TOKEN],
+                    ]
+                  : [];
+                return (
+                  <>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <MessageCircle className="w-4 h-4 text-emerald-600" />
+                          <h3 className="text-sm font-bold text-[#101B35] dark:text-white">
+                            Meta WhatsApp Cloud API
+                          </h3>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {sendingReady
+                            ? `API ${waStatus?.apiVersion || 'v21.0'} · Sending ready${webhookReady ? ' · Webhook ready' : ` · Webhook missing: ${missingWebhook.join(', ') || 'check secrets'}`}`
+                            : `Missing sending env: ${(missingSending.length ? missingSending : ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID']).join(', ')}`}
+                        </p>
+                      </div>
+                      <StatusBadge tone={sendingReady ? 'success' : 'warning'}>
+                        {sendingReady ? 'Sending Ready' : 'Missing Sending Vars'}
+                      </StatusBadge>
+                    </div>
+
+                    {varEntries.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {varEntries.map(([name, present]) => (
+                          <span
+                            key={name}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono ${
+                              present
+                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/70'
+                                : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70'
+                            }`}
+                          >
+                            <span>{present ? '✓' : '✗'}</span>
+                            <span>{name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {waDiag && waDiag.caseMismatchHints.length > 0 && (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                        Case mismatch detected on server env: {waDiag.caseMismatchHints.join(', ')}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={testingWa}
+                        onClick={() => void handleTestWhatsApp()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        {testingWa ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3 text-[#079B87]" />}
+                        <span>{t('communications.hub.testWaBtn', { defaultValue: 'Verify WhatsApp Connection' })}</span>
+                      </button>
+                      {waTestBanner && (
+                        <span className={`text-[11px] font-medium truncate ${waTestBanner.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
+                          {waTestBanner.text}
+                        </span>
+                      )}
+                    </div>
+                    {waDiag?.runtime && (
+                      <p className="text-[10px] font-mono text-slate-400">
+                        Runtime: {waDiag.runtime.isVercel ? `Vercel (${waDiag.runtime.vercelEnv})` : waDiag.runtime.nodeEnv}
+                        {waDiag.runtime.region !== 'unknown' ? ` · ${waDiag.runtime.region}` : ''}
+                      </p>
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             {smsEnabled && (

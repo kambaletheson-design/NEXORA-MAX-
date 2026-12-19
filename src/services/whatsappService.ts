@@ -15,6 +15,7 @@ import type {
   SupportedLanguage,
   WhatsAppConfigStatus,
   WhatsAppConversationRecord,
+  WhatsAppDiagnosticsResponse,
   WhatsAppMessageRecord,
   WhatsAppMilestoneKey,
 } from '../types/domain';
@@ -196,9 +197,20 @@ function normalizeDispatchResult(resOk: boolean, httpStatus: number, payload: Pa
 export async function fetchWhatsAppConfigStatus(): Promise<WhatsAppConfigStatus | null> {
   try {
     const headers = await getBearerHeaders();
-    const res = await fetch('/api/whatsapp/config', { method: 'GET', headers });
+    const res = await fetch('/api/whatsapp/config', { method: 'GET', headers, cache: 'no-store' });
     if (!res.ok) return null;
     return (await res.json()) as WhatsAppConfigStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchWhatsAppDiagnosticsApi(): Promise<WhatsAppDiagnosticsResponse | null> {
+  try {
+    const headers = await getBearerHeaders();
+    const res = await fetch('/api/whatsapp/diagnostics', { method: 'GET', headers, cache: 'no-store' });
+    if (!res.ok) return null;
+    return (await res.json()) as WhatsAppDiagnosticsResponse;
   } catch {
     return null;
   }
@@ -207,6 +219,8 @@ export async function fetchWhatsAppConfigStatus(): Promise<WhatsAppConfigStatus 
 export async function testWhatsAppConnectivityApi(): Promise<{
   ok: boolean;
   configured: boolean;
+  sendingConfigured?: boolean;
+  webhookConfigured?: boolean;
   displayPhoneNumber?: string;
   verifiedName?: string;
   qualityRating?: string;
@@ -218,11 +232,14 @@ export async function testWhatsAppConnectivityApi(): Promise<{
     const res = await fetch('/api/whatsapp/test-connectivity', {
       method: 'POST',
       headers,
+      cache: 'no-store',
       body: JSON.stringify({}),
     });
     return (await res.json()) as {
       ok: boolean;
       configured: boolean;
+      sendingConfigured?: boolean;
+      webhookConfigured?: boolean;
       displayPhoneNumber?: string;
       verifiedName?: string;
       qualityRating?: string;
