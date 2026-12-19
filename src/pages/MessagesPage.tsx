@@ -15,11 +15,13 @@ import {
   Film,
   Flag,
   Handshake,
+  Image as ImageIcon,
   Info,
   Loader2,
   MessageCircle,
   Moon,
   Package,
+  Paperclip,
   Phone,
   Plus,
   RefreshCw,
@@ -118,7 +120,11 @@ import {
   retryWhatsAppMessageApi,
   sendConnectWhatsAppMessageApi,
 } from '../services/whatsappService';
-import { isWithinCustomerServiceWindow } from '../../shared/whatsappEngine';
+import { uploadBlobToCloudinarySigned } from '../services/cloudinaryMediaService';
+import {
+  isWithinCustomerServiceWindow,
+  normalizeWhatsAppPhone,
+} from '../../shared/whatsappEngine';
 import type {
   BusinessGroup,
   BusinessGroupMember,
@@ -290,6 +296,21 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   const [waNewPhone, setWaNewPhone] = useState('');
   const [waNewName, setWaNewName] = useState('');
   const [waNewConsent, setWaNewConsent] = useState(true);
+  const [waNewMessage, setWaNewMessage] = useState('');
+  const [waNewAttachment, setWaNewAttachment] = useState<{
+    file: File;
+    kind: 'image' | 'document';
+    mimeType: string;
+    previewUrl?: string;
+  } | null>(null);
+  const [waNewUploading, setWaNewUploading] = useState(false);
+  const [waNewUploadPct, setWaNewUploadPct] = useState<number | null>(null);
+  const [waNewError, setWaNewError] = useState<string | null>(null);
+  const [waNewSuccess, setWaNewSuccess] = useState<string | null>(null);
+  const waNewImageInputRef = useRef<HTMLInputElement | null>(null);
+  const waNewDocInputRef = useRef<HTMLInputElement | null>(null);
+  const waNewSubmittingRef = useRef(false);
+  const waNewIdempotencyKeyRef = useRef('');
 
   // Thread real-time data
   const [serverMessages, setServerMessages] = useState<ChatMessage[]>([]);
@@ -1018,42 +1039,184 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     }
   };
 
+  const clearWaNewAttachment = useCallback(() => {
+    setWaNewAttachment((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    waNewIdempotencyKeyRef.current = '';
+  }, []);
+
+  const resetWaNewChatForm = useCallback(() => {
+    clearWaNewAttachment();
+    setWaNewPhone('');
+    setWaNewName('');
+    setWaNewMessage('');
+    setWaNewError(null);
+    setWaNewSuccess(null);
+    setWaNewUploadPct(null);
+    waNewIdempotencyKeyRef.current = '';
+  }, [clearWaNewAttachment]);
+
+  useEffect(() => {
+    return () => {
+      if (waNewAttachment?.previewUrl) URL.revokeObjectURL(waNewAttachment.previewUrl);
+    };
+  }, [waNewAttachment]);
+
+  const handleSelectWaNewAttachment = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    kind: 'image' | 'document',
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setWaNewError(null);
+    setWaNewSuccess(null);
+
+    if (kind === 'image') {
+      const mime = (file.type || '').trim().toLowerCase();
+      const validImageMime = mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png';
+      if (!validImageMime || file.size <= 0 || file.size > 5 * 1024 * 1024) {
+        setWaNewError(t('whatsappBiz.inbox.unsupportedAttachmentError'));
+        return;
+      }
+      const previewUrl = URL.createObjectURL(file);
+      setWaNewAttachment((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return {
+          file,
+          kind: 'image',
+          mimeType: mime === 'image/jpg' ? 'image/jpeg' : mime,
+          previewUrl,
+        };
+      });
+      waNewIdempotencyKeyRef.current = '';
+      return;
+    }
+
+    const check = validateChatAttachmentFile(file, 'document', { language });
+    if (!check.valid) {
+      setWaNewError(check.message || t('whatsappBiz.inbox.unsupportedAttachmentError'));
+      return;
+    }
+    setWaNewAttachment((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return {
+        file,
+        kind: 'document',
+        mimeType: check.normalizedMime || file.type || 'application/pdf',
+      };
+    });
+    waNewIdempotencyKeyRef.current = '';
+  };
+
   const handleStartNewWhatsAppChat = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeBusiness?.id || !waNewPhone.trim() || !waNewConsent || waSending) return;
+    if (!activeBusiness?.id || waSending || waNewUploading || waNewSubmittingRef.current) return;
+    setWaNewError(null);
+    setWaNewSuccess(null);
+
+    const countryLower = String(activeBusiness.country || '').trim().toLowerCase();
+    const dialCode =
+      countryLower.includes('kenya') || countryLower === 'ke'
+        ? '+254'
+        : countryLower.includes('uganda') || countryLower === 'ug'
+          ? '+256'
+          : '+255';
+    const phoneClean = waNewPhone.trim();
+    const normalizedPhone = normalizeWhatsAppPhone(
+      phoneClean,
+      phoneClean.startsWith('+') ? undefined : dialCode,
+    );
+    if (!normalizedPhone) {
+      setWaNewError(t('whatsappBiz.inbox.invalidPhoneError'));
+      return;
+    }
+    if (!waNewConsent) {
+      setWaNewError(t('whatsappBiz.inbox.consentRequiredError'));
+      return;
+    }
+    const cleanText = waNewMessage.trim();
+    if (!cleanText && !waNewAttachment) {
+      setWaNewError(t('whatsappBiz.inbox.emptyMessageError'));
+      return;
+    }
+
+    waNewSubmittingRef.current = true;
     setWaSending(true);
     try {
-      const countryLower = String(activeBusiness.country || '').trim().toLowerCase();
-      const dialCode =
-        countryLower.includes('kenya') || countryLower === 'ke'
-          ? '+254'
-          : countryLower.includes('uganda') || countryLower === 'ug'
-            ? '+256'
-            : '+255';
-      const phoneClean = waNewPhone.trim();
+      let uploadedMediaUrl: string | undefined;
+      let uploadedMediaType: 'image' | 'document' | undefined;
+      let uploadedFilename: string | undefined;
+
+      if (waNewAttachment) {
+        setWaNewUploading(true);
+        setWaNewUploadPct(0);
+        try {
+          const uploaded = await uploadBlobToCloudinarySigned({
+            scope: 'chat_media',
+            blob: waNewAttachment.file,
+            mimeType: waNewAttachment.mimeType,
+            fileName: waNewAttachment.file.name,
+            businessId: activeBusiness.id,
+            onProgress: (prog) => setWaNewUploadPct(prog.pct),
+          });
+          uploadedMediaUrl = uploaded.url;
+          uploadedMediaType = waNewAttachment.kind;
+          uploadedFilename = waNewAttachment.file.name;
+        } catch (uploadErr) {
+          const msg =
+            uploadErr instanceof Error && uploadErr.message
+              ? uploadErr.message
+              : t('whatsappBiz.inbox.attachmentUploadFailed');
+          setWaNewError(msg);
+          showToast(msg, 'error');
+          return;
+        } finally {
+          setWaNewUploading(false);
+          setWaNewUploadPct(null);
+        }
+      }
+
+      if (!waNewIdempotencyKeyRef.current) {
+        waNewIdempotencyKeyRef.current = `new_inbox_${activeBusiness.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      }
+
       const res = await sendConnectWhatsAppMessageApi({
         businessId: activeBusiness.id,
         businessName: activeBusiness.name,
-        customerPhone: phoneClean,
-        dialCode: phoneClean.startsWith('+') ? undefined : dialCode,
+        customerPhone: normalizedPhone,
         customerName: waNewName.trim() || undefined,
-        messageMode: 'template',
+        text: cleanText || undefined,
+        ...(uploadedMediaUrl
+          ? {
+              mediaUrl: uploadedMediaUrl,
+              mediaType: uploadedMediaType,
+              filename: uploadedFilename,
+            }
+          : {}),
+        messageMode: 'auto',
         consentGranted: waNewConsent,
         language,
-        idempotencyKey: `new_inbox_${Date.now()}`,
+        idempotencyKey: waNewIdempotencyKeyRef.current,
       });
       if (res.sent && res.conversationId) {
+        const successLabel = t('whatsappBiz.status.sentSuccess');
+        setWaNewSuccess(successLabel);
+        showToast(successLabel);
+        resetWaNewChatForm();
         setWaNewOpen(false);
-        setWaNewPhone('');
-        setWaNewName('');
-        showToast(t('whatsappBiz.status.sentSuccess'));
         await loadWaConversations();
         setActiveThread({ kind: 'whatsapp', conversationId: res.conversationId });
         syncThreadParams({ tab: 'whatsapp', wa: res.conversationId });
       } else {
-        showToast(res.error || t('whatsappBiz.status.failed'), 'error');
+        const errMsg = res.error || t('whatsappBiz.status.failed');
+        setWaNewError(errMsg);
+        showToast(errMsg, 'error');
       }
     } finally {
+      waNewSubmittingRef.current = false;
       setWaSending(false);
     }
   };
@@ -2072,45 +2235,200 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                 </div>
 
                 {waNewOpen && activeBusiness && (
-                  <form onSubmit={handleStartNewWhatsAppChat} className="p-3 bg-slate-50 dark:bg-slate-900/70 space-y-2">
+                  <form
+                    onSubmit={handleStartNewWhatsAppChat}
+                    noValidate
+                    className="p-3 bg-slate-50 dark:bg-slate-900/70 space-y-2.5 border-b border-slate-200 dark:border-slate-800"
+                  >
                     <input
                       type="tel"
-                      required
                       value={waNewPhone}
-                      onChange={(e) => setWaNewPhone(e.target.value)}
-                      placeholder="+255 712 345 678"
-                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono-tabular"
+                      onChange={(e) => {
+                        setWaNewPhone(e.target.value);
+                        if (waNewError) setWaNewError(null);
+                        waNewIdempotencyKeyRef.current = '';
+                      }}
+                      placeholder={`${t('whatsappBiz.inbox.phoneLabel')} (+255 712 345 678)`}
+                      aria-label={t('whatsappBiz.inbox.phoneLabel')}
+                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-[#079B87]"
                     />
                     <input
                       type="text"
                       value={waNewName}
-                      onChange={(e) => setWaNewName(e.target.value)}
+                      onChange={(e) => {
+                        setWaNewName(e.target.value);
+                        waNewIdempotencyKeyRef.current = '';
+                      }}
                       placeholder={`${t('whatsappBiz.modal.recipientNameLabel')} (${t('common.optional')})`}
-                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                      aria-label={t('whatsappBiz.modal.recipientNameLabel')}
+                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-[#079B87]"
                     />
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="wa-new-message-composer"
+                          className="text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                        >
+                          {t('whatsappBiz.inbox.messageLabel')}
+                        </label>
+                        <span className="text-[10px] font-mono-tabular text-slate-400">
+                          {waNewMessage.length}/4096
+                        </span>
+                      </div>
+                      <textarea
+                        id="wa-new-message-composer"
+                        rows={3}
+                        maxLength={4096}
+                        value={waNewMessage}
+                        onChange={(e) => {
+                          setWaNewMessage(e.target.value);
+                          if (waNewError) setWaNewError(null);
+                          if (waNewSuccess) setWaNewSuccess(null);
+                          waNewIdempotencyKeyRef.current = '';
+                        }}
+                        placeholder={t('whatsappBiz.inbox.messagePlaceholder')}
+                        className="w-full min-h-[82px] px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-[#079B87]"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        ref={waNewImageInputRef}
+                        type="file"
+                        accept="image/jpeg,image/jpg,image/png"
+                        onChange={(e) => handleSelectWaNewAttachment(e, 'image')}
+                        className="hidden"
+                      />
+                      <input
+                        ref={waNewDocInputRef}
+                        type="file"
+                        accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain"
+                        onChange={(e) => handleSelectWaNewAttachment(e, 'document')}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={waSending || waNewUploading}
+                        onClick={() => waNewImageInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#079B87] hover:text-[#079B87] disabled:opacity-50"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>{t('whatsappBiz.inbox.attachImageBtn')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={waSending || waNewUploading}
+                        onClick={() => waNewDocInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#079B87] hover:text-[#079B87] disabled:opacity-50"
+                      >
+                        <Paperclip className="w-3.5 h-3.5" />
+                        <span>{t('whatsappBiz.inbox.attachDocBtn')}</span>
+                      </button>
+                    </div>
+
+                    {waNewAttachment && (
+                      <div className="flex items-center justify-between gap-2 p-2 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {waNewAttachment.kind === 'image' && waNewAttachment.previewUrl ? (
+                            <img
+                              src={waNewAttachment.previewUrl}
+                              alt={waNewAttachment.file.name}
+                              className="w-10 h-10 rounded-md object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                              <FileText className="w-4 h-4 text-[#079B87]" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-semibold text-[#101B35] dark:text-white truncate">
+                              {waNewAttachment.file.name}
+                            </p>
+                            <p className="text-[10px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                              {waNewAttachment.kind === 'image' ? 'Image' : 'Document'} ·{' '}
+                              {(waNewAttachment.file.size / 1024).toFixed(0)} KB
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={waSending || waNewUploading}
+                          onClick={clearWaNewAttachment}
+                          title={t('whatsappBiz.inbox.removeAttachment')}
+                          aria-label={t('whatsappBiz.inbox.removeAttachment')}
+                          className="p-1.5 rounded-md hover:bg-rose-100 dark:hover:bg-rose-950/50 text-slate-500 hover:text-rose-600 shrink-0 disabled:opacity-50"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+                      {waNewAttachment
+                        ? t('whatsappBiz.inbox.templateAttachmentNote')
+                        : t('whatsappBiz.inbox.newChatTemplateNote')}
+                    </p>
+
                     <label className="flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={waNewConsent}
-                        onChange={(e) => setWaNewConsent(e.target.checked)}
+                        onChange={(e) => {
+                          setWaNewConsent(e.target.checked);
+                          if (waNewError) setWaNewError(null);
+                        }}
                         className="mt-0.5 w-3.5 h-3.5 accent-[#079B87]"
                       />
                       <span>{t('whatsappBiz.modal.consentLabel')}</span>
                     </label>
-                    <div className="flex justify-end gap-1.5">
+
+                    {waNewError && (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-1.5 p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300"
+                      >
+                        <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                        <span className="break-words">{waNewError}</span>
+                      </div>
+                    )}
+
+                    {waNewSuccess && (
+                      <div className="flex items-start gap-1.5 p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-700 dark:text-emerald-300">
+                        <Check className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                        <span>{waNewSuccess}</span>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-1.5 pt-0.5">
                       <button
                         type="button"
-                        onClick={() => setWaNewOpen(false)}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+                        disabled={waSending || waNewUploading}
+                        onClick={() => {
+                          resetWaNewChatForm();
+                          setWaNewOpen(false);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold disabled:opacity-50"
                       >
                         {t('common.cancel')}
                       </button>
                       <button
                         type="submit"
-                        disabled={waSending || !waNewPhone.trim() || !waNewConsent}
-                        className="px-3 py-1.5 rounded-lg bg-[#079B87] text-white text-[11px] font-semibold disabled:opacity-50"
+                        disabled={waSending || waNewUploading}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#079B87] hover:bg-[#068271] text-white text-[11px] font-semibold disabled:opacity-60"
                       >
-                        {waSending ? '...' : t('whatsappBiz.inbox.startTemplateBtn')}
+                        {waNewUploading || waSending ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {waNewUploading
+                            ? `${t('whatsappBiz.inbox.uploadingAttachment')}${waNewUploadPct !== null ? ` ${waNewUploadPct}%` : ''}`
+                            : waSending
+                              ? t('common.sending', { defaultValue: 'Sending...' })
+                              : t('whatsappBiz.inbox.sendWhatsAppBtn')}
+                        </span>
                       </button>
                     </div>
                   </form>

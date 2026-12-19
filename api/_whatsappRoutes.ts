@@ -269,8 +269,8 @@ const sendConnectMessageSchema = z.object({
   customerPhone: z.string().trim().min(5).max(32),
   dialCode: z.string().trim().max(8).optional(),
   customerName: z.string().trim().max(120).optional(),
-  text: z.string().trim().max(2000).optional(),
-  mediaUrl: z.string().trim().url().max(1200).optional(),
+  text: z.string().trim().max(4096).optional(),
+  mediaUrl: z.string().trim().max(1200).optional(),
   mediaType: z.enum(['document', 'image']).optional(),
   filename: z.string().trim().max(140).optional(),
   messageMode: z.enum(['auto', 'text', 'template']).optional(),
@@ -2351,14 +2351,59 @@ export function registerWhatsAppRoutes(
         return;
       }
       const d = parsed.data;
-      if (!d.text && !d.mediaUrl) {
+      const langBase = String(d.language || 'en').trim().toLowerCase().split(/[-_]/)[0];
+      const errLang: 'en' | 'sw' | 'fr' =
+        langBase === 'sw' ? 'sw' : langBase === 'fr' ? 'fr' : 'en';
+
+      const cleanText = (d.text || '').trim();
+      const cleanMediaUrl = (d.mediaUrl || '').trim();
+      const hasAttachment = cleanMediaUrl.length > 0;
+
+      if (!cleanText && !hasAttachment) {
+        const emptyMsg =
+          errLang === 'sw'
+            ? 'Tafadhali andika ujumbe au ambatanisha picha/hati inayokubalika kabla ya kutuma.'
+            : errLang === 'fr'
+              ? 'Veuillez saisir un message ou joindre une image/un document pris en charge avant d’envoyer.'
+              : 'Message text or media attachment is required.';
         res.status(400).json({
           ok: false,
           sent: false,
           errorCode: 'EMPTY_MESSAGE',
-          error: 'Message text or media attachment is required.',
+          error: emptyMsg,
         });
         return;
+      }
+
+      let resolvedMediaType: 'image' | 'document' | undefined;
+      if (hasAttachment) {
+        let parsedMediaUrl: URL | null = null;
+        try {
+          parsedMediaUrl = new URL(cleanMediaUrl);
+        } catch {
+          parsedMediaUrl = null;
+        }
+        if (!parsedMediaUrl || parsedMediaUrl.protocol !== 'https:') {
+          const urlErr =
+            errLang === 'sw'
+              ? 'Kiungo cha kiambatisho lazima kiwe HTTPS halali.'
+              : errLang === 'fr'
+                ? 'Le lien de la pièce jointe doit être une URL HTTPS publique valide.'
+                : 'Attachment URL must be a valid public HTTPS link.';
+          res.status(400).json({
+            ok: false,
+            sent: false,
+            errorCode: 'INVALID_MEDIA_URL',
+            error: urlErr,
+          });
+          return;
+        }
+        if (d.mediaType === 'image' || d.mediaType === 'document') {
+          resolvedMediaType = d.mediaType;
+        } else {
+          const lowerPath = parsedMediaUrl.pathname.toLowerCase();
+          resolvedMediaType = /\.(jpe?g|png)$/.test(lowerPath) ? 'image' : 'document';
+        }
       }
 
       const accessCheck = await verifyBusinessAccess(caller.token, caller.account.uid, d.businessId);
@@ -2375,11 +2420,17 @@ export function registerWhatsAppRoutes(
       const e164 = normalizeWhatsAppPhone(d.customerPhone, d.dialCode);
       const digits = formatWhatsAppPhoneDigits(d.customerPhone, d.dialCode);
       if (!e164 || !digits) {
+        const phoneErr =
+          errLang === 'sw'
+            ? 'Namba sahihi ya WhatsApp ya mteja inahitajika.'
+            : errLang === 'fr'
+              ? 'Un numéro WhatsApp client valide est requis.'
+              : 'Valid customer WhatsApp phone number is required.';
         res.status(400).json({
           ok: false,
           sent: false,
           errorCode: 'INVALID_WHATSAPP_PHONE',
-          error: 'Valid customer WhatsApp phone number is required.',
+          error: phoneErr,
         });
         return;
       }
@@ -2398,14 +2449,19 @@ export function registerWhatsAppRoutes(
 
       const mode = d.messageMode || 'auto';
       if (mode === 'text' && !within24h) {
+        const windowErr =
+          errLang === 'sw'
+            ? 'Dirisha la saa 24 limefungwa. Tuma ujumbe wa kiolezo kilichoidhinishwa kuanzisha tena mazungumzo.'
+            : errLang === 'fr'
+              ? 'La fenêtre client de 24 h est fermée. Envoyez un modèle approuvé pour relancer la conversation.'
+              : '24-hour customer service window has closed. Send a template update to re-open the conversation.';
         res.status(409).json({
           ok: false,
           sent: false,
           outsideServiceWindow: true,
           conversationId,
           errorCode: 'OUTSIDE_24H_WINDOW',
-          error:
-            '24-hour customer service window has closed. Send a template update to re-open the conversation.',
+          error: windowErr,
         });
         return;
       }
@@ -2416,6 +2472,7 @@ export function registerWhatsAppRoutes(
 
       if (useTemplate) {
         messageType = 'template';
+        const templateBodyText = cleanText || d.filename || 'New message from business';
         metaRequestBody = buildWhatsAppBusinessTemplatePayload({
           templateKey: 'connect_message',
           toDigits: digits,
@@ -2423,10 +2480,10 @@ export function registerWhatsAppRoutes(
           bodyParameters: [
             d.customerName || conv?.customerName || 'Customer',
             d.businessName || 'NEXORA MAX Business',
-            d.text || d.filename || 'New message from business',
+            templateBodyText,
           ],
         });
-      } else if (d.mediaUrl && d.mediaType === 'image') {
+      } else if (hasAttachment && resolvedMediaType === 'image') {
         messageType = 'image';
         metaRequestBody = {
           messaging_product: 'whatsapp',
@@ -2434,11 +2491,11 @@ export function registerWhatsAppRoutes(
           to: digits,
           type: 'image',
           image: {
-            link: d.mediaUrl,
-            ...(d.text ? { caption: d.text.slice(0, 1024) } : {}),
+            link: cleanMediaUrl,
+            ...(cleanText ? { caption: cleanText.slice(0, 1024) } : {}),
           },
         };
-      } else if (d.mediaUrl && d.mediaType === 'document') {
+      } else if (hasAttachment && resolvedMediaType === 'document') {
         messageType = 'document';
         metaRequestBody = {
           messaging_product: 'whatsapp',
@@ -2446,9 +2503,9 @@ export function registerWhatsAppRoutes(
           to: digits,
           type: 'document',
           document: {
-            link: d.mediaUrl,
+            link: cleanMediaUrl,
             ...(d.filename ? { filename: d.filename } : {}),
-            ...(d.text ? { caption: d.text.slice(0, 1024) } : {}),
+            ...(cleanText ? { caption: cleanText.slice(0, 1024) } : {}),
           },
         };
       } else {
@@ -2458,7 +2515,7 @@ export function registerWhatsAppRoutes(
           recipient_type: 'individual',
           to: digits,
           type: 'text',
-          text: { preview_url: true, body: d.text || '' },
+          text: { preview_url: true, body: cleanText },
         };
       }
 
@@ -2476,20 +2533,28 @@ export function registerWhatsAppRoutes(
         dialCode: d.dialCode,
         customerName: d.customerName || conv?.customerName,
         consentGranted: d.consentGranted,
-        idempotencyScopeKey: `connect:${conversationId}:${nowFn()}`,
+        idempotencyScopeKey: `connect:${conversationId}:${nowFn()}:${sha256Hex(`${messageType}|${cleanText}|${cleanMediaUrl}`).slice(0, 12)}`,
         customIdempotencyKey: d.idempotencyKey,
         messageType,
         templateName: useTemplate ? WHATSAPP_BUSINESS_TEMPLATE_NAMES.connect_message : 'freeform_24h_text',
-        bodyText: d.text || d.filename || '',
-        mediaUrl: d.mediaUrl,
-        mediaType: d.mediaType,
-        filename: d.filename,
+        bodyText: cleanText || (hasAttachment ? d.filename || '' : ''),
+        ...(hasAttachment && resolvedMediaType
+          ? {
+              mediaUrl: cleanMediaUrl,
+              mediaType: resolvedMediaType,
+              ...(d.filename ? { filename: d.filename } : {}),
+            }
+          : {}),
         withinServiceWindow: within24h,
         metaRequestBody,
         existingContactOpts: { optedOut, lastInboundAtIso: lastInboundIso },
       });
 
-      res.status(outcome.httpStatus).json(outcome.body);
+      res.status(outcome.httpStatus).json({
+        ...outcome.body,
+        usedTemplate: useTemplate,
+        outsideServiceWindow: !within24h,
+      });
     } catch (err) {
       console.error('WhatsApp send-message error:', err instanceof Error ? err.message : 'unknown');
       res.status(500).json({

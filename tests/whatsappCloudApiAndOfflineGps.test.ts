@@ -1330,6 +1330,147 @@ async function runTests() {
         }),
       });
       assert.equal(connectReply.status, 200);
+      const lastTextCall = metaCalls[metaCalls.length - 1]?.body as Record<string, unknown>;
+      assert.equal(lastTextCall?.type, 'text');
+      assert.equal(lastTextCall?.image, undefined);
+      assert.equal(lastTextCall?.document, undefined);
+
+      // E2. Empty submission rejected in EN, SW, FR
+      for (const [lang, expectedRegex] of [
+        ['en', /Message text or media attachment/i],
+        ['sw', /andika ujumbe au ambatanisha/i],
+        ['fr', /saisir un message ou joindre/i],
+      ] as const) {
+        const emptyRes = await fetch(`${baseUrl}/api/whatsapp/send-message`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+          body: JSON.stringify({
+            businessId: 'biz_wa_1',
+            customerPhone: '+255712999888',
+            text: '   ',
+            messageMode: 'auto',
+            consentGranted: true,
+            language: lang,
+          }),
+        });
+        assert.equal(emptyRes.status, 400);
+        const emptyJson = (await emptyRes.json()) as { errorCode: string; error: string };
+        assert.equal(emptyJson.errorCode, 'EMPTY_MESSAGE');
+        assert.match(emptyJson.error, expectedRegex);
+      }
+
+      // E3. Non-HTTPS mediaUrl rejected
+      const badMediaRes = await fetch(`${baseUrl}/api/whatsapp/send-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          conversationId: convId,
+          customerPhone: '+255712999888',
+          mediaUrl: 'http://insecure.example.com/photo.jpg',
+          mediaType: 'image',
+          messageMode: 'auto',
+          consentGranted: true,
+          language: 'en',
+        }),
+      });
+      assert.equal(badMediaRes.status, 400);
+      const badMediaJson = (await badMediaRes.json()) as { errorCode: string };
+      assert.equal(badMediaJson.errorCode, 'INVALID_MEDIA_URL');
+
+      // E4. Media-only image accepted inside 24h CSW (no caption when text empty)
+      const imgOnlyRes = await fetch(`${baseUrl}/api/whatsapp/send-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          conversationId: convId,
+          customerPhone: '+255712999888',
+          mediaUrl: 'https://res.cloudinary.com/demo/image/upload/v1/sample.jpg',
+          mediaType: 'image',
+          filename: 'sample.jpg',
+          messageMode: 'auto',
+          consentGranted: true,
+        }),
+      });
+      assert.equal(imgOnlyRes.status, 200);
+      const lastImgCall = metaCalls[metaCalls.length - 1]?.body as {
+        type?: string;
+        image?: { link?: string; caption?: string };
+      };
+      assert.equal(lastImgCall?.type, 'image');
+      assert.equal(lastImgCall?.image?.link, 'https://res.cloudinary.com/demo/image/upload/v1/sample.jpg');
+      assert.equal(lastImgCall?.image?.caption, undefined);
+
+      // E5. Media-only PDF document accepted inside 24h CSW
+      const docOnlyRes = await fetch(`${baseUrl}/api/whatsapp/send-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          conversationId: convId,
+          customerPhone: '+255712999888',
+          mediaUrl: 'https://res.cloudinary.com/demo/raw/upload/v1/invoice.pdf',
+          mediaType: 'document',
+          filename: 'invoice.pdf',
+          messageMode: 'auto',
+          consentGranted: true,
+        }),
+      });
+      assert.equal(docOnlyRes.status, 200);
+      const lastDocCall = metaCalls[metaCalls.length - 1]?.body as {
+        type?: string;
+        document?: { link?: string; filename?: string };
+      };
+      assert.equal(lastDocCall?.type, 'document');
+      assert.equal(lastDocCall?.document?.filename, 'invoice.pdf');
+
+      // E6. Missing consent rejected
+      const noConsentRes = await fetch(`${baseUrl}/api/whatsapp/send-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          customerPhone: '+255799111222',
+          text: 'Hello!',
+          messageMode: 'auto',
+          consentGranted: false,
+        }),
+      });
+      assert.equal(noConsentRes.status, 400);
+      const noConsentJson = (await noConsentRes.json()) as { errorCode: string };
+      assert.equal(noConsentJson.errorCode, 'CONSENT_REQUIRED');
+
+      // E7. New customer outside 24h window with messageMode='auto' uses approved template with message text
+      const newCustRes = await fetch(`${baseUrl}/api/whatsapp/send-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner_tok' },
+        body: JSON.stringify({
+          businessId: 'biz_wa_1',
+          businessName: 'Kariakoo Traders',
+          customerPhone: '+255799333444',
+          customerName: 'Juma',
+          text: 'Habari Juma, oda yako ipo tayari.',
+          messageMode: 'auto',
+          consentGranted: true,
+          language: 'sw',
+        }),
+      });
+      assert.equal(newCustRes.status, 200);
+      const newCustJson = (await newCustRes.json()) as {
+        sent: boolean;
+        usedTemplate: boolean;
+        outsideServiceWindow: boolean;
+      };
+      assert.equal(newCustJson.sent, true);
+      assert.equal(newCustJson.usedTemplate, true);
+      assert.equal(newCustJson.outsideServiceWindow, true);
+      const lastTplCall = metaCalls[metaCalls.length - 1]?.body as {
+        type?: string;
+        template?: { name?: string };
+      };
+      assert.equal(lastTplCall?.type, 'template');
+      assert.equal(lastTplCall?.template?.name, 'nexora_customer_connect_update');
 
       // F. Retry failed message updates status to sent
       messagesById.set('wamsg_failed_seed', {

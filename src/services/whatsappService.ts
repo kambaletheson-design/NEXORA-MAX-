@@ -48,6 +48,7 @@ export interface SendShipmentWhatsAppResult {
   status?: WhatsAppMessageRecord['status'];
   templateName?: string;
   withinServiceWindow?: boolean;
+  usedTemplate?: boolean;
   errorCode?: string;
   error?: string;
   missingVars?: string[];
