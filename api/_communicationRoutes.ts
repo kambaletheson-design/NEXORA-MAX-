@@ -1148,6 +1148,37 @@ export function registerCommunicationRoutes(
       res.status(400).json({ ok: false, errorCode: 'BUSINESS_REQUIRED', error: 'businessId is required.' });
       return;
     }
+    if (!isSmsEnabled() && String(body.deliveryMode || '').trim() === 'sms_only') {
+      res.status(403).json({
+        ok: false,
+        sent: false,
+        disabled: true,
+        errorCode: 'SMS_CHANNEL_DISABLED',
+        error: 'SMS channel is temporarily disabled.',
+      });
+      return;
+    }
+    const generalWaEnabled =
+      String(ctx.deps?.whatsappEnv?.ENABLE_WHATSAPP_GENERAL_MESSAGING ?? process.env.ENABLE_WHATSAPP_GENERAL_MESSAGING ?? '')
+        .trim()
+        .toLowerCase() === 'true';
+    const isTrackingCategory =
+      category === 'tracking_link' ||
+      category === 'tracking_milestone' ||
+      relatedEntityType === 'shipment' ||
+      String(rawCategory).startsWith('shipment_') ||
+      String(rawCategory).startsWith('tracking_');
+    if (!generalWaEnabled && !isTrackingCategory) {
+      res.status(403).json({
+        ok: false,
+        sent: false,
+        disabled: true,
+        trackingOnlyMode: true,
+        errorCode: 'WHATSAPP_TRACKING_ONLY_MODE',
+        error: 'WhatsApp is temporarily restricted to NEXORA TRACK shipment tracking links only. Business notifications use NEXORA in-app and FCM push notifications.',
+      });
+      return;
+    }
     if (!whatsappText && !smsText) {
       res.status(400).json({ ok: false, errorCode: 'MESSAGE_REQUIRED', error: 'Message content is required.' });
       return;
@@ -1415,6 +1446,27 @@ export function registerCommunicationRoutes(
     const access = await verifyCommAccess(auth.token, auth.account.uid, existing.businessId);
     if (!access.ok) {
       res.status(access.status).json({ ok: false, errorCode: 'FORBIDDEN', error: access.error });
+      return;
+    }
+    const generalWaEnabledRetry =
+      String(ctx.deps?.whatsappEnv?.ENABLE_WHATSAPP_GENERAL_MESSAGING ?? process.env.ENABLE_WHATSAPP_GENERAL_MESSAGING ?? '')
+        .trim()
+        .toLowerCase() === 'true';
+    const isTrackingRetry =
+      existing.category === 'tracking_link' ||
+      existing.category === 'tracking_milestone' ||
+      existing.relatedEntityType === 'shipment' ||
+      String(existing.category || '').startsWith('shipment_') ||
+      String(existing.category || '').startsWith('tracking_');
+    if (!generalWaEnabledRetry && !isTrackingRetry) {
+      res.status(403).json({
+        ok: false,
+        sent: false,
+        disabled: true,
+        trackingOnlyMode: true,
+        errorCode: 'WHATSAPP_TRACKING_ONLY_MODE',
+        error: 'WhatsApp is temporarily restricted to NEXORA TRACK shipment tracking links only.',
+      });
       return;
     }
     if (existing.status === 'opted_out_blocked') {

@@ -273,6 +273,13 @@ interface AuthContextValue {
     paymentReminderDays?: number;
     salesDropThresholdPct?: number;
     timezone?: string;
+    language?: SupportedLanguage;
+    morningEnabled?: boolean;
+    morningTime?: string;
+    eveningEnabled?: boolean;
+    eveningTime?: string;
+    quietHours?: { enabled: boolean; start: string; end: string };
+    instantEvents?: NotificationPreferences['instantEvents'];
   }) => Promise<void>;
   generateDailyReportNow: (
     source?: DailyReportGenerationSource,
@@ -2027,6 +2034,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     paymentReminderDays?: number;
     salesDropThresholdPct?: number;
     timezone?: string;
+    language?: SupportedLanguage;
+    morningEnabled?: boolean;
+    morningTime?: string;
+    eveningEnabled?: boolean;
+    eveningTime?: string;
+    quietHours?: { enabled: boolean; start: string; end: string };
+    instantEvents?: NotificationPreferences['instantEvents'];
   }) => {
     if (!user || !activeBusiness) return;
     const effectiveBusiness =
@@ -2036,7 +2050,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await upsertNotificationPreferences({
       ownerId: activeBusiness.ownerId,
       business: effectiveBusiness,
-      language,
+      language: patch.language || language,
       enabled: patch.enabled,
       preferredTime: patch.preferredTime,
       pushEnabled: patch.pushEnabled,
@@ -2046,6 +2060,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       paymentReminderDays: patch.paymentReminderDays,
       salesDropThresholdPct: patch.salesDropThresholdPct,
       lastSentDate: notificationPreferences?.lastSentDate,
+      morningEnabled: patch.morningEnabled,
+      morningTime: patch.morningTime,
+      eveningEnabled: patch.eveningEnabled,
+      eveningTime: patch.eveningTime,
+      quietHours: patch.quietHours,
+      instantEvents: patch.instantEvents,
     });
   };
 

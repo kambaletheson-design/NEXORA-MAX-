@@ -248,17 +248,14 @@ service cloud.firestore {
 
     function isValidShipment(data, shipmentId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'cargoDescription', 'weightKg', 'origin', 'destination', 'deliveryFee', 'status', 'scheduledDate', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'shipmentName', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'createdAtIso', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'whatsappConsentGranted', 'whatsappConsentUpdatedAtIso', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'branchId', 'tripId', 'recipientConfirmCodeHash', 'customerConfirmedAt', 'customerConfirmationNote', 'shipmentType', 'gpsPrivacyMode', 'recipientUid', 'recipientEmail', 'senderDialCode', 'recipientDialCode', 'gpsDeviceId', 'gpsSourceType', 'accessTokenExpiresAtIso', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'shipmentName', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'createdAtIso', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'whatsappConsentGranted', 'whatsappConsentUpdatedAtIso', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'branchId', 'tripId', 'recipientConfirmCodeHash', 'customerConfirmedAt', 'customerConfirmationNote', 'shipmentType', 'gpsPrivacyMode', 'recipientUid', 'recipientEmail', 'senderDialCode', 'recipientDialCode', 'gpsDeviceId', 'gpsSourceType', 'accessTokenExpiresAtIso', 'pickupLocation', 'destinationLocation', 'pickupContactName', 'pickupContactPhone', 'deliveryType', 'packageCount', 'deliveryInstructions', 'photoUrl', 'requiresHub', 'suggestedHubId', 'hubOptional', 'createdAt', 'updatedAt'])
         && data.id == shipmentId && isValidId(shipmentId)
         && data.trackingCode is string && data.trackingCode.size() >= 2 && data.trackingCode.size() <= 64
         && (data.weightKg is int || data.weightKg is float) && data.weightKg > 0 && data.weightKg <= 10000000
         && isNum(data.deliveryFee) && isValidShipmentStatus(data.status)
-        && (!('originLat' in data) || isLat(data.originLat))
-        && (!('originLng' in data) || isLng(data.originLng))
-        && (!('destinationLat' in data) || isLat(data.destinationLat))
-        && (!('destinationLng' in data) || isLng(data.destinationLng))
-        && (!('currentLat' in data) || isLat(data.currentLat))
-        && (!('currentLng' in data) || isLng(data.currentLng))
+        && (!('originLat' in data) || isLat(data.originLat)) && (!('originLng' in data) || isLng(data.originLng))
+        && (!('destinationLat' in data) || isLat(data.destinationLat)) && (!('destinationLng' in data) || isLng(data.destinationLng))
+        && (!('currentLat' in data) || isLat(data.currentLat)) && (!('currentLng' in data) || isLng(data.currentLng))
         && (!('liveGpsEnabled' in data) || (data.liveGpsEnabled is bool && (data.liveGpsEnabled == false || (('gpsConsentGranted' in data) && data.gpsConsentGranted == true))))
         && (!('proofOfDelivery' in data) || (
           data.proofOfDelivery is map
@@ -282,11 +279,10 @@ service cloud.firestore {
 
     function isValidPublicShipment(data, trackingCode) {
       return data.keys().hasAll(['trackingCode', 'shipmentId', 'status', 'origin', 'destination', 'latestLocation', 'events', 'updatedAtIso', 'updatedAt'])
-        && data.keys().hasOnly(['trackingCode', 'shipmentId', 'status', 'origin', 'destination', 'latestLocation', 'estimatedDeliveryDate', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'liveGpsActive', 'lastGpsUpdateAt', 'gpsSpeedKmh', 'vehicleOperationalStatus', 'gpsSignalHealth', 'gpsAccessRequiresAuthorization', 'deliveredAt', 'customerConfirmed', 'customerConfirmedAt', 'events', 'updatedAtIso', 'updatedAt'])
+        && data.keys().hasOnly(['trackingCode', 'shipmentId', 'status', 'origin', 'destination', 'latestLocation', 'estimatedDeliveryDate', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'liveGpsActive', 'lastGpsUpdateAt', 'gpsSpeedKmh', 'vehicleOperationalStatus', 'gpsSignalHealth', 'gpsAccessRequiresAuthorization', 'deliveredAt', 'customerConfirmed', 'customerConfirmedAt', 'deliveryType', 'pickupSummary', 'destinationSummary', 'hubOptional', 'events', 'updatedAtIso', 'updatedAt'])
         && data.trackingCode == trackingCode && isValidCompositeId(trackingCode)
         && isValidShipmentStatus(data.status)
-        && (!('currentLat' in data) || isLat(data.currentLat))
-        && (!('currentLng' in data) || isLng(data.currentLng))
+        && (!('currentLat' in data) || isLat(data.currentLat)) && (!('currentLng' in data) || isLng(data.currentLng))
         && data.events is list && data.events.size() <= 25;
     }
 
@@ -751,7 +747,7 @@ service cloud.firestore {
           && (
             (
               (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics'))
-              && incoming().diff(existing()).affectedKeys().hasOnly(['shipmentName', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'whatsappConsentGranted', 'whatsappConsentUpdatedAtIso', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'branchId', 'tripId', 'customerConfirmedAt', 'customerConfirmationNote', 'recipientUid', 'recipientEmail', 'gpsDeviceId', 'gpsSourceType', 'gpsPrivacyMode', 'accessTokenExpiresAtIso', 'status', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['shipmentName', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'whatsappConsentGranted', 'whatsappConsentUpdatedAtIso', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'branchId', 'tripId', 'customerConfirmedAt', 'customerConfirmationNote', 'recipientUid', 'recipientEmail', 'gpsDeviceId', 'gpsSourceType', 'gpsPrivacyMode', 'accessTokenExpiresAtIso', 'pickupLocation', 'destinationLocation', 'deliveryType', 'packageCount', 'deliveryInstructions', 'photoUrl', 'requiresHub', 'suggestedHubId', 'hubOptional', 'status', 'updatedAt'])
             ) || (
               matchesDriverIdentity(existing())
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestLocation', 'currentLat', 'currentLng', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'tripId', 'updatedAt'])
@@ -1147,11 +1143,15 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    function notifPrefMutableKeys() {
+      return ['businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'monthlyExpenseBudget', 'expiryAlertDays', 'paymentReminderDays', 'salesDropThresholdPct', 'lastSentDate', 'morningEnabled', 'morningTime', 'lastMorningSentDate', 'eveningEnabled', 'eveningTime', 'lastEveningSentDate', 'quietHours', 'instantEvents', 'updatedAt'];
+    }
+
     match /notification_preferences/{prefId} {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'reports') || isAdminCore());
       allow create: if isVerifiedUser()
         && incoming().keys().hasAll(['id', 'ownerId', 'businessId', 'businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'ownerId', 'businessId', 'businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'monthlyExpenseBudget', 'expiryAlertDays', 'paymentReminderDays', 'salesDropThresholdPct', 'lastSentDate', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(notifPrefMutableKeys().concat(['id', 'ownerId', 'businessId', 'createdAt']))
         && incoming().id == prefId && prefId == (incoming().ownerId + '_' + incoming().businessId) && isValidCompositeId(prefId)
         && isSupportedCurrency(incoming().currency) && incoming().enabled is bool && incoming().pushEnabled is bool
         && matchesBusinessOwner(incoming()) && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'reports'))
@@ -1161,7 +1161,7 @@ service cloud.firestore {
           (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'reports'))
           && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
           && incoming().enabled is bool
-          && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'monthlyExpenseBudget', 'expiryAlertDays', 'paymentReminderDays', 'salesDropThresholdPct', 'lastSentDate', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(notifPrefMutableKeys())
         )
       );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
@@ -1957,21 +1957,29 @@ service cloud.firestore {
       allow delete: if canBizDelete();
     }
 
+    function isGpsAdapter(a) {
+      return a in ['teltonika_json', 'traccar_osmand', 'queclink_json', 'concox_json', 'custom_fleet_webhook', 'satellite_iot_iridium', 'satellite_iot_orbcomm', 'satellite_iot_swarm'];
+    }
+    function isGpsConnStatus(s) {
+      return s in ['online', 'gps_signal_lost', 'offline', 'disconnected'];
+    }
+    function gpsMutableKeys() {
+      return ['deviceName', 'providerId', 'assignedVehicleId', 'assignedVehicleReg', 'ingestTokenHash', 'tokenPreview', 'connectionStatus', 'lastCommunicationAtIso', 'lastValidFixAtIso', 'lastLat', 'lastLng', 'lastSpeedKmh', 'lastHeadingDeg', 'lastAccuracyMeters', 'batteryPct', 'gnssConstellation', 'satellitesCount', 'hdop', 'altitudeMeters', 'lastAnomalyReason', 'updatedAt'];
+    }
+    function isValidGpsCoords(d) {
+      return (!('lastLat' in d) || isLat(d.lastLat)) && (!('lastLng' in d) || isLng(d.lastLng));
+    }
+
     match /gps_devices/{deviceId} {
       allow read: if canBizRead('logistics');
       allow create: if isVerifiedUser()
         && incoming().id == deviceId && isValidCompositeId(deviceId)
         && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'adapter', 'deviceName', 'hardwareImeiOrSerial', 'ingestTokenHash', 'tokenPreview', 'connectionStatus', 'createdBy', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'providerId', 'adapter', 'deviceName', 'hardwareImeiOrSerial', 'assignedVehicleId', 'assignedVehicleReg', 'ingestTokenHash', 'tokenPreview', 'connectionStatus', 'lastCommunicationAtIso', 'lastValidFixAtIso', 'lastLat', 'lastLng', 'lastSpeedKmh', 'lastHeadingDeg', 'lastAccuracyMeters', 'batteryPct', 'gnssConstellation', 'satellitesCount', 'hdop', 'altitudeMeters', 'lastAnomalyReason', 'createdBy', 'createdAt', 'updatedAt'])
-        && incoming().adapter in ['teltonika_json', 'traccar_osmand', 'queclink_json', 'concox_json', 'custom_fleet_webhook', 'satellite_iot_iridium', 'satellite_iot_orbcomm', 'satellite_iot_swarm']
-        && incoming().connectionStatus in ['online', 'gps_signal_lost', 'offline', 'disconnected']
-        && (!('lastLat' in incoming()) || isLat(incoming().lastLat))
-        && (!('lastLng' in incoming()) || isLng(incoming().lastLng))
+        && incoming().keys().hasOnly(gpsMutableKeys().concat(['id', 'businessId', 'ownerId', 'adapter', 'hardwareImeiOrSerial', 'createdBy', 'createdAt']))
+        && isGpsAdapter(incoming().adapter) && isGpsConnStatus(incoming().connectionStatus) && isValidGpsCoords(incoming())
         && canLogisticsCreate(incoming());
-      allow update: if isVerifiedUser() && canBizUpdate('logistics', ['deviceName', 'providerId', 'assignedVehicleId', 'assignedVehicleReg', 'ingestTokenHash', 'tokenPreview', 'connectionStatus', 'lastCommunicationAtIso', 'lastValidFixAtIso', 'lastLat', 'lastLng', 'lastSpeedKmh', 'lastHeadingDeg', 'lastAccuracyMeters', 'batteryPct', 'gnssConstellation', 'satellitesCount', 'hdop', 'altitudeMeters', 'lastAnomalyReason', 'updatedAt'])
-        && incoming().connectionStatus in ['online', 'gps_signal_lost', 'offline', 'disconnected']
-        && (!('lastLat' in incoming()) || isLat(incoming().lastLat))
-        && (!('lastLng' in incoming()) || isLng(incoming().lastLng));
+      allow update: if isVerifiedUser() && canBizUpdate('logistics', gpsMutableKeys())
+        && isGpsConnStatus(incoming().connectionStatus) && isValidGpsCoords(incoming());
       allow delete: if canBizDelete();
     }
 
@@ -2112,42 +2120,15 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    match /whatsapp_messages/{messageId} {
-      allow read: if canWaRead();
-      allow write: if false;
+    function isWaColl(c) {
+      return c in ['whatsapp_messages', 'whatsapp_conversations', 'whatsapp_contacts', 'communication_logs', 'communication_preferences', 'communication_settings'];
     }
-
-    match /whatsapp_conversations/{conversationId} {
-      allow read: if canWaRead();
-      allow write: if false;
+    function isEacColl(c) {
+      return c in ['logistics_hubs', 'location_overrides', 'transport_companies'];
     }
-
-    match /whatsapp_webhook_events/{eventId} {
-      allow read, write: if false;
-    }
-
-    match /whatsapp_contacts/{contactId} {
-      allow read: if canWaRead();
-      allow write: if false;
-    }
-
-    match /communication_logs/{logId} {
-      allow read: if canWaRead();
-      allow write: if false;
-    }
-
-    match /communication_preferences/{prefId} {
-      allow read: if canWaRead();
-      allow write: if false;
-    }
-
-    match /communication_settings/{businessId} {
-      allow read: if canWaRead();
-      allow write: if false;
-    }
-
-    match /communication_webhook_events/{eventId} {
-      allow read, write: if false;
+    match /{coll}/{docId} {
+      allow read: if (isWaColl(coll) && canWaRead()) || (isEacColl(coll) && isSignedIn() && (resource == null || isAdmin() || resource.data.active == true || resource.data.status == 'active'));
+      allow write: if isEacColl(coll) && isAdmin() && isValidId(docId);
     }
 
     match /media_assets/{assetId} {
@@ -2203,5 +2184,6 @@ service cloud.firestore {
       );
       allow delete: if isVerifiedUser() && (request.auth.uid in existing().participantUids || isAdminCore());
     }
+
   }
 }

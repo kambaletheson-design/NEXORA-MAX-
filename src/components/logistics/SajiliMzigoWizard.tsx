@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
   ExternalLink,
+  Info,
   MapPin,
   MessageCircle,
   Package,
@@ -19,6 +21,22 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { CoordinateFieldGroup } from './PlaceCoordPicker';
+import { EastAfricaLocationPicker } from './EastAfricaLocationPicker';
+import {
+  classifyDeliveryType,
+  DELIVERY_SCOPE_TYPES,
+  isLocalDeliveryType,
+  suggestLogisticsHubs,
+  type DeliveryScopeType,
+  type StructuredLocation,
+} from '../../../shared/eastAfricaLocations';
+import {
+  mergeHubsWithDefaults,
+  subscribeLocationOverrides,
+  subscribeLogisticsHubs,
+  toLocationOverrideEngineList,
+} from '../../services/eastAfricaLogisticsService';
+import { uploadBlobToCloudinarySigned } from '../../services/cloudinaryMediaService';
 import {
   COUNTRY_DIAL_CODES,
   detectDefaultDialCode,
@@ -39,7 +57,11 @@ import {
   sendTrackingLinkWhatsAppApi,
   type SendShipmentWhatsAppResult,
 } from '../../services/whatsappService';
-import type { SupportedLanguage } from '../../types/domain';
+import type {
+  CustomLocationRecord,
+  LogisticsHubRecord,
+  SupportedLanguage,
+} from '../../types/domain';
 import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 
 interface SajiliMzigoWizardProps {
@@ -56,6 +78,15 @@ interface WizardDraftState {
   shipmentName: string;
   cargoDescription: string;
   weightKg: string;
+  packageCount: string;
+  deliveryInstructions: string;
+  photoUrl: string;
+  deliveryTypeOverride: DeliveryScopeType | '';
+  selectedHubId: string;
+  pickupLocation: StructuredLocation;
+  destinationLocation: StructuredLocation;
+  pickupContactName: string;
+  pickupContactPhone: string;
   origin: string;
   originLat: string;
   originLng: string;
@@ -81,12 +112,32 @@ interface WizardDraftState {
   whatsappConsentGranted: boolean;
 }
 
+const EMPTY_TZ_LOC: StructuredLocation = {
+  countryCode: 'TZ',
+  countryName: 'Tanzania',
+  region: '',
+  district: '',
+  city: '',
+  ward: '',
+  street: '',
+  isManualEntry: false,
+};
+
 function buildInitialDraft(defaultName: string): WizardDraftState {
   const dial = detectDefaultDialCode();
   return {
     shipmentName: '',
     cargoDescription: '',
     weightKg: '5',
+    packageCount: '1',
+    deliveryInstructions: '',
+    photoUrl: '',
+    deliveryTypeOverride: '',
+    selectedHubId: '',
+    pickupLocation: { ...EMPTY_TZ_LOC },
+    destinationLocation: { ...EMPTY_TZ_LOC },
+    pickupContactName: defaultName,
+    pickupContactPhone: '',
     origin: '',
     originLat: '',
     originLng: '',
@@ -137,6 +188,39 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
   } | null>(null);
   const [copiedKey, setCopiedKey] = useState<'code' | 'link' | null>(null);
   const [revoked, setRevoked] = useState(false);
+  const [hubRecords, setHubRecords] = useState<LogisticsHubRecord[]>([]);
+  const [locationOverrides, setLocationOverrides] = useState<CustomLocationRecord[]>([]);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open || !user) return;
+    const unsubHubs = subscribeLogisticsHubs({ includeInactive: false }, setHubRecords);
+    const unsubLocs = subscribeLocationOverrides({ includeInactive: false }, setLocationOverrides);
+    return () => {
+      unsubHubs();
+      unsubLocs();
+    };
+  }, [open, user]);
+
+  const overrideList = useMemo(() => toLocationOverrideEngineList(locationOverrides), [locationOverrides]);
+  const mergedHubs = useMemo(() => mergeHubsWithDefaults(hubRecords), [hubRecords]);
+  const autoDeliveryType = useMemo(
+    () => classifyDeliveryType(form.pickupLocation, form.destinationLocation),
+    [form.pickupLocation, form.destinationLocation],
+  );
+  const effectiveDeliveryType = (form.deliveryTypeOverride || autoDeliveryType) as DeliveryScopeType;
+  const isLocalDelivery = isLocalDeliveryType(effectiveDeliveryType);
+  const hubSuggestions = useMemo(
+    () =>
+      suggestLogisticsHubs({
+        pickup: form.pickupLocation,
+        destination: form.destinationLocation,
+        hubs: mergedHubs,
+        deliveryType: effectiveDeliveryType,
+      }),
+    [form.pickupLocation, form.destinationLocation, mergedHubs, effectiveDeliveryType],
+  );
 
   // Restore auto-saved draft on open
   useEffect(() => {
@@ -271,6 +355,17 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
         gpsConsentGranted: form.gpsConsentGranted,
         whatsappConsentGranted: form.whatsappConsentGranted,
         sendRecipientInvite: form.sendRecipientInvite,
+        pickupLocation: form.pickupLocation.region ? form.pickupLocation : undefined,
+        destinationLocation: form.destinationLocation.region ? form.destinationLocation : undefined,
+        pickupContactName: form.pickupContactName.trim() || undefined,
+        pickupContactPhone: form.pickupContactPhone.trim() || undefined,
+        deliveryType: effectiveDeliveryType,
+        packageCount: Math.max(1, Math.round(Number(form.packageCount) || 1)),
+        deliveryInstructions: form.deliveryInstructions.trim() || undefined,
+        photoUrl: form.photoUrl.trim() || undefined,
+        requiresHub: false,
+        hubOptional: true,
+        suggestedHubId: !isLocalDelivery ? (form.selectedHubId || hubSuggestions[0]?.hub.id || undefined) : undefined,
       });
 
       const routeLabel = `${form.origin.trim()} → ${form.destination.trim()}`;
@@ -640,7 +735,7 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                       className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                     />
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                     <div className="sm:col-span-2">
                       <label className="block font-semibold mb-1">{t('logistics.cargo')} *</label>
                       <input
@@ -649,6 +744,17 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                         value={form.cargoDescription}
                         onChange={(e) => setForm((f) => ({ ...f, cargoDescription: e.target.value }))}
                         placeholder={t('driverPortal.cargoDescPlaceholder')}
+                        className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">{t('eacLogistics.packageCountLabel')}</label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={form.packageCount}
+                        onChange={(e) => setForm((f) => ({ ...f, packageCount: e.target.value }))}
                         className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                       />
                     </div>
@@ -664,12 +770,117 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                       />
                     </div>
                   </div>
+                  <div>
+                    <label className="block font-semibold mb-1">{t('eacLogistics.deliveryInstructionsLabel')}</label>
+                    <textarea
+                      rows={2}
+                      value={form.deliveryInstructions}
+                      onChange={(e) => setForm((f) => ({ ...f, deliveryInstructions: e.target.value }))}
+                      placeholder={t('eacLogistics.deliveryInstructionsPlaceholder')}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                  </div>
+                  {/* Optional Shipment Photo via existing Cloudinary signed upload */}
+                  <div className="p-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Camera className="w-4 h-4 text-[#079B87] shrink-0" />
+                      <div className="text-[11px] truncate">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          {t('eacLogistics.shipmentPhotoLabel')}
+                        </span>
+                        {form.photoUrl && (
+                          <span className="ms-2 text-emerald-600 dark:text-emerald-400">
+                            {t('eacLogistics.photoUploadedBadge')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={photoInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file || !user?.uid) return;
+                          if (file.size > 5 * 1024 * 1024) {
+                            setError(t('eacLogistics.photoTooLargeError'));
+                            return;
+                          }
+                          setPhotoUploading(true);
+                          setError(null);
+                          try {
+                            const uploaded = await uploadBlobToCloudinarySigned({
+                              scope: 'marketplace_image',
+                              blob: file,
+                              mimeType: file.type || 'image/jpeg',
+                              fileName: file.name,
+                              expectedUid: user.uid,
+                              businessId: activeBusiness?.id,
+                            });
+                            setForm((f) => ({ ...f, photoUrl: uploaded.url }));
+                          } catch (err) {
+                            setError(getFriendlyErrorMessage(err));
+                          } finally {
+                            setPhotoUploading(false);
+                          }
+                        }}
+                      />
+                      {form.photoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setForm((f) => ({ ...f, photoUrl: '' }))}
+                          className="text-[11px] text-rose-600 hover:underline"
+                        >
+                          {t('common.delete')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={photoUploading}
+                        onClick={() => photoInputRef.current?.click()}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium disabled:opacity-50"
+                      >
+                        {photoUploading ? t('eacLogistics.uploadingPhoto') : t('eacLogistics.choosePhotoBtn')}
+                      </button>
+                    </div>
+                    {form.photoUrl && (
+                      <img
+                        src={form.photoUrl}
+                        alt={t('eacLogistics.shipmentPhotoLabel')}
+                        className="w-full max-h-32 object-cover rounded-lg mt-1 border border-slate-200 dark:border-slate-800"
+                      />
+                    )}
+                  </div>
                 </div>
               )}
 
-              {/* Step 2: Origin */}
+              {/* Step 2: Origin / Pickup (Structured EAC Location Picker) */}
               {step === 2 && (
                 <div className="space-y-3">
+                  <EastAfricaLocationPicker
+                    idPrefix="pickup"
+                    label={t('eacLogistics.pickupLocationTitle')}
+                    value={form.pickupLocation}
+                    overrides={overrideList}
+                    required
+                    onChange={(nextLoc, formatted) =>
+                      setForm((f) => ({
+                        ...f,
+                        pickupLocation: nextLoc,
+                        origin: formatted || f.origin,
+                      }))
+                    }
+                    onCoordsSuggested={(lat, lng) =>
+                      setForm((f) => ({
+                        ...f,
+                        originLat: f.originLat || String(lat),
+                        originLng: f.originLng || String(lng),
+                      }))
+                    }
+                  />
                   <div>
                     <label className="block font-semibold mb-1">{t('logistics.origin')} *</label>
                     <input
@@ -677,9 +888,30 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                       required
                       value={form.origin}
                       onChange={(e) => setForm((f) => ({ ...f, origin: e.target.value }))}
-                      placeholder="Dar es Salaam, Tanzania"
-                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      placeholder="Kariakoo, Dar es Salaam, Tanzania"
+                      className="w-full px-3 min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                     />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold mb-1">{t('eacLogistics.pickupContactName')}</label>
+                      <input
+                        type="text"
+                        value={form.pickupContactName}
+                        onChange={(e) => setForm((f) => ({ ...f, pickupContactName: e.target.value }))}
+                        className="w-full px-3 min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">{t('eacLogistics.pickupContactPhone')}</label>
+                      <input
+                        type="tel"
+                        value={form.pickupContactPhone}
+                        onChange={(e) => setForm((f) => ({ ...f, pickupContactPhone: e.target.value }))}
+                        placeholder="+255 7XX XXX XXX"
+                        className="w-full px-3 min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      />
+                    </div>
                   </div>
                   <CoordinateFieldGroup
                     label={t('logistics.originCoords')}
@@ -696,9 +928,30 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                 </div>
               )}
 
-              {/* Step 3: Destination */}
+              {/* Step 3: Destination + Auto-Detected Delivery Type & Optional Hub Suggestion */}
               {step === 3 && (
                 <div className="space-y-3">
+                  <EastAfricaLocationPicker
+                    idPrefix="dest"
+                    label={t('eacLogistics.destinationLocationTitle')}
+                    value={form.destinationLocation}
+                    overrides={overrideList}
+                    required
+                    onChange={(nextLoc, formatted) =>
+                      setForm((f) => ({
+                        ...f,
+                        destinationLocation: nextLoc,
+                        destination: formatted || f.destination,
+                      }))
+                    }
+                    onCoordsSuggested={(lat, lng) =>
+                      setForm((f) => ({
+                        ...f,
+                        destinationLat: f.destinationLat || String(lat),
+                        destinationLng: f.destinationLng || String(lng),
+                      }))
+                    }
+                  />
                   <div>
                     <label className="block font-semibold mb-1">{t('logistics.destination')} *</label>
                     <input
@@ -706,9 +959,62 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                       required
                       value={form.destination}
                       onChange={(e) => setForm((f) => ({ ...f, destination: e.target.value }))}
-                      placeholder="Nairobi, Kenya"
-                      className="w-full px-3 min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                      placeholder="Westlands, Nairobi, Kenya"
+                      className="w-full px-3 min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                     />
+                  </div>
+                  {/* Delivery Scope (auto-detected & editable) + Hub guidance */}
+                  <div className="p-3 rounded-xl border border-teal-200 dark:border-teal-900 bg-teal-50/70 dark:bg-teal-950/30 space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                      <div>
+                        <label className="block font-semibold text-teal-900 dark:text-teal-200 mb-1">
+                          {t('eacLogistics.deliveryTypeLabel')}
+                        </label>
+                        <select
+                          value={effectiveDeliveryType}
+                          onChange={(e) =>
+                            setForm((f) => ({
+                              ...f,
+                              deliveryTypeOverride: e.target.value as DeliveryScopeType,
+                            }))
+                          }
+                          className="w-full px-2.5 min-h-[38px] rounded-xl border border-teal-300 dark:border-teal-800 bg-white dark:bg-slate-900 text-xs font-medium"
+                        >
+                          {DELIVERY_SCOPE_TYPES.map((dt) => (
+                            <option key={dt} value={dt}>
+                              {t(`eacLogistics.deliveryTypes.${dt}`)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="text-[11px] text-teal-900 dark:text-teal-200 flex items-start gap-1.5">
+                        <Info className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#079B87]" />
+                        <span>
+                          {isLocalDelivery
+                            ? t('eacLogistics.directDeliveryNoHub')
+                            : t('eacLogistics.optionalHubHint')}
+                        </span>
+                      </div>
+                    </div>
+                    {!isLocalDelivery && hubSuggestions.length > 0 && (
+                      <div className="pt-1 border-t border-teal-200/70 dark:border-teal-800/60">
+                        <label className="block text-[11px] font-semibold text-teal-900 dark:text-teal-200 mb-1">
+                          {t('eacLogistics.suggestedHubLabel')}
+                        </label>
+                        <select
+                          value={form.selectedHubId}
+                          onChange={(e) => setForm((f) => ({ ...f, selectedHubId: e.target.value }))}
+                          className="w-full px-2.5 min-h-[36px] rounded-xl border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 text-xs"
+                        >
+                          <option value="">{t('eacLogistics.noHubDirectOption')}</option>
+                          {hubSuggestions.map((s) => (
+                            <option key={s.hub.id} value={s.hub.id}>
+                              {s.hub.name} ({s.hub.code}) — {s.reason}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
                   <CoordinateFieldGroup
                     label={t('logistics.destinationCoords')}

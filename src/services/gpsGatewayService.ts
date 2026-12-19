@@ -223,6 +223,17 @@ export async function registerPersonalShipmentWithInvite(params: {
   gpsConsentGranted: boolean;
   whatsappConsentGranted?: boolean;
   sendRecipientInvite: boolean;
+  pickupLocation?: Parameters<typeof createTrackedShipmentAtomic>[0]['pickupLocation'];
+  destinationLocation?: Parameters<typeof createTrackedShipmentAtomic>[0]['destinationLocation'];
+  pickupContactName?: string;
+  pickupContactPhone?: string;
+  deliveryType?: Parameters<typeof createTrackedShipmentAtomic>[0]['deliveryType'];
+  packageCount?: number;
+  deliveryInstructions?: string;
+  photoUrl?: string;
+  requiresHub?: boolean;
+  suggestedHubId?: string;
+  hubOptional?: boolean;
 }): Promise<{
   shipmentId: string;
   trackingCode: string;
@@ -263,6 +274,17 @@ export async function registerPersonalShipmentWithInvite(params: {
     recipientConfirmPin: params.recipientConfirmPin,
     gpsConsentGranted: params.gpsConsentGranted,
     whatsappConsentGranted: Boolean(params.whatsappConsentGranted),
+    pickupLocation: params.pickupLocation,
+    destinationLocation: params.destinationLocation,
+    pickupContactName: params.pickupContactName,
+    pickupContactPhone: params.pickupContactPhone,
+    deliveryType: params.deliveryType,
+    packageCount: params.packageCount,
+    deliveryInstructions: params.deliveryInstructions,
+    photoUrl: params.photoUrl,
+    requiresHub: params.requiresHub,
+    suggestedHubId: params.suggestedHubId,
+    hubOptional: params.hubOptional,
     liveGpsEnabled: false,
     publishPublicTracking: true,
     shipmentType: 'personal',

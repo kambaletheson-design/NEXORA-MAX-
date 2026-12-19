@@ -37,6 +37,22 @@ import {
   isNotificationCategoryEnabled,
   normalizePushLanguage,
 } from '../shared/pushNotificationEngine.js';
+import {
+  ALL_INSTANT_EVENT_TYPES,
+  DEFAULT_EVENING_TIME,
+  DEFAULT_MORNING_TIME,
+  buildEveningSummary,
+  buildInstantEventNotification,
+  buildMorningBriefing,
+  getLocalClockParts,
+  isDailySlotDue,
+  isInstantEventEnabled,
+  isQuietHoursActive,
+  shiftIsoDate,
+  type InstantEventType,
+  type InstantEventsConfig,
+  type QuietHoursConfig,
+} from '../shared/automatedNotificationsEngine.js';
 import { mergeSalesRecords, resolveSaleDateKey } from '../shared/salesAggregation.js';
 import { buildMessagingFcmNotification } from '../shared/messagingEngine.js';
 import { validateMarketplaceUploadRequest } from '../shared/marketplaceEngine.js';
@@ -4145,8 +4161,25 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         const timezone = String(pref.timezone || DEFAULT_TIMEZONE);
         const preferredTime = String(pref.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME);
         const lastSentDate = typeof pref.lastSentDate === 'string' ? pref.lastSentDate : undefined;
+        const morningCheck = isDailySlotDue({
+          enabled: pref.morningEnabled !== false,
+          targetTime: typeof pref.morningTime === 'string' ? pref.morningTime : DEFAULT_MORNING_TIME,
+          defaultTime: DEFAULT_MORNING_TIME,
+          timezone,
+          lastSentDate: typeof pref.lastMorningSentDate === 'string' ? pref.lastMorningSentDate : undefined,
+          now,
+        });
+        const eveningCheck = isDailySlotDue({
+          enabled: pref.eveningEnabled !== false,
+          targetTime: typeof pref.eveningTime === 'string' ? pref.eveningTime : DEFAULT_EVENING_TIME,
+          defaultTime: DEFAULT_EVENING_TIME,
+          timezone,
+          lastSentDate: typeof pref.lastEveningSentDate === 'string' ? pref.lastEveningSentDate : undefined,
+          now,
+        });
+        const dailyDue = isScheduleDue(preferredTime, timezone, lastSentDate, now);
 
-        if (!ownerId || !businessId || !isScheduleDue(preferredTime, timezone, lastSentDate, now)) {
+        if (!ownerId || !businessId || (!dailyDue && !morningCheck.due && !eveningCheck.due)) {
           continue;
         }
 
@@ -4161,10 +4194,15 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           continue;
         }
 
-        const effectiveTimezone = String(bizDoc.timezone || timezone || DEFAULT_TIMEZONE);
+        const effectiveTimezone = String(pref.timezone || bizDoc.timezone || DEFAULT_TIMEZONE);
         const effectiveCurrency = String(bizDoc.currency || pref.currency || 'USD') as SupportedCurrency;
-        const effectiveLang = normalizePushLanguage(bizDoc.language || pref.language) as SupportedLanguage;
+        const effectiveLang = normalizePushLanguage(pref.language || bizDoc.language) as SupportedLanguage;
         const effectiveBizName = String(bizDoc.name || pref.businessName || 'NEXORA Business');
+        const quietHours =
+          pref.quietHours && typeof pref.quietHours === 'object'
+            ? (pref.quietHours as QuietHoursConfig)
+            : undefined;
+        const quietActive = isQuietHoursActive(now, effectiveTimezone, quietHours);
 
         const ownerFilter = {
           compositeFilter: {
@@ -4191,6 +4229,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           existingNotifDocs,
           stockMovementDocs,
           existingWeeklyDocs,
+          ordersDocs,
         ] = await Promise.all([
           runStructuredQuery({ from: [{ collectionId: 'products' }], where: ownerFilter }),
           runStructuredQuery(
@@ -4209,6 +4248,16 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           runStructuredQuery({ from: [{ collectionId: 'business_notifications' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'stock_movements' }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: 'weekly_business_reports' }], where: ownerFilter }),
+          runStructuredQuery({
+            from: [{ collectionId: 'marketplace_orders' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'sellerBusinessId' },
+                op: 'EQUAL',
+                value: { stringValue: businessId },
+              },
+            },
+          }),
         ]);
 
         const mergedSales = mergeSalesRecords(
@@ -4633,20 +4682,281 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           }
         }
 
+        // Build real-data Morning (07:00 default) & Evening (20:00 default) briefings idempotently
+        const localClock = getLocalClockParts(now, effectiveTimezone);
+        const yesterdayKey = shiftIsoDate(localClock.dateKey, -1);
+        const extractLocalDateKey = (rawVal: unknown): string => {
+          const s = typeof rawVal === 'string' ? rawVal.trim() : '';
+          if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+          if (!s) return '';
+          const parsed = new Date(s);
+          if (Number.isNaN(parsed.getTime())) return '';
+          return getLocalClockParts(parsed, effectiveTimezone).dateKey;
+        };
+
+        const activeDebts = bizDebtsList.filter((d) => {
+          const rem = Number(d.remainingBalance ?? 0);
+          return d.status !== 'paid' && rem > 0.005;
+        });
+        const outstandingDebtTotal = activeDebts.reduce(
+          (acc, d) => acc + Number(d.remainingBalance ?? 0),
+          0,
+        );
+        const reminderWindowDate = shiftIsoDate(
+          localClock.dateKey,
+          Math.max(1, Number(pref.paymentReminderDays ?? 3)),
+        );
+        const overdueDebtsCount = activeDebts.filter(
+          (d) => typeof d.dueDate === 'string' && d.dueDate.length >= 10 && d.dueDate.slice(0, 10) < localClock.dateKey,
+        ).length;
+        const approachingDebtsCount = activeDebts.filter(
+          (d) =>
+            typeof d.dueDate === 'string' &&
+            d.dueDate.length >= 10 &&
+            d.dueDate.slice(0, 10) >= localClock.dateKey &&
+            d.dueDate.slice(0, 10) <= reminderWindowDate,
+        ).length;
+        const pendingOrdersCount = ordersDocs.filter((o) => {
+          const st = String(o.data.status || '').toLowerCase();
+          return st === 'pending' || st === 'new' || st === 'awaiting_confirmation' || st === 'processing';
+        }).length;
+        const ordersTodayCount = ordersDocs.filter(
+          (o) => extractLocalDateKey(o.data.createdAt || o.data.orderDate) === localClock.dateKey,
+        ).length;
+        const activeShipmentsCount = shipmentsDocs.filter((s) => {
+          const st = String(s.data.status || '').toLowerCase();
+          return st !== 'delivered' && st !== 'cancelled' && st !== 'returned';
+        }).length;
+        const delayedShipmentsCount = shipmentsDocs.filter((s) => {
+          const st = String(s.data.status || '').toLowerCase();
+          return st === 'delayed' || st === 'exception' || st === 'failed_delivery';
+        }).length;
+        const shipmentsUpdatedToday = shipmentsDocs.filter(
+          (s) => extractLocalDateKey(s.data.updatedAt || s.data.createdAt) === localClock.dateKey,
+        ).length;
+        const stockMovementsToday = bizStockMovementsList.filter(
+          (m) => extractLocalDateKey((m as { createdAt?: unknown; date?: unknown }).date || (m as { createdAt?: unknown }).createdAt) === localClock.dateKey,
+        ).length;
+        const debtPaymentsToday = bizDebtPaymentsList.filter(
+          (p) => extractLocalDateKey((p as { paymentDate?: unknown; createdAt?: unknown }).paymentDate || (p as { createdAt?: unknown }).createdAt) === localClock.dateKey,
+        );
+        const debtPaymentsReceivedToday = debtPaymentsToday.reduce(
+          (acc, p) => acc + Number((p as { amount?: unknown }).amount || 0),
+          0,
+        );
+        const prevSalesItems = mergedSales.filter(
+          (s) => extractLocalDateKey(s.saleDate || s.createdAt) === yesterdayKey,
+        );
+        const todaySalesItems = mergedSales.filter(
+          (s) => extractLocalDateKey(s.saleDate || s.createdAt) === localClock.dateKey,
+        );
+        const todayExpensesItems = bizExpensesList.filter(
+          (e) => extractLocalDateKey(e.expenseDate || e.createdAt) === localClock.dateKey,
+        );
+
+        const briefingPushCandidates: Array<{
+          id: string;
+          ownerId: string;
+          businessId: string;
+          businessName: string;
+          reportId: string;
+          reportDate: string;
+          category: 'daily_summary';
+          severity: 'info' | 'warning' | 'critical';
+          priority: 'low' | 'medium' | 'high';
+          title: string;
+          message: string;
+          route: string;
+          isRead: boolean;
+          pushDelivered: boolean;
+          pushBodyOverride: string;
+          fingerprint: string;
+        }> = [];
+        const prefDateUpdates: Record<string, { stringValue: string }> = {};
+        const prefMaskPaths: string[] = [];
+
+        if (morningCheck.due) {
+          const morningBrief = buildMorningBriefing({
+            businessId,
+            businessName: effectiveBizName,
+            currency: effectiveCurrency,
+            language: effectiveLang,
+            reportDate: localClock.dateKey,
+            previousDate: yesterdayKey,
+            previousDaySalesTotal:
+              mergedSales.length === 0
+                ? null
+                : prevSalesItems.reduce((acc, s) => acc + Number(s.totalAmount ?? 0), 0),
+            previousDaySalesCount: prevSalesItems.length,
+            outstandingDebtTotal,
+            outstandingDebtCount: activeDebts.length,
+            approachingDebtsCount,
+            overdueDebtsCount,
+            lowStockCount: metrics.lowStockProducts.length,
+            outOfStockCount: metrics.outOfStockCount,
+            pendingOrdersCount,
+            activeShipmentsCount,
+            delayedShipmentsCount,
+          });
+          if (!existingNotifMap.has(morningBrief.id)) {
+            writes.push({
+              update: {
+                name: `${baseDocPath}/business_notifications/${morningBrief.id}`,
+                fields: (
+                  toFirestoreValue({
+                    id: morningBrief.id,
+                    ownerId,
+                    businessId,
+                    businessName: effectiveBizName,
+                    reportId,
+                    reportDate: morningBrief.reportDate,
+                    reportPeriod: `morning:${morningBrief.reportDate}`,
+                    category: morningBrief.category,
+                    severity: morningBrief.severity,
+                    priority: morningBrief.priority,
+                    status: 'active',
+                    title: morningBrief.title,
+                    message: morningBrief.message,
+                    route: morningBrief.route,
+                    fingerprint: morningBrief.fingerprint,
+                    isRead: false,
+                    pushDelivered: false,
+                  }).mapValue as { fields: Record<string, unknown> }
+                ).fields,
+              },
+              updateTransforms: [
+                { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+            });
+            briefingPushCandidates.push({
+              id: morningBrief.id,
+              ownerId,
+              businessId,
+              businessName: effectiveBizName,
+              reportId,
+              reportDate: morningBrief.reportDate,
+              category: 'daily_summary',
+              severity: morningBrief.severity,
+              priority: morningBrief.priority,
+              title: morningBrief.title,
+              message: morningBrief.message,
+              route: morningBrief.route,
+              isRead: false,
+              pushDelivered: false,
+              pushBodyOverride: morningBrief.pushBody,
+              fingerprint: morningBrief.fingerprint,
+            });
+          }
+          prefDateUpdates.lastMorningSentDate = { stringValue: localClock.dateKey };
+          prefMaskPaths.push('lastMorningSentDate');
+        }
+
+        if (eveningCheck.due) {
+          const eveningBrief = buildEveningSummary({
+            businessId,
+            businessName: effectiveBizName,
+            currency: effectiveCurrency,
+            language: effectiveLang,
+            reportDate: localClock.dateKey,
+            salesTotal:
+              mergedSales.length === 0
+                ? null
+                : todaySalesItems.reduce((acc, s) => acc + Number(s.totalAmount ?? 0), 0),
+            salesCount: todaySalesItems.length,
+            expensesTotal:
+              bizExpensesList.length === 0
+                ? null
+                : todayExpensesItems.reduce((acc, e) => acc + Number(e.amount ?? 0), 0),
+            expensesCount: todayExpensesItems.length,
+            debtPaymentsReceivedToday,
+            debtPaymentsCountToday: debtPaymentsToday.length,
+            outstandingDebtTotal,
+            lowStockCount: metrics.lowStockProducts.length,
+            stockMovementsToday,
+            ordersTodayCount,
+            shipmentsUpdatedToday,
+          });
+          if (!existingNotifMap.has(eveningBrief.id)) {
+            writes.push({
+              update: {
+                name: `${baseDocPath}/business_notifications/${eveningBrief.id}`,
+                fields: (
+                  toFirestoreValue({
+                    id: eveningBrief.id,
+                    ownerId,
+                    businessId,
+                    businessName: effectiveBizName,
+                    reportId,
+                    reportDate: eveningBrief.reportDate,
+                    reportPeriod: `evening:${eveningBrief.reportDate}`,
+                    category: eveningBrief.category,
+                    severity: eveningBrief.severity,
+                    priority: eveningBrief.priority,
+                    status: 'active',
+                    title: eveningBrief.title,
+                    message: eveningBrief.message,
+                    route: eveningBrief.route,
+                    fingerprint: eveningBrief.fingerprint,
+                    isRead: false,
+                    pushDelivered: false,
+                  }).mapValue as { fields: Record<string, unknown> }
+                ).fields,
+              },
+              updateTransforms: [
+                { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+            });
+            briefingPushCandidates.push({
+              id: eveningBrief.id,
+              ownerId,
+              businessId,
+              businessName: effectiveBizName,
+              reportId,
+              reportDate: eveningBrief.reportDate,
+              category: 'daily_summary',
+              severity: eveningBrief.severity,
+              priority: eveningBrief.priority,
+              title: eveningBrief.title,
+              message: eveningBrief.message,
+              route: eveningBrief.route,
+              isRead: false,
+              pushDelivered: false,
+              pushBodyOverride: eveningBrief.pushBody,
+              fingerprint: eveningBrief.fingerprint,
+            });
+          }
+          prefDateUpdates.lastEveningSentDate = { stringValue: localClock.dateKey };
+          prefMaskPaths.push('lastEveningSentDate');
+        }
+
+        if (prefMaskPaths.length > 0) {
+          writes.push({
+            update: {
+              name: `${baseDocPath}/notification_preferences/${prefItem.id}`,
+              fields: prefDateUpdates,
+            },
+            updateMask: { fieldPaths: prefMaskPaths },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+
         const commitOk = await commitWritesChunked(writes);
 
         if (commitOk) {
           processed += 1;
           const prefCats = (pref.categories || {}) as Record<string, boolean>;
-          const pushCandidates = [...reconcilePlan.toCreate, ...reconcilePlan.toUpdate]
-            .filter(
+          const pushCandidates: Array<BusinessNotification & { pushBodyOverride?: string }> = [
+            ...briefingPushCandidates,
+            ...[...reconcilePlan.toCreate, ...reconcilePlan.toUpdate].filter(
               (n) =>
                 !n.isRead &&
                 !n.pushDelivered &&
                 isNotificationCategoryEnabled(n.category, prefCats) &&
                 (n.severity === 'critical' || n.severity === 'warning' || n.severity === 'upcoming'),
-            )
-            .slice(0, 5);
+            ),
+          ].slice(0, 5);
 
           if (pushCandidates.length === 0 && dailyNotifs[0]) {
             const prevDaily = existingNotifMap.get(dailyNotifs[0].id);
@@ -4674,7 +4984,35 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             }
           }
 
-          if (pref.pushEnabled && pushCandidates.length > 0) {
+          if (pref.pushEnabled && pushCandidates.length > 0 && quietActive) {
+            const qWrites = pushCandidates.map((cand) => {
+              const qLogId = `dlog_${cand.id.slice(0, 58)}_quiet_${Date.now()}`;
+              return {
+                update: {
+                  name: `${baseDocPath}/notification_delivery_logs/${qLogId}`,
+                  fields: (
+                    toFirestoreValue({
+                      id: qLogId,
+                      ownerId,
+                      businessId,
+                      notificationId: cand.id,
+                      category: cand.category,
+                      title: cand.title.slice(0, 140),
+                      body: cand.message.slice(0, 500),
+                      route: cand.route,
+                      totalTargets: 0,
+                      successCount: 0,
+                      prunedCount: 0,
+                      failedCount: 0,
+                      status: 'skipped_quiet_hours',
+                    }).mapValue as { fields: Record<string, unknown> }
+                  ).fields,
+                },
+                updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+              };
+            });
+            await commitWritesChunked(qWrites);
+          } else if (pref.pushEnabled && pushCandidates.length > 0) {
             const tokenDocs = await runStructuredQuery({
               from: [{ collectionId: 'fcm_tokens' }],
               where: {
@@ -4712,7 +5050,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                     ...cand,
                     businessName: cand.businessName || effectiveBizName,
                   },
-                  pushBodyOverride: matchingRem?.pushBody,
+                  pushBodyOverride: (cand as { pushBodyOverride?: string }).pushBodyOverride || matchingRem?.pushBody,
                   language: effectiveLang,
                 });
 
@@ -5268,6 +5606,352 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
 
   app.post('/api/notifications/send-push', idempotencyGuard.middleware('push'), handleSendPush);
   app.post('/api/notifications/send', idempotencyGuard.middleware('push'), handleSendPush);
+
+  // Instant event-driven notification endpoint (debt payment, low stock, new order, shipment change, debt deadline, important activity)
+  app.post('/api/notifications/event', async (req: Request, res: Response) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({ ok: false, error: 'Authentication required.' });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      const verified = await verifyFirebaseIdToken(idToken);
+      if (!verified) {
+        res.status(401).json({ ok: false, error: 'Invalid or expired Firebase ID token.' });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ ok: false, error: 'Verified active account required.' });
+        return;
+      }
+
+      const raw = (req.body || {}) as Record<string, unknown>;
+      const businessId = String(raw.businessId || '').trim().slice(0, 128);
+      const eventType = String(raw.eventType || '').trim() as InstantEventType;
+      const entityId = String(raw.entityId || '').trim().slice(0, 80);
+      if (!businessId || !entityId || !ALL_INSTANT_EVENT_TYPES.includes(eventType)) {
+        res.status(400).json({ ok: false, error: 'Valid businessId, eventType, and entityId are required.' });
+        return;
+      }
+
+      const rawSa =
+        process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';
+      if (!rawSa.trim()) {
+        res.status(200).json({
+          ok: true,
+          pushStatus: 'server_unconfigured',
+          sentCount: 0,
+          message: 'In-app notification retained; FCM server credentials are not configured on this host.',
+        });
+        return;
+      }
+
+      const accessToken = await mintGoogleServiceAccessToken(rawSa.trim());
+      if (!accessToken) {
+        res.status(503).json({ ok: false, pushStatus: 'server_auth_failed', sentCount: 0 });
+        return;
+      }
+
+      const baseDocPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId || '(default)'}/documents`;
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+
+      const bizRes = await fetch(`${`https://firestore.googleapis.com/v1/${baseDocPath}/businesses/${encodeURIComponent(businessId)}`}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!bizRes.ok) {
+        res.status(404).json({ ok: false, error: 'Business workspace not found.' });
+        return;
+      }
+      const bizDoc = decodeFirestoreFields(((await bizRes.json()) as { fields?: Record<string, Record<string, unknown>> }).fields);
+      const ownerId = String(bizDoc.ownerId || '');
+      if (!ownerId) {
+        res.status(404).json({ ok: false, error: 'Business owner missing.' });
+        return;
+      }
+
+      // Authorize caller (owner or active member of businessId)
+      let authorized = ownerId === verified.uid;
+      if (!authorized) {
+        const memberRes = await fetch(
+          `https://firestore.googleapis.com/v1/${baseDocPath}:runQuery`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'business_members' }],
+                where: {
+                  compositeFilter: {
+                    op: 'AND',
+                    filters: [
+                      { fieldFilter: { field: { fieldPath: 'businessId' }, op: 'EQUAL', value: { stringValue: businessId } } },
+                      { fieldFilter: { field: { fieldPath: 'userId' }, op: 'EQUAL', value: { stringValue: verified.uid } } },
+                    ],
+                  },
+                },
+                limit: 1,
+              },
+            }),
+          },
+        );
+        if (memberRes.ok) {
+          const rows = (await memberRes.json()) as Array<{ document?: { fields?: Record<string, Record<string, unknown>> } }>;
+          const m = rows.find((r) => r.document)?.document;
+          if (m) {
+            const mData = decodeFirestoreFields(m.fields);
+            authorized = mData.status !== 'removed' && mData.status !== 'suspended';
+          }
+        }
+      }
+      if (!authorized) {
+        res.status(403).json({ ok: false, error: 'Not authorized to send events for this business.' });
+        return;
+      }
+
+      const prefDocId = `${ownerId}_${businessId}`;
+      const prefRes = await fetch(
+        `https://firestore.googleapis.com/v1/${baseDocPath}/notification_preferences/${encodeURIComponent(prefDocId)}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      const prefData = prefRes.ok
+        ? decodeFirestoreFields(((await prefRes.json()) as { fields?: Record<string, Record<string, unknown>> }).fields)
+        : {};
+
+      const lang = String(prefData.language || bizDoc.language || raw.language || 'sw');
+      const currency = String(bizDoc.currency || prefData.currency || raw.currency || 'TZS');
+      const businessName = String(bizDoc.name || raw.businessName || 'NEXORA');
+      const timezone = String(prefData.timezone || bizDoc.timezone || DEFAULT_TIMEZONE);
+      const now = new Date();
+      const clock = getLocalClockParts(now, timezone);
+
+      const built = buildInstantEventNotification({
+        businessId,
+        businessName,
+        eventType,
+        entityId,
+        dedupeKey: typeof raw.dedupeKey === 'string' ? raw.dedupeKey : undefined,
+        language: lang,
+        currency,
+        amount: typeof raw.amount === 'number' && Number.isFinite(raw.amount) ? raw.amount : undefined,
+        customerName: typeof raw.customerName === 'string' ? raw.customerName.slice(0, 120) : undefined,
+        productName: typeof raw.productName === 'string' ? raw.productName.slice(0, 120) : undefined,
+        quantity: typeof raw.quantity === 'number' && Number.isFinite(raw.quantity) ? raw.quantity : undefined,
+        minStockLevel: typeof raw.minStockLevel === 'number' && Number.isFinite(raw.minStockLevel) ? raw.minStockLevel : undefined,
+        orderNumber: typeof raw.orderNumber === 'string' ? raw.orderNumber.slice(0, 64) : undefined,
+        trackingCode: typeof raw.trackingCode === 'string' ? raw.trackingCode.slice(0, 64) : undefined,
+        statusLabel: typeof raw.statusLabel === 'string' ? raw.statusLabel.slice(0, 80) : undefined,
+        dueDate: typeof raw.dueDate === 'string' ? raw.dueDate.slice(0, 20) : undefined,
+        detail: typeof raw.detail === 'string' ? raw.detail.slice(0, 320) : undefined,
+        route:
+          typeof raw.route === 'string' && raw.route.startsWith('/') && !raw.route.startsWith('//') && !raw.route.includes('://')
+            ? raw.route.slice(0, 180)
+            : undefined,
+      });
+
+      // Check existing doc for strict idempotency
+      const existingCheck = await fetch(
+        `https://firestore.googleapis.com/v1/${baseDocPath}/business_notifications/${encodeURIComponent(built.id)}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+      if (existingCheck.ok) {
+        const exData = decodeFirestoreFields(((await existingCheck.json()) as { fields?: Record<string, Record<string, unknown>> }).fields);
+        if (exData.pushDelivered === true) {
+          res.json({ ok: true, notificationId: built.id, duplicate: true, pushStatus: 'duplicate', sentCount: 0 });
+          return;
+        }
+      }
+
+      // Check user's instantEvents preference
+      const instantConfig =
+        prefData.instantEvents && typeof prefData.instantEvents === 'object'
+          ? (prefData.instantEvents as InstantEventsConfig)
+          : undefined;
+      if (!isInstantEventEnabled(eventType, instantConfig)) {
+        res.json({ ok: true, notificationId: built.id, pushStatus: 'disabled', sentCount: 0 });
+        return;
+      }
+
+      // Always persist in-app notification record so user can read later
+      await fetch(
+        `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents:commit`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+          body: JSON.stringify({
+            writes: [
+              {
+                update: {
+                  name: `${baseDocPath}/business_notifications/${built.id}`,
+                  fields: (
+                    toFirestoreValue({
+                      id: built.id,
+                      ownerId,
+                      businessId,
+                      businessName,
+                      reportId: `evt_${clock.dateKey.replace(/-/g, '')}`,
+                      reportDate: clock.dateKey,
+                      category: built.category,
+                      severity: built.severity,
+                      priority: built.priority,
+                      status: 'active',
+                      title: built.title,
+                      message: built.message,
+                      route: built.route,
+                      fingerprint: built.fingerprint,
+                      isRead: false,
+                      pushDelivered: false,
+                    }).mapValue as { fields: Record<string, unknown> }
+                  ).fields,
+                },
+                updateTransforms: [
+                  { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                  { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+                ],
+              },
+            ],
+          }),
+        },
+      );
+
+      // Respect quiet hours for FCM push (in-app alert is already saved)
+      const quietHours =
+        prefData.quietHours && typeof prefData.quietHours === 'object'
+          ? (prefData.quietHours as QuietHoursConfig)
+          : undefined;
+      if (isQuietHoursActive(now, timezone, quietHours)) {
+        res.json({ ok: true, notificationId: built.id, pushStatus: 'quiet_hours', sentCount: 0 });
+        return;
+      }
+
+      if (prefData.pushEnabled === false) {
+        res.json({ ok: true, notificationId: built.id, pushStatus: 'push_disabled', sentCount: 0 });
+        return;
+      }
+
+      const tokenRes = await fetch(`https://firestore.googleapis.com/v1/${baseDocPath}:runQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'fcm_tokens' }],
+            where: {
+              compositeFilter: {
+                op: 'AND',
+                filters: [
+                  { fieldFilter: { field: { fieldPath: 'ownerId' }, op: 'EQUAL', value: { stringValue: ownerId } } },
+                  { fieldFilter: { field: { fieldPath: 'enabled' }, op: 'EQUAL', value: { booleanValue: true } } },
+                ],
+              },
+            },
+          },
+        }),
+      });
+      const tokenRows = tokenRes.ok
+        ? ((await tokenRes.json()) as Array<{ document?: { name?: string; fields?: Record<string, Record<string, unknown>> } }>)
+        : [];
+      const activeTokens = tokenRows
+        .filter((r) => r.document?.name)
+        .map((r) => {
+          const data = decodeFirestoreFields(r.document!.fields);
+          return { id: r.document!.name!.split('/').pop() || '', token: String(data.token || '') };
+        })
+        .filter((t) => t.token.length >= 10);
+
+      if (activeTokens.length === 0) {
+        res.json({ ok: true, notificationId: built.id, pushStatus: 'no_devices', sentCount: 0 });
+        return;
+      }
+
+      const branded = buildBrandedFcmPayload({
+        notification: {
+          id: built.id,
+          businessId,
+          businessName,
+          category: built.category,
+          severity: built.severity,
+          title: built.title,
+          message: built.message,
+          route: built.route,
+          reportDate: clock.dateKey,
+          fingerprint: built.fingerprint,
+        },
+        language: normalizePushLanguage(lang) as SupportedLanguage,
+      });
+
+      let sentCount = 0;
+      let failedCount = 0;
+      const prunedIds: string[] = [];
+
+      for (const tok of activeTokens.slice(0, 25)) {
+        const fcmRes = await fetch(
+          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+            body: JSON.stringify({
+              message: {
+                token: tok.token,
+                notification: { title: branded.title, body: branded.body },
+                data: branded.data,
+                webpush: {
+                  notification: { title: branded.title, body: branded.body, icon: branded.icon, tag: branded.tag },
+                  fcm_options: { link: branded.route },
+                },
+              },
+            }),
+          },
+        );
+        if (fcmRes.ok) {
+          sentCount += 1;
+        } else {
+          failedCount += 1;
+          const errText = await fcmRes.text().catch(() => '');
+          if (classifyFcmErrorDisposal(fcmRes.status, errText).disposition === 'prune_token') {
+            prunedIds.push(tok.id);
+          }
+        }
+      }
+
+      const postWrites: Array<Record<string, unknown>> = [
+        ...(sentCount > 0
+          ? [
+              {
+                update: {
+                  name: `${baseDocPath}/business_notifications/${built.id}`,
+                  fields: { pushDelivered: { booleanValue: true } },
+                },
+                updateMask: { fieldPaths: ['pushDelivered'] },
+                updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+              },
+            ]
+          : []),
+        ...prunedIds.map((tokId) => ({ delete: `${baseDocPath}/fcm_tokens/${tokId}` })),
+      ];
+      if (postWrites.length > 0) {
+        await fetch(
+          `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents:commit`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+            body: JSON.stringify({ writes: postWrites }),
+          },
+        );
+      }
+
+      res.json({
+        ok: true,
+        notificationId: built.id,
+        pushStatus: sentCount > 0 ? (failedCount > 0 ? 'partial' : 'sent') : 'failed',
+        sentCount,
+        failedCount,
+        prunedCount: prunedIds.length,
+      });
+    } catch (err) {
+      console.error('Instant notification event error:', err instanceof Error ? err.message : 'unknown');
+      res.status(500).json({ ok: false, error: 'Failed to process instant notification event.' });
+    }
+  });
 
   app.post('/api/security/evaluate', idempotencyGuard.middleware('security-evaluate'), async (req: Request, res: Response) => {
     try {

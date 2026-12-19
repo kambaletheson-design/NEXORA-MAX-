@@ -215,6 +215,16 @@ export async function upsertNotificationPreferences(params: {
   paymentReminderDays?: number;
   salesDropThresholdPct?: number;
   lastSentDate?: string;
+  morningEnabled?: boolean;
+  morningTime?: string;
+  eveningEnabled?: boolean;
+  eveningTime?: string;
+  quietHours?: {
+    enabled: boolean;
+    start: string;
+    end: string;
+  };
+  instantEvents?: NotificationPreferences['instantEvents'];
 }): Promise<NotificationPreferences> {
   assertVerifiedUser();
 
@@ -296,6 +306,55 @@ export async function upsertNotificationPreferences(params: {
   if (params.lastSentDate) {
     basePayload.lastSentDate = params.lastSentDate.slice(0, 16);
   }
+  const sanitizeTime = (val: unknown, fallback: string) =>
+    typeof val === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(val.trim()) ? val.trim() : fallback;
+
+  if (typeof params.morningEnabled === 'boolean') {
+    basePayload.morningEnabled = params.morningEnabled;
+  } else if (typeof existingData?.morningEnabled === 'boolean') {
+    basePayload.morningEnabled = existingData.morningEnabled;
+  }
+  if (params.morningTime !== undefined) {
+    basePayload.morningTime = sanitizeTime(params.morningTime, '07:00');
+  } else if (typeof existingData?.morningTime === 'string') {
+    basePayload.morningTime = sanitizeTime(existingData.morningTime, '07:00');
+  }
+  if (typeof params.eveningEnabled === 'boolean') {
+    basePayload.eveningEnabled = params.eveningEnabled;
+  } else if (typeof existingData?.eveningEnabled === 'boolean') {
+    basePayload.eveningEnabled = existingData.eveningEnabled;
+  }
+  if (params.eveningTime !== undefined) {
+    basePayload.eveningTime = sanitizeTime(params.eveningTime, '20:00');
+  } else if (typeof existingData?.eveningTime === 'string') {
+    basePayload.eveningTime = sanitizeTime(existingData.eveningTime, '20:00');
+  }
+  if (params.quietHours && typeof params.quietHours === 'object') {
+    basePayload.quietHours = {
+      enabled: Boolean(params.quietHours.enabled),
+      start: sanitizeTime(params.quietHours.start, '22:00'),
+      end: sanitizeTime(params.quietHours.end, '06:00'),
+    };
+  } else if (existingData?.quietHours && typeof existingData.quietHours === 'object') {
+    const qh = existingData.quietHours as Record<string, unknown>;
+    basePayload.quietHours = {
+      enabled: Boolean(qh.enabled),
+      start: sanitizeTime(qh.start, '22:00'),
+      end: sanitizeTime(qh.end, '06:00'),
+    };
+  }
+  if (params.instantEvents && typeof params.instantEvents === 'object') {
+    basePayload.instantEvents = {
+      debt_payment_received: params.instantEvents.debt_payment_received !== false,
+      low_stock_reached: params.instantEvents.low_stock_reached !== false,
+      new_order_received: params.instantEvents.new_order_received !== false,
+      shipment_status_changed: params.instantEvents.shipment_status_changed !== false,
+      debt_deadline_approaching: params.instantEvents.debt_deadline_approaching !== false,
+      important_business_activity: params.instantEvents.important_business_activity !== false,
+    };
+  } else if (existingData?.instantEvents && typeof existingData.instantEvents === 'object') {
+    basePayload.instantEvents = existingData.instantEvents;
+  }
 
   const updatePayload: Record<string, unknown> = {
     businessName: basePayload.businessName,
@@ -322,6 +381,18 @@ export async function upsertNotificationPreferences(params: {
   }
   if (params.lastSentDate) {
     updatePayload.lastSentDate = params.lastSentDate.slice(0, 16);
+  }
+  for (const key of [
+    'morningEnabled',
+    'morningTime',
+    'eveningEnabled',
+    'eveningTime',
+    'quietHours',
+    'instantEvents',
+  ] as const) {
+    if (key in basePayload) {
+      updatePayload[key] = basePayload[key];
+    }
   }
 
   try {

@@ -374,6 +374,34 @@ export function CommunicationHubPage() {
         }
       />
 
+      {!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
+        <div
+          role="status"
+          className="p-4 rounded-2xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="space-y-0.5 max-w-3xl">
+            <div className="font-semibold">
+              {t('whatsappTrackingOnly.hubTitle', {
+                defaultValue: 'WhatsApp Tracking Links Only Mode',
+              })}
+            </div>
+            <p className="opacity-90">
+              {t('whatsappTrackingOnly.bannerFull', {
+                defaultValue:
+                  'WhatsApp is temporarily limited to NEXORA TRACK shipment tracking links only. Receipts, debt reminders, inventory updates, and summaries are paused on WhatsApp. Use NEXORA Push & In-App Notifications for daily business alerts.',
+              })}
+            </p>
+          </div>
+          <Link
+            to="/notifications/settings"
+            className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white font-semibold shrink-0"
+          >
+            <span>{t('whatsappTrackingOnly.openPushSettingsBtn', { defaultValue: 'Push Settings' })}</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+      )}
+
       {/* Tabs */}
       <div className="flex flex-wrap gap-1.5 p-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         {(
@@ -781,11 +809,17 @@ export function CommunicationHubPage() {
 
           <button
             type="submit"
-            disabled={composeSending || !composeConsent}
+            disabled={!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING || composeSending || !composeConsent}
             className="inline-flex items-center gap-2 px-5 min-h-[44px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold disabled:opacity-50"
           >
             {composeSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            <span>{composeSending ? 'Sending...' : 'Send via WhatsApp'}</span>
+            <span>
+              {!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING
+                ? t('whatsappTrackingOnly.composeDisabledBtn', { defaultValue: 'Paused (Tracking Links Only)' })
+                : composeSending
+                  ? 'Sending...'
+                  : 'Send via WhatsApp'}
+            </span>
           </button>
         </form>
       )}

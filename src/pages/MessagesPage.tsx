@@ -2221,7 +2221,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${waLoadingConversations ? 'animate-spin' : ''}`} />
                     </button>
-                    {activeBusiness && (
+                    {activeBusiness && FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
                       <button
                         type="button"
                         onClick={() => setWaNewOpen((v) => !v)}
@@ -2234,7 +2234,16 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                   </div>
                 </div>
 
-                {waNewOpen && activeBusiness && (
+                {!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
+                  <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200">
+                    {t('whatsappTrackingOnly.bannerShort', {
+                      defaultValue:
+                        'WhatsApp is currently used exclusively for NEXORA TRACK shipment tracking links. General chats are paused; business alerts use NEXORA in-app and push notifications.',
+                    })}
+                  </div>
+                )}
+
+                {waNewOpen && activeBusiness && FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
                   <form
                     onSubmit={handleStartNewWhatsAppChat}
                     noValidate

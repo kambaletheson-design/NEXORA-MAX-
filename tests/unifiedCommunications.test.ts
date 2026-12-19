@@ -318,6 +318,7 @@ async function runTests() {
         phoneNumberId: '123456',
         businessAccountId: 'waba_123',
         apiVersion: 'v21.0',
+        ENABLE_WHATSAPP_GENERAL_MESSAGING: 'true',
       },
       smsEnv: {
         preferredProvider: 'africastalking',
@@ -472,6 +473,7 @@ async function runTests() {
         phoneNumberId: '123456',
         businessAccountId: 'waba_123',
         apiVersion: 'v21.0',
+        ENABLE_WHATSAPP_GENERAL_MESSAGING: 'true',
       },
       smsEnv: {
         preferredProvider: 'africastalking',

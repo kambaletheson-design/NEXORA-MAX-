@@ -16,9 +16,15 @@ export const FEATURE_FLAGS = {
   ENABLE_COMMUNITY: false,
   ENABLE_AGRICULTURE_MODULE: false,
   ENABLE_PROFILE_PHOTO_UPLOAD: true,
-  /** Temporarily disabled — WhatsApp Cloud API is the sole active customer messaging channel. */
+  /** Temporarily disabled — FCM Push + In-App Notifications handle daily summaries and alerts. */
   ENABLE_SMS_CHANNEL: false,
+  /** Temporarily disabled — WhatsApp Cloud API is restricted strictly to NEXORA TRACK shipment tracking links. */
+  ENABLE_WHATSAPP_GENERAL_MESSAGING: false,
 } as const;
+
+export function isWhatsAppTrackingOnlyMode(): boolean {
+  return !FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING;
+}
 
 export function isLiveTrackingOnlyMode(): boolean {
   return (

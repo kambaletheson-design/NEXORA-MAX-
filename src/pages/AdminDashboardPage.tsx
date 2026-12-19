@@ -44,6 +44,7 @@ import {
 } from '../services/nexoraSocialService';
 import { DEFAULT_TRACKING_PLANS } from '../../shared/nexoraTrackEngine';
 import { AdminUserDetailModal } from '../components/admin/AdminUserDetailModal';
+import { EastAfricaLogisticsAdminTab } from '../components/admin/EastAfricaLogisticsAdminTab';
 import { MarketplaceAdminPanel } from '../components/marketplace/MarketplaceAdminPanel';
 import { NexoraLogoMark } from '../components/layout/NexoraLogo';
 import { getModuleTheme, type ModuleKey } from '../lib/moduleTheme';
@@ -59,7 +60,7 @@ import {
   type UserAccountStatus,
 } from '../types/domain';
 
-type AdminTab = 'overview' | 'users' | 'businesses' | 'tracking_plans' | 'social_moderation' | 'marketplace_admin';
+type AdminTab = 'overview' | 'users' | 'businesses' | 'tracking_plans' | 'eac_logistics' | 'social_moderation' | 'marketplace_admin';
 type DateFilterPreset = 'all' | 'today' | 'last7days' | 'thisMonth' | 'custom';
 type StatusFilter = 'all' | 'active' | 'suspended';
 
@@ -329,6 +330,7 @@ export function AdminDashboardPage() {
     { id: 'users', label: t('admin.nav.users'), icon: Users },
     { id: 'businesses', label: t('admin.nav.businesses'), icon: Building2 },
     { id: 'tracking_plans', label: t('admin.nav.trackingPlans'), icon: Truck },
+    { id: 'eac_logistics', label: t('eacLogistics.admin.navLabel'), icon: Globe },
     { id: 'marketplace_admin', label: 'Marketplace', icon: Store },
     { id: 'social_moderation', label: t('nav.social'), icon: Sparkles },
   ];
@@ -389,6 +391,7 @@ export function AdminDashboardPage() {
   const showUsersSection = activeTab === 'overview' || activeTab === 'users';
   const showBusinessesSection = activeTab === 'businesses';
   const showTrackingPlansSection = activeTab === 'tracking_plans';
+  const showEacLogisticsSection = activeTab === 'eac_logistics';
   const showSocialModerationSection = activeTab === 'social_moderation';
   const showMarketplaceAdminSection = activeTab === 'marketplace_admin';
 
@@ -1266,6 +1269,8 @@ export function AdminDashboardPage() {
               </section>
             </div>
           )}
+
+          {showEacLogisticsSection && <EastAfricaLogisticsAdminTab />}
 
           {showMarketplaceAdminSection && <MarketplaceAdminPanel />}
         </main>

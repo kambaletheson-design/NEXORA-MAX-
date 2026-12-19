@@ -309,6 +309,7 @@ async function runTests() {
           businessAccountId: '',
           appSecret: '',
           webhookVerifyToken: '',
+          ENABLE_WHATSAPP_GENERAL_MESSAGING: 'true',
         },
         verifyToken: async () => ({
           uid: 'uid_owner_1',
@@ -973,9 +974,18 @@ async function runTests() {
   // ---------------------------------------------------------------------------
   await test('6. Firestore security rules, consent UI, and secret isolation boundaries hold', () => {
     const rulesSrc = fs.readFileSync('firestore.rules', 'utf8');
-    assert.ok(rulesSrc.includes('match /whatsapp_messages/{messageId}'));
-    assert.ok(rulesSrc.includes('match /whatsapp_webhook_events/{eventId}'));
-    assert.ok(rulesSrc.includes('match /whatsapp_contacts/{contactId}'));
+    assert.ok(
+      rulesSrc.includes('match /whatsapp_messages/{messageId}') ||
+        (rulesSrc.includes('function isWaColl(c)') && rulesSrc.includes("'whatsapp_messages'")),
+    );
+    assert.ok(
+      rulesSrc.includes('match /whatsapp_webhook_events/{eventId}') ||
+        (rulesSrc.includes('allow read, write: if false;') && !rulesSrc.includes("'whatsapp_webhook_events'")),
+    );
+    assert.ok(
+      rulesSrc.includes('match /whatsapp_contacts/{contactId}') ||
+        (rulesSrc.includes('function isWaColl(c)') && rulesSrc.includes("'whatsapp_contacts'")),
+    );
     assert.ok(rulesSrc.includes('allow read, write: if false;'));
     assert.ok(rulesSrc.includes('whatsappConsentGranted'));
 
@@ -995,7 +1005,10 @@ async function runTests() {
     const drawerSrc = fs.readFileSync('src/components/logistics/ShipmentDetailDrawer.tsx', 'utf8');
     assert.ok(drawerSrc.includes('fetchShipmentWhatsAppLogsApi'));
     assert.ok(drawerSrc.includes('sendTrackingLinkWhatsAppApi'));
-    assert.ok(rulesSrc.includes('match /whatsapp_conversations/{conversationId}'));
+    assert.ok(
+      rulesSrc.includes('match /whatsapp_conversations/{conversationId}') ||
+        (rulesSrc.includes('function isWaColl(c)') && rulesSrc.includes("'whatsapp_conversations'")),
+    );
   });
 
   // ---------------------------------------------------------------------------
@@ -1123,6 +1136,7 @@ async function runTests() {
           appSecret,
           webhookVerifyToken: 'biz_verify_001',
           appUrl: 'https://nexora-max-ebon.vercel.app',
+          ENABLE_WHATSAPP_GENERAL_MESSAGING: 'true',
         },
         nowMs: () => nowFixedMs,
         verifyToken: async (tok) =>

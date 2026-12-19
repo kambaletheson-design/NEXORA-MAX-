@@ -1043,7 +1043,35 @@ export function PublicTrackPage() {
                             ? t('logistics.nx.opStatusArrived')
                             : t('logistics.nx.opStatusOffline')}
                     </span>
+                    {record.deliveryType && (
+                      <span className="px-2 py-0.5 rounded border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-200 text-[11px] font-semibold">
+                        {t(`eacLogistics.deliveryTypes.${record.deliveryType}`)}
+                      </span>
+                    )}
                   </div>
+                  {(record.pickupSummary && record.destinationSummary) ||
+                  (record.deliveryType &&
+                    (record.deliveryType === 'same_city' ||
+                      record.deliveryType === 'same_region' ||
+                      record.deliveryType === 'inter_district') &&
+                    record.hubOptional !== false) ? (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                      {record.pickupSummary && record.destinationSummary && (
+                        <span>
+                          {record.pickupSummary} → {record.destinationSummary}
+                        </span>
+                      )}
+                      {record.deliveryType &&
+                        (record.deliveryType === 'same_city' ||
+                          record.deliveryType === 'same_region' ||
+                          record.deliveryType === 'inter_district') &&
+                        record.hubOptional !== false && (
+                          <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                            {t('eacLogistics.directDeliveryNoHub')}
+                          </span>
+                        )}
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="flex flex-col sm:items-end gap-1.5 text-xs text-slate-500">

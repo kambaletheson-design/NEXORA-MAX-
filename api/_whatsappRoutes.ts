@@ -59,6 +59,7 @@ export interface WhatsAppEnvConfig {
   webhookVerifyToken: string;
   apiVersion: string;
   appUrl: string;
+  ENABLE_WHATSAPP_GENERAL_MESSAGING?: string;
 }
 
 export interface WhatsAppGatewayDeps {
@@ -344,6 +345,7 @@ export function getWhatsAppConfigStatus(cfg: WhatsAppEnvConfig): WhatsAppConfigS
   if (!variables.WHATSAPP_WEBHOOK_VERIFY_TOKEN) missingVars.push('WHATSAPP_WEBHOOK_VERIFY_TOKEN');
 
   const sendingConfigured = variables.WHATSAPP_ACCESS_TOKEN && variables.WHATSAPP_PHONE_NUMBER_ID;
+  const generalMessagingEnabled = isWhatsAppGeneralMessagingEnabled();
 
   return {
     // Outgoing Meta Cloud API messaging requires only access token + phone number ID.
@@ -358,8 +360,53 @@ export function getWhatsAppConfigStatus(cfg: WhatsAppEnvConfig): WhatsAppConfigS
     missingSendingVars,
     missingWebhookVars,
     webhookPath: '/api/whatsapp/webhook',
+    trackingOnlyMode: !generalMessagingEnabled,
+    generalMessagingEnabled,
     variables,
   };
+}
+
+export function isWhatsAppGeneralMessagingEnabled(
+  envOverride?: Record<string, string | undefined>,
+): boolean {
+  const raw = (
+    envOverride?.ENABLE_WHATSAPP_GENERAL_MESSAGING ??
+    process.env.ENABLE_WHATSAPP_GENERAL_MESSAGING ??
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  return raw === 'true';
+}
+
+const TRACKING_ONLY_MILESTONES = new Set([
+  'shipment_created',
+  'picked_up',
+  'in_transit',
+  'at_hub',
+  'out_for_delivery',
+  'delivered',
+  'delayed',
+  'exception',
+  'cancelled',
+]);
+
+function sendWhatsAppTrackingOnlyBlocked(res: Response, langInput?: unknown) {
+  const langBase = String(langInput || 'en').trim().toLowerCase().split(/[-_]/)[0];
+  const msg =
+    langBase === 'sw'
+      ? 'WhatsApp inatumika kwa muda kwa viungo vya ufuatiliaji wa mizigo (NEXORA TRACK) pekee. Arifa za biashara zinatumwa kupitia NEXORA na Push Notifications.'
+      : langBase === 'fr'
+        ? 'WhatsApp est temporairement réservé aux liens de suivi de colis (NEXORA TRACK). Les alertes métier sont envoyées via NEXORA et les notifications push.'
+        : 'WhatsApp is temporarily restricted to NEXORA TRACK shipment tracking links only. Business summaries and alerts are delivered via NEXORA in-app and push notifications.';
+  res.status(403).json({
+    ok: false,
+    sent: false,
+    disabled: true,
+    trackingOnlyMode: true,
+    errorCode: 'WHATSAPP_TRACKING_ONLY_MODE',
+    error: msg,
+  });
 }
 
 function detectWhatsAppEnvCaseMismatches(): string[] {
@@ -1858,6 +1905,10 @@ export function registerWhatsAppRoutes(
     try {
       const caller = await requireVerifiedCaller(req, res);
       if (!caller) return;
+      if (!isWhatsAppGeneralMessagingEnabled(ctx.deps?.envOverride)) {
+        sendWhatsAppTrackingOnlyBlocked(res, (req.body as { language?: string } | undefined)?.language);
+        return;
+      }
       const parsed = sendReceiptSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -2076,6 +2127,10 @@ export function registerWhatsAppRoutes(
     try {
       const caller = await requireVerifiedCaller(req, res);
       if (!caller) return;
+      if (!isWhatsAppGeneralMessagingEnabled(ctx.deps?.envOverride)) {
+        sendWhatsAppTrackingOnlyBlocked(res, (req.body as { language?: string } | undefined)?.language);
+        return;
+      }
       const parsed = sendDebtSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -2222,6 +2277,10 @@ export function registerWhatsAppRoutes(
     try {
       const caller = await requireVerifiedCaller(req, res);
       if (!caller) return;
+      if (!isWhatsAppGeneralMessagingEnabled(ctx.deps?.envOverride)) {
+        sendWhatsAppTrackingOnlyBlocked(res, (req.body as { language?: string } | undefined)?.language);
+        return;
+      }
       const parsed = sendInventorySchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -2415,6 +2474,10 @@ export function registerWhatsAppRoutes(
     try {
       const caller = await requireVerifiedCaller(req, res);
       if (!caller) return;
+      if (!isWhatsAppGeneralMessagingEnabled(ctx.deps?.envOverride)) {
+        sendWhatsAppTrackingOnlyBlocked(res, (req.body as { language?: string } | undefined)?.language);
+        return;
+      }
       const parsed = sendConnectMessageSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -2666,6 +2729,17 @@ export function registerWhatsAppRoutes(
       const existing = await loadMessageById(messageId, caller.token);
       if (!existing || existing.businessId !== parsed.data.businessId) {
         res.status(404).json({ ok: false, sent: false, errorCode: 'MESSAGE_NOT_FOUND', error: 'Message record not found.' });
+        return;
+      }
+      if (
+        !isWhatsAppGeneralMessagingEnabled(ctx.deps?.envOverride) &&
+        !existing.shipmentId &&
+        !TRACKING_ONLY_MILESTONES.has(String(existing.milestone || ''))
+      ) {
+        sendWhatsAppTrackingOnlyBlocked(
+          res,
+          (existing as { language?: string }).language,
+        );
         return;
       }
       if (existing.status !== 'failed') {

@@ -37,6 +37,7 @@ import {
 import { syncEntityMediaReferences } from './cloudinaryMediaService';
 import { isSafeHttpUrl, validateSocialImageFile } from '../../shared/nexoraSocialEngine';
 import { reconcileDebtNotificationsAfterMutation } from './smartAlertsService';
+import { emitInstantBusinessEvent } from './instantNotificationService';
 import {
   generateNxTrackingNumber,
   SERVER_TRACKING_CODE_SUFFIX_LENGTH,
@@ -1407,6 +1408,18 @@ export async function recordDebtPaymentAtomic(
             createdAt: serverTimestamp(),
           });
         });
+        void emitInstantBusinessEvent({
+          ownerId: sale.ownerId,
+          businessId: sale.businessId,
+          businessName: sale.customerName || 'NEXORA',
+          eventType: 'debt_payment_received',
+          entityId: sale.id,
+          dedupeKey: payId,
+          currency: sale.currency,
+          amount: safePayment,
+          customerName: sale.customerName,
+          route: '/debts',
+        }).catch(() => undefined);
       },
     });
   } catch (error) {

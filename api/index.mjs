@@ -3169,6 +3169,380 @@ function reconcileSmartAlerts(params) {
   return { toCreate, toUpdate, toResolve };
 }
 
+// shared/automatedNotificationsEngine.ts
+var DEFAULT_MORNING_TIME = "07:00";
+var DEFAULT_EVENING_TIME = "20:00";
+var DEFAULT_QUIET_START = "22:00";
+var DEFAULT_QUIET_END = "06:00";
+var DEFAULT_NOTIFICATION_TIMEZONE = "Africa/Dar_es_Salaam";
+var ALL_INSTANT_EVENT_TYPES = [
+  "debt_payment_received",
+  "low_stock_reached",
+  "new_order_received",
+  "shipment_status_changed",
+  "debt_deadline_approaching",
+  "important_business_activity"
+];
+function normalizeLang(lang) {
+  const base = String(lang || "").trim().toLowerCase().split(/[-_]/)[0];
+  if (base === "en" || base === "fr" || base === "sw") return base;
+  return "sw";
+}
+function isValidHHMM(value) {
+  return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value.trim());
+}
+function normalizeHHMM(value, fallback) {
+  if (isValidHHMM(value)) return value.trim();
+  return isValidHHMM(fallback) ? fallback : "07:00";
+}
+function hhmmToMinutes(hhmm) {
+  const clean = normalizeHHMM(hhmm, "00:00");
+  const [h, m] = clean.split(":").map(Number);
+  return h * 60 + m;
+}
+function resolveSafeTimezone(tz) {
+  const candidate = typeof tz === "string" ? tz.trim() : "";
+  if (!candidate) return DEFAULT_NOTIFICATION_TIMEZONE;
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: candidate });
+    return candidate;
+  } catch {
+    return DEFAULT_NOTIFICATION_TIMEZONE;
+  }
+}
+function getLocalClockParts(now, timezone) {
+  const safeTz = resolveSafeTimezone(timezone);
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: safeTz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  });
+  const parts = formatter.formatToParts(now);
+  const map = {};
+  for (const p of parts) {
+    if (p.type !== "literal") map[p.type] = p.value;
+  }
+  const hourRaw = Number(map.hour ?? "0");
+  const hour = hourRaw === 24 ? 0 : Math.max(0, Math.min(23, hourRaw));
+  const minute = Math.max(0, Math.min(59, Number(map.minute ?? "0")));
+  const year = map.year || "1970";
+  const month = map.month || "01";
+  const day = map.day || "01";
+  return {
+    dateKey: `${year}-${month}-${day}`,
+    hour,
+    minute,
+    minutesOfDay: hour * 60 + minute,
+    timezone: safeTz
+  };
+}
+function shiftIsoDate(dateKey, deltaDays) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const utc = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  utc.setUTCDate(utc.getUTCDate() + deltaDays);
+  const yy = utc.getUTCFullYear();
+  const mm = String(utc.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(utc.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
+}
+function isQuietHoursActive(now, timezone, quietHours) {
+  if (!quietHours || !quietHours.enabled) return false;
+  const startMin = hhmmToMinutes(normalizeHHMM(quietHours.start, DEFAULT_QUIET_START));
+  const endMin = hhmmToMinutes(normalizeHHMM(quietHours.end, DEFAULT_QUIET_END));
+  if (startMin === endMin) return false;
+  const { minutesOfDay } = getLocalClockParts(now, timezone);
+  if (startMin < endMin) {
+    return minutesOfDay >= startMin && minutesOfDay < endMin;
+  }
+  return minutesOfDay >= startMin || minutesOfDay < endMin;
+}
+function isDailySlotDue(params) {
+  const targetTime = normalizeHHMM(params.targetTime, params.defaultTime);
+  const clock = getLocalClockParts(params.now, params.timezone);
+  if (params.enabled === false) {
+    return { due: false, dateKey: clock.dateKey, targetTime, minutesOfDay: clock.minutesOfDay };
+  }
+  if (params.lastSentDate === clock.dateKey) {
+    return { due: false, dateKey: clock.dateKey, targetTime, minutesOfDay: clock.minutesOfDay };
+  }
+  const targetMin = hhmmToMinutes(targetTime);
+  const due = clock.minutesOfDay >= targetMin;
+  return { due, dateKey: clock.dateKey, targetTime, minutesOfDay: clock.minutesOfDay };
+}
+function isInstantEventEnabled(eventType, config) {
+  if (!config) return true;
+  return config[eventType] !== false;
+}
+function formatMoneyClean(amount, currency) {
+  const safeCur = (currency || "TZS").trim().toUpperCase();
+  const safeNum = Number.isFinite(amount) ? amount : 0;
+  const zeroDec = safeCur === "TZS" || safeCur === "UGX" || safeCur === "KES" || safeCur === "RWF" || safeCur === "BIF" || safeCur === "JPY";
+  const isWhole = Math.abs(safeNum - Math.round(safeNum)) < 5e-3;
+  const formatted = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: zeroDec && isWhole ? 0 : 2,
+    maximumFractionDigits: zeroDec && isWhole ? 0 : 2
+  }).format(safeNum);
+  return `${safeCur} ${formatted}`;
+}
+function buildBriefingDocId(businessId, slot, dateKey) {
+  const compact = dateKey.replace(/-/g, "");
+  return `notif_${businessId}_${slot}_${compact}`;
+}
+function buildMorningBriefing(input) {
+  const lang = normalizeLang(input.language);
+  const biz = (input.businessName || "NEXORA").trim();
+  const cur = (input.currency || "TZS").trim().toUpperCase();
+  const prevSalesStr = input.previousDaySalesTotal === null ? lang === "sw" ? "hakuna rekodi bado" : lang === "fr" ? "aucune donn\xE9e" : "no records yet" : `${formatMoneyClean(input.previousDaySalesTotal, cur)} (${input.previousDaySalesCount})`;
+  const debtStr = formatMoneyClean(input.outstandingDebtTotal, cur);
+  const hasUrgent = input.overdueDebtsCount > 0 || input.outOfStockCount > 0 || input.delayedShipmentsCount > 0;
+  const hasWarnings = hasUrgent || input.approachingDebtsCount > 0 || input.lowStockCount > 0 || input.pendingOrdersCount > 0;
+  let title;
+  let message;
+  let pushBody;
+  if (lang === "sw") {
+    title = `Muhtasari wa Asubuhi \xB7 ${biz} (${input.reportDate})`;
+    const parts = [
+      `Habari za asubuhi! NEXORA imekuandalia muhtasari wa ${biz}.`,
+      `Mauzo ya jana (${input.previousDate}): ${prevSalesStr}.`
+    ];
+    if (input.outstandingDebtCount > 0) {
+      parts.push(
+        `Madeni yanayodaiwa: ${debtStr} (${input.outstandingDebtCount}${input.overdueDebtsCount > 0 ? `, yaliyochelewa: ${input.overdueDebtsCount}` : ""}${input.approachingDebtsCount > 0 ? `, yanakaribia: ${input.approachingDebtsCount}` : ""}).`
+      );
+    }
+    if (input.lowStockCount > 0 || input.outOfStockCount > 0) {
+      parts.push(`Bidhaa chache: ${input.lowStockCount}${input.outOfStockCount > 0 ? `, zilizoisha: ${input.outOfStockCount}` : ""}.`);
+    }
+    if (input.pendingOrdersCount > 0 || input.activeShipmentsCount > 0) {
+      parts.push(`Oda zinazosubiri: ${input.pendingOrdersCount}, Mizigo njiani: ${input.activeShipmentsCount}.`);
+    }
+    if (parts.length === 2) {
+      parts.push("Kila kitu kipo shwari leo. Endelea na kazi njema!");
+    }
+    message = parts.join(" ");
+    pushBody = hasWarnings ? `Habari za asubuhi! ${biz}: Mauzo jana ${prevSalesStr}. ${input.outstandingDebtCount > 0 ? `Madeni: ${debtStr}. ` : ""}${input.lowStockCount > 0 ? `Bidhaa chache: ${input.lowStockCount}.` : ""}`.trim() : `Habari za asubuhi! ${biz}: Muhtasari wa ${input.reportDate} uko tayari.`;
+  } else if (lang === "fr") {
+    title = `Briefing du matin \xB7 ${biz} (${input.reportDate})`;
+    const parts = [
+      `Bonjour ! NEXORA a pr\xE9par\xE9 le briefing de ${biz}.`,
+      `Ventes d'hier (${input.previousDate}) : ${prevSalesStr}.`
+    ];
+    if (input.outstandingDebtCount > 0) {
+      parts.push(
+        `Cr\xE9ances en cours : ${debtStr} (${input.outstandingDebtCount}${input.overdueDebtsCount > 0 ? `, en retard : ${input.overdueDebtsCount}` : ""}${input.approachingDebtsCount > 0 ? `, \xE9ch\xE9ance proche : ${input.approachingDebtsCount}` : ""}).`
+      );
+    }
+    if (input.lowStockCount > 0 || input.outOfStockCount > 0) {
+      parts.push(`Stock faible : ${input.lowStockCount}${input.outOfStockCount > 0 ? `, rupture : ${input.outOfStockCount}` : ""}.`);
+    }
+    if (input.pendingOrdersCount > 0 || input.activeShipmentsCount > 0) {
+      parts.push(`Commandes en attente : ${input.pendingOrdersCount}, Exp\xE9ditions actives : ${input.activeShipmentsCount}.`);
+    }
+    if (parts.length === 2) {
+      parts.push("Aucune alerte urgente ce matin.");
+    }
+    message = parts.join(" ");
+    pushBody = hasWarnings ? `Bonjour ! ${biz} : ventes d'hier ${prevSalesStr}. ${input.outstandingDebtCount > 0 ? `Cr\xE9ances : ${debtStr}. ` : ""}${input.lowStockCount > 0 ? `Stock faible : ${input.lowStockCount}.` : ""}`.trim() : `Bonjour ! Votre briefing ${biz} du ${input.reportDate} est pr\xEAt.`;
+  } else {
+    title = `Morning Briefing \xB7 ${biz} (${input.reportDate})`;
+    const parts = [
+      `Good morning! Here is your ${biz} briefing for ${input.reportDate}.`,
+      `Yesterday's sales (${input.previousDate}): ${prevSalesStr}.`
+    ];
+    if (input.outstandingDebtCount > 0) {
+      parts.push(
+        `Outstanding debts: ${debtStr} (${input.outstandingDebtCount}${input.overdueDebtsCount > 0 ? `, overdue: ${input.overdueDebtsCount}` : ""}${input.approachingDebtsCount > 0 ? `, due soon: ${input.approachingDebtsCount}` : ""}).`
+      );
+    }
+    if (input.lowStockCount > 0 || input.outOfStockCount > 0) {
+      parts.push(`Low-stock items: ${input.lowStockCount}${input.outOfStockCount > 0 ? `, out of stock: ${input.outOfStockCount}` : ""}.`);
+    }
+    if (input.pendingOrdersCount > 0 || input.activeShipmentsCount > 0) {
+      parts.push(`Pending orders: ${input.pendingOrdersCount}, Active shipments: ${input.activeShipmentsCount}.`);
+    }
+    if (parts.length === 2) {
+      parts.push("No urgent alerts this morning. Have a productive day!");
+    }
+    message = parts.join(" ");
+    pushBody = hasWarnings ? `Good morning! ${biz}: Yesterday ${prevSalesStr}. ${input.outstandingDebtCount > 0 ? `Debts: ${debtStr}. ` : ""}${input.lowStockCount > 0 ? `Low stock: ${input.lowStockCount}.` : ""}`.trim() : `Good morning! Your ${biz} briefing for ${input.reportDate} is ready.`;
+  }
+  return {
+    id: buildBriefingDocId(input.businessId, "morning", input.reportDate),
+    slot: "morning",
+    reportDate: input.reportDate,
+    title: title.slice(0, 180),
+    message: message.slice(0, 600),
+    pushBody: pushBody.slice(0, 260),
+    category: "daily_summary",
+    severity: hasUrgent ? "critical" : hasWarnings ? "warning" : "info",
+    priority: hasUrgent ? "high" : hasWarnings ? "medium" : "low",
+    route: `/notifications?slot=morning&date=${encodeURIComponent(input.reportDate)}`,
+    fingerprint: `morning:${input.businessId}:${input.reportDate}`
+  };
+}
+function buildEveningSummary(input) {
+  const lang = normalizeLang(input.language);
+  const biz = (input.businessName || "NEXORA").trim();
+  const cur = (input.currency || "TZS").trim().toUpperCase();
+  const salesStr = input.salesTotal === null ? lang === "sw" ? "hakuna rekodi" : lang === "fr" ? "aucune donn\xE9e" : "no records" : `${formatMoneyClean(input.salesTotal, cur)} (${input.salesCount})`;
+  const expStr = input.expensesTotal === null ? lang === "sw" ? "hakuna rekodi" : lang === "fr" ? "aucune donn\xE9e" : "no records" : `${formatMoneyClean(input.expensesTotal, cur)} (${input.expensesCount})`;
+  const collectedStr = formatMoneyClean(input.debtPaymentsReceivedToday, cur);
+  const outstandingStr = formatMoneyClean(input.outstandingDebtTotal, cur);
+  const netKnown = typeof input.salesTotal === "number" && typeof input.expensesTotal === "number" ? input.salesTotal - input.expensesTotal : null;
+  let title;
+  let message;
+  let pushBody;
+  if (lang === "sw") {
+    title = `Muhtasari wa Jioni \xB7 ${biz} (${input.reportDate})`;
+    const parts = [
+      `Habari za jioni! Huu hapa muhtasari wa ${biz} leo (${input.reportDate}).`,
+      `Mauzo: ${salesStr}. Matumizi: ${expStr}.`
+    ];
+    if (input.debtPaymentsCountToday > 0 || input.outstandingDebtTotal > 0) {
+      parts.push(`Madeni yaliyolipwa leo: ${collectedStr} (${input.debtPaymentsCountToday}), Salio linalodaiwa: ${outstandingStr}.`);
+    }
+    if (input.lowStockCount > 0 || input.stockMovementsToday > 0) {
+      parts.push(`Mabadiliko ya stoo: ${input.stockMovementsToday}, Bidhaa chache: ${input.lowStockCount}.`);
+    }
+    if (input.ordersTodayCount > 0 || input.shipmentsUpdatedToday > 0) {
+      parts.push(`Oda leo: ${input.ordersTodayCount}, Masasisho ya mizigo: ${input.shipmentsUpdatedToday}.`);
+    }
+    message = parts.join(" ");
+    pushBody = `Habari za jioni! ${biz}: Mauzo ${salesStr}, Matumizi ${expStr}${input.debtPaymentsCountToday > 0 ? `, Madeni yaliyolipwa ${collectedStr}` : ""}.`;
+  } else if (lang === "fr") {
+    title = `R\xE9sum\xE9 du soir \xB7 ${biz} (${input.reportDate})`;
+    const parts = [
+      `Bonsoir ! Voici le r\xE9sum\xE9 de ${biz} pour aujourd'hui (${input.reportDate}).`,
+      `Ventes : ${salesStr}. D\xE9penses : ${expStr}.`
+    ];
+    if (input.debtPaymentsCountToday > 0 || input.outstandingDebtTotal > 0) {
+      parts.push(`Paiements de dettes re\xE7us : ${collectedStr} (${input.debtPaymentsCountToday}), Solde restant : ${outstandingStr}.`);
+    }
+    if (input.lowStockCount > 0 || input.stockMovementsToday > 0) {
+      parts.push(`Mouvements de stock : ${input.stockMovementsToday}, Stock faible : ${input.lowStockCount}.`);
+    }
+    if (input.ordersTodayCount > 0 || input.shipmentsUpdatedToday > 0) {
+      parts.push(`Commandes : ${input.ordersTodayCount}, Mises \xE0 jour d'exp\xE9ditions : ${input.shipmentsUpdatedToday}.`);
+    }
+    message = parts.join(" ");
+    pushBody = `Bonsoir ! ${biz} : Ventes ${salesStr}, D\xE9penses ${expStr}${input.debtPaymentsCountToday > 0 ? `, Recouvrements ${collectedStr}` : ""}.`;
+  } else {
+    title = `Evening Summary \xB7 ${biz} (${input.reportDate})`;
+    const parts = [
+      `Good evening! Here is your ${biz} summary for ${input.reportDate}.`,
+      `Sales: ${salesStr}. Expenses: ${expStr}.`
+    ];
+    if (input.debtPaymentsCountToday > 0 || input.outstandingDebtTotal > 0) {
+      parts.push(`Debt payments received: ${collectedStr} (${input.debtPaymentsCountToday}), Outstanding: ${outstandingStr}.`);
+    }
+    if (input.lowStockCount > 0 || input.stockMovementsToday > 0) {
+      parts.push(`Stock changes: ${input.stockMovementsToday}, Low stock: ${input.lowStockCount}.`);
+    }
+    if (input.ordersTodayCount > 0 || input.shipmentsUpdatedToday > 0) {
+      parts.push(`Orders today: ${input.ordersTodayCount}, Shipment updates: ${input.shipmentsUpdatedToday}.`);
+    }
+    message = parts.join(" ");
+    pushBody = `Good evening! ${biz}: Sales ${salesStr}, Expenses ${expStr}${input.debtPaymentsCountToday > 0 ? `, Debts paid ${collectedStr}` : ""}.`;
+  }
+  return {
+    id: buildBriefingDocId(input.businessId, "evening", input.reportDate),
+    slot: "evening",
+    reportDate: input.reportDate,
+    title: title.slice(0, 180),
+    message: message.slice(0, 600),
+    pushBody: pushBody.slice(0, 260),
+    category: "daily_summary",
+    severity: netKnown !== null && netKnown < 0 ? "warning" : "info",
+    priority: netKnown !== null && netKnown < 0 ? "medium" : "low",
+    route: `/reports?date=${encodeURIComponent(input.reportDate)}`,
+    fingerprint: `evening:${input.businessId}:${input.reportDate}`
+  };
+}
+function buildInstantEventNotification(input) {
+  const lang = normalizeLang(input.language);
+  const biz = (input.businessName || "NEXORA").trim();
+  const cur = (input.currency || "TZS").trim().toUpperCase();
+  const safeEntity = (input.entityId || "event").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48);
+  const safeDedupe = (input.dedupeKey || "v1").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32);
+  const id = `evt_${input.businessId}_${input.eventType}_${safeEntity}_${safeDedupe}`.slice(0, 120);
+  const amtStr = typeof input.amount === "number" && Number.isFinite(input.amount) ? formatMoneyClean(input.amount, cur) : "";
+  const party = (input.customerName || "").trim();
+  const prod = (input.productName || "").trim();
+  switch (input.eventType) {
+    case "debt_payment_received":
+      return {
+        id,
+        category: "payment_alert",
+        severity: "info",
+        priority: "medium",
+        route: input.route || "/debts",
+        fingerprint: id,
+        title: lang === "sw" ? `Malipo ya Deni Yamepokelewa \xB7 ${biz}` : lang === "fr" ? `Paiement de dette re\xE7u \xB7 ${biz}` : `Debt Payment Received \xB7 ${biz}`,
+        message: lang === "sw" ? `${party || "Mteja"} amelipa deni${amtStr ? ` la ${amtStr}` : ""}.` : lang === "fr" ? `${party || "Un client"} a effectu\xE9 un paiement${amtStr ? ` de ${amtStr}` : ""}.` : `${party || "A customer"} paid a debt${amtStr ? ` of ${amtStr}` : ""}.`
+      };
+    case "low_stock_reached":
+      return {
+        id,
+        category: "low_stock",
+        severity: (input.quantity ?? 1) <= 0 ? "critical" : "warning",
+        priority: (input.quantity ?? 1) <= 0 ? "high" : "medium",
+        route: input.route || "/inventory",
+        fingerprint: id,
+        title: lang === "sw" ? `Tahadhari ya Stoo Ndogo \xB7 ${biz}` : lang === "fr" ? `Alerte de stock faible \xB7 ${biz}` : `Low Stock Alert \xB7 ${biz}`,
+        message: lang === "sw" ? `${prod || "Bidhaa"} imefikia kiasi cha chini (${input.quantity ?? 0}${input.minStockLevel !== void 0 ? ` / kiwango ${input.minStockLevel}` : ""}).` : lang === "fr" ? `${prod || "Un produit"} a atteint le seuil bas (${input.quantity ?? 0}${input.minStockLevel !== void 0 ? ` / seuil ${input.minStockLevel}` : ""}).` : `${prod || "A product"} reached low stock (${input.quantity ?? 0}${input.minStockLevel !== void 0 ? ` / threshold ${input.minStockLevel}` : ""}).`
+      };
+    case "new_order_received":
+      return {
+        id,
+        category: "key_activity",
+        severity: "info",
+        priority: "high",
+        route: input.route || "/marketplace?tab=orders",
+        fingerprint: id,
+        title: lang === "sw" ? `Oda Mpya Imepokelewa \xB7 ${biz}` : lang === "fr" ? `Nouvelle commande re\xE7ue \xB7 ${biz}` : `New Order Received \xB7 ${biz}`,
+        message: lang === "sw" ? `Oda mpya${input.orderNumber ? ` #${input.orderNumber}` : ""}${party ? ` kutoka kwa ${party}` : ""}${amtStr ? ` (${amtStr})` : ""}.` : lang === "fr" ? `Nouvelle commande${input.orderNumber ? ` #${input.orderNumber}` : ""}${party ? ` de ${party}` : ""}${amtStr ? ` (${amtStr})` : ""}.` : `New order${input.orderNumber ? ` #${input.orderNumber}` : ""}${party ? ` from ${party}` : ""}${amtStr ? ` (${amtStr})` : ""}.`
+      };
+    case "shipment_status_changed":
+      return {
+        id,
+        category: "shipment_update",
+        severity: input.statusLabel?.toLowerCase().includes("fail") || input.statusLabel?.toLowerCase().includes("delay") ? "warning" : "info",
+        priority: "medium",
+        route: input.route || (input.trackingCode ? `/track/${encodeURIComponent(input.trackingCode)}` : "/logistics"),
+        fingerprint: id,
+        title: lang === "sw" ? `Hali ya Mzigo Imebadilika \xB7 ${input.trackingCode || biz}` : lang === "fr" ? `Statut d'exp\xE9dition mis \xE0 jour \xB7 ${input.trackingCode || biz}` : `Shipment Status Updated \xB7 ${input.trackingCode || biz}`,
+        message: lang === "sw" ? `Mzigo ${input.trackingCode || ""} sasa upo: ${input.statusLabel || "imesasishwa"}.` : lang === "fr" ? `Exp\xE9dition ${input.trackingCode || ""} : ${input.statusLabel || "mise \xE0 jour"}.` : `Shipment ${input.trackingCode || ""} is now: ${input.statusLabel || "updated"}.`
+      };
+    case "debt_deadline_approaching":
+      return {
+        id,
+        category: "debt_alert",
+        severity: "warning",
+        priority: "high",
+        route: input.route || "/debts",
+        fingerprint: id,
+        title: lang === "sw" ? `Tarehe ya Kulipa Deni Inakaribia \xB7 ${biz}` : lang === "fr" ? `\xC9ch\xE9ance de dette proche \xB7 ${biz}` : `Debt Payment Deadline Approaching \xB7 ${biz}`,
+        message: lang === "sw" ? `Deni la ${party || "mteja"}${amtStr ? ` (${amtStr})` : ""} linakaribia mwisho${input.dueDate ? ` (${input.dueDate})` : ""}.` : lang === "fr" ? `La dette de ${party || "un client"}${amtStr ? ` (${amtStr})` : ""} approche de son \xE9ch\xE9ance${input.dueDate ? ` (${input.dueDate})` : ""}.` : `Debt for ${party || "a customer"}${amtStr ? ` (${amtStr})` : ""} is due soon${input.dueDate ? ` (${input.dueDate})` : ""}.`
+      };
+    case "important_business_activity":
+    default:
+      return {
+        id,
+        category: "key_activity",
+        severity: "info",
+        priority: "medium",
+        route: input.route || "/notifications",
+        fingerprint: id,
+        title: lang === "sw" ? `Shughuli Muhimu ya Biashara \xB7 ${biz}` : lang === "fr" ? `Activit\xE9 importante \xB7 ${biz}` : `Important Business Activity \xB7 ${biz}`,
+        message: (input.detail || "").trim() || (lang === "sw" ? `Kuna tukio muhimu linalohitaji umakini wako katika ${biz}.` : lang === "fr" ? `Un \xE9v\xE9nement important requiert votre attention dans ${biz}.` : `An important activity requires your attention in ${biz}.`)
+      };
+  }
+}
+
 // shared/salesAggregation.ts
 var DEFAULT_SALES_TIMEZONE = "Africa/Dar_es_Salaam";
 function extractTimestampValueMs(val) {
@@ -8841,6 +9215,7 @@ function getWhatsAppConfigStatus(cfg) {
   if (!variables.WHATSAPP_APP_SECRET) missingVars.push("WHATSAPP_APP_SECRET");
   if (!variables.WHATSAPP_WEBHOOK_VERIFY_TOKEN) missingVars.push("WHATSAPP_WEBHOOK_VERIFY_TOKEN");
   const sendingConfigured = variables.WHATSAPP_ACCESS_TOKEN && variables.WHATSAPP_PHONE_NUMBER_ID;
+  const generalMessagingEnabled = isWhatsAppGeneralMessagingEnabled();
   return {
     // Outgoing Meta Cloud API messaging requires only access token + phone number ID.
     configured: sendingConfigured,
@@ -8854,8 +9229,37 @@ function getWhatsAppConfigStatus(cfg) {
     missingSendingVars,
     missingWebhookVars,
     webhookPath: "/api/whatsapp/webhook",
+    trackingOnlyMode: !generalMessagingEnabled,
+    generalMessagingEnabled,
     variables
   };
+}
+function isWhatsAppGeneralMessagingEnabled(envOverride) {
+  const raw = (envOverride?.ENABLE_WHATSAPP_GENERAL_MESSAGING ?? process.env.ENABLE_WHATSAPP_GENERAL_MESSAGING ?? "").trim().toLowerCase();
+  return raw === "true";
+}
+var TRACKING_ONLY_MILESTONES = /* @__PURE__ */ new Set([
+  "shipment_created",
+  "picked_up",
+  "in_transit",
+  "at_hub",
+  "out_for_delivery",
+  "delivered",
+  "delayed",
+  "exception",
+  "cancelled"
+]);
+function sendWhatsAppTrackingOnlyBlocked(res, langInput) {
+  const langBase = String(langInput || "en").trim().toLowerCase().split(/[-_]/)[0];
+  const msg = langBase === "sw" ? "WhatsApp inatumika kwa muda kwa viungo vya ufuatiliaji wa mizigo (NEXORA TRACK) pekee. Arifa za biashara zinatumwa kupitia NEXORA na Push Notifications." : langBase === "fr" ? "WhatsApp est temporairement r\xE9serv\xE9 aux liens de suivi de colis (NEXORA TRACK). Les alertes m\xE9tier sont envoy\xE9es via NEXORA et les notifications push." : "WhatsApp is temporarily restricted to NEXORA TRACK shipment tracking links only. Business summaries and alerts are delivered via NEXORA in-app and push notifications.";
+  res.status(403).json({
+    ok: false,
+    sent: false,
+    disabled: true,
+    trackingOnlyMode: true,
+    errorCode: "WHATSAPP_TRACKING_ONLY_MODE",
+    error: msg
+  });
 }
 function detectWhatsAppEnvCaseMismatches() {
   const expected = /* @__PURE__ */ new Set([
@@ -10043,6 +10447,10 @@ function registerWhatsAppRoutes(app, ctx) {
     try {
       const caller = await requireVerifiedCaller(req, res);
       if (!caller) return;
+      if (!isWhatsAppGeneralMessagingEnabled(ctx.deps?.envOverride)) {
+        sendWhatsAppTrackingOnlyBlocked(res, req.body?.language);
+        return;
+      }
       const parsed = sendReceiptSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -10243,6 +10651,10 @@ function registerWhatsAppRoutes(app, ctx) {
     try {
       const caller = await requireVerifiedCaller(req, res);
       if (!caller) return;
+      if (!isWhatsAppGeneralMessagingEnabled(ctx.deps?.envOverride)) {
+        sendWhatsAppTrackingOnlyBlocked(res, req.body?.language);
+        return;
+      }
       const parsed = sendDebtSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -10373,6 +10785,10 @@ function registerWhatsAppRoutes(app, ctx) {
     try {
       const caller = await requireVerifiedCaller(req, res);
       if (!caller) return;
+      if (!isWhatsAppGeneralMessagingEnabled(ctx.deps?.envOverride)) {
+        sendWhatsAppTrackingOnlyBlocked(res, req.body?.language);
+        return;
+      }
       const parsed = sendInventorySchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -10543,6 +10959,10 @@ function registerWhatsAppRoutes(app, ctx) {
     try {
       const caller = await requireVerifiedCaller(req, res);
       if (!caller) return;
+      if (!isWhatsAppGeneralMessagingEnabled(ctx.deps?.envOverride)) {
+        sendWhatsAppTrackingOnlyBlocked(res, req.body?.language);
+        return;
+      }
       const parsed = sendConnectMessageSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -10755,6 +11175,13 @@ function registerWhatsAppRoutes(app, ctx) {
       const existing = await loadMessageById(messageId, caller.token);
       if (!existing || existing.businessId !== parsed.data.businessId) {
         res.status(404).json({ ok: false, sent: false, errorCode: "MESSAGE_NOT_FOUND", error: "Message record not found." });
+        return;
+      }
+      if (!isWhatsAppGeneralMessagingEnabled(ctx.deps?.envOverride) && !existing.shipmentId && !TRACKING_ONLY_MILESTONES.has(String(existing.milestone || ""))) {
+        sendWhatsAppTrackingOnlyBlocked(
+          res,
+          existing.language
+        );
         return;
       }
       if (existing.status !== "failed") {
@@ -13400,6 +13827,29 @@ function registerCommunicationRoutes(app, ctx) {
       res.status(400).json({ ok: false, errorCode: "BUSINESS_REQUIRED", error: "businessId is required." });
       return;
     }
+    if (!isSmsEnabled() && String(body.deliveryMode || "").trim() === "sms_only") {
+      res.status(403).json({
+        ok: false,
+        sent: false,
+        disabled: true,
+        errorCode: "SMS_CHANNEL_DISABLED",
+        error: "SMS channel is temporarily disabled."
+      });
+      return;
+    }
+    const generalWaEnabled = String(ctx.deps?.whatsappEnv?.ENABLE_WHATSAPP_GENERAL_MESSAGING ?? process.env.ENABLE_WHATSAPP_GENERAL_MESSAGING ?? "").trim().toLowerCase() === "true";
+    const isTrackingCategory = category === "tracking_link" || category === "tracking_milestone" || relatedEntityType === "shipment" || String(rawCategory).startsWith("shipment_") || String(rawCategory).startsWith("tracking_");
+    if (!generalWaEnabled && !isTrackingCategory) {
+      res.status(403).json({
+        ok: false,
+        sent: false,
+        disabled: true,
+        trackingOnlyMode: true,
+        errorCode: "WHATSAPP_TRACKING_ONLY_MODE",
+        error: "WhatsApp is temporarily restricted to NEXORA TRACK shipment tracking links only. Business notifications use NEXORA in-app and FCM push notifications."
+      });
+      return;
+    }
     if (!whatsappText && !smsText) {
       res.status(400).json({ ok: false, errorCode: "MESSAGE_REQUIRED", error: "Message content is required." });
       return;
@@ -13626,6 +14076,19 @@ function registerCommunicationRoutes(app, ctx) {
     const access = await verifyCommAccess(auth.token, auth.account.uid, existing.businessId);
     if (!access.ok) {
       res.status(access.status).json({ ok: false, errorCode: "FORBIDDEN", error: access.error });
+      return;
+    }
+    const generalWaEnabledRetry = String(ctx.deps?.whatsappEnv?.ENABLE_WHATSAPP_GENERAL_MESSAGING ?? process.env.ENABLE_WHATSAPP_GENERAL_MESSAGING ?? "").trim().toLowerCase() === "true";
+    const isTrackingRetry = existing.category === "tracking_link" || existing.category === "tracking_milestone" || existing.relatedEntityType === "shipment" || String(existing.category || "").startsWith("shipment_") || String(existing.category || "").startsWith("tracking_");
+    if (!generalWaEnabledRetry && !isTrackingRetry) {
+      res.status(403).json({
+        ok: false,
+        sent: false,
+        disabled: true,
+        trackingOnlyMode: true,
+        errorCode: "WHATSAPP_TRACKING_ONLY_MODE",
+        error: "WhatsApp is temporarily restricted to NEXORA TRACK shipment tracking links only."
+      });
       return;
     }
     if (existing.status === "opted_out_blocked") {
@@ -17055,7 +17518,24 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
         const timezone = String(pref.timezone || DEFAULT_TIMEZONE);
         const preferredTime = String(pref.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME);
         const lastSentDate = typeof pref.lastSentDate === "string" ? pref.lastSentDate : void 0;
-        if (!ownerId || !businessId || !isScheduleDue(preferredTime, timezone, lastSentDate, now)) {
+        const morningCheck = isDailySlotDue({
+          enabled: pref.morningEnabled !== false,
+          targetTime: typeof pref.morningTime === "string" ? pref.morningTime : DEFAULT_MORNING_TIME,
+          defaultTime: DEFAULT_MORNING_TIME,
+          timezone,
+          lastSentDate: typeof pref.lastMorningSentDate === "string" ? pref.lastMorningSentDate : void 0,
+          now
+        });
+        const eveningCheck = isDailySlotDue({
+          enabled: pref.eveningEnabled !== false,
+          targetTime: typeof pref.eveningTime === "string" ? pref.eveningTime : DEFAULT_EVENING_TIME,
+          defaultTime: DEFAULT_EVENING_TIME,
+          timezone,
+          lastSentDate: typeof pref.lastEveningSentDate === "string" ? pref.lastEveningSentDate : void 0,
+          now
+        });
+        const dailyDue = isScheduleDue(preferredTime, timezone, lastSentDate, now);
+        if (!ownerId || !businessId || !dailyDue && !morningCheck.due && !eveningCheck.due) {
           continue;
         }
         const [ownerDoc, bizDoc] = await Promise.all([
@@ -17068,10 +17548,12 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
         if (!bizDoc || String(bizDoc.ownerId || "") !== ownerId) {
           continue;
         }
-        const effectiveTimezone = String(bizDoc.timezone || timezone || DEFAULT_TIMEZONE);
+        const effectiveTimezone = String(pref.timezone || bizDoc.timezone || DEFAULT_TIMEZONE);
         const effectiveCurrency = String(bizDoc.currency || pref.currency || "USD");
-        const effectiveLang = normalizePushLanguage(bizDoc.language || pref.language);
+        const effectiveLang = normalizePushLanguage(pref.language || bizDoc.language);
         const effectiveBizName = String(bizDoc.name || pref.businessName || "NEXORA Business");
+        const quietHours = pref.quietHours && typeof pref.quietHours === "object" ? pref.quietHours : void 0;
+        const quietActive = isQuietHoursActive(now, effectiveTimezone, quietHours);
         const ownerFilter = {
           compositeFilter: {
             op: "AND",
@@ -17095,7 +17577,8 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           debtPaymentsDocs,
           existingNotifDocs,
           stockMovementDocs,
-          existingWeeklyDocs
+          existingWeeklyDocs,
+          ordersDocs
         ] = await Promise.all([
           runStructuredQuery({ from: [{ collectionId: "products" }], where: ownerFilter }),
           runStructuredQuery(
@@ -17113,7 +17596,17 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           runStructuredQuery({ from: [{ collectionId: "debt_payments" }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: "business_notifications" }], where: ownerFilter }),
           runStructuredQuery({ from: [{ collectionId: "stock_movements" }], where: ownerFilter }),
-          runStructuredQuery({ from: [{ collectionId: "weekly_business_reports" }], where: ownerFilter })
+          runStructuredQuery({ from: [{ collectionId: "weekly_business_reports" }], where: ownerFilter }),
+          runStructuredQuery({
+            from: [{ collectionId: "marketplace_orders" }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: "sellerBusinessId" },
+                op: "EQUAL",
+                value: { stringValue: businessId }
+              }
+            }
+          })
         ]);
         const mergedSales = mergeSalesRecords(
           subSalesDocs.map((d) => ({ ...d.data, id: String(d.data.id || d.id) })),
@@ -17491,13 +17984,235 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
             });
           }
         }
+        const localClock = getLocalClockParts(now, effectiveTimezone);
+        const yesterdayKey = shiftIsoDate(localClock.dateKey, -1);
+        const extractLocalDateKey = (rawVal) => {
+          const s = typeof rawVal === "string" ? rawVal.trim() : "";
+          if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+          if (!s) return "";
+          const parsed = new Date(s);
+          if (Number.isNaN(parsed.getTime())) return "";
+          return getLocalClockParts(parsed, effectiveTimezone).dateKey;
+        };
+        const activeDebts = bizDebtsList.filter((d) => {
+          const rem = Number(d.remainingBalance ?? 0);
+          return d.status !== "paid" && rem > 5e-3;
+        });
+        const outstandingDebtTotal = activeDebts.reduce(
+          (acc, d) => acc + Number(d.remainingBalance ?? 0),
+          0
+        );
+        const reminderWindowDate = shiftIsoDate(
+          localClock.dateKey,
+          Math.max(1, Number(pref.paymentReminderDays ?? 3))
+        );
+        const overdueDebtsCount = activeDebts.filter(
+          (d) => typeof d.dueDate === "string" && d.dueDate.length >= 10 && d.dueDate.slice(0, 10) < localClock.dateKey
+        ).length;
+        const approachingDebtsCount = activeDebts.filter(
+          (d) => typeof d.dueDate === "string" && d.dueDate.length >= 10 && d.dueDate.slice(0, 10) >= localClock.dateKey && d.dueDate.slice(0, 10) <= reminderWindowDate
+        ).length;
+        const pendingOrdersCount = ordersDocs.filter((o) => {
+          const st = String(o.data.status || "").toLowerCase();
+          return st === "pending" || st === "new" || st === "awaiting_confirmation" || st === "processing";
+        }).length;
+        const ordersTodayCount = ordersDocs.filter(
+          (o) => extractLocalDateKey(o.data.createdAt || o.data.orderDate) === localClock.dateKey
+        ).length;
+        const activeShipmentsCount = shipmentsDocs.filter((s) => {
+          const st = String(s.data.status || "").toLowerCase();
+          return st !== "delivered" && st !== "cancelled" && st !== "returned";
+        }).length;
+        const delayedShipmentsCount = shipmentsDocs.filter((s) => {
+          const st = String(s.data.status || "").toLowerCase();
+          return st === "delayed" || st === "exception" || st === "failed_delivery";
+        }).length;
+        const shipmentsUpdatedToday = shipmentsDocs.filter(
+          (s) => extractLocalDateKey(s.data.updatedAt || s.data.createdAt) === localClock.dateKey
+        ).length;
+        const stockMovementsToday = bizStockMovementsList.filter(
+          (m) => extractLocalDateKey(m.date || m.createdAt) === localClock.dateKey
+        ).length;
+        const debtPaymentsToday = bizDebtPaymentsList.filter(
+          (p) => extractLocalDateKey(p.paymentDate || p.createdAt) === localClock.dateKey
+        );
+        const debtPaymentsReceivedToday = debtPaymentsToday.reduce(
+          (acc, p) => acc + Number(p.amount || 0),
+          0
+        );
+        const prevSalesItems = mergedSales.filter(
+          (s) => extractLocalDateKey(s.saleDate || s.createdAt) === yesterdayKey
+        );
+        const todaySalesItems = mergedSales.filter(
+          (s) => extractLocalDateKey(s.saleDate || s.createdAt) === localClock.dateKey
+        );
+        const todayExpensesItems = bizExpensesList.filter(
+          (e) => extractLocalDateKey(e.expenseDate || e.createdAt) === localClock.dateKey
+        );
+        const briefingPushCandidates = [];
+        const prefDateUpdates = {};
+        const prefMaskPaths = [];
+        if (morningCheck.due) {
+          const morningBrief = buildMorningBriefing({
+            businessId,
+            businessName: effectiveBizName,
+            currency: effectiveCurrency,
+            language: effectiveLang,
+            reportDate: localClock.dateKey,
+            previousDate: yesterdayKey,
+            previousDaySalesTotal: mergedSales.length === 0 ? null : prevSalesItems.reduce((acc, s) => acc + Number(s.totalAmount ?? 0), 0),
+            previousDaySalesCount: prevSalesItems.length,
+            outstandingDebtTotal,
+            outstandingDebtCount: activeDebts.length,
+            approachingDebtsCount,
+            overdueDebtsCount,
+            lowStockCount: metrics.lowStockProducts.length,
+            outOfStockCount: metrics.outOfStockCount,
+            pendingOrdersCount,
+            activeShipmentsCount,
+            delayedShipmentsCount
+          });
+          if (!existingNotifMap.has(morningBrief.id)) {
+            writes.push({
+              update: {
+                name: `${baseDocPath}/business_notifications/${morningBrief.id}`,
+                fields: toFirestoreValue({
+                  id: morningBrief.id,
+                  ownerId,
+                  businessId,
+                  businessName: effectiveBizName,
+                  reportId,
+                  reportDate: morningBrief.reportDate,
+                  reportPeriod: `morning:${morningBrief.reportDate}`,
+                  category: morningBrief.category,
+                  severity: morningBrief.severity,
+                  priority: morningBrief.priority,
+                  status: "active",
+                  title: morningBrief.title,
+                  message: morningBrief.message,
+                  route: morningBrief.route,
+                  fingerprint: morningBrief.fingerprint,
+                  isRead: false,
+                  pushDelivered: false
+                }).mapValue.fields
+              },
+              updateTransforms: [
+                { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+                { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }
+              ]
+            });
+            briefingPushCandidates.push({
+              id: morningBrief.id,
+              ownerId,
+              businessId,
+              businessName: effectiveBizName,
+              reportId,
+              reportDate: morningBrief.reportDate,
+              category: "daily_summary",
+              severity: morningBrief.severity,
+              priority: morningBrief.priority,
+              title: morningBrief.title,
+              message: morningBrief.message,
+              route: morningBrief.route,
+              isRead: false,
+              pushDelivered: false,
+              pushBodyOverride: morningBrief.pushBody,
+              fingerprint: morningBrief.fingerprint
+            });
+          }
+          prefDateUpdates.lastMorningSentDate = { stringValue: localClock.dateKey };
+          prefMaskPaths.push("lastMorningSentDate");
+        }
+        if (eveningCheck.due) {
+          const eveningBrief = buildEveningSummary({
+            businessId,
+            businessName: effectiveBizName,
+            currency: effectiveCurrency,
+            language: effectiveLang,
+            reportDate: localClock.dateKey,
+            salesTotal: mergedSales.length === 0 ? null : todaySalesItems.reduce((acc, s) => acc + Number(s.totalAmount ?? 0), 0),
+            salesCount: todaySalesItems.length,
+            expensesTotal: bizExpensesList.length === 0 ? null : todayExpensesItems.reduce((acc, e) => acc + Number(e.amount ?? 0), 0),
+            expensesCount: todayExpensesItems.length,
+            debtPaymentsReceivedToday,
+            debtPaymentsCountToday: debtPaymentsToday.length,
+            outstandingDebtTotal,
+            lowStockCount: metrics.lowStockProducts.length,
+            stockMovementsToday,
+            ordersTodayCount,
+            shipmentsUpdatedToday
+          });
+          if (!existingNotifMap.has(eveningBrief.id)) {
+            writes.push({
+              update: {
+                name: `${baseDocPath}/business_notifications/${eveningBrief.id}`,
+                fields: toFirestoreValue({
+                  id: eveningBrief.id,
+                  ownerId,
+                  businessId,
+                  businessName: effectiveBizName,
+                  reportId,
+                  reportDate: eveningBrief.reportDate,
+                  reportPeriod: `evening:${eveningBrief.reportDate}`,
+                  category: eveningBrief.category,
+                  severity: eveningBrief.severity,
+                  priority: eveningBrief.priority,
+                  status: "active",
+                  title: eveningBrief.title,
+                  message: eveningBrief.message,
+                  route: eveningBrief.route,
+                  fingerprint: eveningBrief.fingerprint,
+                  isRead: false,
+                  pushDelivered: false
+                }).mapValue.fields
+              },
+              updateTransforms: [
+                { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+                { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }
+              ]
+            });
+            briefingPushCandidates.push({
+              id: eveningBrief.id,
+              ownerId,
+              businessId,
+              businessName: effectiveBizName,
+              reportId,
+              reportDate: eveningBrief.reportDate,
+              category: "daily_summary",
+              severity: eveningBrief.severity,
+              priority: eveningBrief.priority,
+              title: eveningBrief.title,
+              message: eveningBrief.message,
+              route: eveningBrief.route,
+              isRead: false,
+              pushDelivered: false,
+              pushBodyOverride: eveningBrief.pushBody,
+              fingerprint: eveningBrief.fingerprint
+            });
+          }
+          prefDateUpdates.lastEveningSentDate = { stringValue: localClock.dateKey };
+          prefMaskPaths.push("lastEveningSentDate");
+        }
+        if (prefMaskPaths.length > 0) {
+          writes.push({
+            update: {
+              name: `${baseDocPath}/notification_preferences/${prefItem.id}`,
+              fields: prefDateUpdates
+            },
+            updateMask: { fieldPaths: prefMaskPaths },
+            updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }]
+          });
+        }
         const commitOk = await commitWritesChunked(writes);
         if (commitOk) {
           processed += 1;
           const prefCats = pref.categories || {};
-          const pushCandidates = [...reconcilePlan.toCreate, ...reconcilePlan.toUpdate].filter(
-            (n) => !n.isRead && !n.pushDelivered && isNotificationCategoryEnabled(n.category, prefCats) && (n.severity === "critical" || n.severity === "warning" || n.severity === "upcoming")
-          ).slice(0, 5);
+          const pushCandidates = [
+            ...briefingPushCandidates,
+            ...[...reconcilePlan.toCreate, ...reconcilePlan.toUpdate].filter(
+              (n) => !n.isRead && !n.pushDelivered && isNotificationCategoryEnabled(n.category, prefCats) && (n.severity === "critical" || n.severity === "warning" || n.severity === "upcoming")
+            )
+          ].slice(0, 5);
           if (pushCandidates.length === 0 && dailyNotifs[0]) {
             const prevDaily = existingNotifMap.get(dailyNotifs[0].id);
             if (!prevDaily?.pushDelivered && !prevDaily?.isRead && isNotificationCategoryEnabled(dailyNotifs[0].category, prefCats)) {
@@ -17519,7 +18234,33 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
               });
             }
           }
-          if (pref.pushEnabled && pushCandidates.length > 0) {
+          if (pref.pushEnabled && pushCandidates.length > 0 && quietActive) {
+            const qWrites = pushCandidates.map((cand) => {
+              const qLogId = `dlog_${cand.id.slice(0, 58)}_quiet_${Date.now()}`;
+              return {
+                update: {
+                  name: `${baseDocPath}/notification_delivery_logs/${qLogId}`,
+                  fields: toFirestoreValue({
+                    id: qLogId,
+                    ownerId,
+                    businessId,
+                    notificationId: cand.id,
+                    category: cand.category,
+                    title: cand.title.slice(0, 140),
+                    body: cand.message.slice(0, 500),
+                    route: cand.route,
+                    totalTargets: 0,
+                    successCount: 0,
+                    prunedCount: 0,
+                    failedCount: 0,
+                    status: "skipped_quiet_hours"
+                  }).mapValue.fields
+                },
+                updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }]
+              };
+            });
+            await commitWritesChunked(qWrites);
+          } else if (pref.pushEnabled && pushCandidates.length > 0) {
             const tokenDocs = await runStructuredQuery({
               from: [{ collectionId: "fcm_tokens" }],
               where: {
@@ -17549,7 +18290,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
                     ...cand,
                     businessName: cand.businessName || effectiveBizName
                   },
-                  pushBodyOverride: matchingRem?.pushBody,
+                  pushBodyOverride: cand.pushBodyOverride || matchingRem?.pushBody,
                   language: effectiveLang
                 });
                 let candSent = 0;
@@ -18009,6 +18750,303 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
   };
   app.post("/api/notifications/send-push", idempotencyGuard.middleware("push"), handleSendPush);
   app.post("/api/notifications/send", idempotencyGuard.middleware("push"), handleSendPush);
+  app.post("/api/notifications/event", async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({ ok: false, error: "Authentication required." });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      const verified = await verifyFirebaseIdToken(idToken);
+      if (!verified) {
+        res.status(401).json({ ok: false, error: "Invalid or expired Firebase ID token." });
+        return;
+      }
+      if (verified.disabled || !verified.emailVerified) {
+        res.status(403).json({ ok: false, error: "Verified active account required." });
+        return;
+      }
+      const raw = req.body || {};
+      const businessId = String(raw.businessId || "").trim().slice(0, 128);
+      const eventType = String(raw.eventType || "").trim();
+      const entityId = String(raw.entityId || "").trim().slice(0, 80);
+      if (!businessId || !entityId || !ALL_INSTANT_EVENT_TYPES.includes(eventType)) {
+        res.status(400).json({ ok: false, error: "Valid businessId, eventType, and entityId are required." });
+        return;
+      }
+      const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
+      if (!rawSa.trim()) {
+        res.status(200).json({
+          ok: true,
+          pushStatus: "server_unconfigured",
+          sentCount: 0,
+          message: "In-app notification retained; FCM server credentials are not configured on this host."
+        });
+        return;
+      }
+      const accessToken = await mintGoogleServiceAccessToken(rawSa.trim());
+      if (!accessToken) {
+        res.status(503).json({ ok: false, pushStatus: "server_auth_failed", sentCount: 0 });
+        return;
+      }
+      const baseDocPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId || "(default)"}/documents`;
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const bizRes = await fetch(`${`https://firestore.googleapis.com/v1/${baseDocPath}/businesses/${encodeURIComponent(businessId)}`}`, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+      if (!bizRes.ok) {
+        res.status(404).json({ ok: false, error: "Business workspace not found." });
+        return;
+      }
+      const bizDoc = decodeFirestoreFields((await bizRes.json()).fields);
+      const ownerId = String(bizDoc.ownerId || "");
+      if (!ownerId) {
+        res.status(404).json({ ok: false, error: "Business owner missing." });
+        return;
+      }
+      let authorized = ownerId === verified.uid;
+      if (!authorized) {
+        const memberRes = await fetch(
+          `https://firestore.googleapis.com/v1/${baseDocPath}:runQuery`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: "business_members" }],
+                where: {
+                  compositeFilter: {
+                    op: "AND",
+                    filters: [
+                      { fieldFilter: { field: { fieldPath: "businessId" }, op: "EQUAL", value: { stringValue: businessId } } },
+                      { fieldFilter: { field: { fieldPath: "userId" }, op: "EQUAL", value: { stringValue: verified.uid } } }
+                    ]
+                  }
+                },
+                limit: 1
+              }
+            })
+          }
+        );
+        if (memberRes.ok) {
+          const rows = await memberRes.json();
+          const m = rows.find((r) => r.document)?.document;
+          if (m) {
+            const mData = decodeFirestoreFields(m.fields);
+            authorized = mData.status !== "removed" && mData.status !== "suspended";
+          }
+        }
+      }
+      if (!authorized) {
+        res.status(403).json({ ok: false, error: "Not authorized to send events for this business." });
+        return;
+      }
+      const prefDocId = `${ownerId}_${businessId}`;
+      const prefRes = await fetch(
+        `https://firestore.googleapis.com/v1/${baseDocPath}/notification_preferences/${encodeURIComponent(prefDocId)}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      const prefData = prefRes.ok ? decodeFirestoreFields((await prefRes.json()).fields) : {};
+      const lang = String(prefData.language || bizDoc.language || raw.language || "sw");
+      const currency = String(bizDoc.currency || prefData.currency || raw.currency || "TZS");
+      const businessName = String(bizDoc.name || raw.businessName || "NEXORA");
+      const timezone = String(prefData.timezone || bizDoc.timezone || DEFAULT_TIMEZONE);
+      const now = /* @__PURE__ */ new Date();
+      const clock = getLocalClockParts(now, timezone);
+      const built = buildInstantEventNotification({
+        businessId,
+        businessName,
+        eventType,
+        entityId,
+        dedupeKey: typeof raw.dedupeKey === "string" ? raw.dedupeKey : void 0,
+        language: lang,
+        currency,
+        amount: typeof raw.amount === "number" && Number.isFinite(raw.amount) ? raw.amount : void 0,
+        customerName: typeof raw.customerName === "string" ? raw.customerName.slice(0, 120) : void 0,
+        productName: typeof raw.productName === "string" ? raw.productName.slice(0, 120) : void 0,
+        quantity: typeof raw.quantity === "number" && Number.isFinite(raw.quantity) ? raw.quantity : void 0,
+        minStockLevel: typeof raw.minStockLevel === "number" && Number.isFinite(raw.minStockLevel) ? raw.minStockLevel : void 0,
+        orderNumber: typeof raw.orderNumber === "string" ? raw.orderNumber.slice(0, 64) : void 0,
+        trackingCode: typeof raw.trackingCode === "string" ? raw.trackingCode.slice(0, 64) : void 0,
+        statusLabel: typeof raw.statusLabel === "string" ? raw.statusLabel.slice(0, 80) : void 0,
+        dueDate: typeof raw.dueDate === "string" ? raw.dueDate.slice(0, 20) : void 0,
+        detail: typeof raw.detail === "string" ? raw.detail.slice(0, 320) : void 0,
+        route: typeof raw.route === "string" && raw.route.startsWith("/") && !raw.route.startsWith("//") && !raw.route.includes("://") ? raw.route.slice(0, 180) : void 0
+      });
+      const existingCheck = await fetch(
+        `https://firestore.googleapis.com/v1/${baseDocPath}/business_notifications/${encodeURIComponent(built.id)}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      if (existingCheck.ok) {
+        const exData = decodeFirestoreFields((await existingCheck.json()).fields);
+        if (exData.pushDelivered === true) {
+          res.json({ ok: true, notificationId: built.id, duplicate: true, pushStatus: "duplicate", sentCount: 0 });
+          return;
+        }
+      }
+      const instantConfig = prefData.instantEvents && typeof prefData.instantEvents === "object" ? prefData.instantEvents : void 0;
+      if (!isInstantEventEnabled(eventType, instantConfig)) {
+        res.json({ ok: true, notificationId: built.id, pushStatus: "disabled", sentCount: 0 });
+        return;
+      }
+      await fetch(
+        `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents:commit`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+          body: JSON.stringify({
+            writes: [
+              {
+                update: {
+                  name: `${baseDocPath}/business_notifications/${built.id}`,
+                  fields: toFirestoreValue({
+                    id: built.id,
+                    ownerId,
+                    businessId,
+                    businessName,
+                    reportId: `evt_${clock.dateKey.replace(/-/g, "")}`,
+                    reportDate: clock.dateKey,
+                    category: built.category,
+                    severity: built.severity,
+                    priority: built.priority,
+                    status: "active",
+                    title: built.title,
+                    message: built.message,
+                    route: built.route,
+                    fingerprint: built.fingerprint,
+                    isRead: false,
+                    pushDelivered: false
+                  }).mapValue.fields
+                },
+                updateTransforms: [
+                  { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+                  { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }
+                ]
+              }
+            ]
+          })
+        }
+      );
+      const quietHours = prefData.quietHours && typeof prefData.quietHours === "object" ? prefData.quietHours : void 0;
+      if (isQuietHoursActive(now, timezone, quietHours)) {
+        res.json({ ok: true, notificationId: built.id, pushStatus: "quiet_hours", sentCount: 0 });
+        return;
+      }
+      if (prefData.pushEnabled === false) {
+        res.json({ ok: true, notificationId: built.id, pushStatus: "push_disabled", sentCount: 0 });
+        return;
+      }
+      const tokenRes = await fetch(`https://firestore.googleapis.com/v1/${baseDocPath}:runQuery`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: "fcm_tokens" }],
+            where: {
+              compositeFilter: {
+                op: "AND",
+                filters: [
+                  { fieldFilter: { field: { fieldPath: "ownerId" }, op: "EQUAL", value: { stringValue: ownerId } } },
+                  { fieldFilter: { field: { fieldPath: "enabled" }, op: "EQUAL", value: { booleanValue: true } } }
+                ]
+              }
+            }
+          }
+        })
+      });
+      const tokenRows = tokenRes.ok ? await tokenRes.json() : [];
+      const activeTokens = tokenRows.filter((r) => r.document?.name).map((r) => {
+        const data = decodeFirestoreFields(r.document.fields);
+        return { id: r.document.name.split("/").pop() || "", token: String(data.token || "") };
+      }).filter((t) => t.token.length >= 10);
+      if (activeTokens.length === 0) {
+        res.json({ ok: true, notificationId: built.id, pushStatus: "no_devices", sentCount: 0 });
+        return;
+      }
+      const branded = buildBrandedFcmPayload({
+        notification: {
+          id: built.id,
+          businessId,
+          businessName,
+          category: built.category,
+          severity: built.severity,
+          title: built.title,
+          message: built.message,
+          route: built.route,
+          reportDate: clock.dateKey,
+          fingerprint: built.fingerprint
+        },
+        language: normalizePushLanguage(lang)
+      });
+      let sentCount = 0;
+      let failedCount = 0;
+      const prunedIds = [];
+      for (const tok of activeTokens.slice(0, 25)) {
+        const fcmRes = await fetch(
+          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+            body: JSON.stringify({
+              message: {
+                token: tok.token,
+                notification: { title: branded.title, body: branded.body },
+                data: branded.data,
+                webpush: {
+                  notification: { title: branded.title, body: branded.body, icon: branded.icon, tag: branded.tag },
+                  fcm_options: { link: branded.route }
+                }
+              }
+            })
+          }
+        );
+        if (fcmRes.ok) {
+          sentCount += 1;
+        } else {
+          failedCount += 1;
+          const errText = await fcmRes.text().catch(() => "");
+          if (classifyFcmErrorDisposal(fcmRes.status, errText).disposition === "prune_token") {
+            prunedIds.push(tok.id);
+          }
+        }
+      }
+      const postWrites = [
+        ...sentCount > 0 ? [
+          {
+            update: {
+              name: `${baseDocPath}/business_notifications/${built.id}`,
+              fields: { pushDelivered: { booleanValue: true } }
+            },
+            updateMask: { fieldPaths: ["pushDelivered"] },
+            updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }]
+          }
+        ] : [],
+        ...prunedIds.map((tokId) => ({ delete: `${baseDocPath}/fcm_tokens/${tokId}` }))
+      ];
+      if (postWrites.length > 0) {
+        await fetch(
+          `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${dbId}/documents:commit`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+            body: JSON.stringify({ writes: postWrites })
+          }
+        );
+      }
+      res.json({
+        ok: true,
+        notificationId: built.id,
+        pushStatus: sentCount > 0 ? failedCount > 0 ? "partial" : "sent" : "failed",
+        sentCount,
+        failedCount,
+        prunedCount: prunedIds.length
+      });
+    } catch (err) {
+      console.error("Instant notification event error:", err instanceof Error ? err.message : "unknown");
+      res.status(500).json({ ok: false, error: "Failed to process instant notification event." });
+    }
+  });
   app.post("/api/security/evaluate", idempotencyGuard.middleware("security-evaluate"), async (req, res) => {
     try {
       const authHeader = req.headers.authorization;

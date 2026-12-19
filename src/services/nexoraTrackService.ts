@@ -492,6 +492,39 @@ export interface CreateTrackedShipmentParams {
   recipientDialCode?: string;
   gpsSourceType?: 'smartphone' | 'gps_hardware' | 'fleet_webhook';
   whatsappConsentGranted?: boolean;
+  pickupLocation?: {
+    countryCode: string;
+    countryName: string;
+    region: string;
+    district?: string;
+    city?: string;
+    ward?: string;
+    street?: string;
+    isManualEntry?: boolean;
+    lat?: number;
+    lng?: number;
+  };
+  destinationLocation?: {
+    countryCode: string;
+    countryName: string;
+    region: string;
+    district?: string;
+    city?: string;
+    ward?: string;
+    street?: string;
+    isManualEntry?: boolean;
+    lat?: number;
+    lng?: number;
+  };
+  pickupContactName?: string;
+  pickupContactPhone?: string;
+  deliveryType?: 'same_city' | 'same_region' | 'inter_district' | 'inter_regional' | 'cross_border' | 'international';
+  packageCount?: number;
+  deliveryInstructions?: string;
+  photoUrl?: string;
+  requiresHub?: boolean;
+  suggestedHubId?: string;
+  hubOptional?: boolean;
   notifyCtx?: ShipmentNotifyContext;
 }
 
@@ -605,6 +638,52 @@ export async function createTrackedShipmentAtomic(
         if (recipientConfirmCodeHash) {
           payload.recipientConfirmCodeHash = recipientConfirmCodeHash;
         }
+        // Optional East Africa structured logistics fields (preserve clean non-empty keys only)
+        if (params.pickupLocation?.countryCode && params.pickupLocation?.region) {
+          const pl: Record<string, unknown> = {
+            countryCode: params.pickupLocation.countryCode.trim().toUpperCase().slice(0, 2),
+            countryName: (params.pickupLocation.countryName || params.pickupLocation.countryCode).trim().slice(0, 80),
+            region: params.pickupLocation.region.trim().slice(0, 100),
+          };
+          if (clampStr(params.pickupLocation.district, 100)) pl.district = clampStr(params.pickupLocation.district, 100);
+          if (clampStr(params.pickupLocation.city, 100)) pl.city = clampStr(params.pickupLocation.city, 100);
+          if (clampStr(params.pickupLocation.ward, 100)) pl.ward = clampStr(params.pickupLocation.ward, 100);
+          if (clampStr(params.pickupLocation.street, 200)) pl.street = clampStr(params.pickupLocation.street, 200);
+          if (typeof params.pickupLocation.isManualEntry === 'boolean') pl.isManualEntry = params.pickupLocation.isManualEntry;
+          if (isValidLatLng(params.pickupLocation.lat, params.pickupLocation.lng)) {
+            pl.lat = Number((params.pickupLocation.lat as number).toFixed(6));
+            pl.lng = Number((params.pickupLocation.lng as number).toFixed(6));
+          }
+          payload.pickupLocation = pl;
+        }
+        if (params.destinationLocation?.countryCode && params.destinationLocation?.region) {
+          const dl: Record<string, unknown> = {
+            countryCode: params.destinationLocation.countryCode.trim().toUpperCase().slice(0, 2),
+            countryName: (params.destinationLocation.countryName || params.destinationLocation.countryCode).trim().slice(0, 80),
+            region: params.destinationLocation.region.trim().slice(0, 100),
+          };
+          if (clampStr(params.destinationLocation.district, 100)) dl.district = clampStr(params.destinationLocation.district, 100);
+          if (clampStr(params.destinationLocation.city, 100)) dl.city = clampStr(params.destinationLocation.city, 100);
+          if (clampStr(params.destinationLocation.ward, 100)) dl.ward = clampStr(params.destinationLocation.ward, 100);
+          if (clampStr(params.destinationLocation.street, 200)) dl.street = clampStr(params.destinationLocation.street, 200);
+          if (typeof params.destinationLocation.isManualEntry === 'boolean') dl.isManualEntry = params.destinationLocation.isManualEntry;
+          if (isValidLatLng(params.destinationLocation.lat, params.destinationLocation.lng)) {
+            dl.lat = Number((params.destinationLocation.lat as number).toFixed(6));
+            dl.lng = Number((params.destinationLocation.lng as number).toFixed(6));
+          }
+          payload.destinationLocation = dl;
+        }
+        if (clampStr(params.pickupContactName, 120)) payload.pickupContactName = clampStr(params.pickupContactName, 120);
+        if (clampStr(params.pickupContactPhone, 40)) payload.pickupContactPhone = clampStr(params.pickupContactPhone, 40);
+        if (params.deliveryType) payload.deliveryType = params.deliveryType;
+        if (typeof params.packageCount === 'number' && Number.isFinite(params.packageCount) && params.packageCount >= 1) {
+          payload.packageCount = Math.min(100000, Math.round(params.packageCount));
+        }
+        if (clampStr(params.deliveryInstructions, 500)) payload.deliveryInstructions = clampStr(params.deliveryInstructions, 500);
+        if (clampStr(params.photoUrl, 1500)) payload.photoUrl = clampStr(params.photoUrl, 1500);
+        if (typeof params.requiresHub === 'boolean') payload.requiresHub = params.requiresHub;
+        if (clampStr(params.suggestedHubId, 128)) payload.suggestedHubId = clampStr(params.suggestedHubId, 128);
+        if (typeof params.hubOptional === 'boolean') payload.hubOptional = params.hubOptional;
 
         if (
           params.dimensionsCm &&

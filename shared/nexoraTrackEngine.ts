@@ -442,6 +442,32 @@ export function sanitizePublicShipmentRecord(params: {
     record.customerConfirmed = true;
     record.customerConfirmedAt = shipment.customerConfirmedAt.slice(0, 40);
   }
+  if (shipment.deliveryType) {
+    record.deliveryType = shipment.deliveryType;
+  }
+  if (shipment.pickupLocation?.countryCode && shipment.pickupLocation?.region) {
+    const parts = [
+      shipment.pickupLocation.city || shipment.pickupLocation.district,
+      shipment.pickupLocation.region,
+      shipment.pickupLocation.countryName || shipment.pickupLocation.countryCode,
+    ]
+      .filter(Boolean)
+      .map((v) => String(v).trim());
+    record.pickupSummary = Array.from(new Set(parts)).join(', ').slice(0, 120);
+  }
+  if (shipment.destinationLocation?.countryCode && shipment.destinationLocation?.region) {
+    const parts = [
+      shipment.destinationLocation.city || shipment.destinationLocation.district,
+      shipment.destinationLocation.region,
+      shipment.destinationLocation.countryName || shipment.destinationLocation.countryCode,
+    ]
+      .filter(Boolean)
+      .map((v) => String(v).trim());
+    record.destinationSummary = Array.from(new Set(parts)).join(', ').slice(0, 120);
+  }
+  if (typeof shipment.hubOptional === 'boolean') {
+    record.hubOptional = shipment.hubOptional;
+  }
 
   return record;
 }

@@ -447,7 +447,11 @@ export function WhatsAppDispatchModal({
   if (!open || !config) return null;
 
   const cleanPhone = phoneInput.trim();
-  const canSubmit = Boolean(cleanPhone.length >= 5 && consentGranted && !sending && !retrying);
+  const isBlockedByTrackingOnly =
+    !FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && config.mode !== 'tracking_link';
+  const canSubmit = Boolean(
+    !isBlockedByTrackingOnly && cleanPhone.length >= 5 && consentGranted && !sending && !retrying,
+  );
 
   const resolveUnifiedCategory = (): CommunicationCategory => {
     if (config.mode === 'receipt') {
@@ -1036,10 +1040,22 @@ export function WhatsAppDispatchModal({
             </div>
           )}
 
+          {isBlockedByTrackingOnly && (
+            <div
+              role="status"
+              className="p-3 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200"
+            >
+              {t('whatsappTrackingOnly.bannerFull', {
+                defaultValue:
+                  'WhatsApp is temporarily limited to NEXORA TRACK shipment tracking links only. Receipts, debt reminders, inventory updates, and summaries are paused on WhatsApp. Use NEXORA Push & In-App Notifications for daily business alerts.',
+              })}
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
             <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
               <ShieldCheck className="w-3.5 h-3.5 text-[#079B87]" />
-              <span>{smsEnabled ? 'Unified WA & SMS' : 'Meta Cloud API'}</span>
+              <span>{smsEnabled ? 'Unified WA & SMS' : 'Meta Cloud API · Tracking Only'}</span>
             </div>
             <div className="flex items-center gap-2">
               <button

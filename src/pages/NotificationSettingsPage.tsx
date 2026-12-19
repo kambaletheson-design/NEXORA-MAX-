@@ -34,9 +34,38 @@ import {
   type AccuratePushStatus,
 } from '../../shared/pushNotificationEngine';
 import {
+  ALL_INSTANT_EVENT_TYPES,
+  DEFAULT_EVENING_TIME,
+  DEFAULT_INSTANT_EVENTS_CONFIG,
+  DEFAULT_MORNING_TIME,
+  DEFAULT_QUIET_END,
+  DEFAULT_QUIET_START,
+  type InstantEventType,
+} from '../../shared/automatedNotificationsEngine';
+import { registerInstantPushReconnectListener } from '../services/instantNotificationService';
+import {
   DEFAULT_NOTIFICATION_CATEGORIES,
   type NotificationCategoriesConfig,
+  type SupportedLanguage,
 } from '../types/domain';
+
+const TIMEZONE_OPTIONS = [
+  'Africa/Dar_es_Salaam',
+  'Africa/Nairobi',
+  'Africa/Kampala',
+  'Africa/Kigali',
+  'Africa/Bujumbura',
+  'Africa/Kinshasa',
+  'Africa/Lubumbashi',
+  'Africa/Juba',
+  'Africa/Mogadishu',
+  'Africa/Addis_Ababa',
+  'Africa/Johannesburg',
+  'Africa/Lagos',
+  'Europe/London',
+  'Europe/Paris',
+  'UTC',
+];
 
 interface CategoryToggleRow {
   id: string;
@@ -151,6 +180,37 @@ export function NotificationSettingsPage() {
   const [draftPush, setDraftPush] = useState<boolean>(
     Boolean(notificationPreferences?.pushEnabled),
   );
+  const [morningEnabled, setMorningEnabled] = useState<boolean>(
+    notificationPreferences?.morningEnabled !== false,
+  );
+  const [morningTime, setMorningTime] = useState<string>(
+    notificationPreferences?.morningTime || DEFAULT_MORNING_TIME,
+  );
+  const [eveningEnabled, setEveningEnabled] = useState<boolean>(
+    notificationPreferences?.eveningEnabled !== false,
+  );
+  const [eveningTime, setEveningTime] = useState<string>(
+    notificationPreferences?.eveningTime || DEFAULT_EVENING_TIME,
+  );
+  const [quietEnabled, setQuietEnabled] = useState<boolean>(
+    Boolean(notificationPreferences?.quietHours?.enabled),
+  );
+  const [quietStart, setQuietStart] = useState<string>(
+    notificationPreferences?.quietHours?.start || DEFAULT_QUIET_START,
+  );
+  const [quietEnd, setQuietEnd] = useState<string>(
+    notificationPreferences?.quietHours?.end || DEFAULT_QUIET_END,
+  );
+  const [notifTimezone, setNotifTimezone] = useState<string>(
+    notificationPreferences?.timezone || activeBusiness?.timezone || DEFAULT_TIMEZONE,
+  );
+  const [notifLang, setNotifLang] = useState<SupportedLanguage>(
+    (notificationPreferences?.language as SupportedLanguage) || language || 'sw',
+  );
+  const [instantEvents, setInstantEvents] = useState<Record<InstantEventType, boolean>>(() => ({
+    ...DEFAULT_INSTANT_EVENTS_CONFIG,
+    ...(notificationPreferences?.instantEvents || {}),
+  }));
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -169,12 +229,31 @@ export function NotificationSettingsPage() {
   const [removingTokenId, setRemovingTokenId] = useState<string | null>(null);
 
   useEffect(() => {
+    registerInstantPushReconnectListener();
+  }, []);
+
+  useEffect(() => {
     setDraftCats({
       ...DEFAULT_NOTIFICATION_CATEGORIES,
       ...(notificationPreferences?.categories || {}),
     });
     setDraftPush(Boolean(notificationPreferences?.pushEnabled));
-  }, [notificationPreferences?.categories, notificationPreferences?.pushEnabled]);
+    setMorningEnabled(notificationPreferences?.morningEnabled !== false);
+    setMorningTime(notificationPreferences?.morningTime || DEFAULT_MORNING_TIME);
+    setEveningEnabled(notificationPreferences?.eveningEnabled !== false);
+    setEveningTime(notificationPreferences?.eveningTime || DEFAULT_EVENING_TIME);
+    setQuietEnabled(Boolean(notificationPreferences?.quietHours?.enabled));
+    setQuietStart(notificationPreferences?.quietHours?.start || DEFAULT_QUIET_START);
+    setQuietEnd(notificationPreferences?.quietHours?.end || DEFAULT_QUIET_END);
+    setNotifTimezone(
+      notificationPreferences?.timezone || activeBusiness?.timezone || DEFAULT_TIMEZONE,
+    );
+    setNotifLang((notificationPreferences?.language as SupportedLanguage) || language || 'sw');
+    setInstantEvents({
+      ...DEFAULT_INSTANT_EVENTS_CONFIG,
+      ...(notificationPreferences?.instantEvents || {}),
+    });
+  }, [notificationPreferences, activeBusiness?.timezone, language]);
 
   const refreshStatus = async () => {
     setDiagBusy(true);
@@ -217,30 +296,60 @@ export function NotificationSettingsPage() {
     serverConfigured,
   });
 
-  const handleToggleCategory = async (row: CategoryToggleRow) => {
+  const persistFullPreferences = async (overrides?: {
+    categories?: NotificationCategoriesConfig;
+    instantEvents?: Record<InstantEventType, boolean>;
+  }) => {
     if (!activeBusiness) return;
-    const currentlyOn = row.isOn(draftCats);
-    const nextCats = row.toggle(draftCats, !currentlyOn);
-    setDraftCats(nextCats);
     setSaving(true);
     setErrorMsg(null);
     try {
       await saveNotificationPreferences({
         enabled: notificationPreferences?.enabled ?? true,
-        preferredTime: notificationPreferences?.preferredTime || DEFAULT_DAILY_NOTIFICATION_TIME,
+        preferredTime: morningTime || DEFAULT_DAILY_NOTIFICATION_TIME,
         pushEnabled: draftPush,
-        categories: nextCats,
-        timezone: activeBusiness.timezone || DEFAULT_TIMEZONE,
+        categories: overrides?.categories || draftCats,
+        timezone: notifTimezone || activeBusiness.timezone || DEFAULT_TIMEZONE,
+        language: notifLang,
+        morningEnabled,
+        morningTime,
+        eveningEnabled,
+        eveningTime,
+        quietHours: {
+          enabled: quietEnabled,
+          start: quietStart,
+          end: quietEnd,
+        },
+        instantEvents: overrides?.instantEvents || instantEvents,
       });
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 2200);
     } catch (err) {
-      setDraftCats(draftCats);
       setErrorMsg(getFriendlyErrorMessage(err));
     } finally {
       setSaving(false);
     }
   };
+
+  const handleToggleCategory = async (row: CategoryToggleRow) => {
+    if (!activeBusiness) return;
+    const currentlyOn = row.isOn(draftCats);
+    const nextCats = row.toggle(draftCats, !currentlyOn);
+    setDraftCats(nextCats);
+    await persistFullPreferences({ categories: nextCats });
+  };
+
+  const handleToggleInstantEvent = async (eventKey: InstantEventType) => {
+    const next = { ...instantEvents, [eventKey]: !instantEvents[eventKey] };
+    setInstantEvents(next);
+    await persistFullPreferences({ instantEvents: next });
+  };
+
+  const detectedTz =
+    typeof Intl !== 'undefined'
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_TIMEZONE
+      : DEFAULT_TIMEZONE;
+  const timezoneChoices = Array.from(new Set([detectedTz, notifTimezone, ...TIMEZONE_OPTIONS]));
 
   const handleEnablePush = async () => {
     setPushBusy(true);
@@ -565,6 +674,176 @@ export function NotificationSettingsPage() {
               ))}
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Automated Morning (07:00) & Evening (20:00) Briefings, Quiet Hours, Timezone & Language */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5">
+        <div className="border-b border-slate-200 dark:border-slate-800 pb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-display font-semibold text-slate-900 dark:text-slate-100">
+              {t('autoNotif.scheduleTitle', { defaultValue: 'Automated Daily Briefings' })}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {t('autoNotif.channelNote', {
+                defaultValue: 'Delivered via NEXORA In-App + Firebase Push (FCM). No WhatsApp or SMS dependency.',
+              })}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void persistFullPreferences()}
+            className="px-4 min-h-[40px] rounded-xl bg-[#079B87] hover:bg-[#067F6F] text-white text-xs font-semibold disabled:opacity-50"
+          >
+            {saving ? t('common.saving', { defaultValue: 'Saving...' }) : t('autoNotif.saveScheduleBtn', { defaultValue: 'Save schedule' })}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {t('autoNotif.morningLabel', { defaultValue: 'Morning briefing' })}
+              </span>
+              <input
+                type="checkbox"
+                checked={morningEnabled}
+                onChange={(e) => setMorningEnabled(e.target.checked)}
+                className="w-4 h-4 accent-[#079B87]"
+              />
+            </div>
+            <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+              {t('autoNotif.deliveryTimeLabel', { defaultValue: 'Local delivery time' })}
+              <input
+                type="time"
+                value={morningTime}
+                disabled={!morningEnabled}
+                onChange={(e) => setMorningTime(e.target.value)}
+                className="mt-1 w-full min-h-[40px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono disabled:opacity-50"
+              />
+            </label>
+          </div>
+
+          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {t('autoNotif.eveningLabel', { defaultValue: 'Evening summary' })}
+              </span>
+              <input
+                type="checkbox"
+                checked={eveningEnabled}
+                onChange={(e) => setEveningEnabled(e.target.checked)}
+                className="w-4 h-4 accent-[#079B87]"
+              />
+            </div>
+            <label className="block text-[11px] text-slate-500 dark:text-slate-400">
+              {t('autoNotif.deliveryTimeLabel', { defaultValue: 'Local delivery time' })}
+              <input
+                type="time"
+                value={eveningTime}
+                disabled={!eveningEnabled}
+                onChange={(e) => setEveningTime(e.target.value)}
+                className="mt-1 w-full min-h-[40px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono disabled:opacity-50"
+              />
+            </label>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+            {t('autoNotif.timezoneLabel', { defaultValue: 'Timezone' })}
+            <select
+              value={notifTimezone}
+              onChange={(e) => setNotifTimezone(e.target.value)}
+              className="mt-1 w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+            >
+              {timezoneChoices.map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz === detectedTz ? `${tz} (local)` : tz}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+            {t('autoNotif.languageLabel', { defaultValue: 'Notification language' })}
+            <select
+              value={notifLang}
+              onChange={(e) => setNotifLang(e.target.value as SupportedLanguage)}
+              className="mt-1 w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+            >
+              <option value="sw">Kiswahili</option>
+              <option value="en">English</option>
+              <option value="fr">Français</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {t('autoNotif.quietHoursTitle', { defaultValue: 'Quiet hours' })}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t('autoNotif.quietHoursDesc', { defaultValue: 'Hold push alerts during quiet hours; in-app notifications are still saved.' })}
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={quietEnabled}
+              onChange={(e) => setQuietEnabled(e.target.checked)}
+              className="w-4 h-4 accent-[#079B87]"
+            />
+          </div>
+          {quietEnabled && (
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <label className="block text-[11px] text-slate-500">
+                {t('autoNotif.quietStart', { defaultValue: 'Start' })}
+                <input
+                  type="time"
+                  value={quietStart}
+                  onChange={(e) => setQuietStart(e.target.value)}
+                  className="mt-1 w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                />
+              </label>
+              <label className="block text-[11px] text-slate-500">
+                {t('autoNotif.quietEnd', { defaultValue: 'End' })}
+                <input
+                  type="time"
+                  value={quietEnd}
+                  onChange={(e) => setQuietEnd(e.target.value)}
+                  className="mt-1 w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+            {t('autoNotif.instantEventsTitle', { defaultValue: 'Instant event notifications' })}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {ALL_INSTANT_EVENT_TYPES.map((evKey) => (
+              <label
+                key={evKey}
+                className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/30 text-xs cursor-pointer"
+              >
+                <span className="font-medium text-slate-800 dark:text-slate-100">
+                  {t(`autoNotif.events.${evKey}`, { defaultValue: evKey.replace(/_/g, ' ') })}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={instantEvents[evKey] !== false}
+                  disabled={saving}
+                  onChange={() => void handleToggleInstantEvent(evKey)}
+                  className="w-4 h-4 accent-[#079B87]"
+                />
+              </label>
+            ))}
+          </div>
         </div>
       </div>
 

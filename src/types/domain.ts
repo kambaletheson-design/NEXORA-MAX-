@@ -1041,6 +1041,18 @@ export interface Shipment {
   accessTokenExpiresAtIso?: string;
   whatsappConsentGranted?: boolean;
   whatsappConsentUpdatedAtIso?: string;
+  // East Africa structured logistics extensions (optional for full backward compatibility)
+  pickupLocation?: StructuredLocationRef;
+  destinationLocation?: StructuredLocationRef;
+  pickupContactName?: string;
+  pickupContactPhone?: string;
+  deliveryType?: DeliveryScopeTypeRef;
+  packageCount?: number;
+  deliveryInstructions?: string;
+  photoUrl?: string;
+  requiresHub?: boolean;
+  suggestedHubId?: string;
+  hubOptional?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -1784,6 +1796,29 @@ export interface NotificationPreferences {
   paymentReminderDays?: number;
   salesDropThresholdPct?: number;
   lastSentDate?: string; // YYYY-MM-DD in business timezone
+  /** Morning business briefing toggle (default true) and HH:MM 24h local time (default 07:00). */
+  morningEnabled?: boolean;
+  morningTime?: string;
+  lastMorningSentDate?: string;
+  /** Evening business summary toggle (default true) and HH:MM 24h local time (default 20:00). */
+  eveningEnabled?: boolean;
+  eveningTime?: string;
+  lastEveningSentDate?: string;
+  /** Optional quiet hours window in user's local timezone (e.g. 22:00 – 06:00). */
+  quietHours?: {
+    enabled: boolean;
+    start: string;
+    end: string;
+  };
+  /** Individual instant event-driven notification toggles. */
+  instantEvents?: {
+    debt_payment_received?: boolean;
+    low_stock_reached?: boolean;
+    new_order_received?: boolean;
+    shipment_status_changed?: boolean;
+    debt_deadline_approaching?: boolean;
+    important_business_activity?: boolean;
+  };
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -2494,6 +2529,11 @@ export interface PublicShipmentRecord {
   deliveredAt?: string;
   customerConfirmed?: boolean;
   customerConfirmedAt?: string;
+  // Non-PII route classification & regional summaries (never street address or phone)
+  deliveryType?: DeliveryScopeTypeRef;
+  pickupSummary?: string;
+  destinationSummary?: string;
+  hubOptional?: boolean;
   events: PublicShipmentEvent[];
   updatedAtIso: string;
   updatedAt?: unknown;
@@ -3221,6 +3261,9 @@ export interface WhatsAppConfigStatus {
   missingSendingVars: string[];
   missingWebhookVars: string[];
   webhookPath: string;
+  /** True when WhatsApp is temporarily restricted strictly to shipment tracking links. */
+  trackingOnlyMode?: boolean;
+  generalMessagingEnabled?: boolean;
   variables: {
     WHATSAPP_ACCESS_TOKEN: boolean;
     WHATSAPP_PHONE_NUMBER_ID: boolean;
@@ -3469,5 +3512,92 @@ export interface CommunicationDashboardStats {
   byCategory: Record<string, number>;
   recentTotal24h: number;
 }
+
+// ---------------------------------------------------------------------------
+// EAST AFRICA LOGISTICS & STRUCTURED LOCATION SYSTEM (NEXORA TRACK)
+// ---------------------------------------------------------------------------
+
+export type DeliveryScopeTypeRef =
+  | 'same_city'
+  | 'same_region'
+  | 'inter_district'
+  | 'inter_regional'
+  | 'cross_border'
+  | 'international';
+
+export interface StructuredLocationRef {
+  countryCode: string;
+  countryName: string;
+  region: string;
+  district?: string;
+  city?: string;
+  ward?: string;
+  street?: string;
+  isManualEntry?: boolean;
+  lat?: number;
+  lng?: number;
+}
+
+export type LogisticsHubType =
+  | 'local_depot'
+  | 'regional_hub'
+  | 'border_gateway'
+  | 'port_hub'
+  | 'airport_hub';
+
+export interface LogisticsHubRecord {
+  id: string;
+  name: string;
+  code: string;
+  countryCode: string;
+  countryName: string;
+  region: string;
+  district?: string;
+  city: string;
+  address?: string;
+  hubType: LogisticsHubType;
+  supportedCorridors?: string[];
+  lat?: number;
+  lng?: number;
+  phone?: string;
+  active: boolean;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CustomLocationRecord {
+  id: string;
+  countryCode: string;
+  countryName?: string;
+  region: string;
+  district?: string;
+  city?: string;
+  ward?: string;
+  lat?: number;
+  lng?: number;
+  active: boolean;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AuthorizedTransportCompanyRecord {
+  id: string;
+  name: string;
+  code: string;
+  countryCodes: string[];
+  licenseNumber?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  websiteUrl?: string;
+  serviceTypes?: DeliveryScopeTypeRef[];
+  status: 'active' | 'suspended' | 'pending_review';
+  notes?: string;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 
 
