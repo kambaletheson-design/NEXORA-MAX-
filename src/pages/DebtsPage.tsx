@@ -495,6 +495,25 @@ export function DebtsPage() {
       );
       createTxIdRef.current = '';
       setCreateOpen(false);
+      if (newDebtType === 'customer' && newPhone.trim() && newWaOptIn) {
+        setWaModalConfig({
+          mode: 'debt_created',
+          customerName: trimmedName,
+          initialPhone: newPhone.trim(),
+          initialConsent: true,
+          payload: {
+            businessId: activeBusiness.id,
+            debtId: res.entityId || txId,
+            kind: 'reminder',
+            businessName: activeBusiness.name,
+            debtorName: trimmedName,
+            remainingBalanceLabel: fmtMoney(amt),
+            dueDate: newDueDate,
+            isOverdue: false,
+            language: i18n.language || 'en',
+          },
+        });
+      }
     } catch (err) {
       const msg = getFriendlyErrorMessage(err, {
         allowCleanValidationMessage: true,

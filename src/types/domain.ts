@@ -3284,3 +3284,164 @@ export interface ConnectRequestRecord {
   updatedAt?: unknown;
 }
 
+// ---------------------------------------------------------------------------
+// UNIFIED WHATSAPP & SMS COMMUNICATION SYSTEM
+// ---------------------------------------------------------------------------
+
+export type CommunicationChannel = 'whatsapp' | 'sms';
+
+export type CommunicationDeliveryMode =
+  | 'whatsapp_only'
+  | 'sms_only'
+  | 'whatsapp_first_sms_fallback'
+  | 'both';
+
+export type CommunicationCategory =
+  | 'sale_receipt'
+  | 'receipt_correction'
+  | 'payment_confirmation'
+  | 'debt_created'
+  | 'debt_reminder'
+  | 'debt_payment_confirmation'
+  | 'inventory_share'
+  | 'scan_orodha_share'
+  | 'marketplace_order_new'
+  | 'marketplace_order_status'
+  | 'tracking_link'
+  | 'tracking_milestone'
+  | 'connect_message'
+  | 'new_customer'
+  | 'business_announcement'
+  | 'promotional_update'
+  | 'business_event';
+
+export type CommunicationMessageStatus =
+  | 'queued'
+  | 'pending'
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'failed'
+  | 'opted_out_blocked';
+
+export type SmsProviderKey = 'beem' | 'africastalking' | 'twilio' | 'none';
+
+export interface CommunicationMessageRecord {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  channel: CommunicationChannel;
+  deliveryMode: CommunicationDeliveryMode;
+  fallbackUsed?: boolean;
+  fallbackFromLogId?: string;
+  provider: 'meta_whatsapp_cloud' | 'beem' | 'africastalking' | 'twilio' | 'none';
+  category: CommunicationCategory;
+  isPromotional?: boolean;
+  recipientPhoneE164: string;
+  recipientPhoneMasked?: string;
+  recipientPhoneHash: string;
+  recipientName?: string;
+  bodyText: string;
+  segments?: number;
+  encoding?: 'gsm7' | 'ucs2';
+  costAmount?: number;
+  costCurrency?: string;
+  status: CommunicationMessageStatus;
+  providerMessageId?: string;
+  conversationId?: string;
+  whatsappMessageId?: string;
+  templateName?: string;
+  withinServiceWindow?: boolean;
+  pdfAttached?: boolean;
+  relatedEntityType?: string;
+  relatedEntityId?: string;
+  consentGranted: boolean;
+  idempotencyKey?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  retryCount: number;
+  language?: string;
+  sentAtIso?: string;
+  deliveredAtIso?: string;
+  readAtIso?: string;
+  failedAtIso?: string;
+  createdAtIso: string;
+  updatedAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CustomerCommunicationPreference {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  phoneE164: string;
+  phoneMasked?: string;
+  phoneHash: string;
+  customerId?: string;
+  customerName?: string;
+  preferredChannel: 'whatsapp' | 'sms' | 'both';
+  allowTransactional: boolean;
+  allowPromotional: boolean;
+  whatsappOptedOut: boolean;
+  smsOptedOut: boolean;
+  optOutReason?: string;
+  updatedBy?: string;
+  createdAtIso: string;
+  updatedAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BusinessCommunicationSettings {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  defaultDeliveryMode: CommunicationDeliveryMode;
+  enableSmsFallback: boolean;
+  autoSendReceipts: boolean;
+  autoSendDebtAlerts: boolean;
+  autoSendOrderUpdates: boolean;
+  autoSendTrackingLinks: boolean;
+  smsSenderIdLabel?: string;
+  updatedBy?: string;
+  createdAtIso: string;
+  updatedAtIso: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SmsConfigStatus {
+  configured: boolean;
+  activeProvider: SmsProviderKey;
+  availableProviders: SmsProviderKey[];
+  senderId?: string;
+  webhookSecretConfigured: boolean;
+  missingVars: string[];
+  mode: 'live' | 'sandbox' | 'unconfigured';
+}
+
+export interface CommunicationConfigStatus {
+  whatsapp: WhatsAppConfigStatus;
+  sms: SmsConfigStatus;
+  unifiedReady: boolean;
+}
+
+export interface CommunicationDashboardStats {
+  totalSent: number;
+  whatsappCount: number;
+  smsCount: number;
+  deliveredCount: number;
+  readCount: number;
+  failedCount: number;
+  pendingCount: number;
+  optedOutBlockedCount: number;
+  fallbackUsedCount: number;
+  totalSegments: number;
+  costByCurrency: Record<string, number>;
+  byCategory: Record<string, number>;
+  recentTotal24h: number;
+}
+
+

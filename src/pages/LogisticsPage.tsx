@@ -26,6 +26,7 @@ import {
   Satellite,
   ScanLine,
   Search,
+  Send,
   Settings,
   Share2,
   ShieldCheck,
@@ -40,6 +41,10 @@ import {
   shareTrackingDetails,
 } from '../lib/trackingShare';
 import { sendTrackingLinkWhatsAppApi } from '../services/whatsappService';
+import {
+  WhatsAppDispatchModal,
+  type WhatsAppDispatchModalConfig,
+} from '../components/whatsapp/WhatsAppDispatchModal';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -413,6 +418,7 @@ export function LogisticsPage() {
   const [expandedDriverId, setExpandedDriverId] = useState<string | null>(null);
   const [qrModalShipment, setQrModalShipment] = useState<Shipment | null>(null);
   const [podModalShipment, setPodModalShipment] = useState<Shipment | null>(null);
+  const [trackCommConfig, setTrackCommConfig] = useState<WhatsAppDispatchModalConfig | null>(null);
 
   // Delivery Assignment Modal
   const [assignModalOpen, setAssignModalOpen] = useState(false);
@@ -1676,6 +1682,35 @@ export function LogisticsPage() {
                               <MessageCircle className="w-3.5 h-3.5" />
                               <span className="hidden xl:inline">{t('trackPublic.shareWhatsAppCustomerShort')}</span>
                             </a>
+                            <button
+                              type="button"
+                              title={t('communications.modal.trackingTitle', { defaultValue: 'Send Tracking Link (WA / SMS)' })}
+                              onClick={() => {
+                                if (!activeBusiness) return;
+                                setTrackCommConfig({
+                                  mode: 'tracking_link',
+                                  customerName: s.recipientName || '',
+                                  initialPhone: s.recipientPhone || '',
+                                  initialDialCode: s.recipientDialCode || '+255',
+                                  payload: {
+                                    businessId: activeBusiness.id,
+                                    businessName: activeBusiness.name,
+                                    shipmentId: s.id,
+                                    trackingCode: s.trackingCode,
+                                    trackingUrl: buildPublicTrackingUrl(s.trackingCode, {
+                                      canonicalOrigin: true,
+                                    }),
+                                    routeLabel: `${s.origin} → ${s.destination}`,
+                                    milestone: s.status,
+                                    locationLabel: s.destination,
+                                    language: i18n.language || 'en',
+                                  },
+                                });
+                              }}
+                              className="p-1.5 rounded-lg text-[#079B87] hover:bg-teal-50 dark:hover:bg-teal-950/40"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               title={t('logistics.nx.qrLabelBtn')}
@@ -3020,6 +3055,12 @@ export function LogisticsPage() {
         busy={busy}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void handleDelete()}
+      />
+
+      <WhatsAppDispatchModal
+        open={Boolean(trackCommConfig)}
+        config={trackCommConfig}
+        onClose={() => setTrackCommConfig(null)}
       />
     </div>
   );

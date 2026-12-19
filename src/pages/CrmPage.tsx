@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import {
   Plus,
   Search,
+  Send,
   Trash2,
   UserCheck,
   Users,
@@ -25,6 +26,10 @@ import {
   deleteCustomer,
   updateCustomer,
 } from '../services/firestoreService';
+import {
+  WhatsAppDispatchModal,
+  type WhatsAppDispatchModalConfig,
+} from '../components/whatsapp/WhatsAppDispatchModal';
 import type { Customer } from '../types/domain';
 
 type CustomerSegment = 'all' | 'new' | 'regular' | 'high_value' | 'inactive';
@@ -52,6 +57,7 @@ export function CrmPage() {
   const [editing, setEditing] = useState<Customer | null>(null);
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [commModalConfig, setCommModalConfig] = useState<WhatsAppDispatchModalConfig | null>(null);
   const customerClientTxIdRef = useRef<string>('');
   const mutation = useMutationStatus();
 
@@ -487,6 +493,32 @@ export function CrmPage() {
                         <div className="inline-flex items-center justify-end gap-2">
                           <button
                             type="button"
+                            onClick={() => {
+                              if (!activeBusiness) return;
+                              setCommModalConfig({
+                                mode: 'business_event',
+                                customerName: c.name,
+                                initialPhone: c.phone || '',
+                                payload: {
+                                  businessId: activeBusiness.id,
+                                  businessName: activeBusiness.name,
+                                  category: c.salesCount === 0 ? 'new_customer' : 'business_event',
+                                  eventTitle: c.salesCount === 0 ? 'Welcome!' : undefined,
+                                  message:
+                                    c.salesCount === 0
+                                      ? `Thank you for joining ${activeBusiness.name}! We are happy to serve you.`
+                                      : `Hello ${c.name}, we have an update for you from ${activeBusiness.name}.`,
+                                  relatedEntityId: c.id,
+                                },
+                              });
+                            }}
+                            title={t('communications.sendNowBtn', { defaultValue: 'Send WA / SMS' })}
+                            className="text-[#079B87] hover:text-teal-700"
+                          >
+                            <Send className="w-3.5 h-3.5 inline" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => openEditModal(c)}
                             className="text-[#0284C7] dark:text-sky-400 hover:underline font-semibold"
                           >
@@ -660,6 +692,12 @@ export function CrmPage() {
           </form>
         </div>
       )}
+
+      <WhatsAppDispatchModal
+        open={Boolean(commModalConfig)}
+        config={commModalConfig}
+        onClose={() => setCommModalConfig(null)}
+      />
     </div>
   );
 }

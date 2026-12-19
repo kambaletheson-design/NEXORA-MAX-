@@ -2372,6 +2372,69 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "participantUids", "requesterUid", "requesterName", "recipientUid", "recipientName", "status", "createdAt", "updatedAt"]
+    },
+    "CommunicationLog": {
+      "title": "CommunicationLog",
+      "description": "Server-recorded unified WhatsApp and SMS notification delivery logs scoped per business.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "channel": { "type": "string", "enum": ["whatsapp", "sms"] },
+        "deliveryMode": { "type": "string", "enum": ["whatsapp_only", "sms_only", "whatsapp_first_sms_fallback", "both"] },
+        "provider": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "maxLength": 64 },
+        "recipientPhoneE164": { "type": "string", "maxLength": 32 },
+        "recipientPhoneHash": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["queued", "pending", "sent", "delivered", "read", "failed", "opted_out_blocked"] },
+        "retryCount": { "type": "integer", "minimum": 0 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "updatedAtIso": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "businessId", "ownerId", "channel", "deliveryMode", "provider", "category", "status", "createdAtIso"]
+    },
+    "CustomerCommunicationPreference": {
+      "title": "CustomerCommunicationPreference",
+      "description": "Per-business customer notification channel preference and consent/opt-out record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "phoneE164": { "type": "string", "maxLength": 32 },
+        "phoneHash": { "type": "string", "maxLength": 128 },
+        "preferredChannel": { "type": "string", "enum": ["whatsapp", "sms", "both"] },
+        "allowTransactional": { "type": "boolean" },
+        "allowPromotional": { "type": "boolean" },
+        "whatsappOptedOut": { "type": "boolean" },
+        "smsOptedOut": { "type": "boolean" }
+      },
+      "required": ["id", "businessId", "ownerId", "phoneE164", "phoneHash", "preferredChannel"]
+    },
+    "BusinessCommunicationSettings": {
+      "title": "BusinessCommunicationSettings",
+      "description": "Per-business default WhatsApp & SMS delivery mode and automation preferences.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "defaultDeliveryMode": { "type": "string", "enum": ["whatsapp_only", "sms_only", "whatsapp_first_sms_fallback", "both"] },
+        "enableSmsFallback": { "type": "boolean" }
+      },
+      "required": ["id", "businessId", "ownerId", "defaultDeliveryMode"]
+    },
+    "CommunicationWebhookEvent": {
+      "title": "CommunicationWebhookEvent",
+      "description": "Server-only SMS DLR webhook idempotency deduplication marker.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "processedAtIso": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "processedAtIso"]
     }
   },
   "firestore": {
@@ -2477,6 +2540,10 @@
     "/whatsapp_webhook_events/{eventId}": { "schema": { "$ref": "#/entities/WhatsAppWebhookEvent" }, "description": "Server-only webhook idempotency and deduplication markers." },
     "/whatsapp_contacts/{contactId}": { "schema": { "$ref": "#/entities/WhatsAppContact" }, "description": "Server-managed recipient opt-out and 24-hour customer service window records." },
     "/media_assets/{assetId}": { "schema": { "$ref": "#/entities/MediaAsset" }, "description": "Central Cloudinary media asset tracking and reference counting registry." },
-    "/connect_requests/{reqId}": { "schema": { "$ref": "#/entities/ConnectRequest" }, "description": "Mutual 2-way connection requests and accepted connections between users." }
+    "/connect_requests/{reqId}": { "schema": { "$ref": "#/entities/ConnectRequest" }, "description": "Mutual 2-way connection requests and accepted connections between users." },
+    "/communication_logs/{logId}": { "schema": { "$ref": "#/entities/CommunicationLog" }, "description": "Unified WhatsApp and SMS notification delivery logs scoped per business." },
+    "/communication_preferences/{prefId}": { "schema": { "$ref": "#/entities/CustomerCommunicationPreference" }, "description": "Customer channel preferences, transactional opt-in, and promotional/STOP opt-outs." },
+    "/communication_settings/{businessId}": { "schema": { "$ref": "#/entities/BusinessCommunicationSettings" }, "description": "Per-business default WhatsApp and SMS delivery settings." },
+    "/communication_webhook_events/{eventId}": { "schema": { "$ref": "#/entities/CommunicationWebhookEvent" }, "description": "Server-only SMS DLR webhook idempotency markers." }
   }
 }

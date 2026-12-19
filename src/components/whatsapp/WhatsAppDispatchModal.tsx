@@ -6,11 +6,13 @@ import {
   CheckCheck,
   ExternalLink,
   FileText,
+  Layers,
   Loader2,
   MessageCircle,
   RotateCcw,
   Send,
   ShieldCheck,
+  Smartphone,
   X,
 } from 'lucide-react';
 import {
@@ -18,7 +20,19 @@ import {
   buildWhatsAppDebtReminderTextMessage,
   buildWhatsAppInventoryShareTextMessage,
   buildWhatsAppReceiptTextMessage,
+  buildWhatsAppTrackingTextMessage,
 } from '../../../shared/whatsappEngine';
+import {
+  buildSmsBusinessEventMessage,
+  buildSmsDebtMessage,
+  buildSmsInventoryMessage,
+  buildSmsMarketplaceOrderMessage,
+  buildSmsReceiptMessage,
+  buildSmsTrackingMessage,
+  buildWhatsAppBusinessEventMessage,
+  buildWhatsAppMarketplaceOrderMessage,
+  estimateSmsSegments,
+} from '../../../shared/communicationEngine';
 import {
   retryWhatsAppMessageApi,
   sendDebtWhatsAppApi,
@@ -29,6 +43,13 @@ import {
   type SendReceiptWhatsAppParams,
   type WhatsAppDispatchResult,
 } from '../../services/whatsappService';
+import {
+  fetchBusinessCommSettingsApi,
+  retryCommunicationLogApi,
+  sendUnifiedCommunicationApi,
+  type UnifiedChannelResult,
+} from '../../services/communicationService';
+import type { CommunicationCategory, CommunicationDeliveryMode } from '../../types/domain';
 
 export type WhatsAppDispatchModalConfig =
   | {
@@ -37,10 +58,12 @@ export type WhatsAppDispatchModalConfig =
       initialPhone?: string;
       initialDialCode?: string;
       customerName: string;
+      isCorrection?: boolean;
+      isPaymentConfirmation?: boolean;
       payload: Omit<SendReceiptWhatsAppParams, 'customerPhone' | 'dialCode' | 'consentGranted'>;
     }
   | {
-      mode: 'debt_reminder' | 'debt_payment_confirmation';
+      mode: 'debt_reminder' | 'debt_payment_confirmation' | 'debt_created';
       title?: string;
       initialPhone?: string;
       initialDialCode?: string;
@@ -57,10 +80,72 @@ export type WhatsAppDispatchModalConfig =
       initialPhone?: string;
       initialDialCode?: string;
       customerName?: string;
+      isPromotional?: boolean;
       payload: Omit<
         SendInventoryWhatsAppParams,
         'customerPhone' | 'dialCode' | 'recipientName' | 'consentGranted' | 'note'
       >;
+    }
+  | {
+      mode: 'marketplace_order';
+      title?: string;
+      initialPhone?: string;
+      initialDialCode?: string;
+      customerName?: string;
+      payload: {
+        businessId: string;
+        businessName: string;
+        orderId: string;
+        orderNumber: string;
+        productTitle: string;
+        quantity: number;
+        totalLabel: string;
+        orderStatus:
+          | 'new'
+          | 'pending'
+          | 'confirmed'
+          | 'processing'
+          | 'shipped'
+          | 'completed'
+          | 'cancelled'
+          | 'rejected';
+        language?: string;
+      };
+    }
+  | {
+      mode: 'tracking_link';
+      title?: string;
+      initialPhone?: string;
+      initialDialCode?: string;
+      customerName?: string;
+      payload: {
+        businessId: string;
+        businessName: string;
+        shipmentId: string;
+        trackingCode: string;
+        trackingUrl: string;
+        routeLabel?: string;
+        milestone?: string;
+        locationLabel?: string;
+        language?: string;
+      };
+    }
+  | {
+      mode: 'business_event';
+      title?: string;
+      initialPhone?: string;
+      initialDialCode?: string;
+      customerName?: string;
+      isPromotional?: boolean;
+      payload: {
+        businessId: string;
+        businessName: string;
+        category: 'new_customer' | 'business_announcement' | 'promotional_update' | 'business_event';
+        eventTitle?: string;
+        message: string;
+        relatedEntityId?: string;
+        language?: string;
+      };
     };
 
 interface WhatsAppDispatchModalProps {
@@ -71,6 +156,18 @@ interface WhatsAppDispatchModalProps {
 }
 
 const DIAL_CODE_PRESETS = ['+255', '+254', '+256', '+250', '+257', '+243', '+27', '+234', '+233', '+1', '+44'];
+
+const DELIVERY_MODES: Array<{
+  id: CommunicationDeliveryMode;
+  icon: typeof MessageCircle;
+  labelKey: string;
+  fallbackLabel: string;
+}> = [
+  { id: 'whatsapp_only', icon: MessageCircle, labelKey: 'communications.modes.whatsapp_only', fallbackLabel: 'WhatsApp Only' },
+  { id: 'sms_only', icon: Smartphone, labelKey: 'communications.modes.sms_only', fallbackLabel: 'SMS Only' },
+  { id: 'whatsapp_first_sms_fallback', icon: Layers, labelKey: 'communications.modes.whatsapp_first_sms_fallback', fallbackLabel: 'WhatsApp + SMS Fallback' },
+  { id: 'both', icon: Send, labelKey: 'communications.modes.both', fallbackLabel: 'Both (WA + SMS)' },
+];
 
 export function WhatsAppDispatchModal({
   open,
@@ -83,11 +180,16 @@ export function WhatsAppDispatchModal({
   const [dialCode, setDialCode] = useState('+255');
   const [recipientName, setRecipientName] = useState('');
   const [customNote, setCustomNote] = useState('');
+  const [customEventBody, setCustomEventBody] = useState('');
   const [attachPdf, setAttachPdf] = useState(true);
   const [consentGranted, setConsentGranted] = useState(true);
+  const [isPromotional, setIsPromotional] = useState(false);
+  const [deliveryMode, setDeliveryMode] = useState<CommunicationDeliveryMode>('whatsapp_first_sms_fallback');
+  const [previewTab, setPreviewTab] = useState<'whatsapp' | 'sms'>('whatsapp');
   const [sending, setSending] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [result, setResult] = useState<WhatsAppDispatchResult | null>(null);
+  const [channelResults, setChannelResults] = useState<UnifiedChannelResult[]>([]);
 
   useEffect(() => {
     if (!open || !config) return;
@@ -95,23 +197,49 @@ export function WhatsAppDispatchModal({
     setDialCode(config.initialDialCode || '+255');
     setRecipientName(config.customerName || '');
     setCustomNote('');
+    setCustomEventBody(config.mode === 'business_event' ? config.payload.message || '' : '');
     setAttachPdf(config.mode === 'receipt' ? config.payload.attachPdf !== false : false);
     setConsentGranted(
-      config.mode === 'debt_reminder' || config.mode === 'debt_payment_confirmation'
+      config.mode === 'debt_reminder' ||
+        config.mode === 'debt_payment_confirmation' ||
+        config.mode === 'debt_created'
         ? config.initialConsent !== false
         : true,
+    );
+    setIsPromotional(
+      Boolean(
+        (config.mode === 'inventory_share' && config.isPromotional) ||
+          (config.mode === 'business_event' &&
+            (config.isPromotional || config.payload.category === 'promotional_update')),
+      ),
     );
     setSending(false);
     setRetrying(false);
     setResult(null);
+    setChannelResults([]);
+    setPreviewTab('whatsapp');
+
+    // Load business default delivery mode silently
+    if (config.payload.businessId) {
+      void fetchBusinessCommSettingsApi(config.payload.businessId).then((res) => {
+        if (res.ok && res.settings?.defaultDeliveryMode) {
+          setDeliveryMode(res.settings.defaultDeliveryMode);
+        }
+      });
+    }
   }, [open, config]);
+
+  useEffect(() => {
+    if (deliveryMode === 'sms_only') setPreviewTab('sms');
+    else if (deliveryMode === 'whatsapp_only') setPreviewTab('whatsapp');
+  }, [deliveryMode]);
 
   const lang = useMemo(() => {
     if (!config) return i18n.language || 'en';
     return String(config.payload.language || i18n.language || 'en');
   }, [config, i18n.language]);
 
-  const previewText = useMemo(() => {
+  const whatsappPreviewText = useMemo(() => {
     if (!config) return '';
     if (config.mode === 'receipt') {
       const p = config.payload;
@@ -131,14 +259,14 @@ export function WhatsAppDispatchModal({
         language: lang,
       });
     }
-    if (config.mode === 'debt_reminder') {
+    if (config.mode === 'debt_reminder' || config.mode === 'debt_created') {
       const p = config.payload;
       return buildWhatsAppDebtReminderTextMessage({
         businessName: p.businessName,
         debtorName: recipientName || p.debtorName,
         remainingBalanceLabel: p.remainingBalanceLabel,
         dueDate: p.dueDate || '',
-        isOverdue: p.isOverdue,
+        isOverdue: config.mode === 'debt_created' ? false : p.isOverdue,
         daysDelta: p.daysDelta,
         invoiceNumber: p.invoiceNumber,
         customNote: customNote.trim() || undefined,
@@ -169,64 +297,305 @@ export function WhatsAppDispatchModal({
         language: lang,
       });
     }
+    if (config.mode === 'marketplace_order') {
+      const p = config.payload;
+      return buildWhatsAppMarketplaceOrderMessage({
+        businessName: p.businessName,
+        orderNumber: p.orderNumber,
+        productTitle: p.productTitle,
+        quantity: p.quantity,
+        totalLabel: p.totalLabel,
+        orderStatus: p.orderStatus,
+        buyerName: recipientName || undefined,
+        note: customNote.trim() || undefined,
+        language: lang,
+      });
+    }
+    if (config.mode === 'tracking_link') {
+      const p = config.payload;
+      return buildWhatsAppTrackingTextMessage({
+        trackingCode: p.trackingCode,
+        trackingUrl: p.trackingUrl,
+        routeLabel: p.routeLabel,
+        businessName: p.businessName,
+        recipientName: recipientName || undefined,
+        language: lang === 'sw' ? 'sw' : lang === 'fr' ? 'fr' : 'en',
+      });
+    }
+    if (config.mode === 'business_event') {
+      const p = config.payload;
+      return buildWhatsAppBusinessEventMessage({
+        businessName: p.businessName,
+        category: isPromotional ? 'promotional_update' : p.category,
+        recipientName: recipientName || undefined,
+        title: p.eventTitle,
+        message: customEventBody || p.message,
+        language: lang,
+      });
+    }
     return '';
-  }, [config, recipientName, phoneInput, customNote, lang]);
+  }, [config, recipientName, phoneInput, customNote, customEventBody, isPromotional, lang]);
+
+  const smsPreviewText = useMemo(() => {
+    if (!config) return '';
+    if (config.mode === 'receipt') {
+      const p = config.payload;
+      const itemsSummary = p.items
+        .slice(0, 3)
+        .map((i) => `${i.productName} x${i.quantity}`)
+        .join(', ');
+      return buildSmsReceiptMessage({
+        businessName: p.businessName,
+        receiptNumber: p.receiptNumber,
+        customerName: recipientName || p.customerName,
+        totalLabel: p.totalLabel,
+        amountPaidLabel: p.amountPaidLabel,
+        balanceDueLabel: p.balanceDueLabel,
+        paymentStatus: p.paymentStatus,
+        itemsSummary,
+        saleDate: p.saleDate,
+        isCorrection: config.isCorrection,
+        isPaymentConfirmation: config.isPaymentConfirmation,
+        language: lang,
+      });
+    }
+    if (config.mode === 'debt_reminder' || config.mode === 'debt_created' || config.mode === 'debt_payment_confirmation') {
+      const p = config.payload;
+      return buildSmsDebtMessage({
+        businessName: p.businessName,
+        debtorName: recipientName || p.debtorName,
+        kind:
+          config.mode === 'debt_created'
+            ? 'created'
+            : config.mode === 'debt_payment_confirmation'
+              ? 'payment_confirmation'
+              : 'reminder',
+        remainingBalanceLabel: p.remainingBalanceLabel,
+        amountPaidLabel: p.amountPaidLabel,
+        dueDate: p.dueDate,
+        isOverdue: p.isOverdue,
+        isSettled: p.isSettled,
+        invoiceNumber: p.invoiceNumber,
+        customNote: customNote.trim() || undefined,
+        language: lang,
+      });
+    }
+    if (config.mode === 'inventory_share') {
+      const p = config.payload;
+      return buildSmsInventoryMessage({
+        businessName: p.businessName,
+        title: p.title,
+        items: p.items,
+        note: customNote.trim() || undefined,
+        isPromotional,
+        language: lang,
+      });
+    }
+    if (config.mode === 'marketplace_order') {
+      const p = config.payload;
+      return buildSmsMarketplaceOrderMessage({
+        businessName: p.businessName,
+        orderNumber: p.orderNumber,
+        productTitle: p.productTitle,
+        quantity: p.quantity,
+        totalLabel: p.totalLabel,
+        orderStatus: p.orderStatus,
+        buyerName: recipientName || undefined,
+        note: customNote.trim() || undefined,
+        language: lang,
+      });
+    }
+    if (config.mode === 'tracking_link') {
+      const p = config.payload;
+      return buildSmsTrackingMessage({
+        businessName: p.businessName,
+        trackingCode: p.trackingCode,
+        trackingUrl: p.trackingUrl,
+        milestone: p.milestone,
+        locationLabel: p.locationLabel,
+        routeLabel: p.routeLabel,
+        language: lang,
+      });
+    }
+    if (config.mode === 'business_event') {
+      const p = config.payload;
+      return buildSmsBusinessEventMessage({
+        businessName: p.businessName,
+        category: isPromotional ? 'promotional_update' : p.category,
+        recipientName: recipientName || undefined,
+        title: p.eventTitle,
+        message: customEventBody || p.message,
+        language: lang,
+      });
+    }
+    return '';
+  }, [config, recipientName, customNote, customEventBody, isPromotional, lang]);
+
+  const smsEstimate = useMemo(() => estimateSmsSegments(smsPreviewText), [smsPreviewText]);
 
   if (!open || !config) return null;
 
   const cleanPhone = phoneInput.trim();
   const canSubmit = Boolean(cleanPhone.length >= 5 && consentGranted && !sending && !retrying);
 
+  const resolveUnifiedCategory = (): CommunicationCategory => {
+    if (config.mode === 'receipt') {
+      if (config.isCorrection) return 'receipt_correction';
+      if (config.isPaymentConfirmation) return 'payment_confirmation';
+      return 'sale_receipt';
+    }
+    if (config.mode === 'debt_created') return 'debt_created';
+    if (config.mode === 'debt_reminder') return 'debt_reminder';
+    if (config.mode === 'debt_payment_confirmation') return 'debt_payment_confirmation';
+    if (config.mode === 'inventory_share') return isPromotional ? 'promotional_update' : 'inventory_share';
+    if (config.mode === 'marketplace_order') {
+      return config.payload.orderStatus === 'new' ? 'marketplace_order_new' : 'marketplace_order_status';
+    }
+    if (config.mode === 'tracking_link') {
+      return config.payload.milestone ? 'tracking_milestone' : 'tracking_link';
+    }
+    if (config.mode === 'business_event') {
+      return isPromotional ? 'promotional_update' : config.payload.category;
+    }
+    return 'business_event';
+  };
+
+  const resolveRelatedEntity = (): { type?: string; id?: string } => {
+    if (config.mode === 'receipt') return { type: 'sale', id: config.payload.saleId };
+    if (config.mode === 'debt_created' || config.mode === 'debt_reminder' || config.mode === 'debt_payment_confirmation') {
+      return { type: 'debt', id: config.payload.debtId };
+    }
+    if (config.mode === 'inventory_share') return { type: 'inventory', id: config.payload.relatedEntityId };
+    if (config.mode === 'marketplace_order') return { type: 'marketplace_order', id: config.payload.orderId };
+    if (config.mode === 'tracking_link') return { type: 'shipment', id: config.payload.shipmentId };
+    if (config.mode === 'business_event') return { type: 'customer', id: config.payload.relatedEntityId };
+    return {};
+  };
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
     setSending(true);
     setResult(null);
-    const idempotencyKey = `ui_${config.mode}_${Date.now()}`;
+    setChannelResults([]);
+    const idempotencyKey = `ui_${config.mode}_${deliveryMode}_${Date.now()}`;
     try {
-      let res: WhatsAppDispatchResult;
-      if (config.mode === 'receipt') {
-        res = await sendReceiptWhatsAppApi({
-          ...config.payload,
-          customerPhone: cleanPhone,
-          dialCode: cleanPhone.startsWith('+') ? undefined : dialCode,
-          attachPdf,
-          consentGranted,
-          language: lang,
-          idempotencyKey,
-        });
-      } else if (config.mode === 'debt_reminder' || config.mode === 'debt_payment_confirmation') {
-        res = await sendDebtWhatsAppApi({
-          ...config.payload,
-          customerPhone: cleanPhone,
-          dialCode: cleanPhone.startsWith('+') ? undefined : dialCode,
-          customNote: customNote.trim() || undefined,
-          consentGranted,
-          language: lang,
-          idempotencyKey,
-        });
-      } else if (config.mode === 'inventory_share') {
-        res = await sendInventoryWhatsAppApi({
-          ...config.payload,
-          customerPhone: cleanPhone,
-          dialCode: cleanPhone.startsWith('+') ? undefined : dialCode,
-          recipientName: recipientName.trim() || undefined,
-          note: customNote.trim() || undefined,
-          consentGranted,
-          language: lang,
-          idempotencyKey,
-        });
-      } else {
+      // Preserve dedicated branded A4 PDF WhatsApp endpoint when sending WhatsApp-only receipts/debts/inventory
+      const canUseLegacyWaEndpoint =
+        deliveryMode === 'whatsapp_only' &&
+        (config.mode === 'receipt' ||
+          config.mode === 'debt_reminder' ||
+          config.mode === 'debt_payment_confirmation' ||
+          config.mode === 'inventory_share');
+
+      if (canUseLegacyWaEndpoint) {
+        let res: WhatsAppDispatchResult;
+        if (config.mode === 'receipt') {
+          res = await sendReceiptWhatsAppApi({
+            ...config.payload,
+            customerPhone: cleanPhone,
+            dialCode: cleanPhone.startsWith('+') ? undefined : dialCode,
+            attachPdf,
+            consentGranted,
+            language: lang,
+            idempotencyKey,
+          });
+        } else if (config.mode === 'debt_reminder' || config.mode === 'debt_payment_confirmation') {
+          res = await sendDebtWhatsAppApi({
+            ...config.payload,
+            customerPhone: cleanPhone,
+            dialCode: cleanPhone.startsWith('+') ? undefined : dialCode,
+            customNote: customNote.trim() || undefined,
+            consentGranted,
+            language: lang,
+            idempotencyKey,
+          });
+        } else if (config.mode === 'inventory_share') {
+          res = await sendInventoryWhatsAppApi({
+            ...config.payload,
+            customerPhone: cleanPhone,
+            dialCode: cleanPhone.startsWith('+') ? undefined : dialCode,
+            recipientName: recipientName.trim() || undefined,
+            note: customNote.trim() || undefined,
+            consentGranted,
+            language: lang,
+            idempotencyKey,
+          });
+        } else {
+          return;
+        }
+        setResult(res);
+        onResult?.(res, { phone: cleanPhone });
         return;
       }
-      setResult(res);
-      onResult?.(res, { phone: cleanPhone });
+
+      // Unified orchestrator for SMS Only, WhatsApp + SMS Fallback, Both, Marketplace, Tracking, Events
+      const entity = resolveRelatedEntity();
+      const unified = await sendUnifiedCommunicationApi({
+        businessId: config.payload.businessId,
+        businessName: config.payload.businessName,
+        customerPhone: cleanPhone,
+        dialCode: cleanPhone.startsWith('+') ? undefined : dialCode,
+        recipientName: recipientName.trim() || undefined,
+        category: resolveUnifiedCategory(),
+        deliveryMode,
+        whatsappText: whatsappPreviewText,
+        smsText: smsPreviewText,
+        relatedEntityType: entity.type,
+        relatedEntityId: entity.id,
+        consentGranted,
+        isPromotional,
+        language: lang,
+        idempotencyKey,
+      });
+
+      setChannelResults(unified.results);
+      const waRow = unified.results.find((r) => r.channel === 'whatsapp');
+      const primaryOk = unified.results.find((r) => r.status === 'sent' || r.status === 'delivered' || r.status === 'queued');
+      const firstErr = unified.results.find((r) => r.error);
+
+      const compat: WhatsAppDispatchResult = {
+        ok: unified.ok,
+        sent: unified.sent,
+        optedOut: unified.optedOut,
+        unconfigured: unified.unconfigured,
+        messageId: primaryOk?.logId || unified.results[0]?.logId,
+        conversationId: waRow?.conversationId,
+        status: (primaryOk?.status || 'failed') as WhatsAppDispatchResult['status'],
+        error: unified.error || (unified.sent ? undefined : firstErr?.error),
+      };
+      setResult(compat);
+      onResult?.(compat, { phone: cleanPhone });
     } finally {
       setSending(false);
     }
   };
 
-  const handleRetry = async () => {
+  const handleRetryUnified = async (logId: string) => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      const res = await retryCommunicationLogApi(logId);
+      setChannelResults((prev) =>
+        prev.map((row) =>
+          row.logId === logId
+            ? {
+                ...row,
+                status: (res.sent ? res.status || 'sent' : 'failed') as UnifiedChannelResult['status'],
+                error: res.error,
+              }
+            : row,
+        ),
+      );
+      if (res.sent) {
+        setResult((prev) => (prev ? { ...prev, ok: true, sent: true, error: undefined } : prev));
+      }
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const handleRetryLegacy = async () => {
     if (!result?.messageId || retrying) return;
     setRetrying(true);
     try {
@@ -244,12 +613,22 @@ export function WhatsAppDispatchModal({
   const modalHeading =
     config.title ||
     (config.mode === 'receipt'
-      ? t('whatsappBiz.modal.receiptTitle')
-      : config.mode === 'debt_payment_confirmation'
-        ? t('whatsappBiz.modal.paymentConfirmTitle')
-        : config.mode === 'debt_reminder'
-          ? t('whatsappBiz.modal.debtReminderTitle')
-          : t('whatsappBiz.modal.inventoryShareTitle'));
+      ? config.isCorrection
+        ? t('communications.modal.correctedReceiptTitle', { defaultValue: 'Send Updated Receipt' })
+        : t('whatsappBiz.modal.receiptTitle')
+      : config.mode === 'debt_created'
+        ? t('communications.modal.debtCreatedTitle', { defaultValue: 'Send Credit Debt Notice' })
+        : config.mode === 'debt_payment_confirmation'
+          ? t('whatsappBiz.modal.paymentConfirmTitle')
+          : config.mode === 'debt_reminder'
+            ? t('whatsappBiz.modal.debtReminderTitle')
+            : config.mode === 'marketplace_order'
+              ? t('communications.modal.orderUpdateTitle', { defaultValue: 'Notify Customer About Order' })
+              : config.mode === 'tracking_link'
+                ? t('communications.modal.trackingTitle', { defaultValue: 'Send Tracking Link (WA / SMS)' })
+                : config.mode === 'business_event'
+                  ? t('communications.modal.eventTitle', { defaultValue: 'Send Customer Notification' })
+                  : t('whatsappBiz.modal.inventoryShareTitle'));
 
   return (
     <div
@@ -260,15 +639,19 @@ export function WhatsAppDispatchModal({
       <div className="w-full max-h-[94dvh] sm:max-w-lg bg-white dark:bg-slate-900 sm:rounded-2xl border-t sm:border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
         <header className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-[#101B35] text-white flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 flex items-center justify-center shrink-0">
-              <MessageCircle className="w-4 h-4" />
+            <div className="w-9 h-9 rounded-xl bg-teal-500/20 border border-teal-400/40 text-teal-300 flex items-center justify-center shrink-0">
+              {deliveryMode === 'sms_only' ? (
+                <Smartphone className="w-4 h-4" />
+              ) : (
+                <MessageCircle className="w-4 h-4" />
+              )}
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-display font-bold truncate">
                 {modalHeading}
               </h2>
               <p className="text-[11px] text-slate-300 truncate">
-                {config.payload.businessName} · WhatsApp Cloud API
+                {config.payload.businessName} · WhatsApp & SMS
               </p>
             </div>
           </div>
@@ -283,8 +666,39 @@ export function WhatsAppDispatchModal({
         </header>
 
         <form onSubmit={handleSend} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {/* Recipient Name (editable for inventory share / display) */}
-          {config.mode === 'inventory_share' && (
+          {/* Unified Delivery Channel Selector */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              {t('communications.deliveryModeLabel', { defaultValue: 'Delivery Channel' })}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {DELIVERY_MODES.map((m) => {
+                const Icon = m.icon;
+                const active = deliveryMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setDeliveryMode(m.id)}
+                    className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors text-start ${
+                      active
+                        ? 'bg-[#079B87] border-[#079B87] text-white'
+                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{t(m.labelKey, { defaultValue: m.fallbackLabel })}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Recipient Name */}
+          {(config.mode === 'inventory_share' ||
+            config.mode === 'business_event' ||
+            config.mode === 'tracking_link' ||
+            config.mode === 'marketplace_order') && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 {t('whatsappBiz.modal.recipientNameLabel')} ({t('common.optional')})
@@ -294,15 +708,16 @@ export function WhatsAppDispatchModal({
                 value={recipientName}
                 onChange={(e) => setRecipientName(e.target.value)}
                 placeholder={t('whatsappBiz.modal.recipientNamePlaceholder')}
-                className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+                className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
               />
             </div>
           )}
 
-          {/* Customer WhatsApp Number */}
+          {/* Customer Phone Number */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              {t('whatsappBiz.modal.phoneLabel')} <span className="text-rose-500">*</span>
+              {t('communications.phoneLabel', { defaultValue: 'Customer Phone Number (WhatsApp / SMS)' })}{' '}
+              <span className="text-rose-500">*</span>
             </label>
             <div className="flex gap-2">
               {!cleanPhone.startsWith('+') && (
@@ -333,8 +748,8 @@ export function WhatsAppDispatchModal({
             </p>
           </div>
 
-          {/* PDF Receipt Toggle */}
-          {config.mode === 'receipt' && (
+          {/* PDF Receipt Toggle (WhatsApp-only receipt mode) */}
+          {config.mode === 'receipt' && deliveryMode === 'whatsapp_only' && (
             <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 cursor-pointer">
               <input
                 type="checkbox"
@@ -354,8 +769,27 @@ export function WhatsAppDispatchModal({
             </label>
           )}
 
+          {/* Custom Event Message */}
+          {config.mode === 'business_event' && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                {t('communications.messageBodyLabel', { defaultValue: 'Notification Message' })}
+              </label>
+              <textarea
+                rows={3}
+                maxLength={500}
+                value={customEventBody}
+                onChange={(e) => setCustomEventBody(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm"
+              />
+            </div>
+          )}
+
           {/* Optional Custom Note */}
-          {(config.mode === 'debt_reminder' || config.mode === 'inventory_share') && (
+          {(config.mode === 'debt_reminder' ||
+            config.mode === 'debt_created' ||
+            config.mode === 'inventory_share' ||
+            config.mode === 'marketplace_order') && (
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 {t('whatsappBiz.modal.noteLabel')} ({t('common.optional')})
@@ -371,13 +805,64 @@ export function WhatsAppDispatchModal({
             </div>
           )}
 
-          {/* Live Formatted Message Preview */}
+          {/* Promotional Message Flag */}
+          {(config.mode === 'inventory_share' || config.mode === 'business_event') && (
+            <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isPromotional}
+                onChange={(e) => setIsPromotional(e.target.checked)}
+                className="w-4 h-4 accent-[#079B87]"
+              />
+              <span>
+                {t('communications.isPromotionalLabel', {
+                  defaultValue: 'This is a promotional update (respects customer marketing opt-out & adds STOP footer)',
+                })}
+              </span>
+            </label>
+          )}
+
+          {/* Dual Formatted Message Preview */}
           <div className="space-y-1.5">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              {t('whatsappBiz.modal.previewLabel')}
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setPreviewTab('whatsapp')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                    previewTab === 'whatsapp'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  WhatsApp
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewTab('sms')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                    previewTab === 'sms'
+                      ? 'bg-[#101B35] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  SMS
+                </button>
+              </div>
+              {previewTab === 'sms' && (
+                <span className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+                  {smsEstimate.charCount} chars · {smsEstimate.segments} SMS ({smsEstimate.encoding.toUpperCase()})
+                </span>
+              )}
             </div>
-            <div className="p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap font-sans leading-relaxed max-h-48 overflow-y-auto">
-              {previewText}
+            <div
+              className={`p-3.5 rounded-xl border text-xs whitespace-pre-wrap leading-relaxed max-h-44 overflow-y-auto ${
+                previewTab === 'whatsapp'
+                  ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 text-slate-800 dark:text-slate-200 font-sans'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-800 dark:text-slate-200 font-mono'
+              }`}
+            >
+              {previewTab === 'whatsapp' ? whatsappPreviewText : smsPreviewText}
             </div>
           </div>
 
@@ -390,12 +875,80 @@ export function WhatsAppDispatchModal({
               className="mt-0.5 w-4 h-4 accent-[#079B87]"
             />
             <span className="text-xs text-slate-700 dark:text-slate-300 leading-snug">
-              {t('whatsappBiz.modal.consentLabel')}
+              {t('communications.consentLabel', {
+                defaultValue:
+                  'Customer consented to receive business notifications via WhatsApp / SMS.',
+              })}
             </span>
           </label>
 
-          {/* Real Delivery Status / Error Banner */}
-          {result && (
+          {/* Unified Per-Channel Results Breakdown */}
+          {channelResults.length > 0 && (
+            <div className="space-y-2" role="status">
+              {channelResults.map((row) => {
+                const okRow =
+                  row.status === 'sent' ||
+                  row.status === 'delivered' ||
+                  row.status === 'read' ||
+                  row.status === 'queued';
+                return (
+                  <div
+                    key={row.logId}
+                    className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                      okRow
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                        : row.status === 'opted_out_blocked'
+                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                          : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold inline-flex items-center gap-1.5">
+                        {okRow ? (
+                          <CheckCheck className="w-3.5 h-3.5" />
+                        ) : (
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                        )}
+                        {row.channel.toUpperCase()} · {row.status.toUpperCase()}
+                        {row.fallbackUsed ? ' (Fallback)' : ''}
+                      </span>
+                      <span className="text-[10px] font-mono-tabular opacity-80">
+                        {row.provider}
+                        {row.costAmount !== undefined ? ` · ${row.costCurrency || ''} ${row.costAmount}` : ''}
+                      </span>
+                    </div>
+                    {row.error && <p className="opacity-90 break-words">{row.error}</p>}
+                    <div className="flex flex-wrap gap-2">
+                      {!okRow && row.status !== 'opted_out_blocked' && (
+                        <button
+                          type="button"
+                          disabled={retrying}
+                          onClick={() => void handleRetryUnified(row.logId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-semibold"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>{t('whatsappBiz.actions.retryBtn')}</span>
+                        </button>
+                      )}
+                      {row.conversationId && (
+                        <Link
+                          to={`/messages?tab=whatsapp&wa=${encodeURIComponent(row.conversationId)}`}
+                          onClick={onClose}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[#101B35] dark:text-slate-100 text-[11px] font-semibold"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>{t('whatsappBiz.actions.openInConnect')}</span>
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Legacy Single-Channel Result Banner */}
+          {result && channelResults.length === 0 && (
             <div
               role="status"
               className={`p-3.5 rounded-xl border text-xs space-y-2 ${
@@ -406,51 +959,38 @@ export function WhatsAppDispatchModal({
                     : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-200'
               }`}
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-start gap-2 min-w-0">
-                  {result.sent ? (
-                    <CheckCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  )}
-                  <div className="space-y-0.5 min-w-0">
-                    <div className="font-semibold">
-                      {result.sent
-                        ? result.duplicatePrevented
-                          ? t('whatsappBiz.status.alreadySent')
-                          : result.pdfAttached
-                            ? t('whatsappBiz.status.sentWithPdf')
-                            : t('whatsappBiz.status.sentSuccess')
-                        : result.optedOut
-                          ? t('whatsappBiz.status.optedOut')
-                          : result.unconfigured
-                            ? t('whatsappBiz.status.notConfigured')
-                            : t('whatsappBiz.status.failed')}
-                    </div>
-                    {result.error && <p className="opacity-90 break-words">{result.error}</p>}
-                    {result.templateName && result.sent && (
-                      <p className="text-[11px] opacity-80 font-mono-tabular">
-                        {result.withinServiceWindow ? '24h Session' : result.templateName}
-                        {result.status ? ` · ${result.status.toUpperCase()}` : ''}
-                      </p>
-                    )}
+              <div className="flex items-start gap-2 min-w-0">
+                {result.sent ? (
+                  <CheckCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                )}
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-semibold">
+                    {result.sent
+                      ? result.duplicatePrevented
+                        ? t('whatsappBiz.status.alreadySent')
+                        : result.pdfAttached
+                          ? t('whatsappBiz.status.sentWithPdf')
+                          : t('whatsappBiz.status.sentSuccess')
+                      : result.optedOut
+                        ? t('whatsappBiz.status.optedOut')
+                        : result.unconfigured
+                          ? t('whatsappBiz.status.notConfigured')
+                          : t('whatsappBiz.status.failed')}
                   </div>
+                  {result.error && <p className="opacity-90 break-words">{result.error}</p>}
                 </div>
               </div>
-
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {!result.sent && result.messageId && !result.optedOut && !result.unconfigured && (
                   <button
                     type="button"
                     disabled={retrying}
-                    onClick={() => void handleRetry()}
+                    onClick={() => void handleRetryLegacy()}
                     className="inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-semibold disabled:opacity-50"
                   >
-                    {retrying ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    )}
+                    {retrying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
                     <span>{t('whatsappBiz.actions.retryBtn')}</span>
                   </button>
                 )}
@@ -471,7 +1011,7 @@ export function WhatsAppDispatchModal({
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
             <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
               <ShieldCheck className="w-3.5 h-3.5 text-[#079B87]" />
-              <span>Meta Cloud API</span>
+              <span>Unified WA & SMS</span>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -486,17 +1026,11 @@ export function WhatsAppDispatchModal({
                 disabled={!canSubmit}
                 className="inline-flex items-center gap-2 px-5 min-h-[42px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold disabled:opacity-50 transition-colors"
               >
-                {sending ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Send className="w-3.5 h-3.5" />
-                )}
+                {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                 <span>
                   {sending
                     ? t('whatsappBiz.actions.sendingBtn')
-                    : result?.sent
-                      ? t('whatsappBiz.actions.resendBtn')
-                      : t('whatsappBiz.actions.sendNowBtn')}
+                    : t('communications.sendNowBtn', { defaultValue: 'Send Notification' })}
                 </span>
               </button>
             </div>
@@ -506,3 +1040,5 @@ export function WhatsAppDispatchModal({
     </div>
   );
 }
+
+export { WhatsAppDispatchModal as CommunicationDispatchModal };

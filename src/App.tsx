@@ -72,6 +72,9 @@ const PartnersPage = lazyWithRetry(() =>
 const ReportsPage = lazyWithRetry(() =>
   import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
 );
+const CommunicationHubPage = lazyWithRetry(() =>
+  import('./pages/CommunicationHubPage').then((m) => ({ default: m.CommunicationHubPage })),
+);
 const AgriculturePage = lazyWithRetry(() =>
   import('./pages/AgriculturePage').then((m) => ({ default: m.AgriculturePage })),
 );
@@ -637,6 +640,14 @@ function AppRoutes() {
             <AlertsRouteGuard>
               <DailyNotificationsPage />
             </AlertsRouteGuard>
+          </AppShell>
+        }
+      />
+      <Route
+        path="/communications"
+        element={
+          <AppShell>
+            <CommunicationHubPage />
           </AppShell>
         }
       />

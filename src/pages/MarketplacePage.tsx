@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowLeft, Bookmark, Film, Globe, LayoutDashboard, MapPin, Plus, Search, ShoppingBag, Sparkles, Store, Trash2, Users, X } from 'lucide-react';
+import { ArrowLeft, Bookmark, Film, Globe, LayoutDashboard, MapPin, Plus, Search, Send, ShoppingBag, Sparkles, Store, Trash2, Users, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   createMarketplaceListing,
@@ -38,6 +38,10 @@ import { ListingFormModal } from '../components/marketplace/ListingFormModal';
 import { ListingDetailModal } from '../components/marketplace/ListingDetailModal';
 import { SellerDashboardPanel } from '../components/marketplace/SellerDashboardPanel';
 import { SocialBusinessProfileModal } from '../components/social/SocialBusinessProfileModal';
+import {
+  WhatsAppDispatchModal,
+  type WhatsAppDispatchModalConfig,
+} from '../components/whatsapp/WhatsAppDispatchModal';
 import type { SocialBusinessProfile, SocialPost } from '../types/domain';
 import {
   computeRecommendedListings,
@@ -67,7 +71,7 @@ const orderSchema = z.object({
 });
 
 export function MarketplacePage({ standalone = false }: { standalone?: boolean }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const {
     user,
@@ -162,6 +166,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
     | { kind: 'order'; item: MarketplaceOrder }
     | null
   >(null);
+  const [notifyOrderConfig, setNotifyOrderConfig] = useState<WhatsAppDispatchModalConfig | null>(null);
   const orderClientTxIdRef = useRef<string>('');
   const mutation = useMutationStatus();
   const mktTheme = getModuleTheme('marketplace');
@@ -1175,13 +1180,41 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                     )}
                   </td>
                   <td className="py-3 px-4 text-end">
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget({ kind: 'order', item: ord })}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="inline-flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        title={t('communications.modal.orderUpdateTitle', { defaultValue: 'Notify Customer (WA / SMS)' })}
+                        onClick={() => {
+                          if (!activeBusiness) return;
+                          setNotifyOrderConfig({
+                            mode: 'marketplace_order',
+                            customerName: ord.buyerName,
+                            initialPhone: '',
+                            payload: {
+                              businessId: activeBusiness.id,
+                              businessName: activeBusiness.name,
+                              orderId: ord.id,
+                              orderNumber: ord.orderNumber,
+                              productTitle: ord.productTitle,
+                              quantity: ord.quantity,
+                              totalLabel: fmtMoney(ord.totalAmount, ord.currency),
+                              orderStatus: ord.orderStatus,
+                              language: i18n.language || 'en',
+                            },
+                          });
+                        }}
+                        className="p-1.5 rounded-lg text-[#079B87] hover:bg-teal-50 dark:hover:bg-teal-950/40"
+                      >
+                        <Send className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget({ kind: 'order', item: ord })}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -1569,6 +1602,12 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
         busy={busy}
         onConfirm={() => void handleDelete()}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <WhatsAppDispatchModal
+        open={Boolean(notifyOrderConfig)}
+        config={notifyOrderConfig}
+        onClose={() => setNotifyOrderConfig(null)}
       />
     </div>
   );

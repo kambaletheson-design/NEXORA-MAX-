@@ -2131,6 +2131,25 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /communication_logs/{logId} {
+      allow read: if canWaRead();
+      allow write: if false;
+    }
+
+    match /communication_preferences/{prefId} {
+      allow read: if canWaRead();
+      allow write: if false;
+    }
+
+    match /communication_settings/{businessId} {
+      allow read: if canWaRead();
+      allow write: if false;
+    }
+
+    match /communication_webhook_events/{eventId} {
+      allow read, write: if false;
+    }
+
     match /media_assets/{assetId} {
       allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || isAdminCore());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdminCore());
