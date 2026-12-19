@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import {
   AlertCircle,
   AlertTriangle,
@@ -495,7 +496,7 @@ export function DebtsPage() {
       );
       createTxIdRef.current = '';
       setCreateOpen(false);
-      if (newDebtType === 'customer' && newPhone.trim() && newWaOptIn) {
+      if (FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && newDebtType === 'customer' && newPhone.trim() && newWaOptIn) {
         setWaModalConfig({
           mode: 'debt_created',
           customerName: trimmedName,
@@ -570,7 +571,7 @@ export function DebtsPage() {
       const cur = paidTarget.currency || activeBusiness.currency;
       setPayDebt(null);
 
-      if (paidTarget.debtType === 'customer' || paidTarget.phone) {
+      if (FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (paidTarget.debtType === 'customer' || paidTarget.phone)) {
         setWaTargetDebt({ debtId: paidTarget.id, kind: 'payment_confirmation' });
         setWaModalConfig({
           mode: 'debt_payment_confirmation',
@@ -850,7 +851,7 @@ export function DebtsPage() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {debtReminders.some((r) => r.debtType === 'customer') && (
+            {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && debtReminders.some((r) => r.debtType === 'customer') && (
               <button
                 type="button"
                 disabled={batchSending}
@@ -952,7 +953,7 @@ export function DebtsPage() {
                     <span className="text-xs font-mono-tabular font-bold text-[#101B35] dark:text-slate-100 me-1">
                       {fmtMoney(rem.remainingBalance, rem.currency)}
                     </span>
-                    {targetDebt && rem.debtType === 'customer' && (
+                    {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && targetDebt && rem.debtType === 'customer' && (
                       <button
                         type="button"
                         onClick={() => openDebtWhatsAppReminder(targetDebt)}
@@ -1222,7 +1223,7 @@ export function DebtsPage() {
                               <span>{t('debts.recordPaymentBtn')}</span>
                             </button>
                           )}
-                          {d.remainingBalance > 0 && d.dynamicStatus !== 'paid' && (
+                          {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && d.remainingBalance > 0 && d.dynamicStatus !== 'paid' && (
                             <button
                               type="button"
                               onClick={() => openDebtWhatsAppReminder(d)}
@@ -1461,6 +1462,7 @@ export function DebtsPage() {
                 </div>
               </div>
 
+              {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
               <div className="space-y-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
                 <label className="flex items-start gap-2.5 cursor-pointer">
                   <input
@@ -1485,6 +1487,7 @@ export function DebtsPage() {
                   </span>
                 </label>
               </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -1585,6 +1588,7 @@ export function DebtsPage() {
                 />
               </div>
 
+              {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
               <div className="space-y-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40">
                 <label className="flex items-start gap-2.5 cursor-pointer">
                   <input
@@ -1609,6 +1613,7 @@ export function DebtsPage() {
                   </span>
                 </label>
               </div>
+              )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

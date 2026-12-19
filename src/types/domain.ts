@@ -158,67 +158,88 @@ export function detectDeviceLanguage(fallback: SupportedLanguage = 'sw'): Suppor
 }
 
 export type SupportedCurrency =
-  | 'USD'
-  | 'KES'
   | 'TZS'
+  | 'KES'
   | 'UGX'
+  | 'RWF'
+  | 'BIF'
+  | 'CDF'
+  | 'SSP'
+  | 'SOS'
+  | 'ZAR'
+  | 'NGN'
+  | 'GHS'
+  | 'EGP'
+  | 'USD'
   | 'EUR'
   | 'GBP'
-  | 'NGN'
-  | 'ZAR'
-  | 'JPY'
-  | 'CNY'
-  | 'INR'
-  | 'BRL'
-  | 'AED'
-  | 'SAR'
   | 'CAD'
   | 'AUD'
   | 'CHF'
+  | 'JPY'
+  | 'CNY'
+  | 'AED'
+  | 'SAR'
+  | 'INR'
+  | 'BRL'
   | 'MXN';
 
 export type CurrencyCode = SupportedCurrency;
 
 export const SUPPORTED_CURRENCIES: SupportedCurrency[] = [
   'TZS',
-  'USD',
   'KES',
   'UGX',
-  'NGN',
+  'RWF',
+  'BIF',
+  'CDF',
+  'SSP',
+  'SOS',
   'ZAR',
+  'NGN',
+  'GHS',
+  'EGP',
+  'USD',
   'EUR',
   'GBP',
-  'INR',
-  'CNY',
-  'AED',
-  'SAR',
-  'JPY',
-  'BRL',
   'CAD',
   'AUD',
   'CHF',
+  'JPY',
+  'CNY',
+  'AED',
+  'SAR',
+  'INR',
+  'BRL',
   'MXN',
 ];
 
-export const CURRENCY_OPTIONS: Array<{ code: SupportedCurrency; label: string }> = [
-  { code: 'TZS', label: 'TZS – Tanzanian Shilling' },
-  { code: 'USD', label: 'USD – US Dollar' },
-  { code: 'KES', label: 'KES – Kenyan Shilling' },
-  { code: 'UGX', label: 'UGX – Ugandan Shilling' },
-  { code: 'NGN', label: 'NGN – Nigerian Naira' },
-  { code: 'ZAR', label: 'ZAR – South African Rand' },
-  { code: 'EUR', label: 'EUR – Euro' },
-  { code: 'GBP', label: 'GBP – British Pound' },
-  { code: 'INR', label: 'INR – Indian Rupee' },
-  { code: 'CNY', label: 'CNY – Chinese Yuan' },
-  { code: 'AED', label: 'AED – UAE Dirham' },
-  { code: 'SAR', label: 'SAR – Saudi Riyal' },
-  { code: 'JPY', label: 'JPY – Japanese Yen' },
-  { code: 'BRL', label: 'BRL – Brazilian Real' },
-  { code: 'CAD', label: 'CAD – Canadian Dollar' },
-  { code: 'AUD', label: 'AUD – Australian Dollar' },
-  { code: 'CHF', label: 'CHF – Swiss Franc' },
-  { code: 'MXN', label: 'MXN – Mexican Peso' },
+export const CURRENCY_OPTIONS: Array<{ code: SupportedCurrency; label: string; region: 'africa' | 'international'; symbol: string; countryHint: string }> = [
+  { code: 'TZS', label: 'TZS – Tanzanian Shilling', region: 'africa', symbol: 'TSh', countryHint: 'Tanzania' },
+  { code: 'KES', label: 'KES – Kenyan Shilling', region: 'africa', symbol: 'KSh', countryHint: 'Kenya' },
+  { code: 'UGX', label: 'UGX – Ugandan Shilling', region: 'africa', symbol: 'USh', countryHint: 'Uganda' },
+  { code: 'RWF', label: 'RWF – Rwandan Franc', region: 'africa', symbol: 'FRw', countryHint: 'Rwanda' },
+  { code: 'BIF', label: 'BIF – Burundian Franc', region: 'africa', symbol: 'FBu', countryHint: 'Burundi' },
+  { code: 'CDF', label: 'CDF – Congolese Franc', region: 'africa', symbol: 'FC', countryHint: 'DR Congo' },
+  { code: 'SSP', label: 'SSP – South Sudanese Pound', region: 'africa', symbol: 'SSP', countryHint: 'South Sudan' },
+  { code: 'SOS', label: 'SOS – Somali Shilling', region: 'africa', symbol: 'Sh.So.', countryHint: 'Somalia' },
+  { code: 'ZAR', label: 'ZAR – South African Rand', region: 'africa', symbol: 'R', countryHint: 'South Africa' },
+  { code: 'NGN', label: 'NGN – Nigerian Naira', region: 'africa', symbol: '₦', countryHint: 'Nigeria' },
+  { code: 'GHS', label: 'GHS – Ghanaian Cedi', region: 'africa', symbol: '₵', countryHint: 'Ghana' },
+  { code: 'EGP', label: 'EGP – Egyptian Pound', region: 'africa', symbol: 'E£', countryHint: 'Egypt' },
+  { code: 'USD', label: 'USD – US Dollar', region: 'international', symbol: '$', countryHint: 'United States' },
+  { code: 'EUR', label: 'EUR – Euro', region: 'international', symbol: '€', countryHint: 'Eurozone' },
+  { code: 'GBP', label: 'GBP – British Pound', region: 'international', symbol: '£', countryHint: 'United Kingdom' },
+  { code: 'CAD', label: 'CAD – Canadian Dollar', region: 'international', symbol: 'CA$', countryHint: 'Canada' },
+  { code: 'AUD', label: 'AUD – Australian Dollar', region: 'international', symbol: 'A$', countryHint: 'Australia' },
+  { code: 'CHF', label: 'CHF – Swiss Franc', region: 'international', symbol: 'CHF', countryHint: 'Switzerland' },
+  { code: 'JPY', label: 'JPY – Japanese Yen', region: 'international', symbol: '¥', countryHint: 'Japan' },
+  { code: 'CNY', label: 'CNY – Chinese Yuan', region: 'international', symbol: 'CN¥', countryHint: 'China' },
+  { code: 'AED', label: 'AED – UAE Dirham', region: 'international', symbol: 'AED', countryHint: 'UAE' },
+  { code: 'SAR', label: 'SAR – Saudi Riyal', region: 'international', symbol: 'SAR', countryHint: 'Saudi Arabia' },
+  { code: 'INR', label: 'INR – Indian Rupee', region: 'international', symbol: '₹', countryHint: 'India' },
+  { code: 'BRL', label: 'BRL – Brazilian Real', region: 'international', symbol: 'R$', countryHint: 'Brazil' },
+  { code: 'MXN', label: 'MXN – Mexican Peso', region: 'international', symbol: 'MX$', countryHint: 'Mexico' },
 ];
 
 export type DateFormatOption = 'YYYY-MM-DD' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'DD MMM YYYY';

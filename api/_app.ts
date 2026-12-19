@@ -145,6 +145,13 @@ import {
   registerCommunicationRoutes,
   type CommunicationGatewayDeps,
 } from './_communicationRoutes.js';
+import {
+  getLatestFxSnapshotForAi,
+  registerFxRoutes,
+} from './_fxRoutes.js';
+import {
+  registerHqRoutes,
+} from './_hqRoutes.js';
 
 interface FirebaseConfigFile {
   projectId: string;
@@ -6324,14 +6331,27 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           });
         })();
 
+        const latestFx = getLatestFxSnapshotForAi();
+        const fxContextLine = latestFx
+          ? `VERIFIED FX RATES SNAPSHOT (Base: ${latestFx.baseCurrency}, Source: ${latestFx.providerName}, Updated: ${latestFx.updatedAtIso || 'unknown'}, Stale: ${latestFx.stale ? 'YES - disclose that rate may be outdated' : 'NO'}): ${JSON.stringify(
+              Object.fromEntries(
+                ['TZS', 'KES', 'UGX', 'RWF', 'BIF', 'CDF', 'SSP', 'SOS', 'ZAR', 'NGN', 'GHS', 'EGP', 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'CHF', 'JPY', 'CNY', 'AED', 'SAR', 'INR']
+                  .filter((c) => typeof latestFx.rates[c] === 'number')
+                  .map((c) => [c, latestFx.rates[c]]),
+              ),
+            )}`
+          : 'FX RATES STATUS: Live exchange rates are currently unavailable on the server. NEVER invent, guess, or recall exchange rates from memory; state plainly that verified live FX rates are temporarily unavailable.';
+
         const conversationalRules = [
           'RESPONSE STYLE (CRITICAL — FOLLOW EVERY RULE):',
-          `1. SYSTEM LANGUAGE LOCK: Always write your ENTIRE response strictly in natural, professional ${targetLanguage} (${langCode}), which is the user's selected system language. You MUST understand questions written in ANY language (Swahili, English, French, Arabic, Spanish, Chinese, or any other language), yet ALWAYS respond, explain insights, generate reports, and give recommendations in ${targetLanguage}. Maintain ${targetLanguage} consistently across the entire conversation. Do NOT translate product names, customer names, company names, SKU codes, or user-entered business records.`,
+          `1. SYSTEM LANGUAGE LOCK: Always write your ENTIRE response strictly in natural, professional ${targetLanguage} (${langCode}), which is the user's selected system language. You MUST understand questions written in ANY language (Swahili, English, French, Arabic, Spanish, Chinese, or any other language), yet ALWAYS respond, explain insights, generate reports, and give recommendations in ${targetLanguage}. Maintain ${targetLanguage} consistently across the entire conversation. Do NOT translate product names, customer names, company names (NEXORA MAX, NEXORA HQ), SKU codes, or user-entered business records.`,
           '2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.',
           '3. PLAIN TEXT ONLY — NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.',
           '4. NO FILLER OR REPETITION: Answer straight away without robotic openers ("Sure!", "Great question!", "As an AI...") and never repeat points already stated.',
-          '5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request is ambiguous instead of guessing.',
-          '6. HONESTY: Never invent facts or pretend to have carried out actions you did not actually execute.',
+          '5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request or currency is ambiguous instead of guessing.',
+          '6. HONESTY: Never invent facts, exchange rates, or transactions, or pretend to have carried out actions you did not actually execute.',
+          '7. MULTI-CURRENCY ACCURACY: Always state the exact ISO 4217 currency code with every monetary amount. Never silently mix or sum different currencies without explicit verified conversion using the FX snapshot below. When converting currencies, mention the rate and update timestamp (and warn if stale). When the user wants to record or save an important financial transaction, always ask for explicit confirmation first before proceeding.',
+          fxContextLine,
         ];
 
         const systemInstruction = requestedBusinessId
@@ -7942,6 +7962,24 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
       },
       deps: options?.communicationGatewayDeps,
+    });
+    const sharedMintAdminToken = async () => {
+      const rawSa =
+        process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';
+      return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
+    };
+    registerFxRoutes(app, {
+      firestoreBase,
+      verifyFirebaseIdToken,
+      mintAdminAccessToken: sharedMintAdminToken,
+      decodeFirestoreFields,
+    });
+    registerHqRoutes(app, {
+      firestoreBase,
+      ownerAdminEmail: OWNER_ADMIN_EMAIL,
+      verifyFirebaseIdToken,
+      mintAdminAccessToken: sharedMintAdminToken,
+      decodeFirestoreFields,
     });
   }
 

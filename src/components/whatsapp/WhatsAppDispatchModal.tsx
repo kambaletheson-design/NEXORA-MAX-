@@ -449,9 +449,8 @@ export function WhatsAppDispatchModal({
   const cleanPhone = phoneInput.trim();
   const isBlockedByTrackingOnly =
     !FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && config.mode !== 'tracking_link';
-  const canSubmit = Boolean(
-    !isBlockedByTrackingOnly && cleanPhone.length >= 5 && consentGranted && !sending && !retrying,
-  );
+  if (isBlockedByTrackingOnly) return null;
+  const canSubmit = Boolean(cleanPhone.length >= 5 && consentGranted && !sending && !retrying);
 
   const resolveUnifiedCategory = (): CommunicationCategory => {
     if (config.mode === 'receipt') {
@@ -667,7 +666,7 @@ export function WhatsAppDispatchModal({
               </h2>
               <p className="text-[11px] text-slate-300 truncate">
                 {config.payload.businessName} ·{' '}
-                {smsEnabled ? 'WhatsApp & SMS' : 'WhatsApp Cloud API'}
+                {config.mode === 'tracking_link' ? 'NEXORA TRACK' : smsEnabled ? 'WhatsApp & SMS' : 'NEXORA'}
               </p>
             </div>
           </div>
@@ -943,7 +942,16 @@ export function WhatsAppDispatchModal({
                         {row.provider}
                       </span>
                     </div>
-                    {row.error && <p className="opacity-90 break-words">{row.error}</p>}
+                    {row.error && FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
+                      <p className="opacity-90 break-words">{row.error}</p>
+                    )}
+                    {!okRow && !FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
+                      <p className="opacity-90">
+                        {t('trackPublic.waQueuedNotice', {
+                          defaultValue: 'Could not send automatically right now. You can share the tracking link directly.',
+                        })}
+                      </p>
+                    )}
                     <div className="flex flex-wrap gap-2">
                       {!okRow && row.status !== 'opted_out_blocked' && row.errorCode !== 'WHATSAPP_NOT_CONFIGURED' && (
                         <button
@@ -956,7 +964,7 @@ export function WhatsAppDispatchModal({
                           <span>{t('whatsappBiz.actions.retryBtn')}</span>
                         </button>
                       )}
-                      {row.conversationId && (
+                      {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && row.conversationId && (
                         <Link
                           to={`/messages?tab=whatsapp&wa=${encodeURIComponent(row.conversationId)}`}
                           onClick={onClose}
@@ -1002,10 +1010,12 @@ export function WhatsAppDispatchModal({
                       : result.optedOut
                         ? t('whatsappBiz.status.optedOut')
                         : result.unconfigured
-                          ? t('whatsappBiz.status.notConfigured')
-                          : t('whatsappBiz.status.failed')}
+                          ? t('trackPublic.waQueuedNotice', { defaultValue: 'Use the share link below to send tracking details via WhatsApp.' })
+                          : t('trackPublic.waQueuedNotice', { defaultValue: 'Could not send automatically right now. You can share the tracking link directly.' })}
                   </div>
-                  {result.error && <p className="opacity-90 break-words">{result.error}</p>}
+                  {result.error && !result.unconfigured && FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
+                    <p className="opacity-90 break-words">{result.error}</p>
+                  )}
                   {result.templateName && result.sent && (
                     <p className="text-[11px] opacity-80 font-mono-tabular">
                       {result.withinServiceWindow ? '24h Session' : result.templateName}
@@ -1026,7 +1036,7 @@ export function WhatsAppDispatchModal({
                     <span>{t('whatsappBiz.actions.retryBtn')}</span>
                   </button>
                 )}
-                {result.conversationId && (
+                {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && result.conversationId && (
                   <Link
                     to={`/messages?tab=whatsapp&wa=${encodeURIComponent(result.conversationId)}`}
                     onClick={onClose}
@@ -1040,22 +1050,10 @@ export function WhatsAppDispatchModal({
             </div>
           )}
 
-          {isBlockedByTrackingOnly && (
-            <div
-              role="status"
-              className="p-3 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200"
-            >
-              {t('whatsappTrackingOnly.bannerFull', {
-                defaultValue:
-                  'WhatsApp is temporarily limited to NEXORA TRACK shipment tracking links only. Receipts, debt reminders, inventory updates, and summaries are paused on WhatsApp. Use NEXORA Push & In-App Notifications for daily business alerts.',
-              })}
-            </div>
-          )}
-
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
             <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
               <ShieldCheck className="w-3.5 h-3.5 text-[#079B87]" />
-              <span>{smsEnabled ? 'Unified WA & SMS' : 'Meta Cloud API · Tracking Only'}</span>
+              <span>{config.mode === 'tracking_link' ? 'NEXORA TRACK' : smsEnabled ? 'Unified WA & SMS' : 'NEXORA'}</span>
             </div>
             <div className="flex items-center gap-2">
               <button

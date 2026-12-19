@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { FEATURE_FLAGS } from '../../config/featureFlags';
 import {
   AlertTriangle,
   Brain,
@@ -1057,7 +1058,7 @@ export function AiSmartScannerModal({
                     <Upload className="w-3.5 h-3.5" />
                     <span>{t('smartScanner.review.uploadMore')}</span>
                   </button>
-                  {summary.readyToSaveCount > 0 && (
+                  {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && summary.readyToSaveCount > 0 && (
                     <button
                       type="button"
                       onClick={openWhatsAppShareFromScanner}
@@ -1462,7 +1463,7 @@ export function AiSmartScannerModal({
               )}
 
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-                {draftItems.some((i) => !i.deleted && i.mergeAction !== 'skip' && i.name.trim()) && (
+                {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && draftItems.some((i) => !i.deleted && i.mergeAction !== 'skip' && i.name.trim()) && (
                   <button
                     type="button"
                     onClick={openWhatsAppShareFromScanner}

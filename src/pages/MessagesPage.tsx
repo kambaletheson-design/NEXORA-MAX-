@@ -267,11 +267,11 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
       tParam === 'groups' ||
       tParam === 'invites' ||
       tParam === 'contacts' ||
-      tParam === 'whatsapp'
+      (FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && tParam === 'whatsapp')
     ) {
       return tParam;
     }
-    if (searchParams.get('wa')) return 'whatsapp';
+    if (FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && searchParams.get('wa')) return 'whatsapp';
     if (searchParams.get('group')) return 'groups';
     return 'chats';
   });
@@ -432,12 +432,14 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
       tabParam === 'groups' ||
       tabParam === 'invites' ||
       tabParam === 'contacts' ||
-      tabParam === 'whatsapp'
+      (FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && tabParam === 'whatsapp')
     ) {
       setSidebarTab(tabParam);
+    } else if (tabParam === 'whatsapp' && !FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) {
+      setSidebarTab('chats');
     }
 
-    if (waParam) {
+    if (waParam && FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) {
       setSidebarTab('whatsapp');
       setActiveThread({ kind: 'whatsapp', conversationId: waParam });
     } else if (groupParam) {
@@ -480,10 +482,15 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   }, [activeBusiness?.id]);
 
   useEffect(() => {
+    if (!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) {
+      setWaConversations([]);
+      return;
+    }
     void loadWaConversations();
   }, [loadWaConversations]);
 
   useEffect(() => {
+    if (!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) return;
     if (!activeBusiness?.id) return;
     if (sidebarTab !== 'whatsapp' && activeThread?.kind !== 'whatsapp') return;
     const timer = window.setInterval(() => {
@@ -1698,38 +1705,44 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
               />
             </div>
 
-            {/* 5 Navigation Tabs (Chats, Groups, Invites, Directory, Business WhatsApp) */}
-            <div className="grid grid-cols-5 gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
+            {/* Navigation Tabs (Chats, Groups, Invites, Directory; Business WhatsApp hidden when general WA UI is disabled) */}
+            <div
+              className={`grid ${FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING ? 'grid-cols-5' : 'grid-cols-4'} gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800`}
+            >
               {(
                 [
                   {
-                    id: 'chats',
+                    id: 'chats' as const,
                     label: t('messages.tabs.chats'),
                     count: messagingUnreadSummary.unreadDirectCount,
                   },
                   {
-                    id: 'groups',
+                    id: 'groups' as const,
                     label: t('messages.tabs.groups'),
                     count: messagingUnreadSummary.unreadGroupCount,
                   },
+                  ...(FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING
+                    ? [
+                        {
+                          id: 'whatsapp' as const,
+                          label: t('messages.tabs.whatsapp'),
+                          count: waUnreadTotal,
+                        },
+                      ]
+                    : []),
                   {
-                    id: 'whatsapp',
-                    label: t('messages.tabs.whatsapp'),
-                    count: waUnreadTotal,
-                  },
-                  {
-                    id: 'invites',
+                    id: 'invites' as const,
                     label: t('messages.tabs.invites'),
                     count:
                       messagingUnreadSummary.pendingInvitesCount +
                       incomingConnectRequests.length,
                   },
                   {
-                    id: 'contacts',
+                    id: 'contacts' as const,
                     label: t('messages.tabs.contacts'),
                     count: 0,
                   },
-                ] as const
+                ]
               ).map((tab) => {
                 const active = sidebarTab === tab.id;
                 return (

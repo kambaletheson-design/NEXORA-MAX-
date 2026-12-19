@@ -14491,6 +14491,1325 @@ function registerCommunicationRoutes(app, ctx) {
   });
 }
 
+// shared/currencyEngine.ts
+var CORE_ISO_CURRENCIES = [
+  // African Currencies (12 required)
+  { code: "TZS", name: "Tanzanian Shilling", nativeName: "Shilingi ya Tanzania", symbol: "TSh", region: "africa", decimals: 0, countryHint: "Tanzania", aliases: ["shilingi", "tz", "tanzania"] },
+  { code: "KES", name: "Kenyan Shilling", nativeName: "Shilingi ya Kenya", symbol: "KSh", region: "africa", decimals: 0, countryHint: "Kenya", aliases: ["kenya", "ke", "ksh"] },
+  { code: "UGX", name: "Ugandan Shilling", nativeName: "Shilingi ya Uganda", symbol: "USh", region: "africa", decimals: 0, countryHint: "Uganda", aliases: ["uganda", "ug", "ush"] },
+  { code: "RWF", name: "Rwandan Franc", nativeName: "Ifaranga ry\u2019u Rwanda", symbol: "FRw", region: "africa", decimals: 0, countryHint: "Rwanda", aliases: ["rwanda", "rw", "franc"] },
+  { code: "BIF", name: "Burundian Franc", nativeName: "Ifaranga ry\u2019u Burundi", symbol: "FBu", region: "africa", decimals: 0, countryHint: "Burundi", aliases: ["burundi", "bi", "franc"] },
+  { code: "CDF", name: "Congolese Franc", nativeName: "Franc congolais", symbol: "FC", region: "africa", decimals: 2, countryHint: "DR Congo", aliases: ["congo", "drc", "cd", "kinshasa", "franc"] },
+  { code: "SSP", name: "South Sudanese Pound", nativeName: "South Sudanese Pound", symbol: "SSP", region: "africa", decimals: 2, countryHint: "South Sudan", aliases: ["south sudan", "juba", "ss"] },
+  { code: "SOS", name: "Somali Shilling", nativeName: "Shilin Soomaali", symbol: "Sh.So.", region: "africa", decimals: 0, countryHint: "Somalia", aliases: ["somalia", "mogadishu", "so"] },
+  { code: "ZAR", name: "South African Rand", nativeName: "South African Rand", symbol: "R", region: "africa", decimals: 2, countryHint: "South Africa", aliases: ["rand", "south africa", "za"] },
+  { code: "NGN", name: "Nigerian Naira", nativeName: "Nigerian Naira", symbol: "\u20A6", region: "africa", decimals: 2, countryHint: "Nigeria", aliases: ["naira", "nigeria", "ng"] },
+  { code: "GHS", name: "Ghanaian Cedi", nativeName: "Ghanaian Cedi", symbol: "\u20B5", region: "africa", decimals: 2, countryHint: "Ghana", aliases: ["cedi", "ghana", "gh"] },
+  { code: "EGP", name: "Egyptian Pound", nativeName: "Egyptian Pound", symbol: "E\xA3", region: "africa", decimals: 2, countryHint: "Egypt", aliases: ["egypt", "eg", "pound"] },
+  // International Currencies (11 required + preserved BRL/MXN)
+  { code: "USD", name: "US Dollar", nativeName: "US Dollar", symbol: "$", region: "international", decimals: 2, countryHint: "United States", aliases: ["dollar", "dola", "us", "usa"] },
+  { code: "EUR", name: "Euro", nativeName: "Euro", symbol: "\u20AC", region: "international", decimals: 2, countryHint: "Eurozone", aliases: ["euro", "eu", "europe", "yuro"] },
+  { code: "GBP", name: "British Pound", nativeName: "Pound Sterling", symbol: "\xA3", region: "international", decimals: 2, countryHint: "United Kingdom", aliases: ["pound", "sterling", "uk", "gb", "pauni"] },
+  { code: "CAD", name: "Canadian Dollar", nativeName: "Canadian Dollar", symbol: "CA$", region: "international", decimals: 2, countryHint: "Canada", aliases: ["canada", "ca", "dollar"] },
+  { code: "AUD", name: "Australian Dollar", nativeName: "Australian Dollar", symbol: "A$", region: "international", decimals: 2, countryHint: "Australia", aliases: ["australia", "au", "dollar"] },
+  { code: "CHF", name: "Swiss Franc", nativeName: "Schweizer Franken", symbol: "CHF", region: "international", decimals: 2, countryHint: "Switzerland", aliases: ["swiss", "switzerland", "ch", "franc"] },
+  { code: "JPY", name: "Japanese Yen", nativeName: "\u65E5\u672C\u5186", symbol: "\xA5", region: "international", decimals: 0, countryHint: "Japan", aliases: ["yen", "japan", "jp"] },
+  { code: "CNY", name: "Chinese Yuan", nativeName: "\u4EBA\u6C11\u5E01", symbol: "CN\xA5", region: "international", decimals: 2, countryHint: "China", aliases: ["yuan", "renminbi", "rmb", "china", "cn"] },
+  { code: "AED", name: "UAE Dirham", nativeName: "\u062F\u0631\u0647\u0645 \u0625\u0645\u0627\u0631\u0627\u062A\u064A", symbol: "AED", region: "international", decimals: 2, countryHint: "United Arab Emirates", aliases: ["dirham", "uae", "dubai", "ae"] },
+  { code: "SAR", name: "Saudi Riyal", nativeName: "\u0631\u064A\u0627\u0644 \u0633\u0639\u0648\u062F\u064A", symbol: "SAR", region: "international", decimals: 2, countryHint: "Saudi Arabia", aliases: ["riyal", "saudi", "sa"] },
+  { code: "INR", name: "Indian Rupee", nativeName: "\u092D\u093E\u0930\u0924\u0940\u092F \u0930\u0941\u092A\u092F\u093E", symbol: "\u20B9", region: "international", decimals: 2, countryHint: "India", aliases: ["rupee", "india", "in"] },
+  { code: "BRL", name: "Brazilian Real", nativeName: "Real Brasileiro", symbol: "R$", region: "international", decimals: 2, countryHint: "Brazil", aliases: ["real", "brazil", "br"] },
+  { code: "MXN", name: "Mexican Peso", nativeName: "Peso Mexicano", symbol: "MX$", region: "international", decimals: 2, countryHint: "Mexico", aliases: ["peso", "mexico", "mx"] }
+];
+var CORE_CURRENCY_CODES = CORE_ISO_CURRENCIES.map((c) => c.code);
+var CURRENCY_MAP = new Map(
+  CORE_ISO_CURRENCIES.map((c) => [c.code, c])
+);
+var ZERO_DECIMAL_CURRENCY_SET = new Set(
+  CORE_ISO_CURRENCIES.filter((c) => c.decimals === 0).map((c) => c.code)
+);
+function normalizeCurrencyCode(raw) {
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(clean)) return null;
+  return clean;
+}
+var FX_STALE_THRESHOLD_MS = 12 * 60 * 60 * 1e3;
+function isFxSnapshotStale(fetchedAtMs, nowMs = Date.now(), thresholdMs = FX_STALE_THRESHOLD_MS) {
+  if (typeof fetchedAtMs !== "number" || !Number.isFinite(fetchedAtMs) || fetchedAtMs <= 0) {
+    return true;
+  }
+  return nowMs - fetchedAtMs > thresholdMs;
+}
+
+// api/_fxRoutes.ts
+var DEFAULT_FX_PROVIDER_URL = "https://open.er-api.com/v6/latest/{BASE}";
+var MEMORY_CACHE_TTL_MS = 30 * 60 * 1e3;
+var memorySnapshot = null;
+var memoryHistory = [];
+function resolveProviderUrl(base) {
+  const configured = (process.env.FX_RATE_PROVIDER_URL || "").trim();
+  const apiKey = (process.env.FX_RATE_API_KEY || "").trim();
+  if (configured) {
+    const resolved = configured.replace("{BASE}", encodeURIComponent(base)).replace("{API_KEY}", encodeURIComponent(apiKey));
+    let host = "custom-provider";
+    try {
+      host = new URL(resolved).hostname;
+    } catch {
+      host = "custom-provider";
+    }
+    return { url: resolved, providerName: host, hasKey: Boolean(apiKey) };
+  }
+  return {
+    url: DEFAULT_FX_PROVIDER_URL.replace("{BASE}", encodeURIComponent(base)),
+    providerName: "open.er-api.com",
+    hasKey: false
+  };
+}
+function sanitizeRatesMap(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const code = normalizeCurrencyCode(k);
+    if (!code) continue;
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+      out[code] = v;
+    }
+  }
+  return out;
+}
+async function fetchFromExternalProvider(baseCurrency) {
+  const base = normalizeCurrencyCode(baseCurrency) || "USD";
+  const { url, providerName } = resolveProviderUrl(base);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8e3);
+  try {
+    const headers = { Accept: "application/json" };
+    const apiKey = (process.env.FX_RATE_API_KEY || "").trim();
+    if (apiKey && !url.includes(encodeURIComponent(apiKey))) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+    const response = await fetch(url, {
+      method: "GET",
+      headers,
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      throw new Error(`FX provider responded HTTP ${response.status}`);
+    }
+    const payload = await response.json();
+    const rawRates = payload.rates || payload.conversion_rates;
+    const cleanRates = sanitizeRatesMap(rawRates);
+    if (Object.keys(cleanRates).length === 0) {
+      throw new Error("FX provider returned an empty rate table");
+    }
+    const nowMs = Date.now();
+    const updatedAtIso = payload.time_last_update_utc ? new Date(payload.time_last_update_utc).toISOString() : new Date(nowMs).toISOString();
+    return {
+      baseCurrency: base,
+      rates: cleanRates,
+      providerName,
+      updatedAtIso,
+      fetchedAtMs: nowMs,
+      stale: false,
+      source: "live"
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Unable to fetch exchange rates";
+    if (memorySnapshot && memorySnapshot.baseCurrency === base) {
+      return {
+        ...memorySnapshot,
+        source: "cache",
+        stale: true,
+        error: `Live refresh failed (${message}). Serving last verified snapshot.`
+      };
+    }
+    return {
+      baseCurrency: base,
+      rates: {},
+      providerName,
+      updatedAtIso: "",
+      fetchedAtMs: 0,
+      stale: true,
+      source: "unavailable",
+      error: `Live exchange rates unavailable: ${message}`
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function persistSnapshotToFirestore(ctx, snapshot) {
+  if (snapshot.source !== "live" || Object.keys(snapshot.rates).length === 0) return;
+  const adminToken = await ctx.mintAdminAccessToken().catch(() => null);
+  const compactRates = {};
+  for (const code of CORE_CURRENCY_CODES) {
+    const val = snapshot.rates[code];
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      compactRates[code] = { doubleValue: val };
+    }
+  }
+  const id = `fx_${snapshot.baseCurrency}_${new Date(snapshot.fetchedAtMs).toISOString().slice(0, 13).replace(/[^0-9]/g, "")}`;
+  const entry = {
+    id,
+    baseCurrency: snapshot.baseCurrency,
+    providerName: snapshot.providerName,
+    updatedAtIso: snapshot.updatedAtIso,
+    fetchedAtMs: snapshot.fetchedAtMs,
+    rates: Object.fromEntries(
+      CORE_CURRENCY_CODES.filter((c) => typeof snapshot.rates[c] === "number").map((c) => [c, snapshot.rates[c]])
+    )
+  };
+  memoryHistory = [entry, ...memoryHistory.filter((h) => h.id !== id)].slice(0, 40);
+  if (!adminToken) return;
+  try {
+    const url = `${ctx.firestoreBase}/documents/fx_rate_snapshots/${encodeURIComponent(id)}`;
+    await fetch(url, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminToken}`
+      },
+      body: JSON.stringify({
+        fields: {
+          id: { stringValue: id },
+          baseCurrency: { stringValue: snapshot.baseCurrency },
+          providerName: { stringValue: snapshot.providerName },
+          updatedAtIso: { stringValue: snapshot.updatedAtIso },
+          fetchedAtMs: { integerValue: String(snapshot.fetchedAtMs) },
+          rates: { mapValue: { fields: compactRates } }
+        }
+      })
+    });
+  } catch {
+  }
+}
+function getLatestFxSnapshotForAi() {
+  if (!memorySnapshot || memorySnapshot.source === "unavailable") return null;
+  return {
+    ...memorySnapshot,
+    stale: isFxSnapshotStale(memorySnapshot.fetchedAtMs)
+  };
+}
+function registerFxRoutes(app, ctx) {
+  app.get("/api/fx/rates", async (req, res) => {
+    const base = normalizeCurrencyCode(req.query.base) || "USD";
+    const force = req.query.force === "1";
+    if (!force && memorySnapshot && memorySnapshot.baseCurrency === base && memorySnapshot.source !== "unavailable" && Date.now() - memorySnapshot.fetchedAtMs < MEMORY_CACHE_TTL_MS) {
+      res.json({
+        ...memorySnapshot,
+        stale: isFxSnapshotStale(memorySnapshot.fetchedAtMs, Date.now(), FX_STALE_THRESHOLD_MS),
+        source: "cache"
+      });
+      return;
+    }
+    const fresh = await fetchFromExternalProvider(base);
+    if (fresh.source === "live") {
+      memorySnapshot = fresh;
+      void persistSnapshotToFirestore(ctx, fresh);
+    }
+    res.status(fresh.source === "unavailable" ? 503 : 200).json(fresh);
+  });
+  app.post("/api/fx/refresh", async (req, res) => {
+    const authHeader = String(req.headers.authorization || "");
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!token) {
+      res.status(401).json({ error: "Authentication required to refresh exchange rates." });
+      return;
+    }
+    const account = await ctx.verifyFirebaseIdToken(token);
+    if (!account || account.disabled) {
+      res.status(401).json({ error: "Invalid or expired authentication token." });
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const base = normalizeCurrencyCode(body.base) || "USD";
+    const fresh = await fetchFromExternalProvider(base);
+    if (fresh.source === "live") {
+      memorySnapshot = fresh;
+      void persistSnapshotToFirestore(ctx, fresh);
+    }
+    res.status(fresh.source === "unavailable" ? 503 : 200).json(fresh);
+  });
+  app.get("/api/fx/history", async (req, res) => {
+    const limitRaw = Number(req.query.limit || 15);
+    const limitCount = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.floor(limitRaw), 1), 40) : 15;
+    const adminToken = await ctx.mintAdminAccessToken().catch(() => null);
+    if (adminToken && memoryHistory.length < limitCount) {
+      try {
+        const listUrl = `${ctx.firestoreBase}/documents/fx_rate_snapshots?pageSize=${limitCount}`;
+        const listRes = await fetch(listUrl, {
+          headers: { Authorization: `Bearer ${adminToken}` }
+        });
+        if (listRes.ok) {
+          const json = await listRes.json();
+          const docs = (json.documents || []).map((d) => ctx.decodeFirestoreFields(d.fields)).filter((d) => typeof d.baseCurrency === "string" && typeof d.fetchedAtMs === "number").sort((a, b) => Number(b.fetchedAtMs || 0) - Number(a.fetchedAtMs || 0)).slice(0, limitCount);
+          if (docs.length > 0) {
+            res.json({ snapshots: docs });
+            return;
+          }
+        }
+      } catch {
+      }
+    }
+    res.json({ snapshots: memoryHistory.slice(0, limitCount) });
+  });
+}
+
+// shared/hqRbacEngine.ts
+var HQ_ALL_PERMISSIONS = [
+  "hq.overview.read",
+  "hq.users.read",
+  "hq.users.manage",
+  "hq.businesses.read",
+  "hq.staff.read",
+  "hq.staff.manage",
+  "hq.finance.read",
+  "hq.finance.manage",
+  "hq.currency.read",
+  "hq.currency.manage",
+  "hq.operations.read",
+  "hq.operations.manage",
+  "hq.support.read",
+  "hq.support.manage",
+  "hq.marketing.read",
+  "hq.marketing.manage",
+  "hq.technology.read",
+  "hq.technology.manage",
+  "hq.security.read",
+  "hq.security.manage",
+  "hq.audit.read"
+];
+var HQ_ROLE_DEFINITIONS = {
+  ceo_super_admin: {
+    id: "ceo_super_admin",
+    department: "executive",
+    rank: 100,
+    labelKey: "hq.roles.ceo_super_admin",
+    descKey: "hq.roleDescs.ceo_super_admin",
+    permissions: HQ_ALL_PERMISSIONS
+  },
+  technology_director: {
+    id: "technology_director",
+    department: "technology",
+    rank: 80,
+    labelKey: "hq.roles.technology_director",
+    descKey: "hq.roleDescs.technology_director",
+    permissions: [
+      "hq.overview.read",
+      "hq.users.read",
+      "hq.businesses.read",
+      "hq.technology.read",
+      "hq.technology.manage",
+      "hq.currency.read",
+      "hq.currency.manage",
+      "hq.security.read",
+      "hq.audit.read"
+    ]
+  },
+  finance_manager: {
+    id: "finance_manager",
+    department: "finance",
+    rank: 75,
+    labelKey: "hq.roles.finance_manager",
+    descKey: "hq.roleDescs.finance_manager",
+    permissions: [
+      "hq.overview.read",
+      "hq.businesses.read",
+      "hq.finance.read",
+      "hq.finance.manage",
+      "hq.currency.read",
+      "hq.currency.manage",
+      "hq.audit.read"
+    ]
+  },
+  operations_manager: {
+    id: "operations_manager",
+    department: "operations",
+    rank: 70,
+    labelKey: "hq.roles.operations_manager",
+    descKey: "hq.roleDescs.operations_manager",
+    permissions: [
+      "hq.overview.read",
+      "hq.users.read",
+      "hq.businesses.read",
+      "hq.operations.read",
+      "hq.operations.manage",
+      "hq.support.read",
+      "hq.currency.read"
+    ]
+  },
+  marketing_manager: {
+    id: "marketing_manager",
+    department: "marketing",
+    rank: 65,
+    labelKey: "hq.roles.marketing_manager",
+    descKey: "hq.roleDescs.marketing_manager",
+    permissions: [
+      "hq.overview.read",
+      "hq.businesses.read",
+      "hq.marketing.read",
+      "hq.marketing.manage",
+      "hq.currency.read"
+    ]
+  },
+  customer_support_agent: {
+    id: "customer_support_agent",
+    department: "customer_success",
+    rank: 50,
+    labelKey: "hq.roles.customer_support_agent",
+    descKey: "hq.roleDescs.customer_support_agent",
+    permissions: [
+      "hq.overview.read",
+      "hq.users.read",
+      "hq.businesses.read",
+      "hq.support.read",
+      "hq.support.manage",
+      "hq.currency.read"
+    ]
+  },
+  security_administrator: {
+    id: "security_administrator",
+    department: "security",
+    rank: 85,
+    labelKey: "hq.roles.security_administrator",
+    descKey: "hq.roleDescs.security_administrator",
+    permissions: [
+      "hq.overview.read",
+      "hq.users.read",
+      "hq.users.manage",
+      "hq.businesses.read",
+      "hq.staff.read",
+      "hq.staff.manage",
+      "hq.security.read",
+      "hq.security.manage",
+      "hq.technology.read",
+      "hq.currency.read",
+      "hq.audit.read"
+    ]
+  }
+};
+var HQ_ROLES = Object.keys(HQ_ROLE_DEFINITIONS);
+var HQ_DEPARTMENTS = [
+  { id: "executive", labelKey: "hq.departments.executive", descKey: "hq.deptDescs.executive", readPerm: "hq.overview.read" },
+  { id: "technology", labelKey: "hq.departments.technology", descKey: "hq.deptDescs.technology", readPerm: "hq.technology.read" },
+  { id: "customer_success", labelKey: "hq.departments.customer_success", descKey: "hq.deptDescs.customer_success", readPerm: "hq.support.read" },
+  { id: "marketing", labelKey: "hq.departments.marketing", descKey: "hq.deptDescs.marketing", readPerm: "hq.marketing.read" },
+  { id: "finance", labelKey: "hq.departments.finance", descKey: "hq.deptDescs.finance", readPerm: "hq.finance.read" },
+  { id: "operations", labelKey: "hq.departments.operations", descKey: "hq.deptDescs.operations", readPerm: "hq.operations.read" },
+  { id: "security", labelKey: "hq.departments.security", descKey: "hq.deptDescs.security", readPerm: "hq.security.read" }
+];
+function isHqRole(value) {
+  return typeof value === "string" && value in HQ_ROLE_DEFINITIONS;
+}
+function isHqDepartment(value) {
+  return HQ_DEPARTMENTS.some((d) => d.id === value);
+}
+function getHqPermissionsForRole(role) {
+  if (!role || !isHqRole(role)) return [];
+  return [...HQ_ROLE_DEFINITIONS[role].permissions];
+}
+function hasHqPermission(role, permission, explicitOverrides) {
+  if (!role || !isHqRole(role)) return false;
+  if (HQ_ROLE_DEFINITIONS[role].permissions.includes(permission)) return true;
+  if (Array.isArray(explicitOverrides) && explicitOverrides.includes(permission)) return true;
+  return false;
+}
+function canAssignHqRole(actorRole, targetRole) {
+  if (!actorRole || !isHqRole(actorRole)) return false;
+  if (actorRole === "ceo_super_admin") return true;
+  if (actorRole === "security_administrator") {
+    return targetRole !== "ceo_super_admin";
+  }
+  return false;
+}
+function canRevokeHqRole(actorUid, targetUid, actorRole, targetRole) {
+  if (actorUid === targetUid) {
+    return { allowed: false, reason: "Cannot revoke your own HQ access." };
+  }
+  if (!canAssignHqRole(actorRole, targetRole)) {
+    return { allowed: false, reason: "Insufficient role privilege to modify this staff role." };
+  }
+  return { allowed: true };
+}
+
+// api/_hqRoutes.ts
+function toFsValue(val) {
+  if (val === null || val === void 0) return { nullValue: null };
+  if (typeof val === "boolean") return { booleanValue: val };
+  if (typeof val === "number") {
+    if (Number.isInteger(val)) return { integerValue: String(val) };
+    return { doubleValue: val };
+  }
+  if (typeof val === "string") return { stringValue: val };
+  if (Array.isArray(val)) return { arrayValue: { values: val.map((item) => toFsValue(item)) } };
+  if (typeof val === "object") {
+    const fields = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== void 0) fields[k] = toFsValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+function toFsFields(obj) {
+  const fields = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== void 0) fields[k] = toFsValue(v);
+  }
+  return fields;
+}
+function genId(prefix) {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+async function listCollectionDocs(firestoreBase, token, collectionName, pageSize = 200, decode) {
+  try {
+    const url = `${firestoreBase}/documents/${encodeURIComponent(collectionName)}?pageSize=${pageSize}`;
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!res.ok) {
+      return { ok: false, docs: [], error: `HTTP ${res.status}` };
+    }
+    const json = await res.json();
+    const docs = (json.documents || []).map((d) => {
+      const id = (d.name || "").split("/").pop() || "";
+      return { id, ...decode(d.fields) };
+    });
+    return { ok: true, docs };
+  } catch (err) {
+    return {
+      ok: false,
+      docs: [],
+      error: err instanceof Error ? err.message : "network error"
+    };
+  }
+}
+async function getDocById(firestoreBase, token, collectionName, docId, decode) {
+  try {
+    const url = `${firestoreBase}/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    return { id: docId, ...decode(json.fields) };
+  } catch {
+    return null;
+  }
+}
+async function writeDoc(firestoreBase, token, collectionName, docId, data) {
+  try {
+    const url = `${firestoreBase}/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+    const res = await fetch(url, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify({ fields: toFsFields(data) })
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+async function appendAuditLog(ctx, session, action, summary, targetId, targetLabel, metadata) {
+  const id = genId("hqlog");
+  await writeDoc(ctx.firestoreBase, session.firestoreToken, "hq_audit_logs", id, {
+    id,
+    action,
+    actorUid: session.uid,
+    actorEmail: session.email,
+    actorRole: session.role,
+    targetId: targetId || "",
+    targetLabel: targetLabel || "",
+    summary: summary.slice(0, 300),
+    metadata: metadata || {},
+    createdAtIso: (/* @__PURE__ */ new Date()).toISOString()
+  });
+}
+async function verifyHqSession(ctx, authHeader) {
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return { ok: false, status: 401, error: "Authentication required to access NEXORA HQ." };
+  }
+  const userToken = authHeader.slice(7).trim();
+  const account = await ctx.verifyFirebaseIdToken(userToken);
+  if (!account) {
+    return { ok: false, status: 401, error: "Invalid or expired authentication session." };
+  }
+  if (account.disabled) {
+    return { ok: false, status: 403, error: "Account has been disabled." };
+  }
+  if (!account.emailVerified) {
+    return { ok: false, status: 403, error: "Verified email address required for NEXORA HQ." };
+  }
+  const adminToken = await ctx.mintAdminAccessToken().catch(() => null);
+  const firestoreToken = adminToken || userToken;
+  const staffDoc = await getDocById(
+    ctx.firestoreBase,
+    firestoreToken,
+    "hq_staff_roles",
+    account.uid,
+    ctx.decodeFirestoreFields
+  );
+  if (staffDoc && staffDoc.status === "active" && isHqRole(staffDoc.role)) {
+    const role = staffDoc.role;
+    return {
+      ok: true,
+      session: {
+        uid: account.uid,
+        email: account.email,
+        displayName: String(staffDoc.displayName || account.email.split("@")[0]),
+        role,
+        department: isHqDepartment(staffDoc.department) ? staffDoc.department : HQ_ROLE_DEFINITIONS[role].department,
+        permissions: getHqPermissionsForRole(role),
+        userToken,
+        firestoreToken,
+        source: "hq_staff_roles"
+      }
+    };
+  }
+  if (account.email.trim().toLowerCase() === ctx.ownerAdminEmail.trim().toLowerCase()) {
+    return {
+      ok: true,
+      session: {
+        uid: account.uid,
+        email: account.email,
+        displayName: "CEO / Super Admin",
+        role: "ceo_super_admin",
+        department: "executive",
+        permissions: getHqPermissionsForRole("ceo_super_admin"),
+        userToken,
+        firestoreToken,
+        source: "owner_email"
+      }
+    };
+  }
+  const legacyAdminDoc = await getDocById(
+    ctx.firestoreBase,
+    firestoreToken,
+    "admins",
+    account.uid,
+    ctx.decodeFirestoreFields
+  );
+  if (legacyAdminDoc) {
+    return {
+      ok: true,
+      session: {
+        uid: account.uid,
+        email: account.email,
+        displayName: String(legacyAdminDoc.displayName || account.email.split("@")[0]),
+        role: "ceo_super_admin",
+        department: "executive",
+        permissions: getHqPermissionsForRole("ceo_super_admin"),
+        userToken,
+        firestoreToken,
+        source: "admins_doc"
+      }
+    };
+  }
+  return {
+    ok: false,
+    status: 403,
+    error: "Forbidden: Authorized NEXORA HQ internal personnel only."
+  };
+}
+function requirePerm(res, session, permission) {
+  if (!hasHqPermission(session.role, permission)) {
+    res.status(403).json({
+      error: `Forbidden: Missing required HQ permission (${permission}).`
+    });
+    return false;
+  }
+  return true;
+}
+function parseIsoMs(val) {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string") {
+    const ms = Date.parse(val);
+    return Number.isNaN(ms) ? null : ms;
+  }
+  return null;
+}
+function registerHqRoutes(app, ctx) {
+  app.get("/api/hq/me", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ authorized: false, error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    res.json({
+      authorized: true,
+      uid: session.uid,
+      email: session.email,
+      displayName: session.displayName,
+      role: session.role,
+      department: session.department,
+      permissions: session.permissions,
+      source: session.source,
+      verifiedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  });
+  app.get("/api/hq/overview", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.overview.read")) return;
+    const nowMs = Date.now();
+    const dayAgo = nowMs - 24 * 60 * 60 * 1e3;
+    const weekAgo = nowMs - 7 * 24 * 60 * 60 * 1e3;
+    const monthAgo = nowMs - 30 * 24 * 60 * 60 * 1e3;
+    const [usersRes, bizRes, ticketsRes, expensesRes, campaignsRes, auditRes, staffRes] = await Promise.all([
+      listCollectionDocs(ctx.firestoreBase, session.firestoreToken, "users", 300, ctx.decodeFirestoreFields),
+      listCollectionDocs(ctx.firestoreBase, session.firestoreToken, "businesses", 300, ctx.decodeFirestoreFields),
+      listCollectionDocs(ctx.firestoreBase, session.firestoreToken, "hq_support_tickets", 100, ctx.decodeFirestoreFields),
+      listCollectionDocs(ctx.firestoreBase, session.firestoreToken, "hq_expenses", 200, ctx.decodeFirestoreFields),
+      listCollectionDocs(ctx.firestoreBase, session.firestoreToken, "hq_campaigns", 100, ctx.decodeFirestoreFields),
+      listCollectionDocs(ctx.firestoreBase, session.firestoreToken, "hq_audit_logs", 50, ctx.decodeFirestoreFields),
+      listCollectionDocs(ctx.firestoreBase, session.firestoreToken, "hq_staff_roles", 100, ctx.decodeFirestoreFields)
+    ]);
+    const users = usersRes.docs;
+    const businesses = bizRes.docs;
+    const tickets = ticketsRes.docs;
+    const expenses = expensesRes.docs;
+    const campaigns = campaignsRes.docs;
+    let activeUsers = 0;
+    let suspendedUsers = 0;
+    let newToday = 0;
+    let newThisWeek = 0;
+    let newThisMonth = 0;
+    let dailyActiveUsers = 0;
+    let weeklyActiveUsers = 0;
+    let monthlyActiveUsers = 0;
+    for (const u of users) {
+      if (u.accountStatus === "suspended") suspendedUsers += 1;
+      else activeUsers += 1;
+      const createdMs = parseIsoMs(u.createdAt);
+      if (createdMs !== null) {
+        if (createdMs >= dayAgo) newToday += 1;
+        if (createdMs >= weekAgo) newThisWeek += 1;
+        if (createdMs >= monthAgo) newThisMonth += 1;
+      }
+      const loginMs = parseIsoMs(u.lastLoginAt) ?? parseIsoMs(u.updatedAt);
+      if (loginMs !== null) {
+        if (loginMs >= dayAgo) dailyActiveUsers += 1;
+        if (loginMs >= weekAgo) weeklyActiveUsers += 1;
+        if (loginMs >= monthAgo) monthlyActiveUsers += 1;
+      }
+    }
+    const plansBreakdown = {
+      free: 0,
+      starter: 0,
+      professional: 0,
+      enterprise: 0
+    };
+    const statusBreakdown = {
+      active: 0,
+      trialing: 0,
+      past_due: 0
+    };
+    const currencyDistribution = {};
+    const countryDistribution = {};
+    for (const b of businesses) {
+      const plan = typeof b.subscriptionPlan === "string" ? b.subscriptionPlan : "free";
+      plansBreakdown[plan] = (plansBreakdown[plan] || 0) + 1;
+      const st = typeof b.subscriptionStatus === "string" ? b.subscriptionStatus : "active";
+      statusBreakdown[st] = (statusBreakdown[st] || 0) + 1;
+      const cur = typeof b.currency === "string" ? b.currency.toUpperCase() : "UNKNOWN";
+      currencyDistribution[cur] = (currencyDistribution[cur] || 0) + 1;
+      const country = typeof b.country === "string" && b.country.trim() ? b.country.trim() : "Unspecified";
+      countryDistribution[country] = (countryDistribution[country] || 0) + 1;
+    }
+    const openTickets = tickets.filter((t) => t.status === "open" || t.status === "in_progress").length;
+    const resolvedTickets = tickets.filter((t) => t.status === "resolved" || t.status === "closed").length;
+    const expensesByCurrency = {};
+    for (const e of expenses) {
+      const amt = Number(e.amount || 0);
+      const cur = normalizeCurrencyCode(e.currency) || "USD";
+      if (Number.isFinite(amt) && amt >= 0) {
+        expensesByCurrency[cur] = (expensesByCurrency[cur] || 0) + amt;
+      }
+    }
+    const recentAuditLogs = auditRes.docs.sort((a, b) => String(b.createdAtIso || "").localeCompare(String(a.createdAtIso || ""))).slice(0, 15);
+    const activeStaffCount = staffRes.docs.filter((s) => s.status === "active").length;
+    res.json({
+      generatedAtIso: new Date(nowMs).toISOString(),
+      dataSources: {
+        usersLoaded: usersRes.ok,
+        businessesLoaded: bizRes.ok,
+        ticketsLoaded: ticketsRes.ok,
+        expensesLoaded: expensesRes.ok,
+        campaignsLoaded: campaignsRes.ok
+      },
+      users: {
+        total: users.length,
+        active: activeUsers,
+        suspended: suspendedUsers,
+        newToday,
+        newThisWeek,
+        newThisMonth,
+        dailyActive: dailyActiveUsers,
+        weeklyActive: weeklyActiveUsers,
+        monthlyActive: monthlyActiveUsers
+      },
+      businesses: {
+        total: businesses.length,
+        plansBreakdown,
+        statusBreakdown,
+        currencyDistribution,
+        countryDistribution
+      },
+      support: {
+        totalTickets: tickets.length,
+        openTickets,
+        resolvedTickets
+      },
+      companyFinance: {
+        verifiedPlatformRevenue: null,
+        revenueNote: "Connect a verified payment processor webhook to track settled subscription revenue automatically.",
+        expensesByCurrency,
+        expenseCount: expenses.length
+      },
+      marketing: {
+        totalCampaigns: campaigns.length,
+        activeCampaigns: campaigns.filter((c) => c.status === "active").length
+      },
+      staff: {
+        activeInternalStaff: activeStaffCount
+      },
+      systemHealth: {
+        firebaseProjectConfigured: Boolean(ctx.firestoreBase),
+        geminiConfigured: Boolean(
+          (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim()
+        ),
+        fxProviderConfigured: Boolean(
+          (process.env.FX_RATE_PROVIDER_URL || "").trim() || true
+        ),
+        cloudinaryConfigured: Boolean(
+          (process.env.CLOUDINARY_CLOUD_NAME || "").trim() && (process.env.CLOUDINARY_API_KEY || "").trim()
+        ),
+        whatsappTrackingConfigured: Boolean(
+          (process.env.WHATSAPP_ACCESS_TOKEN || "").trim() && (process.env.WHATSAPP_PHONE_NUMBER_ID || "").trim()
+        )
+      },
+      recentAuditLogs
+    });
+  });
+  app.get("/api/hq/staff", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.staff.read")) return;
+    const listRes = await listCollectionDocs(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_staff_roles",
+      150,
+      ctx.decodeFirestoreFields
+    );
+    const staff = listRes.docs.sort(
+      (a, b) => String(b.updatedAtIso || "").localeCompare(String(a.updatedAtIso || ""))
+    );
+    res.json({ staff });
+  });
+  app.post("/api/hq/staff", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.staff.manage")) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const targetUid = String(body.uid || "").trim();
+    const email = String(body.email || "").trim().toLowerCase();
+    const displayName = String(body.displayName || "").trim().slice(0, 100);
+    const roleRaw = body.role;
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(targetUid)) {
+      res.status(400).json({ error: "Valid Firebase user UID is required." });
+      return;
+    }
+    if (!email || !email.includes("@") || email.length > 160) {
+      res.status(400).json({ error: "Valid staff email address is required." });
+      return;
+    }
+    if (!isHqRole(roleRaw)) {
+      res.status(400).json({ error: "Invalid NEXORA HQ internal role." });
+      return;
+    }
+    if (!canAssignHqRole(session.role, roleRaw)) {
+      res.status(403).json({
+        error: "Your role does not have permission to assign this privilege level."
+      });
+      return;
+    }
+    const department = isHqDepartment(body.department) ? body.department : HQ_ROLE_DEFINITIONS[roleRaw].department;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const record = {
+      uid: targetUid,
+      email,
+      displayName: displayName || email.split("@")[0],
+      role: roleRaw,
+      department,
+      status: "active",
+      assignedByUid: session.uid,
+      assignedByEmail: session.email,
+      assignedAtIso: nowIso,
+      updatedAtIso: nowIso
+    };
+    const ok = await writeDoc(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_staff_roles",
+      targetUid,
+      record
+    );
+    if (!ok) {
+      res.status(502).json({ error: "Failed to persist staff role in Firestore." });
+      return;
+    }
+    await appendAuditLog(
+      ctx,
+      session,
+      "staff_role_assigned",
+      `Assigned ${roleRaw} role (${department}) to ${email}`,
+      targetUid,
+      email,
+      { role: roleRaw, department }
+    );
+    res.status(201).json({ staff: record });
+  });
+  app.delete("/api/hq/staff/:uid", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.staff.manage")) return;
+    const targetUid = String(req.params.uid || "").trim();
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(targetUid)) {
+      res.status(400).json({ error: "Invalid staff UID." });
+      return;
+    }
+    const existing = await getDocById(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_staff_roles",
+      targetUid,
+      ctx.decodeFirestoreFields
+    );
+    if (!existing) {
+      res.status(404).json({ error: "Staff record not found." });
+      return;
+    }
+    const targetRole = isHqRole(existing.role) ? existing.role : "customer_support_agent";
+    const check = canRevokeHqRole(session.uid, targetUid, session.role, targetRole);
+    if (!check.allowed) {
+      res.status(403).json({ error: check.reason || "Cannot revoke this role." });
+      return;
+    }
+    const updated = {
+      ...existing,
+      status: "revoked",
+      updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const ok = await writeDoc(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_staff_roles",
+      targetUid,
+      updated
+    );
+    if (!ok) {
+      res.status(502).json({ error: "Failed to revoke staff role." });
+      return;
+    }
+    await appendAuditLog(
+      ctx,
+      session,
+      "staff_role_revoked",
+      `Revoked ${targetRole} access for ${String(existing.email || targetUid)}`,
+      targetUid,
+      String(existing.email || targetUid),
+      { previousRole: targetRole }
+    );
+    res.json({ ok: true, uid: targetUid, status: "revoked" });
+  });
+  app.get("/api/hq/finance/summary", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.finance.read")) return;
+    const [expensesRes, bizRes] = await Promise.all([
+      listCollectionDocs(ctx.firestoreBase, session.firestoreToken, "hq_expenses", 300, ctx.decodeFirestoreFields),
+      listCollectionDocs(ctx.firestoreBase, session.firestoreToken, "businesses", 300, ctx.decodeFirestoreFields)
+    ]);
+    const expenses = expensesRes.docs.sort(
+      (a, b) => String(b.expenseDate || b.createdAtIso || "").localeCompare(String(a.expenseDate || a.createdAtIso || ""))
+    );
+    const expensesByCurrency = {};
+    for (const e of expenses) {
+      const cur = normalizeCurrencyCode(e.currency) || "USD";
+      const amt = Number(e.amount || 0);
+      if (Number.isFinite(amt) && amt >= 0) {
+        expensesByCurrency[cur] = (expensesByCurrency[cur] || 0) + amt;
+      }
+    }
+    const planCounts = {
+      free: 0,
+      starter: 0,
+      professional: 0,
+      enterprise: 0
+    };
+    for (const b of bizRes.docs) {
+      const plan = typeof b.subscriptionPlan === "string" ? b.subscriptionPlan : "free";
+      planCounts[plan] = (planCounts[plan] || 0) + 1;
+    }
+    res.json({
+      expenses,
+      expensesByCurrency,
+      planCounts,
+      subscriptionPaymentsConnected: false,
+      revenueNote: "Company subscription revenue is separated from customer business sales. No live payment gateway settlement feed is connected yet."
+    });
+  });
+  app.post("/api/hq/finance/expenses", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.finance.manage")) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const title = String(body.title || "").trim().slice(0, 140);
+    const amount = Number(body.amount);
+    const currency = normalizeCurrencyCode(body.currency);
+    const category = String(body.category || "operations");
+    const validCategories = ["infrastructure", "payroll", "marketing", "operations", "legal", "software", "other"];
+    if (!title || title.length < 2) {
+      res.status(400).json({ error: "Expense title is required." });
+      return;
+    }
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1e12) {
+      res.status(400).json({ error: "Expense amount must be a positive number." });
+      return;
+    }
+    if (!currency) {
+      res.status(400).json({ error: "Valid 3-letter ISO currency code is required." });
+      return;
+    }
+    const id = genId("hqexp");
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const record = {
+      id,
+      title,
+      category: validCategories.includes(category) ? category : "other",
+      amount,
+      currency,
+      expenseDate: String(body.expenseDate || nowIso.slice(0, 10)).slice(0, 10),
+      vendor: String(body.vendor || "").trim().slice(0, 120),
+      notes: String(body.notes || "").trim().slice(0, 400),
+      recordedByUid: session.uid,
+      createdAtIso: nowIso
+    };
+    const ok = await writeDoc(ctx.firestoreBase, session.firestoreToken, "hq_expenses", id, record);
+    if (!ok) {
+      res.status(502).json({ error: "Failed to save company expense." });
+      return;
+    }
+    await appendAuditLog(
+      ctx,
+      session,
+      "hq_expense_recorded",
+      `Recorded company expense: ${title} (${currency} ${amount})`,
+      id,
+      title,
+      { amount, currency, category: record.category }
+    );
+    res.status(201).json({ expense: record });
+  });
+  app.get("/api/hq/support/tickets", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.support.read")) return;
+    const listRes = await listCollectionDocs(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_support_tickets",
+      150,
+      ctx.decodeFirestoreFields
+    );
+    const tickets = listRes.docs.sort(
+      (a, b) => String(b.updatedAtIso || "").localeCompare(String(a.updatedAtIso || ""))
+    );
+    res.json({ tickets });
+  });
+  app.post("/api/hq/support/tickets", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.support.manage")) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const subject = String(body.subject || "").trim().slice(0, 160);
+    if (!subject) {
+      res.status(400).json({ error: "Ticket subject is required." });
+      return;
+    }
+    const id = genId("hqtkt");
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const record = {
+      id,
+      subject,
+      customerEmail: String(body.customerEmail || "").trim().slice(0, 160),
+      businessName: String(body.businessName || "").trim().slice(0, 120),
+      department: isHqDepartment(body.department) ? body.department : "customer_success",
+      priority: ["low", "medium", "high", "urgent"].includes(String(body.priority)) ? String(body.priority) : "medium",
+      status: ["open", "in_progress", "resolved", "closed"].includes(String(body.status)) ? String(body.status) : "open",
+      notes: String(body.notes || "").trim().slice(0, 600),
+      assignedToUid: session.uid,
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso
+    };
+    const ok = await writeDoc(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_support_tickets",
+      id,
+      record
+    );
+    if (!ok) {
+      res.status(502).json({ error: "Failed to create support ticket." });
+      return;
+    }
+    await appendAuditLog(ctx, session, "support_ticket_updated", `Created ticket: ${subject}`, id, subject);
+    res.status(201).json({ ticket: record });
+  });
+  app.patch("/api/hq/support/tickets/:id", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.support.manage")) return;
+    const id = String(req.params.id || "").trim();
+    const existing = await getDocById(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_support_tickets",
+      id,
+      ctx.decodeFirestoreFields
+    );
+    if (!existing) {
+      res.status(404).json({ error: "Support ticket not found." });
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const nextStatus = ["open", "in_progress", "resolved", "closed"].includes(String(body.status)) ? String(body.status) : String(existing.status || "open");
+    const updated = {
+      ...existing,
+      status: nextStatus,
+      notes: body.notes !== void 0 ? String(body.notes).trim().slice(0, 600) : existing.notes,
+      updatedAtIso: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const ok = await writeDoc(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_support_tickets",
+      id,
+      updated
+    );
+    if (!ok) {
+      res.status(502).json({ error: "Failed to update ticket." });
+      return;
+    }
+    await appendAuditLog(
+      ctx,
+      session,
+      "support_ticket_updated",
+      `Updated ticket ${id} status to ${nextStatus}`,
+      id,
+      String(existing.subject || id)
+    );
+    res.json({ ticket: updated });
+  });
+  app.get("/api/hq/marketing/campaigns", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.marketing.read")) return;
+    const listRes = await listCollectionDocs(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_campaigns",
+      100,
+      ctx.decodeFirestoreFields
+    );
+    res.json({
+      campaigns: listRes.docs.sort(
+        (a, b) => String(b.updatedAtIso || "").localeCompare(String(a.updatedAtIso || ""))
+      )
+    });
+  });
+  app.post("/api/hq/marketing/campaigns", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.marketing.manage")) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const name = String(body.name || "").trim().slice(0, 120);
+    if (!name) {
+      res.status(400).json({ error: "Campaign name is required." });
+      return;
+    }
+    const budgetAmount = Number(body.budgetAmount || 0);
+    const budgetCurrency = normalizeCurrencyCode(body.budgetCurrency) || "USD";
+    const id = genId("hqcmp");
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const record = {
+      id,
+      name,
+      channel: ["organic", "referral", "social", "partnership", "event", "paid"].includes(String(body.channel)) ? String(body.channel) : "organic",
+      status: ["planned", "active", "paused", "completed"].includes(String(body.status)) ? String(body.status) : "planned",
+      budgetAmount: Number.isFinite(budgetAmount) && budgetAmount >= 0 ? budgetAmount : 0,
+      budgetCurrency,
+      startDate: String(body.startDate || nowIso.slice(0, 10)).slice(0, 10),
+      notes: String(body.notes || "").trim().slice(0, 400),
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso
+    };
+    const ok = await writeDoc(ctx.firestoreBase, session.firestoreToken, "hq_campaigns", id, record);
+    if (!ok) {
+      res.status(502).json({ error: "Failed to save campaign." });
+      return;
+    }
+    await appendAuditLog(ctx, session, "hq_campaign_updated", `Saved campaign: ${name}`, id, name);
+    res.status(201).json({ campaign: record });
+  });
+  app.get("/api/hq/currency-config", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.currency.read")) return;
+    const stored = await getDocById(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_fx_config",
+      "platform_default",
+      ctx.decodeFirestoreFields
+    );
+    res.json({
+      defaultDisplayCurrency: normalizeCurrencyCode(stored?.defaultDisplayCurrency) || "TZS",
+      enabledCurrencies: Array.isArray(stored?.enabledCurrencies) && stored.enabledCurrencies.length > 0 ? stored.enabledCurrencies : [...CORE_CURRENCY_CODES],
+      providerConfigured: Boolean((process.env.FX_RATE_PROVIDER_URL || "").trim()),
+      providerHost: (process.env.FX_RATE_PROVIDER_URL || "").trim() ? (() => {
+        try {
+          return new URL(String(process.env.FX_RATE_PROVIDER_URL)).hostname;
+        } catch {
+          return "custom";
+        }
+      })() : "open.er-api.com",
+      apiKeyConfigured: Boolean((process.env.FX_RATE_API_KEY || "").trim()),
+      updatedAtIso: String(stored?.updatedAtIso || ""),
+      updatedByEmail: String(stored?.updatedByEmail || "")
+    });
+  });
+  app.put("/api/hq/currency-config", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.currency.manage")) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const defaultDisplayCurrency = normalizeCurrencyCode(body.defaultDisplayCurrency) || "TZS";
+    const rawList = Array.isArray(body.enabledCurrencies) ? body.enabledCurrencies : [...CORE_CURRENCY_CODES];
+    const enabledCurrencies = Array.from(
+      new Set(rawList.map((c) => normalizeCurrencyCode(c)).filter((c) => Boolean(c)))
+    );
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const record = {
+      id: "platform_default",
+      defaultDisplayCurrency,
+      enabledCurrencies: enabledCurrencies.length > 0 ? enabledCurrencies : [...CORE_CURRENCY_CODES],
+      updatedAtIso: nowIso,
+      updatedByUid: session.uid,
+      updatedByEmail: session.email
+    };
+    const ok = await writeDoc(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_fx_config",
+      "platform_default",
+      record
+    );
+    if (!ok) {
+      res.status(502).json({ error: "Failed to update FX configuration." });
+      return;
+    }
+    await appendAuditLog(
+      ctx,
+      session,
+      "fx_config_updated",
+      `Updated platform default currency to ${defaultDisplayCurrency} (${record.enabledCurrencies.length} enabled)`,
+      "platform_default",
+      defaultDisplayCurrency
+    );
+    res.json({ config: record });
+  });
+  app.get("/api/hq/audit-logs", async (req, res) => {
+    const authCheck = await verifyHqSession(ctx, req.headers.authorization);
+    if (authCheck.ok === false) {
+      res.status(authCheck.status).json({ error: authCheck.error });
+      return;
+    }
+    const { session } = authCheck;
+    if (!requirePerm(res, session, "hq.audit.read")) return;
+    const listRes = await listCollectionDocs(
+      ctx.firestoreBase,
+      session.firestoreToken,
+      "hq_audit_logs",
+      200,
+      ctx.decodeFirestoreFields
+    );
+    const logs = listRes.docs.sort(
+      (a, b) => String(b.createdAtIso || "").localeCompare(String(a.createdAtIso || ""))
+    );
+    res.json({ logs });
+  });
+}
+
 // api/_app.ts
 var DEFAULT_FIREBASE_CONFIG = {
   projectId: "nexora-max",
@@ -19341,14 +20660,22 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
             ...businessContext.logisticsSummary ? { logisticsSummary: businessContext.logisticsSummary } : {}
           });
         })();
+        const latestFx = getLatestFxSnapshotForAi();
+        const fxContextLine = latestFx ? `VERIFIED FX RATES SNAPSHOT (Base: ${latestFx.baseCurrency}, Source: ${latestFx.providerName}, Updated: ${latestFx.updatedAtIso || "unknown"}, Stale: ${latestFx.stale ? "YES - disclose that rate may be outdated" : "NO"}): ${JSON.stringify(
+          Object.fromEntries(
+            ["TZS", "KES", "UGX", "RWF", "BIF", "CDF", "SSP", "SOS", "ZAR", "NGN", "GHS", "EGP", "USD", "EUR", "GBP", "CAD", "AUD", "CHF", "JPY", "CNY", "AED", "SAR", "INR"].filter((c) => typeof latestFx.rates[c] === "number").map((c) => [c, latestFx.rates[c]])
+          )
+        )}` : "FX RATES STATUS: Live exchange rates are currently unavailable on the server. NEVER invent, guess, or recall exchange rates from memory; state plainly that verified live FX rates are temporarily unavailable.";
         const conversationalRules = [
           "RESPONSE STYLE (CRITICAL \u2014 FOLLOW EVERY RULE):",
-          `1. SYSTEM LANGUAGE LOCK: Always write your ENTIRE response strictly in natural, professional ${targetLanguage} (${langCode}), which is the user's selected system language. You MUST understand questions written in ANY language (Swahili, English, French, Arabic, Spanish, Chinese, or any other language), yet ALWAYS respond, explain insights, generate reports, and give recommendations in ${targetLanguage}. Maintain ${targetLanguage} consistently across the entire conversation. Do NOT translate product names, customer names, company names, SKU codes, or user-entered business records.`,
+          `1. SYSTEM LANGUAGE LOCK: Always write your ENTIRE response strictly in natural, professional ${targetLanguage} (${langCode}), which is the user's selected system language. You MUST understand questions written in ANY language (Swahili, English, French, Arabic, Spanish, Chinese, or any other language), yet ALWAYS respond, explain insights, generate reports, and give recommendations in ${targetLanguage}. Maintain ${targetLanguage} consistently across the entire conversation. Do NOT translate product names, customer names, company names (NEXORA MAX, NEXORA HQ), SKU codes, or user-entered business records.`,
           "2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.",
           "3. PLAIN TEXT ONLY \u2014 NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.",
           '4. NO FILLER OR REPETITION: Answer straight away without robotic openers ("Sure!", "Great question!", "As an AI...") and never repeat points already stated.',
-          "5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request is ambiguous instead of guessing.",
-          "6. HONESTY: Never invent facts or pretend to have carried out actions you did not actually execute."
+          "5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request or currency is ambiguous instead of guessing.",
+          "6. HONESTY: Never invent facts, exchange rates, or transactions, or pretend to have carried out actions you did not actually execute.",
+          "7. MULTI-CURRENCY ACCURACY: Always state the exact ISO 4217 currency code with every monetary amount. Never silently mix or sum different currencies without explicit verified conversion using the FX snapshot below. When converting currencies, mention the rate and update timestamp (and warn if stale). When the user wants to record or save an important financial transaction, always ask for explicit confirmation first before proceeding.",
+          fxContextLine
         ];
         const systemInstruction = requestedBusinessId ? [
           "You are NEXORA AI, an intelligent global AI assistant and Business Intelligence advisor inside NEXORA MAX (similar in clarity and natural warmth to ChatGPT).",
@@ -20744,6 +22071,23 @@ ${JSON.stringify(compactBrain).slice(0, 14e3)}`,
         return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
       },
       deps: options?.communicationGatewayDeps
+    });
+    const sharedMintAdminToken = async () => {
+      const rawSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_SERVICE_ACCOUNT_JSON || "";
+      return rawSa.trim() ? mintGoogleServiceAccessToken(rawSa) : null;
+    };
+    registerFxRoutes(app, {
+      firestoreBase,
+      verifyFirebaseIdToken,
+      mintAdminAccessToken: sharedMintAdminToken,
+      decodeFirestoreFields
+    });
+    registerHqRoutes(app, {
+      firestoreBase,
+      ownerAdminEmail: OWNER_ADMIN_EMAIL,
+      verifyFirebaseIdToken,
+      mintAdminAccessToken: sharedMintAdminToken,
+      decodeFirestoreFields
     });
   }
   app.use((err, _req, res, _next) => {

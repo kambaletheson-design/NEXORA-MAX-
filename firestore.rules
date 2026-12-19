@@ -216,6 +216,19 @@ service cloud.firestore {
       ];
     }
 
+    function isValidSaleCreate(saleId) {
+      return isVerifiedUser()
+        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'saleDate', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'linkedDebtId', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'createdAt', 'updatedAt'])
+        && incoming().id == saleId && isValidId(saleId)
+        && incoming().items is list && incoming().items.size() >= 1 && incoming().items.size() <= 100
+        && isNum(incoming().totalAmount) && isNum(incoming().amountPaid) && incoming().amountPaid <= incoming().totalAmount
+        && isNum(incoming().balanceDue) && incoming().balanceDue <= incoming().totalAmount
+        && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
+        && incoming().paymentStatus in ['paid', 'partial', 'unpaid']
+        && canBizCreate('sales');
+    }
+
     // -------------------------------------------------------------------------
     // Entity Validation Helpers (Compact & Hardened)
     // -------------------------------------------------------------------------
@@ -383,16 +396,7 @@ service cloud.firestore {
           || (resource == null && isBusinessOwner(businessId))
           || (resource != null && resource.data.ownerId == request.auth.uid)
         );
-        allow create: if isVerifiedUser()
-          && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'saleDate', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'linkedDebtId', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'createdAt', 'updatedAt'])
-          && incoming().id == saleId && isValidId(saleId) && incoming().businessId == businessId
-          && incoming().items is list && incoming().items.size() >= 1 && incoming().items.size() <= 100
-          && isNum(incoming().totalAmount) && isNum(incoming().amountPaid) && incoming().amountPaid <= incoming().totalAmount
-          && isNum(incoming().balanceDue) && incoming().balanceDue <= incoming().totalAmount
-          && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
-          && incoming().paymentStatus in ['paid', 'partial', 'unpaid']
-          && canBizCreate('sales');
+        allow create: if isValidSaleCreate(saleId) && incoming().businessId == businessId;
         allow update: if isVerifiedUser() && (
           isAdminCore() || (
             (existing().ownerId == request.auth.uid || hasAnyMemberPerm2(businessId, 'sales', 'finance'))
@@ -505,16 +509,7 @@ service cloud.firestore {
 
     match /sales/{saleId} {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || hasAnyMemberPerm3(resource.data.businessId, 'sales', 'finance', 'reports'));
-      allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'saleDate', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'linkedDebtId', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'createdAt', 'updatedAt'])
-        && incoming().id == saleId && isValidId(saleId)
-        && incoming().items is list && incoming().items.size() >= 1 && incoming().items.size() <= 100
-        && isNum(incoming().totalAmount) && isNum(incoming().amountPaid) && incoming().amountPaid <= incoming().totalAmount
-        && isNum(incoming().balanceDue) && incoming().balanceDue <= incoming().totalAmount
-        && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
-        && incoming().paymentStatus in ['paid', 'partial', 'unpaid']
-        && canBizCreate('sales');
+      allow create: if isValidSaleCreate(saleId);
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasAnyMemberPerm2(existing().businessId, 'sales', 'finance'))
@@ -2126,9 +2121,12 @@ service cloud.firestore {
     function isEacColl(c) {
       return c in ['logistics_hubs', 'location_overrides', 'transport_companies'];
     }
+    function isHqColl(c) {
+      return c in ['hq_staff_roles', 'hq_audit_logs', 'hq_support_tickets', 'hq_expenses', 'hq_campaigns', 'hq_fx_config'];
+    }
     match /{coll}/{docId} {
-      allow read: if (isWaColl(coll) && canWaRead()) || (isEacColl(coll) && isSignedIn() && (resource == null || isAdmin() || resource.data.active == true || resource.data.status == 'active'));
-      allow write: if isEacColl(coll) && isAdmin() && isValidId(docId);
+      allow read: if (isWaColl(coll) && canWaRead()) || (isEacColl(coll) && isSignedIn() && (resource == null || isAdmin() || resource.data.active == true || resource.data.status == 'active')) || (coll == 'fx_rate_snapshots' && isSignedIn()) || (isHqColl(coll) && isVerifiedUser() && (isAdminCore() || (exists(/databases/$(database)/documents/hq_staff_roles/$(request.auth.uid)) && get(/databases/$(database)/documents/hq_staff_roles/$(request.auth.uid)).data.status == 'active')));
+      allow write: if (isEacColl(coll) || isHqColl(coll)) && isAdmin() && isValidId(docId);
     }
 
     match /media_assets/{assetId} {

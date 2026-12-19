@@ -157,13 +157,6 @@ export function MorePage() {
             module: 'messages',
             badgeCount: messagingUnreadCount > 0 ? messagingUnreadCount : undefined,
           },
-          {
-            id: 'communicationsHub',
-            label: t('communications.hub.title', { defaultValue: 'WhatsApp Business Hub' }),
-            to: '/communications',
-            icon: Layers,
-            module: 'messages',
-          },
           ...(FEATURE_FLAGS.ENABLE_NEXORA_SOCIAL
             ? [{ id: 'nexoraSocial', label: t('nav.social'), to: '/social', icon: Sparkles, module: 'social' as const }]
             : []),

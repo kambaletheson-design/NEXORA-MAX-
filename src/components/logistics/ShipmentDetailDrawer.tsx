@@ -229,10 +229,8 @@ export function ShipmentDetailDrawer({
         setWaNotice(t('trackPublic.waSentNotice'));
       } else if (res.optedOut) {
         setWaNotice(t('trackPublic.waOptedOutNotice'));
-      } else if (res.unconfigured) {
-        setWaNotice(t('trackPublic.waNotConfiguredFallback'));
       } else {
-        setWaNotice(res.error || t('trackPublic.waQueuedNotice'));
+        setWaNotice(t('trackPublic.waQueuedNotice'));
       }
       const refreshed = await fetchShipmentWhatsAppLogsApi(shipment.id, shipment.businessId);
       setWaLogs(refreshed);

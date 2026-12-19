@@ -367,7 +367,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { to: '/security', label: t('guard.brand'), icon: ShieldCheck, module: 'settings', perm: 'settings' },
     { to: '/plans', label: t('nav.plans'), icon: CreditCard, module: 'finance', perm: 'finance' },
     { to: '/audit', label: t('nav.audit'), icon: Boxes, module: 'reports', perm: 'reports' },
-    ...(isAdmin ? [{ to: '/admin', label: t('nav.admin'), icon: ShieldCheck, module: 'admin' as ModuleKey }] : []),
+    ...(isAdmin
+      ? [
+          { to: '/hq', label: 'NEXORA HQ', icon: ShieldCheck, module: 'admin' as ModuleKey },
+          { to: '/admin', label: t('nav.admin'), icon: ShieldCheck, module: 'admin' as ModuleKey },
+        ]
+      : []),
   ];
 
   const visiblePrimarySidebarItems = primarySidebarItems.filter((item) => {

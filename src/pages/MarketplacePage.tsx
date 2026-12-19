@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -1181,32 +1182,34 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                   </td>
                   <td className="py-3 px-4 text-end">
                     <div className="inline-flex items-center justify-end gap-1">
-                      <button
-                        type="button"
-                        title={t('communications.modal.orderUpdateTitle', { defaultValue: 'Notify Customer via WhatsApp' })}
-                        onClick={() => {
-                          if (!activeBusiness) return;
-                          setNotifyOrderConfig({
-                            mode: 'marketplace_order',
-                            customerName: ord.buyerName,
-                            initialPhone: '',
-                            payload: {
-                              businessId: activeBusiness.id,
-                              businessName: activeBusiness.name,
-                              orderId: ord.id,
-                              orderNumber: ord.orderNumber,
-                              productTitle: ord.productTitle,
-                              quantity: ord.quantity,
-                              totalLabel: fmtMoney(ord.totalAmount, ord.currency),
-                              orderStatus: ord.orderStatus,
-                              language: i18n.language || 'en',
-                            },
-                          });
-                        }}
-                        className="p-1.5 rounded-lg text-[#079B87] hover:bg-teal-50 dark:hover:bg-teal-950/40"
-                      >
-                        <Send className="w-4 h-4" />
-                      </button>
+                      {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
+                        <button
+                          type="button"
+                          title={t('communications.modal.orderUpdateTitle', { defaultValue: 'Notify Customer via WhatsApp' })}
+                          onClick={() => {
+                            if (!activeBusiness) return;
+                            setNotifyOrderConfig({
+                              mode: 'marketplace_order',
+                              customerName: ord.buyerName,
+                              initialPhone: '',
+                              payload: {
+                                businessId: activeBusiness.id,
+                                businessName: activeBusiness.name,
+                                orderId: ord.id,
+                                orderNumber: ord.orderNumber,
+                                productTitle: ord.productTitle,
+                                quantity: ord.quantity,
+                                totalLabel: fmtMoney(ord.totalAmount, ord.currency),
+                                orderStatus: ord.orderStatus,
+                                language: i18n.language || 'en',
+                              },
+                            });
+                          }}
+                          className="p-1.5 rounded-lg text-[#079B87] hover:bg-teal-50 dark:hover:bg-teal-950/40"
+                        >
+                          <Send className="w-4 h-4" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setDeleteTarget({ kind: 'order', item: ord })}

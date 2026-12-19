@@ -72,9 +72,6 @@ const PartnersPage = lazyWithRetry(() =>
 const ReportsPage = lazyWithRetry(() =>
   import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
 );
-const CommunicationHubPage = lazyWithRetry(() =>
-  import('./pages/CommunicationHubPage').then((m) => ({ default: m.CommunicationHubPage })),
-);
 const AgriculturePage = lazyWithRetry(() =>
   import('./pages/AgriculturePage').then((m) => ({ default: m.AgriculturePage })),
 );
@@ -116,6 +113,9 @@ const AdminLoginPage = lazyWithRetry(() =>
 );
 const AdminDashboardPage = lazyWithRetry(() =>
   import('./pages/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })),
+);
+const HqPortalPage = lazyWithRetry(() =>
+  import('./pages/HqPortalPage').then((m) => ({ default: m.HqPortalPage })),
 );
 const DailyNotificationsPage = lazyWithRetry(() =>
   import('./pages/DailyNotificationsPage').then((m) => ({ default: m.DailyNotificationsPage })),
@@ -376,6 +376,7 @@ function AppRoutes() {
           />
           <Route path="/admin/login" element={<AdminLoginPage />} />
           <Route path="/admin" element={<AdminDashboardPage />} />
+          <Route path="/hq/*" element={<HqPortalPage />} />
           <Route path="/onboarding" element={<OnboardingPage />} />
           <Route
             path="*"
@@ -406,6 +407,7 @@ function AppRoutes() {
         element={isAdmin ? <Navigate to="/admin" replace /> : <AdminLoginPage />}
       />
       <Route path="/admin" element={<AdminDashboardPage />} />
+      <Route path="/hq/*" element={<HqPortalPage />} />
       <Route path="/onboarding" element={<OnboardingPage />} />
       <Route
         path="/dashboard"
@@ -645,11 +647,7 @@ function AppRoutes() {
       />
       <Route
         path="/communications"
-        element={
-          <AppShell>
-            <CommunicationHubPage />
-          </AppShell>
-        }
+        element={<Navigate to="/notifications/settings" replace />}
       />
       <Route
         path="/plans"

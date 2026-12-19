@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createApiApp } from '../api/_app.js';
@@ -464,6 +465,55 @@ async function runTests() {
       assert.ok(enKeys.length > 0);
       assert.deepEqual(swKeys, enKeys, `SW keys mismatch for ${block}`);
       assert.deepEqual(frKeys, enKeys, `FR keys mismatch for ${block}`);
+    }
+  });
+
+  // 8. UI Hiding: WhatsApp tab, Business Hub & raw API errors hidden; NEXORA TRACK preserved
+  await test('8. WhatsApp tab, Business Hub, and raw credential/API errors are hidden while NEXORA TRACK sharing stays preserved', () => {
+    const messagesSrc = fs.readFileSync('src/pages/MessagesPage.tsx', 'utf8');
+    assert.ok(messagesSrc.includes("FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING ? 'grid-cols-5' : 'grid-cols-4'"));
+    assert.ok(messagesSrc.includes("if (tabParam === 'whatsapp' && !FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING)"));
+    assert.ok(messagesSrc.includes('if (!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) {\n      setWaConversations([]);'));
+
+    const moreSrc = fs.readFileSync('src/pages/MorePage.tsx', 'utf8');
+    assert.ok(!moreSrc.includes("to: '/communications'"));
+    assert.ok(!moreSrc.includes('WhatsApp Business Hub'));
+
+    const appSrc = fs.readFileSync('src/App.tsx', 'utf8');
+    assert.ok(appSrc.includes('path="/communications"'));
+    assert.ok(appSrc.includes('<Navigate to="/notifications/settings" replace />'));
+    assert.ok(fs.existsSync('src/pages/CommunicationHubPage.tsx'));
+
+    const modalSrc = fs.readFileSync('src/components/whatsapp/WhatsAppDispatchModal.tsx', 'utf8');
+    assert.ok(modalSrc.includes('if (isBlockedByTrackingOnly) return null;'));
+    assert.ok(!modalSrc.includes("'Meta Cloud API · Tracking Only'"));
+    assert.ok(!modalSrc.includes("'WhatsApp Cloud API'"));
+
+    const wizardSrc = fs.readFileSync('src/components/logistics/SajiliMzigoWizard.tsx', 'utf8');
+    assert.ok(wizardSrc.includes('sendTrackingLinkWhatsAppApi'));
+    assert.ok(wizardSrc.includes('buildCustomerTrackingWhatsAppHref'));
+    assert.ok(!wizardSrc.includes('waNotConfiguredFallback'));
+    assert.ok(!wizardSrc.includes('waSendResult.error'));
+
+    const drawerSrc = fs.readFileSync('src/components/logistics/ShipmentDetailDrawer.tsx', 'utf8');
+    assert.ok(drawerSrc.includes('sendTrackingLinkWhatsAppApi'));
+    assert.ok(!drawerSrc.includes('waNotConfiguredFallback'));
+    assert.ok(!drawerSrc.includes('setWaNotice(res.error'));
+
+    for (const filePath of [
+      'src/pages/SalesPage.tsx',
+      'src/pages/DebtsPage.tsx',
+      'src/pages/InventoryPage.tsx',
+      'src/pages/MarketplacePage.tsx',
+      'src/pages/CrmPage.tsx',
+      'src/components/ui/InvoiceModal.tsx',
+      'src/components/inventory/AiSmartScannerModal.tsx',
+    ]) {
+      const content = fs.readFileSync(filePath, 'utf8');
+      assert.ok(
+        content.includes('FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING'),
+        `Expected ${filePath} to gate non-tracking WhatsApp UI behind ENABLE_WHATSAPP_GENERAL_MESSAGING`,
+      );
     }
   });
 

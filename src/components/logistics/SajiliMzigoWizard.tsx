@@ -625,9 +625,7 @@ export function SajiliMzigoWizard({ open, onClose, onCreated }: SajiliMzigoWizar
                     ? t('trackPublic.waSentNotice')
                     : createdResult.waSendResult.optedOut
                       ? t('trackPublic.waOptedOutNotice')
-                      : createdResult.waSendResult.unconfigured
-                        ? t('trackPublic.waNotConfiguredFallback')
-                        : createdResult.waSendResult.error || t('trackPublic.waQueuedNotice')}
+                      : t('trackPublic.waQueuedNotice')}
                 </div>
               )}
 

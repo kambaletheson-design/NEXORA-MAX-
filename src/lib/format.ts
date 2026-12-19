@@ -59,7 +59,7 @@ function resolveDateIntlLocale(options?: RegionalFormatOptions): string {
   return options?.numberFormat || 'en-US';
 }
 
-const ZERO_DECIMAL_CURRENCIES = new Set<SupportedCurrency>(['KES', 'TZS', 'UGX', 'JPY']);
+const ZERO_DECIMAL_CURRENCIES = new Set<string>(['KES', 'TZS', 'UGX', 'RWF', 'BIF', 'SOS', 'JPY']);
 
 export function roundCurrency(value: number): number {
   return safeRoundCurrency(value);
@@ -77,10 +77,10 @@ export function formatCurrency(
       style: 'currency',
       currency,
       minimumFractionDigits: ZERO_DECIMAL_CURRENCIES.has(currency) ? 0 : 2,
-      maximumFractionDigits: 2,
+      maximumFractionDigits: ZERO_DECIMAL_CURRENCIES.has(currency) ? 0 : 2,
     }).format(safe);
   } catch {
-    return `${currency} ${safe.toFixed(2)}`;
+    return `${currency} ${ZERO_DECIMAL_CURRENCIES.has(currency) ? Math.round(safe) : safe.toFixed(2)}`;
   }
 }
 

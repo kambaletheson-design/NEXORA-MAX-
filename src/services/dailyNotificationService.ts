@@ -55,7 +55,8 @@ function clampStr(val: string | undefined | null, maxLen: number): string {
 }
 
 const SUPPORTED_CURRENCIES_SET = new Set([
-  'USD', 'KES', 'TZS', 'UGX', 'EUR', 'GBP', 'NGN', 'ZAR', 'JPY', 'CNY', 'INR', 'BRL', 'AED', 'SAR', 'CAD', 'AUD', 'CHF', 'MXN',
+  'TZS', 'KES', 'UGX', 'RWF', 'BIF', 'CDF', 'SSP', 'SOS', 'ZAR', 'NGN', 'GHS', 'EGP',
+  'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'CHF', 'JPY', 'CNY', 'AED', 'SAR', 'INR', 'BRL', 'MXN',
 ]);
 
 function safeSupportedCurrency(currency: string | undefined | null): string {

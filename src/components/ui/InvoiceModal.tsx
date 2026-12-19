@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { FEATURE_FLAGS } from '../../config/featureFlags';
 import {
   formatCurrency,
   formatDateShort,
@@ -212,7 +213,7 @@ export function InvoiceModal({ sale, business, onClose }: InvoiceModalProps) {
               <span className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">
                 {t('whatsappBiz.receipt.heading')} · {receiptNumber}
               </span>
-              {effectiveWaStatus && (
+              {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && effectiveWaStatus && (
                 <span
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
                     effectiveWaStatus === 'failed'
@@ -226,14 +227,16 @@ export function InvoiceModal({ sale, business, onClose }: InvoiceModalProps) {
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={openWhatsAppReceipt}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold transition-colors"
-              >
-                <MessageCircle className="w-3.5 h-3.5" />
-                {t('whatsappBiz.actions.sendViaWhatsApp')}
-              </button>
+              {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
+                <button
+                  type="button"
+                  onClick={openWhatsAppReceipt}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  {t('whatsappBiz.actions.sendViaWhatsApp')}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={downloadingPdf}

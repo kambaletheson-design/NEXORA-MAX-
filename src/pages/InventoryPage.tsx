@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import {
   AlertTriangle,
   Boxes,
@@ -684,6 +685,7 @@ export function InventoryPage() {
               <Download className="w-4 h-4" />
               {t('common.exportCsv')}
             </button>
+            {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
             <button
               type="button"
               onClick={() => {
@@ -735,6 +737,7 @@ export function InventoryPage() {
                   : t('whatsappBiz.inventory.shareBtn')}
               </span>
             </button>
+            )}
             <button
               type="button"
               onClick={() => setScannerOpen(true)}

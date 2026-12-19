@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import {
   ArrowLeft,
   Calendar,
@@ -984,14 +985,16 @@ export function SalesPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => openWhatsAppForSale(justCompletedSale)}
-              className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold shadow-xs"
-            >
-              <MessageCircle className="w-3.5 h-3.5" />
-              {t('whatsappBiz.actions.sendViaWhatsApp')}
-            </button>
+            {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
+              <button
+                type="button"
+                onClick={() => openWhatsAppForSale(justCompletedSale)}
+                className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold shadow-xs"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                {t('whatsappBiz.actions.sendViaWhatsApp')}
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -1292,19 +1295,21 @@ export function SalesPage() {
                       <span>{t('sales.recordPayment')}</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => openWhatsAppForSale(s)}
-                    className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-[#079B87]/10 border border-[#079B87]/35 text-[#067264] dark:text-emerald-300 text-xs font-semibold hover:bg-[#079B87]/20"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>WhatsApp</span>
-                    {s.receiptWhatsAppStatus && (
-                      <span className="text-[10px] uppercase font-mono-tabular opacity-80">
-                        · {s.receiptWhatsAppStatus}
-                      </span>
-                    )}
-                  </button>
+                  {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
+                    <button
+                      type="button"
+                      onClick={() => openWhatsAppForSale(s)}
+                      className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 min-h-[40px] rounded-lg bg-[#079B87]/10 border border-[#079B87]/35 text-[#067264] dark:text-emerald-300 text-xs font-semibold hover:bg-[#079B87]/20"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>WhatsApp</span>
+                      {s.receiptWhatsAppStatus && (
+                        <span className="text-[10px] uppercase font-mono-tabular opacity-80">
+                          · {s.receiptWhatsAppStatus}
+                        </span>
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setInvoiceSale(s)}
@@ -1405,21 +1410,23 @@ export function SalesPage() {
                             {t('sales.recordPayment')}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => openWhatsAppForSale(s)}
-                          title={t('whatsappBiz.actions.sendViaWhatsApp')}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors ${
-                            s.receiptWhatsAppStatus === 'failed'
-                              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                              : s.receiptWhatsAppStatus
-                                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                                : 'border-[#079B87]/35 bg-[#079B87]/10 text-[#067264] dark:text-emerald-300 hover:bg-[#079B87]/20'
-                          }`}
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>{s.receiptWhatsAppStatus ? s.receiptWhatsAppStatus.toUpperCase() : 'WA'}</span>
-                        </button>
+                        {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
+                          <button
+                            type="button"
+                            onClick={() => openWhatsAppForSale(s)}
+                            title={t('whatsappBiz.actions.sendViaWhatsApp')}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors ${
+                              s.receiptWhatsAppStatus === 'failed'
+                                ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                                : s.receiptWhatsAppStatus
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                                  : 'border-[#079B87]/35 bg-[#079B87]/10 text-[#067264] dark:text-emerald-300 hover:bg-[#079B87]/20'
+                            }`}
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>{s.receiptWhatsAppStatus ? s.receiptWhatsAppStatus.toUpperCase() : 'WA'}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setInvoiceSale(s)}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { FEATURE_FLAGS } from '../config/featureFlags';
 import {
   Plus,
   Search,
@@ -491,32 +492,34 @@ export function CrmPage() {
                       </td>
                       <td className="px-4 py-3 text-end whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <div className="inline-flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!activeBusiness) return;
-                              setCommModalConfig({
-                                mode: 'business_event',
-                                customerName: c.name,
-                                initialPhone: c.phone || '',
-                                payload: {
-                                  businessId: activeBusiness.id,
-                                  businessName: activeBusiness.name,
-                                  category: c.salesCount === 0 ? 'new_customer' : 'business_event',
-                                  eventTitle: c.salesCount === 0 ? 'Welcome!' : undefined,
-                                  message:
-                                    c.salesCount === 0
-                                      ? `Thank you for joining ${activeBusiness.name}! We are happy to serve you.`
-                                      : `Hello ${c.name}, we have an update for you from ${activeBusiness.name}.`,
-                                  relatedEntityId: c.id,
-                                },
-                              });
-                            }}
-                            title={t('communications.sendNowBtn', { defaultValue: 'Send WhatsApp Message' })}
-                            className="text-[#079B87] hover:text-teal-700"
-                          >
-                            <Send className="w-3.5 h-3.5 inline" />
-                          </button>
+                          {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!activeBusiness) return;
+                                setCommModalConfig({
+                                  mode: 'business_event',
+                                  customerName: c.name,
+                                  initialPhone: c.phone || '',
+                                  payload: {
+                                    businessId: activeBusiness.id,
+                                    businessName: activeBusiness.name,
+                                    category: c.salesCount === 0 ? 'new_customer' : 'business_event',
+                                    eventTitle: c.salesCount === 0 ? 'Welcome!' : undefined,
+                                    message:
+                                      c.salesCount === 0
+                                        ? `Thank you for joining ${activeBusiness.name}! We are happy to serve you.`
+                                        : `Hello ${c.name}, we have an update for you from ${activeBusiness.name}.`,
+                                    relatedEntityId: c.id,
+                                  },
+                                });
+                              }}
+                              title={t('communications.sendNowBtn', { defaultValue: 'Send WhatsApp Message' })}
+                              className="text-[#079B87] hover:text-teal-700"
+                            >
+                              <Send className="w-3.5 h-3.5 inline" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openEditModal(c)}
