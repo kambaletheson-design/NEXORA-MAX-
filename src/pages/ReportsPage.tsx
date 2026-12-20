@@ -181,7 +181,10 @@ export function ReportsPage() {
       [t('reports.otherIncome'), analytics.otherIncomeTotal],
       [t('reports.cogs'), analytics.cogs],
       [t('reports.grossProfit'), analytics.grossProfit],
-      [t('reports.operatingExpenses'), analytics.expensesTotal],
+      [t('reports.operatingExpenses'), analytics.operatingExpensesTotal],
+      ...(analytics.inventoryPurchaseExpensesTotal > 0
+        ? [[t('expenses.reports.inventoryPurchasesLabel'), analytics.inventoryPurchaseExpensesTotal]]
+        : []),
       [t('reports.netProfit'), analytics.netProfit],
       [t('reports.profitMargin'), analytics.profitMarginPct],
       [t('reports.cashInflows'), analytics.cashCollected],
@@ -376,9 +379,24 @@ export function ReportsPage() {
             <div className="px-5 py-3.5 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1">
               <span className="text-slate-600 dark:text-slate-300">{t('reports.operatingExpenses')}</span>
               <span className="font-mono-tabular text-amber-700 dark:text-amber-400 break-words text-end">
-                ({fmtMoney(analytics.expensesTotal)})
+                ({fmtMoney(analytics.operatingExpensesTotal)})
               </span>
             </div>
+            {analytics.inventoryPurchaseExpensesTotal > 0 && (
+              <div className="px-5 py-3 bg-amber-50/40 dark:bg-amber-950/15 space-y-1">
+                <div className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 text-xs">
+                  <span className="text-slate-600 dark:text-slate-300">
+                    {t('expenses.reports.inventoryPurchasesLabel')}
+                  </span>
+                  <span className="font-mono-tabular text-slate-600 dark:text-slate-300 break-words text-end">
+                    {fmtMoney(analytics.inventoryPurchaseExpensesTotal)}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                  {t('expenses.reports.noDoubleCountNote')}
+                </p>
+              </div>
+            )}
             <div className="px-5 py-4 flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 font-bold text-base">
               <span>{t('reports.netProfit')}</span>
               <span

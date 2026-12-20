@@ -64,6 +64,8 @@ export interface BusinessAnalytics {
   cogs: number;
   grossProfit: number;
   expensesTotal: number;
+  operatingExpensesTotal: number;
+  inventoryPurchaseExpensesTotal: number;
   purchasesTotal: number;
   netProfit: number;
   profitMarginPct: number;
@@ -140,8 +142,14 @@ export function computeBusinessAnalytics(
   const cogs = safeSumMoney(filteredSales, (s) => s.totalCost || 0);
   const grossProfit = safeSubtractMoney(revenue, cogs);
   const expensesTotal = safeSumMoney(filteredExpenses, (e) => e.amount || 0);
+  const inventoryPurchaseExpensesTotal = safeSumMoney(
+    filteredExpenses.filter((e) => e.category === 'inventory_purchase'),
+    (e) => e.amount || 0,
+  );
+  const operatingExpensesTotal = safeSubtractMoney(expensesTotal, inventoryPurchaseExpensesTotal);
   const purchasesTotal = safeSumMoney(filteredPurchases, (p) => p.totalCost || 0);
-  const netProfit = safeSubtractMoney(grossProfit, expensesTotal);
+  // Exclude inventory_purchase from P&L net profit because sold stock is already deducted via COGS.
+  const netProfit = safeSubtractMoney(grossProfit, operatingExpensesTotal);
   const profitMarginPct = revenue > 0 ? roundCurrency((netProfit / revenue) * 100) : 0;
 
   const outstandingDebts = safeSumMoney(sales, (s) => s.balanceDue || 0);
@@ -196,24 +204,30 @@ export function computeBusinessAnalytics(
     }))
     .sort((a, b) => b.amount - a.amount);
 
-  const dayMap = new Map<string, { revenue: number; cogs: number; expenses: number }>();
+  const dayMap = new Map<
+    string,
+    { revenue: number; cogs: number; expenses: number; operatingExpenses: number }
+  >();
   for (const s of filteredSales) {
     const key = s.saleDate.slice(0, 10);
-    const cur = dayMap.get(key) ?? { revenue: 0, cogs: 0, expenses: 0 };
+    const cur = dayMap.get(key) ?? { revenue: 0, cogs: 0, expenses: 0, operatingExpenses: 0 };
     cur.revenue = safeAddMoney(cur.revenue, s.totalAmount);
     cur.cogs = safeAddMoney(cur.cogs, s.totalCost);
     dayMap.set(key, cur);
   }
   for (const inc of filteredIncomes) {
     const key = inc.incomeDate.slice(0, 10);
-    const cur = dayMap.get(key) ?? { revenue: 0, cogs: 0, expenses: 0 };
+    const cur = dayMap.get(key) ?? { revenue: 0, cogs: 0, expenses: 0, operatingExpenses: 0 };
     cur.revenue = safeAddMoney(cur.revenue, inc.amount);
     dayMap.set(key, cur);
   }
   for (const e of filteredExpenses) {
     const key = e.expenseDate.slice(0, 10);
-    const cur = dayMap.get(key) ?? { revenue: 0, cogs: 0, expenses: 0 };
+    const cur = dayMap.get(key) ?? { revenue: 0, cogs: 0, expenses: 0, operatingExpenses: 0 };
     cur.expenses = safeAddMoney(cur.expenses, e.amount);
+    if (e.category !== 'inventory_purchase') {
+      cur.operatingExpenses = safeAddMoney(cur.operatingExpenses, e.amount);
+    }
     dayMap.set(key, cur);
   }
 
@@ -223,7 +237,7 @@ export function computeBusinessAnalytics(
       date,
       revenue: val.revenue,
       expenses: val.expenses,
-      netProfit: safeSubtractMoney(safeSubtractMoney(val.revenue, val.cogs), val.expenses),
+      netProfit: safeSubtractMoney(safeSubtractMoney(val.revenue, val.cogs), val.operatingExpenses),
     }));
 
   return {
@@ -234,6 +248,8 @@ export function computeBusinessAnalytics(
     cogs,
     grossProfit,
     expensesTotal,
+    operatingExpensesTotal,
+    inventoryPurchaseExpensesTotal,
     purchasesTotal,
     netProfit,
     profitMarginPct,
@@ -306,7 +322,15 @@ export function buildBusinessAiSnapshot(
   );
   const todayCogs = safeSumMoney(todaySales, (s) => s.totalCost || 0);
   const todayExpenses = safeSumMoney(todayExpensesList, (e) => e.amount || 0);
-  const todayNetProfit = safeSubtractMoney(safeSubtractMoney(todayRevenue, todayCogs), todayExpenses);
+  const todayInventoryPurchases = safeSumMoney(
+    todayExpensesList.filter((e) => e.category === 'inventory_purchase'),
+    (e) => e.amount || 0,
+  );
+  const todayOperatingExpenses = safeSubtractMoney(todayExpenses, todayInventoryPurchases);
+  const todayNetProfit = safeSubtractMoney(
+    safeSubtractMoney(todayRevenue, todayCogs),
+    todayOperatingExpenses,
+  );
 
   const todayProdMap = new Map<string, { name: string; unitsSold: number; revenue: number }>();
   for (const sale of todaySales) {
@@ -478,6 +502,8 @@ export function buildBusinessAiSnapshot(
       cashCollected: todayCashCollected,
       cogs: todayCogs,
       expenses: todayExpenses,
+      operatingExpenses: todayOperatingExpenses,
+      inventoryPurchaseExpenses: todayInventoryPurchases,
       netProfit: todayNetProfit,
       topProductsToday,
     },
@@ -493,6 +519,8 @@ export function buildBusinessAiSnapshot(
             cogs: weeklyAnalytics.cogs,
             grossProfit: weeklyAnalytics.grossProfit,
             expenses: weeklyAnalytics.expensesTotal,
+            operatingExpenses: weeklyAnalytics.operatingExpensesTotal,
+            inventoryPurchaseExpenses: weeklyAnalytics.inventoryPurchaseExpensesTotal,
             netProfit: weeklyAnalytics.netProfit,
             profitMarginPct: weeklyAnalytics.profitMarginPct,
             topProductsByUnits: weeklyTopByUnits,
@@ -536,6 +564,8 @@ export function buildBusinessAiSnapshot(
       cogs: analytics.cogs,
       grossProfit: analytics.grossProfit,
       expenses: analytics.expensesTotal,
+      operatingExpenses: analytics.operatingExpensesTotal,
+      inventoryPurchaseExpenses: analytics.inventoryPurchaseExpensesTotal,
       purchasesTotal: analytics.purchasesTotal,
       netProfit: analytics.netProfit,
       profitMarginPct: analytics.profitMarginPct,

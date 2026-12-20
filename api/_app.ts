@@ -3295,8 +3295,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       ? round2Local(todaySales.reduce((a, s) => a + Number(s.totalCost || 0), 0))
       : null;
     const todayExpenses = round2Local(todayExpensesList.reduce((a, e) => a + Number(e.amount || 0), 0));
+    const todayInventoryPurchases = round2Local(
+      todayExpensesList
+        .filter((e) => String(e.category || '') === 'inventory_purchase')
+        .reduce((a, e) => a + Number(e.amount || 0), 0),
+    );
+    const todayOperatingExpenses = round2Local(Math.max(0, todayExpenses - todayInventoryPurchases));
     const todayNetProfit =
-      todayCogs !== null ? round2Local(todayRevenue - todayCogs - todayExpenses) : null;
+      todayCogs !== null ? round2Local(todayRevenue - todayCogs - todayOperatingExpenses) : null;
 
     const todayProdMap = new Map<string, { name: string; unitsSold: number; revenue: number }>();
     for (const sale of todaySales) {
@@ -3362,8 +3368,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       ? round2Local(sales7d.reduce((a, s) => a + Number(s.totalCost || 0), 0))
       : null;
     const exp7d = round2Local(expenses7d.reduce((a, e) => a + Number(e.amount || 0), 0));
+    const invPurchases7d = round2Local(
+      expenses7d
+        .filter((e) => String(e.category || '') === 'inventory_purchase')
+        .reduce((a, e) => a + Number(e.amount || 0), 0),
+    );
+    const operatingExp7d = round2Local(Math.max(0, exp7d - invPurchases7d));
     const gross7d = cogs7d !== null ? round2Local(rev7d - cogs7d) : null;
-    const net7d = gross7d !== null ? round2Local(gross7d - exp7d) : null;
+    const net7d = gross7d !== null ? round2Local(gross7d - operatingExp7d) : null;
 
     const prod7dMap = new Map<string, { name: string; unitsSold: number; revenue: number; currentStock: number }>();
     for (const s of sales7d) {
@@ -3452,9 +3464,15 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       ? round2Local(mergedSales.reduce((a, s) => a + Number(s.totalCost || 0), 0))
       : null;
     const allExp = round2Local(expenses.reduce((a, e) => a + Number(e.amount || 0), 0));
+    const allInvPurchases = round2Local(
+      expenses
+        .filter((e) => String(e.category || '') === 'inventory_purchase')
+        .reduce((a, e) => a + Number(e.amount || 0), 0),
+    );
+    const allOperatingExp = round2Local(Math.max(0, allExp - allInvPurchases));
     const allPurchases = round2Local(purchases.reduce((a, p) => a + Number(p.totalCost || 0), 0));
     const allGross = allCogs !== null ? round2Local(allRev - allCogs) : null;
-    const allNet = allGross !== null ? round2Local(allGross - allExp) : null;
+    const allNet = allGross !== null ? round2Local(allGross - allOperatingExp) : null;
     const stockCostValue = round2Local(
       products.reduce((a, p) => a + Math.max(0, Number(p.quantity || 0)) * Math.max(0, Number(p.costPrice || 0)), 0),
     );
@@ -3477,6 +3495,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       cogs: allCogs,
       grossProfit: allGross,
       expenses: allExp,
+      operatingExpenses: allOperatingExp,
+      inventoryPurchaseExpenses: allInvPurchases,
       purchasesTotal: allPurchases,
       netProfit: allNet,
       costReliability:
@@ -3537,6 +3557,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         cashCollected: todayCashCollected,
         cogs: todayCogs,
         expenses: todayExpenses,
+        operatingExpenses: todayOperatingExpenses,
+        inventoryPurchaseExpenses: todayInventoryPurchases,
         netProfit: todayNetProfit,
         costReliability:
           todaySales.length === 0 ? 'no_sales' : todayCostReliable ? 'reliable' : 'missing',
@@ -3553,6 +3575,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         cogs: cogs7d,
         grossProfit: gross7d,
         expenses: exp7d,
+        operatingExpenses: operatingExp7d,
+        inventoryPurchaseExpenses: invPurchases7d,
         netProfit: net7d,
         costReliability:
           sales7d.length === 0 ? 'no_sales' : cost7dReliable ? 'reliable' : 'missing',
@@ -3660,7 +3684,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       verifiedAllTimeTotals,
       debtSummary: {
         customerDebts: {
-          label: 'MADENI YA WATEJA',
+          label: 'Customer Receivables',
           totalAmount: currentWeekLive.outstandingCustomerDebts,
           openCount: currentWeekLive.unpaidCustomerDebtsCount,
           overdueAmount: round2Local(
@@ -3679,7 +3703,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             })),
         },
         businessDebts: {
-          label: 'MADENI YA BIASHARA',
+          label: 'Business Payables',
           totalAmount: currentWeekLive.supplierDebts,
           openCount: currentWeekLive.unpaidSupplierDebtsCount,
           overdueAmount: round2Local(

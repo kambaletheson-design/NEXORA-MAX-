@@ -5061,6 +5061,12 @@ function computeWeeklyBusinessReport(input) {
   const totalExpenses = safeRoundCurrency(
     safeSumMoney(weekExpenses, (e) => Math.max(0, Number(e.amount) || 0))
   );
+  const operatingExpenses = safeRoundCurrency(
+    safeSumMoney(
+      weekExpenses.filter((e) => e.category !== "inventory_purchase"),
+      (e) => Math.max(0, Number(e.amount) || 0)
+    )
+  );
   const expensesCount = weekExpenses.length;
   const expenseByCategory = {};
   for (const exp of weekExpenses) {
@@ -5082,7 +5088,7 @@ function computeWeeklyBusinessReport(input) {
   }
   const cogs = safeRoundCurrency(cogsAccumulator);
   const grossProfit = safeRoundCurrency(totalSales - cogs);
-  const netProfit = safeRoundCurrency(grossProfit + otherIncome - totalExpenses);
+  const netProfit = safeRoundCurrency(grossProfit + otherIncome - operatingExpenses);
   const profitMarginPct = totalSales > 0 ? roundPct(netProfit / totalSales * 100) : 0;
   const bizDebtPayments = input.debtPayments.filter((dp) => dp.businessId === input.businessId);
   const initPaymentSaleIds = /* @__PURE__ */ new Set();
@@ -5636,6 +5642,10 @@ function computePeriodMetrics(params) {
     pSales.reduce((a, x) => a + Math.max(0, Number(x.sale.amountPaid || 0)), 0) + otherIncome
   );
   const expensesTotal = round23(pExpenses.reduce((a, x) => a + Math.max(0, Number(x.expense.amount || 0)), 0));
+  const inventoryPurchaseTotal = round23(
+    pExpenses.filter((x) => x.expense.category === "inventory_purchase").reduce((a, x) => a + Math.max(0, Number(x.expense.amount || 0)), 0)
+  );
+  const operatingExpensesTotal = round23(Math.max(0, expensesTotal - inventoryPurchaseTotal));
   let salesWithCostCount = 0;
   let knownCostSum = 0;
   for (const x of pSales) {
@@ -5650,7 +5660,7 @@ function computePeriodMetrics(params) {
   let costCoveragePct = 0;
   let cogs = 0;
   let grossProfit = 0;
-  let netProfit = round23(otherIncome - expensesTotal);
+  let netProfit = round23(otherIncome - operatingExpensesTotal);
   let profitMarginPct = totalRevenue > 0 ? round23(netProfit / totalRevenue * 100) : null;
   if (pSales.length > 0) {
     costCoveragePct = round23(salesWithCostCount / pSales.length * 100);
@@ -5659,14 +5669,14 @@ function computePeriodMetrics(params) {
       basis = "actual";
       cogs = round23(knownCostSum);
       grossProfit = round23(salesRevenue - cogs);
-      netProfit = round23(grossProfit + otherIncome - expensesTotal);
+      netProfit = round23(grossProfit + otherIncome - operatingExpensesTotal);
       profitMarginPct = totalRevenue > 0 ? round23(netProfit / totalRevenue * 100) : null;
     } else if (salesWithCostCount > 0) {
       costReliability = "partial";
       basis = "estimated";
       cogs = round23(knownCostSum);
       grossProfit = round23(salesRevenue - cogs);
-      netProfit = round23(grossProfit + otherIncome - expensesTotal);
+      netProfit = round23(grossProfit + otherIncome - operatingExpensesTotal);
       profitMarginPct = totalRevenue > 0 ? round23(netProfit / totalRevenue * 100) : null;
     } else {
       costReliability = "missing";
@@ -5687,6 +5697,8 @@ function computePeriodMetrics(params) {
     totalRevenue,
     cashCollected,
     expensesTotal,
+    operatingExpensesTotal,
+    inventoryPurchaseTotal,
     expensesCount: pExpenses.length,
     cogs,
     grossProfit,
@@ -19511,7 +19523,11 @@ Respond in ${targetLanguage}.`,
     const todayCostReliable = todaySales.length === 0 || todaySales.every((s) => Number(s.totalCost || 0) > 0);
     const todayCogs = todayCostReliable ? round2Local(todaySales.reduce((a, s) => a + Number(s.totalCost || 0), 0)) : null;
     const todayExpenses = round2Local(todayExpensesList.reduce((a, e) => a + Number(e.amount || 0), 0));
-    const todayNetProfit = todayCogs !== null ? round2Local(todayRevenue - todayCogs - todayExpenses) : null;
+    const todayInventoryPurchases = round2Local(
+      todayExpensesList.filter((e) => String(e.category || "") === "inventory_purchase").reduce((a, e) => a + Number(e.amount || 0), 0)
+    );
+    const todayOperatingExpenses = round2Local(Math.max(0, todayExpenses - todayInventoryPurchases));
+    const todayNetProfit = todayCogs !== null ? round2Local(todayRevenue - todayCogs - todayOperatingExpenses) : null;
     const todayProdMap = /* @__PURE__ */ new Map();
     for (const sale of todaySales) {
       const items = Array.isArray(sale.items) ? sale.items : [];
@@ -19569,8 +19585,12 @@ Respond in ${targetLanguage}.`,
     const cost7dReliable = sales7d.length === 0 || sales7d.every((s) => Number(s.totalCost || 0) > 0);
     const cogs7d = cost7dReliable ? round2Local(sales7d.reduce((a, s) => a + Number(s.totalCost || 0), 0)) : null;
     const exp7d = round2Local(expenses7d.reduce((a, e) => a + Number(e.amount || 0), 0));
+    const invPurchases7d = round2Local(
+      expenses7d.filter((e) => String(e.category || "") === "inventory_purchase").reduce((a, e) => a + Number(e.amount || 0), 0)
+    );
+    const operatingExp7d = round2Local(Math.max(0, exp7d - invPurchases7d));
     const gross7d = cogs7d !== null ? round2Local(rev7d - cogs7d) : null;
-    const net7d = gross7d !== null ? round2Local(gross7d - exp7d) : null;
+    const net7d = gross7d !== null ? round2Local(gross7d - operatingExp7d) : null;
     const prod7dMap = /* @__PURE__ */ new Map();
     for (const s of sales7d) {
       const items = Array.isArray(s.items) ? s.items : [];
@@ -19644,9 +19664,13 @@ Respond in ${targetLanguage}.`,
     const allCostReliable = mergedSales.length === 0 || mergedSales.every((s) => Number(s.totalCost || 0) > 0);
     const allCogs = allCostReliable ? round2Local(mergedSales.reduce((a, s) => a + Number(s.totalCost || 0), 0)) : null;
     const allExp = round2Local(expenses.reduce((a, e) => a + Number(e.amount || 0), 0));
+    const allInvPurchases = round2Local(
+      expenses.filter((e) => String(e.category || "") === "inventory_purchase").reduce((a, e) => a + Number(e.amount || 0), 0)
+    );
+    const allOperatingExp = round2Local(Math.max(0, allExp - allInvPurchases));
     const allPurchases = round2Local(purchases.reduce((a, p) => a + Number(p.totalCost || 0), 0));
     const allGross = allCogs !== null ? round2Local(allRev - allCogs) : null;
-    const allNet = allGross !== null ? round2Local(allGross - allExp) : null;
+    const allNet = allGross !== null ? round2Local(allGross - allOperatingExp) : null;
     const stockCostValue = round2Local(
       products.reduce((a, p) => a + Math.max(0, Number(p.quantity || 0)) * Math.max(0, Number(p.costPrice || 0)), 0)
     );
@@ -19667,6 +19691,8 @@ Respond in ${targetLanguage}.`,
       cogs: allCogs,
       grossProfit: allGross,
       expenses: allExp,
+      operatingExpenses: allOperatingExp,
+      inventoryPurchaseExpenses: allInvPurchases,
       purchasesTotal: allPurchases,
       netProfit: allNet,
       costReliability: mergedSales.length === 0 ? "no_sales" : allCostReliable ? "reliable" : "missing",
@@ -19723,6 +19749,8 @@ Respond in ${targetLanguage}.`,
         cashCollected: todayCashCollected,
         cogs: todayCogs,
         expenses: todayExpenses,
+        operatingExpenses: todayOperatingExpenses,
+        inventoryPurchaseExpenses: todayInventoryPurchases,
         netProfit: todayNetProfit,
         costReliability: todaySales.length === 0 ? "no_sales" : todayCostReliable ? "reliable" : "missing",
         topProductsToday: Array.from(todayProdMap.values()).sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue).slice(0, 5)
@@ -19736,6 +19764,8 @@ Respond in ${targetLanguage}.`,
         cogs: cogs7d,
         grossProfit: gross7d,
         expenses: exp7d,
+        operatingExpenses: operatingExp7d,
+        inventoryPurchaseExpenses: invPurchases7d,
         netProfit: net7d,
         costReliability: sales7d.length === 0 ? "no_sales" : cost7dReliable ? "reliable" : "missing",
         profitMarginPct: net7d !== null && rev7d > 0 ? round2Local(net7d / rev7d * 100) : null,
@@ -19835,7 +19865,7 @@ Respond in ${targetLanguage}.`,
       verifiedAllTimeTotals,
       debtSummary: {
         customerDebts: {
-          label: "MADENI YA WATEJA",
+          label: "Customer Receivables",
           totalAmount: currentWeekLive.outstandingCustomerDebts,
           openCount: currentWeekLive.unpaidCustomerDebtsCount,
           overdueAmount: round2Local(
@@ -19850,7 +19880,7 @@ Respond in ${targetLanguage}.`,
           }))
         },
         businessDebts: {
-          label: "MADENI YA BIASHARA",
+          label: "Business Payables",
           totalAmount: currentWeekLive.supplierDebts,
           openCount: currentWeekLive.unpaidSupplierDebtsCount,
           overdueAmount: round2Local(

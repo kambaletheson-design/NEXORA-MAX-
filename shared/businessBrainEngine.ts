@@ -24,6 +24,8 @@ export interface BrainPeriodMetrics {
   totalRevenue: number;
   cashCollected: number;
   expensesTotal: number;
+  operatingExpensesTotal?: number;
+  inventoryPurchaseTotal?: number;
   expensesCount: number;
   cogs: number | null;
   grossProfit: number | null;
@@ -314,6 +316,12 @@ function computePeriodMetrics(params: {
     pSales.reduce((a, x) => a + Math.max(0, Number(x.sale.amountPaid || 0)), 0) + otherIncome,
   );
   const expensesTotal = round2(pExpenses.reduce((a, x) => a + Math.max(0, Number(x.expense.amount || 0)), 0));
+  const inventoryPurchaseTotal = round2(
+    pExpenses
+      .filter((x) => x.expense.category === 'inventory_purchase')
+      .reduce((a, x) => a + Math.max(0, Number(x.expense.amount || 0)), 0),
+  );
+  const operatingExpensesTotal = round2(Math.max(0, expensesTotal - inventoryPurchaseTotal));
 
   let salesWithCostCount = 0;
   let knownCostSum = 0;
@@ -330,7 +338,8 @@ function computePeriodMetrics(params: {
   let costCoveragePct = 0;
   let cogs: number | null = 0;
   let grossProfit: number | null = 0;
-  let netProfit: number | null = round2(otherIncome - expensesTotal);
+  // Exclude inventory_purchase from P&L net profit because sold stock is already deducted via COGS.
+  let netProfit: number | null = round2(otherIncome - operatingExpensesTotal);
   let profitMarginPct: number | null = totalRevenue > 0 ? round2((netProfit / totalRevenue) * 100) : null;
 
   if (pSales.length > 0) {
@@ -340,14 +349,14 @@ function computePeriodMetrics(params: {
       basis = 'actual';
       cogs = round2(knownCostSum);
       grossProfit = round2(salesRevenue - cogs);
-      netProfit = round2(grossProfit + otherIncome - expensesTotal);
+      netProfit = round2(grossProfit + otherIncome - operatingExpensesTotal);
       profitMarginPct = totalRevenue > 0 ? round2((netProfit / totalRevenue) * 100) : null;
     } else if (salesWithCostCount > 0) {
       costReliability = 'partial';
       basis = 'estimated';
       cogs = round2(knownCostSum);
       grossProfit = round2(salesRevenue - cogs);
-      netProfit = round2(grossProfit + otherIncome - expensesTotal);
+      netProfit = round2(grossProfit + otherIncome - operatingExpensesTotal);
       profitMarginPct = totalRevenue > 0 ? round2((netProfit / totalRevenue) * 100) : null;
     } else {
       costReliability = 'missing';
@@ -369,6 +378,8 @@ function computePeriodMetrics(params: {
     totalRevenue,
     cashCollected,
     expensesTotal,
+    operatingExpensesTotal,
+    inventoryPurchaseTotal,
     expensesCount: pExpenses.length,
     cogs,
     grossProfit,

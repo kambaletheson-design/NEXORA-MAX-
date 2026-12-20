@@ -299,6 +299,8 @@ const analyticsFixture: BusinessAnalytics = {
   cogs: 66000,
   grossProfit: 24000,
   expensesTotal: 15000,
+  operatingExpensesTotal: 15000,
+  inventoryPurchaseExpensesTotal: 0,
   purchasesTotal: 0,
   netProfit: 19000,
   profitMarginPct: 19,

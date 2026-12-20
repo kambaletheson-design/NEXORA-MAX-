@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { computeBusinessIntelligence } from '../shared/businessIntelligence.js';
+import { computeBusinessBrainSnapshot } from '../shared/businessBrainEngine.js';
+import { computeWeeklyBusinessReport } from '../shared/weeklyCycleEngine.js';
 import { createApiApp, runGeminiGenerateContent, stripMarkdownForChat } from '../api/_app.js';
 import { aiChatRequestSchema } from '../api/_securityMiddleware.js';
 import { buildBusinessAiSnapshot, computeBusinessAnalytics } from '../src/lib/analytics.js';
@@ -594,11 +596,178 @@ async function runNexoraAiTests() {
     assert.equal(snapshot.todayMetrics.netProfit, 40000);
     assert.equal(snapshot.weeklyMetrics?.revenue, 300000);
     assert.equal(snapshot.weeklyMetrics?.topProductsByUnits[0]?.name, 'Rice 50kg');
-    assert.equal(snapshot.debtSummary.customerDebts.label, 'MADENI YA WATEJA');
+    assert.equal(snapshot.debtSummary.customerDebts.label, 'Customer Receivables');
     assert.equal(snapshot.debtSummary.customerDebts.totalAmount, 100000);
     assert.equal(snapshot.debtSummary.customerDebts.overdueCount, 1);
-    assert.equal(snapshot.debtSummary.businessDebts.label, 'MADENI YA BIASHARA');
+    assert.equal(snapshot.debtSummary.businessDebts.label, 'Business Payables');
     assert.equal(snapshot.debtSummary.businessDebts.totalAmount, 250000);
+  });
+
+  await test('inventory_purchase expenses are never double-counted with COGS across analytics, business brain, and weekly report', () => {
+    const todayDate = '2026-12-20';
+    const business: Business = {
+      id: 'biz-nodbl',
+      ownerId: 'u1',
+      name: 'No Double Count Shop',
+      industry: 'retail',
+      country: 'TZ',
+      currency: 'TZS',
+      timezone: 'Africa/Dar_es_Salaam',
+      taxRate: 0,
+      lowStockThreshold: 5,
+      subscriptionPlan: 'starter',
+      subscriptionStatus: 'active',
+      createdAt: todayDate,
+      updatedAt: todayDate,
+    };
+    const products: Product[] = [
+      {
+        id: 'p-1',
+        businessId: 'biz-nodbl',
+        ownerId: 'u1',
+        createdBy: 'u1',
+        name: 'Sugar 1kg',
+        sku: 'SUG-1',
+        category: 'Groceries',
+        unit: 'kg',
+        costPrice: 2000,
+        sellingPrice: 3000,
+        quantity: 100,
+        minStockLevel: 10,
+        status: 'active',
+        createdAt: todayDate,
+        updatedAt: todayDate,
+      },
+    ];
+    const sales: Sale[] = [
+      {
+        id: 's-1',
+        businessId: 'biz-nodbl',
+        ownerId: 'u1',
+        createdBy: 'u1',
+        invoiceNumber: 'INV-1',
+        customerName: 'Walk-in Customer',
+        saleDate: todayDate,
+        items: [
+          {
+            productId: 'p-1',
+            productName: 'Sugar 1kg',
+            sku: 'SUG-1',
+            unit: 'kg',
+            quantity: 10,
+            unitPrice: 3000,
+            costPrice: 2000,
+            lineTotal: 30000,
+          },
+        ],
+        subtotal: 30000,
+        discountAmount: 0,
+        taxAmount: 0,
+        totalAmount: 30000,
+        totalCost: 20000,
+        amountPaid: 30000,
+        balanceDue: 0,
+        paymentStatus: 'paid',
+        paymentMethod: 'cash',
+        createdAt: todayDate,
+        updatedAt: todayDate,
+      },
+    ];
+    const expenses: Expense[] = [
+      {
+        id: 'e-op',
+        businessId: 'biz-nodbl',
+        ownerId: 'u1',
+        createdBy: 'u1',
+        title: 'Shop LUKU',
+        category: 'electricity',
+        amount: 3000,
+        expenseDate: todayDate,
+        paymentMethod: 'mpesa',
+        createdAt: todayDate,
+        updatedAt: todayDate,
+      },
+      {
+        id: 'e-stock',
+        businessId: 'biz-nodbl',
+        ownerId: 'u1',
+        createdBy: 'u1',
+        title: 'Wholesale stock restock',
+        category: 'inventory_purchase',
+        amount: 50000,
+        expenseDate: todayDate,
+        paymentMethod: 'bank_transfer',
+        createdAt: todayDate,
+        updatedAt: todayDate,
+      },
+    ];
+
+    // Gross profit = 30,000 - 20,000 = 10,000. Operating expense = 3,000. Net profit = 7,000 (NOT -43,000!).
+    const analytics = computeBusinessAnalytics(
+      products,
+      sales,
+      expenses,
+      '30d',
+      [],
+      [],
+      'Africa/Dar_es_Salaam',
+      new Date(`${todayDate}T12:00:00Z`),
+    );
+    assert.equal(analytics.expensesTotal, 53000);
+    assert.equal(analytics.inventoryPurchaseExpensesTotal, 50000);
+    assert.equal(analytics.operatingExpensesTotal, 3000);
+    assert.equal(analytics.netProfit, 7000);
+    assert.equal(analytics.trendSeries[0]?.netProfit, 7000);
+
+    const snapshot = buildBusinessAiSnapshot(business, analytics, '30d', {
+      products,
+      sales,
+      expenses,
+      todayDate,
+    });
+    assert.equal(snapshot.todayMetrics.netProfit, 7000);
+    assert.equal(snapshot.todayMetrics.operatingExpenses, 3000);
+    assert.equal(snapshot.todayMetrics.inventoryPurchaseExpenses, 50000);
+
+    const brain = computeBusinessBrainSnapshot({
+      businessId: 'biz-nodbl',
+      businessName: business.name,
+      currency: 'TZS',
+      timezone: 'Africa/Dar_es_Salaam',
+      todayDate,
+      dataSource: 'firestore_live',
+      products,
+      sales,
+      expenses,
+      incomes: [],
+      purchases: [],
+      debts: [],
+      customers: [],
+    });
+    assert.equal(brain.currentMonth.expensesTotal, 53000);
+    assert.equal(brain.currentMonth.operatingExpensesTotal, 3000);
+    assert.equal(brain.currentMonth.inventoryPurchaseTotal, 50000);
+    assert.equal(brain.currentMonth.netProfit, 7000);
+
+    const weekly = computeWeeklyBusinessReport({
+      businessId: 'biz-nodbl',
+      ownerId: 'u1',
+      businessName: business.name,
+      currency: 'TZS',
+      timezone: 'Africa/Dar_es_Salaam',
+      weekStartDate: '2026-12-14',
+      status: 'open',
+      generationSource: 'manual',
+      sales,
+      expenses,
+      incomes: [],
+      purchases: [],
+      products,
+      debts: [],
+      debtPayments: [],
+    });
+    assert.equal(weekly.totalExpenses, 53000);
+    assert.equal(weekly.netProfit, 7000);
   });
 
   await test('formatAiErrorForUser provides clear localized messages for EN, SW, and FR', () => {

@@ -313,6 +313,12 @@ export function computeWeeklyBusinessReport(
   const totalExpenses = safeRoundCurrency(
     safeSumMoney(weekExpenses, (e) => Math.max(0, Number(e.amount) || 0)),
   );
+  const operatingExpenses = safeRoundCurrency(
+    safeSumMoney(
+      weekExpenses.filter((e) => e.category !== 'inventory_purchase'),
+      (e) => Math.max(0, Number(e.amount) || 0),
+    ),
+  );
   const expensesCount = weekExpenses.length;
   const expenseByCategory: Record<string, number> = {};
   for (const exp of weekExpenses) {
@@ -335,10 +341,10 @@ export function computeWeeklyBusinessReport(
     fingerprintParts.push(`I:${inc.id}:${inc.incomeDate || ''}:${Number(inc.amount || 0)}`);
   }
 
-  // 4. Recorded Profit Calculations (exact actuals)
+  // 4. Recorded Profit Calculations (exact actuals; exclude inventory_purchase to avoid double-counting with COGS)
   const cogs = safeRoundCurrency(cogsAccumulator);
   const grossProfit = safeRoundCurrency(totalSales - cogs);
-  const netProfit = safeRoundCurrency(grossProfit + otherIncome - totalExpenses);
+  const netProfit = safeRoundCurrency(grossProfit + otherIncome - operatingExpenses);
   const profitMarginPct = totalSales > 0 ? roundPct((netProfit / totalSales) * 100) : 0;
 
   // 5. Payments Received (zero double counting & strict [weekStartDate, weekEndDate] attribution)

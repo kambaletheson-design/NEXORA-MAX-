@@ -169,7 +169,7 @@ async function runCostEfficiencyAndMapsTests() {
       loginActivity: [],
     });
     assert.ok(bundle.csvString.includes(`"'=HYPERLINK(`), 'Expected CSV formula neutralization');
-    assert.ok(bundle.jsonString.includes('"schemaVersion": "1.0"'));
+    assert.ok(bundle.jsonString.includes('"schemaVersion": "2.0"'));
   });
 
   await test('API server exposes /api/logistics/route cleanly, blocks SSRF URLs, and keeps routing keys off frontend', async () => {

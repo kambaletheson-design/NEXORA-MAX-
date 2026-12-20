@@ -1253,11 +1253,11 @@ export async function registerWebPushDevice(params: {
       errorCode: vapidConfigured ? 'vapid_invalid' : 'vapid_missing',
       errorDetail: vapidConfigured
         ? `length=${vapidKey.length} (expected 65-byte uncompressed P-256 base64url key)`
-        : 'VITE_FIREBASE_VAPID_KEY is empty',
+        : 'Push public key is empty',
       diagnostics,
       message: vapidConfigured
-        ? 'The configured Firebase VAPID public key has an invalid format. Check VITE_FIREBASE_VAPID_KEY.'
-        : 'Firebase VAPID public key (VITE_FIREBASE_VAPID_KEY) is missing.',
+        ? 'The configured Web Push public key has an invalid format.'
+        : 'Web Push public key is not configured for this environment.',
     };
   }
 
