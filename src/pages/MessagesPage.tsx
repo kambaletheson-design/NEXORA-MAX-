@@ -993,6 +993,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   };
 
   const openWhatsAppThread = (conv: WhatsAppConversationRecord) => {
+    if (!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) return;
     setSidebarTab('whatsapp');
     setActiveThread({ kind: 'whatsapp', conversationId: conv.id });
     syncThreadParams({ tab: 'whatsapp', wa: conv.id });
@@ -2213,7 +2214,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
               </div>
             )}
 
-            {sidebarTab === 'whatsapp' && (
+            {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && sidebarTab === 'whatsapp' && (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 <div className="p-3 bg-emerald-50/50 dark:bg-emerald-950/20 flex items-center justify-between gap-2">
                   <div className="min-w-0">

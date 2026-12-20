@@ -46,7 +46,7 @@ export function InvoiceModal({ sale, business, onClose }: InvoiceModalProps) {
   const [retryingId, setRetryingId] = useState<string | null>(null);
 
   const loadLogs = useCallback(async () => {
-    if (!sale || !business?.id) return;
+    if (!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING || !sale || !business?.id) return;
     const logs = await fetchWhatsAppEntityLogsApi({
       businessId: business.id,
       relatedEntityType: 'sale',
@@ -456,7 +456,7 @@ export function InvoiceModal({ sale, business, onClose }: InvoiceModalProps) {
             )}
 
             {/* Recent WhatsApp Receipt Delivery Log */}
-            {waLogs.length > 0 && (
+            {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && waLogs.length > 0 && (
               <div className="no-print pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   {t('whatsappBiz.receipt.deliveryHistory')}

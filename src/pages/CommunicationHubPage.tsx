@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
@@ -333,6 +333,10 @@ export function CommunicationHubPage() {
     if (status === 'opted_out_blocked') return 'warning' as const;
     return 'danger' as const;
   };
+
+  if (!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) {
+    return <Navigate to="/notifications/settings" replace />;
+  }
 
   if (!activeBusiness) {
     return (

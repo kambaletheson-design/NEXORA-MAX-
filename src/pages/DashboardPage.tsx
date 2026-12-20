@@ -252,6 +252,18 @@ export function DashboardPage() {
 
   const trackingRoute = FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? '/logistics' : '/track';
 
+  const todayExpenseSummary = useMemo(() => {
+    let total = 0;
+    let count = 0;
+    for (const exp of verifiedWorkspace.expenses) {
+      if (exp.expenseDate && exp.expenseDate.slice(0, 10) === todayBizDate) {
+        total += Number(exp.amount || 0);
+        count += 1;
+      }
+    }
+    return { total, count };
+  }, [verifiedWorkspace.expenses, todayBizDate]);
+
   const mobileHeroCards: Array<{
     id: string;
     title: string;
@@ -334,7 +346,7 @@ export function DashboardPage() {
             onEditProfile={() => navigate('/settings?section=profile')}
           />
 
-          {/* MAIN 6 CARDS (2 rows x 3 columns, rounded 20px) */}
+          {/* MAIN MODULE CARDS (2x3 grid + full-width aligned Matumizi button) */}
           <section
             aria-label="Huduma Kuu"
             className="grid grid-cols-2 min-[380px]:grid-cols-3 gap-2.5 sm:gap-3.5"
@@ -374,6 +386,37 @@ export function DashboardPage() {
                 </button>
               );
             })}
+
+            {/* Matumizi (Expenses) — Gold/Yellow Theme */}
+            <button
+              key="expenses"
+              type="button"
+              onClick={() => navigate('/expenses')}
+              className="group relative overflow-hidden col-span-2 min-[380px]:col-span-3 rounded-[20px] bg-gradient-to-br from-[#F59E0B] via-[#EAB308] to-[#D97706] shadow-[0_8px_22px_rgba(245,158,11,0.32)] px-4 sm:px-5 py-3.5 sm:py-4 min-h-[78px] sm:min-h-[86px] flex items-center justify-between gap-3 text-start text-white active:scale-[0.98] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#101B35]"
+            >
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-6 -end-6 w-24 h-24 rounded-full bg-white/15"
+              />
+              <div className="relative flex items-center gap-3.5 min-w-0">
+                <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-white/25 flex items-center justify-center shrink-0">
+                  <Wallet className="w-6 h-6 sm:w-7 sm:h-7 text-white" strokeWidth={2.2} />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[14px] sm:text-base font-display font-extrabold text-white leading-tight truncate">
+                    Matumizi (Expenses)
+                  </div>
+                  <div className="text-[11px] sm:text-xs font-medium text-amber-50/95 truncate mt-0.5">
+                    {todayExpenseSummary.count > 0
+                      ? `${t('expenses.reports.daily')}: ${fmtMoney(todayExpenseSummary.total)} · ${fmtNum(todayExpenseSummary.count)}`
+                      : t('expenses.subtitle')}
+                  </div>
+                </div>
+              </div>
+              <div className="relative w-9 h-9 rounded-full bg-white/20 flex items-center justify-center shrink-0 group-hover:bg-white/30 transition-colors">
+                <ArrowRight className="w-4 h-4 text-white" aria-hidden="true" />
+              </div>
+            </button>
           </section>
 
           {/* SALES SUMMARY CARD (White, rounded 20px, REAL Firestore data + mini sparkline) */}
