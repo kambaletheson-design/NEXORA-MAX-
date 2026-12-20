@@ -221,6 +221,18 @@ export function DashboardPage() {
     };
   }, [sales, activeBusiness?.id, activeBusiness?.timezone, salesAgg.todaySalesTotal]);
 
+  const todayExpenseSummary = useMemo(() => {
+    let total = 0;
+    let count = 0;
+    for (const exp of verifiedWorkspace?.expenses || []) {
+      if (exp.expenseDate && exp.expenseDate.slice(0, 10) === todayBizDate) {
+        total += Number(exp.amount || 0);
+        count += 1;
+      }
+    }
+    return { total, count };
+  }, [verifiedWorkspace?.expenses, todayBizDate]);
+
   if (!activeBusiness) return null;
   if (workspaceDataLoading) return <DashboardSkeleton />;
 
@@ -251,18 +263,6 @@ export function DashboardPage() {
   const displayName = resolvedProfile.displayName;
 
   const trackingRoute = FEATURE_FLAGS.ENABLE_LOGISTICS_MODULE ? '/logistics' : '/track';
-
-  const todayExpenseSummary = useMemo(() => {
-    let total = 0;
-    let count = 0;
-    for (const exp of verifiedWorkspace.expenses) {
-      if (exp.expenseDate && exp.expenseDate.slice(0, 10) === todayBizDate) {
-        total += Number(exp.amount || 0);
-        count += 1;
-      }
-    }
-    return { total, count };
-  }, [verifiedWorkspace.expenses, todayBizDate]);
 
   const mobileHeroCards: Array<{
     id: string;
