@@ -24,6 +24,10 @@ import {
   speakBusinessText,
   stopSpeakingBusinessText,
 } from './VoiceAssistantControls';
+import {
+  detectClientLocalTime,
+  getTimeBasedGreeting,
+} from '../../../shared/aiTimeGreeting';
 
 export interface AiChatMessageItem {
   id: string;
@@ -39,6 +43,7 @@ interface AiChatWorkspaceProps {
   title: string;
   subtitle: string;
   language: string;
+  timezone?: string;
   businessName?: string;
   currency?: string;
   starterQuestions: string[];
@@ -121,6 +126,7 @@ export function AiChatWorkspace({
   title,
   subtitle,
   language,
+  timezone,
   businessName,
   currency,
   starterQuestions,
@@ -160,6 +166,23 @@ export function AiChatWorkspace({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [sharedMsgId, setSharedMsgId] = useState<string | null>(null);
   const [showJumpButton, setShowJumpButton] = useState(false);
+  const [timePeriod, setTimePeriod] = useState(() => detectClientLocalTime(timezone).period);
+
+  useEffect(() => {
+    const syncPeriod = () => setTimePeriod(detectClientLocalTime(timezone).period);
+    syncPeriod();
+    const interval = window.setInterval(syncPeriod, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncPeriod();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [timezone]);
+
+  const liveGreeting = getTimeBasedGreeting(language, timePeriod, 0);
 
   const scrollToLatest = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const el = endRef.current;
@@ -386,6 +409,9 @@ export function AiChatWorkspace({
                   <div className="w-12 h-12 rounded-2xl bg-[#101B35] text-white inline-flex items-center justify-center mx-auto shadow-sm">
                     <Brain className="w-6 h-6 text-[#2DD4BF]" />
                   </div>
+                  <p className="text-sm font-semibold text-[#079B87] dark:text-teal-400">
+                    {liveGreeting}
+                  </p>
                   <h3 className="text-lg sm:text-xl font-display font-bold tracking-tight text-[#101B35] dark:text-white text-balance">
                     {title}
                   </h3>

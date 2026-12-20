@@ -6,6 +6,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
+  buildAiTimeGreetingInstruction,
+  isPureGreetingMessage,
+  resolveSafeLocalTimeContext,
+  shouldIncludeOpeningGreeting,
+} from '../shared/aiTimeGreeting.js';
+import {
   buildFallbackDailyAiInsights,
   buildGroundedDailySummaryBrief,
   buildNotificationPayloadsFromReport,
@@ -6571,15 +6577,39 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             )}`
           : 'FX RATES STATUS: Live exchange rates are currently unavailable on the server. NEVER invent, guess, or recall exchange rates from memory; state plainly that verified live FX rates are temporarily unavailable.';
 
+        const rawHistoryForGreeting = Array.isArray(body.history) ? body.history.slice(-10) : [];
+        const userLocalTime = resolveSafeLocalTimeContext(
+          {
+            clientTimezone: body.clientTimezone,
+            clientHour: body.clientHour,
+            clientLocalTime: body.clientLocalTime,
+          },
+          typeof businessContext.timezone === 'string'
+            ? businessContext.timezone
+            : typeof nestedBiz.timezone === 'string'
+              ? nestedBiz.timezone
+              : 'UTC',
+        );
+        const includeOpeningGreeting = shouldIncludeOpeningGreeting(rawHistoryForGreeting, message);
+        const pureGreeting = isPureGreetingMessage(message);
+        const timeGreetingInstruction = buildAiTimeGreetingInstruction({
+          language: langCode,
+          targetLanguageName: targetLanguage,
+          localTime: userLocalTime,
+          includeOpeningGreeting,
+          isPureGreeting: pureGreeting,
+        });
+
         const conversationalRules = [
           'RESPONSE STYLE (CRITICAL — FOLLOW EVERY RULE):',
           `1. SYSTEM LANGUAGE LOCK: Always write your ENTIRE response strictly in natural, professional ${targetLanguage} (${langCode}), which is the user's selected system language. You MUST understand questions written in ANY language (Swahili, English, French, Arabic, Spanish, Chinese, or any other language), yet ALWAYS respond, explain insights, generate reports, and give recommendations in ${targetLanguage}. Maintain ${targetLanguage} consistently across the entire conversation. Do NOT translate product names, customer names, company names (NEXORA MAX, NEXORA HQ), SKU codes, or user-entered business records.`,
           '2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.',
           '3. PLAIN TEXT ONLY — NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.',
-          '4. NO FILLER OR REPETITION: Answer straight away without robotic openers ("Sure!", "Great question!", "As an AI...") and never repeat points already stated.',
+          '4. NO ROBOTIC FILLER OR REPETITION: Never use robotic filler ("Sure!", "Great question!", "As an AI...") and never repeat points or greetings already used in earlier turns. Follow the TIME-BASED GREETING RULES below naturally.',
           '5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request or currency is ambiguous instead of guessing.',
           '6. HONESTY: Never invent facts, exchange rates, or transactions, or pretend to have carried out actions you did not actually execute.',
           '7. MULTI-CURRENCY ACCURACY: Always state the exact ISO 4217 currency code with every monetary amount. Never silently mix or sum different currencies without explicit verified conversion using the FX snapshot below. When converting currencies, mention the rate and update timestamp (and warn if stale). When the user wants to record or save an important financial transaction, always ask for explicit confirmation first before proceeding.',
+          timeGreetingInstruction,
           fxContextLine,
         ];
 

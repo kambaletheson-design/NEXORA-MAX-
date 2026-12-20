@@ -1,4 +1,5 @@
 import type { User } from 'firebase/auth';
+import { detectClientLocalTime } from '../../shared/aiTimeGreeting';
 import { logDevError, logDevWarn } from './friendlyError';
 
 export type AiSupportedLanguage =
@@ -429,6 +430,7 @@ export async function requestNexoraAiChat(params: {
   language?: string | null;
   history: AiChatHistoryItem[];
   businessContext?: Record<string, unknown>;
+  fallbackTimezone?: string | null;
   onStreamDelta?: (partialText: string) => void;
 }): Promise<AiChatResponseResult> {
   const lang = normalizeAiLanguage(params.language);
@@ -462,10 +464,14 @@ export async function requestNexoraAiChat(params: {
     }
   }
 
+  const localClock = detectClientLocalTime(params.fallbackTimezone);
   const requestPayload: Record<string, unknown> = {
     message: trimmedMessage,
     language: lang,
     history: outboundHistory,
+    clientTimezone: localClock.timezone,
+    clientHour: localClock.hour,
+    clientLocalTime: localClock.localTime,
     ...(useStream ? { stream: true } : {}),
   };
   if (normalizedBusinessId) {

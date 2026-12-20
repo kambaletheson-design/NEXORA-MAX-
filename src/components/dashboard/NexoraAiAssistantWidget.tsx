@@ -7,6 +7,10 @@ import { normalizeAiLanguage, requestNexoraAiChat } from '../../lib/aiClient';
 import { buildBusinessAiSnapshot, computeBusinessAnalytics } from '../../lib/analytics';
 import { computeBusinessIntelligence } from '../../../shared/businessIntelligence';
 import {
+  detectClientLocalTime,
+  getTimeBasedGreeting,
+} from '../../../shared/aiTimeGreeting';
+import {
   subscribeSecurityAlerts,
   subscribeStockMovements,
 } from '../../services/securityService';
@@ -223,6 +227,7 @@ export function NexoraAiAssistantWidget() {
         businessId: activeBusiness.id,
         message: clean,
         language: aiLang,
+        fallbackTimezone: activeBusiness.timezone,
         history: nextHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
         onStreamDelta: handleStreamDelta,
         businessContext: {
@@ -307,7 +312,9 @@ export function NexoraAiAssistantWidget() {
                 {t('nexoraBi.widgetTitle')}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {t('nexoraBi.widgetSubtitle')}
+                {messages.length === 0
+                  ? `${getTimeBasedGreeting(language, detectClientLocalTime(activeBusiness.timezone).period, 0)} ${t('nexoraBi.widgetSubtitle')}`
+                  : t('nexoraBi.widgetSubtitle')}
               </p>
             </div>
           </div>

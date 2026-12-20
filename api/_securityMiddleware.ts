@@ -255,6 +255,9 @@ export const aiChatRequestSchema = z.object({
     .max(20)
     .optional(),
   businessContext: z.record(z.string(), z.unknown()).optional(),
+  clientTimezone: z.string().trim().min(1).max(80).optional(),
+  clientHour: z.number().int().min(0).max(23).optional(),
+  clientLocalTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
 });
 
 export const generateDailyRequestSchema = z.object({

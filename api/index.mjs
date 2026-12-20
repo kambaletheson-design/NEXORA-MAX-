@@ -6,6 +6,479 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI as GoogleGenAI2, ThinkingLevel, Type } from "@google/genai";
 
+// shared/aiTimeGreeting.ts
+var AI_TIME_GREETINGS = {
+  sw: {
+    morning: {
+      openings: [
+        "Habari za asubuhi!",
+        "Asubuhi njema!",
+        "Karibu NEXORA MAX. Nikusaidie nini leo?"
+      ],
+      closings: [
+        "Uwe na asubuhi njema!",
+        "Nakutakia siku yenye mafanikio!"
+      ]
+    },
+    afternoon: {
+      openings: [
+        "Habari za mchana!",
+        "Mchana mwema!"
+      ],
+      closings: [
+        "Uwe na mchana mwema!",
+        "Endelea na shughuli zako kwa mafanikio!"
+      ]
+    },
+    evening: {
+      openings: [
+        "Habari za jioni!",
+        "Jioni njema!"
+      ],
+      closings: [
+        "Uwe na jioni njema!"
+      ]
+    },
+    night: {
+      openings: [
+        "Habari za usiku!",
+        "Usiku mwema!"
+      ],
+      closings: [
+        "Uwe na usiku mwema. Pumzika vizuri!"
+      ]
+    }
+  },
+  en: {
+    morning: {
+      openings: [
+        "Good morning!",
+        "Wishing you a great morning!",
+        "Welcome to NEXORA MAX. How can I help you today?"
+      ],
+      closings: [
+        "Have a great morning!",
+        "Wishing you a successful day ahead!"
+      ]
+    },
+    afternoon: {
+      openings: [
+        "Good afternoon!",
+        "Hope your afternoon is going well!"
+      ],
+      closings: [
+        "Have a wonderful afternoon!",
+        "Wishing you continued success with your work!"
+      ]
+    },
+    evening: {
+      openings: [
+        "Good evening!",
+        "Hope you are having a pleasant evening!"
+      ],
+      closings: [
+        "Have a wonderful evening!"
+      ]
+    },
+    night: {
+      openings: [
+        "Good evening!",
+        "Good night!"
+      ],
+      closings: [
+        "Have a restful night!"
+      ]
+    }
+  },
+  fr: {
+    morning: {
+      openings: [
+        "Bonjour !",
+        "Excellente matin\xE9e \xE0 vous !",
+        "Bienvenue sur NEXORA MAX. Comment puis-je vous aider aujourd\u2019hui ?"
+      ],
+      closings: [
+        "Passez une excellente matin\xE9e !",
+        "Je vous souhaite une journ\xE9e pleine de r\xE9ussite !"
+      ]
+    },
+    afternoon: {
+      openings: [
+        "Bon apr\xE8s-midi !",
+        "J\u2019esp\xE8re que votre apr\xE8s-midi se passe bien !"
+      ],
+      closings: [
+        "Passez un bon apr\xE8s-midi !",
+        "Bonne continuation dans vos activit\xE9s !"
+      ]
+    },
+    evening: {
+      openings: [
+        "Bonsoir !",
+        "Tr\xE8s bonne soir\xE9e \xE0 vous !"
+      ],
+      closings: [
+        "Passez une excellente soir\xE9e !"
+      ]
+    },
+    night: {
+      openings: [
+        "Bonsoir !",
+        "Bonne nuit !"
+      ],
+      closings: [
+        "Passez une bonne nuit et reposez-vous bien !"
+      ]
+    }
+  },
+  ar: {
+    morning: {
+      openings: ["\u0635\u0628\u0627\u062D \u0627\u0644\u062E\u064A\u0631!", "\u0623\u062A\u0645\u0646\u0649 \u0644\u0643 \u0635\u0628\u0627\u062D\u0627\u064B \u0637\u064A\u0628\u0627\u064B!", "\u0645\u0631\u062D\u0628\u0627\u064B \u0628\u0643 \u0641\u064A NEXORA MAX. \u0643\u064A\u0641 \u064A\u0645\u0643\u0646\u0646\u064A \u0645\u0633\u0627\u0639\u062F\u062A\u0643 \u0627\u0644\u064A\u0648\u0645\u061F"],
+      closings: ["\u0623\u062A\u0645\u0646\u0649 \u0644\u0643 \u0635\u0628\u0627\u062D\u0627\u064B \u0633\u0639\u064A\u062F\u0627\u064B!", "\u0623\u062A\u0645\u0646\u0649 \u0644\u0643 \u064A\u0648\u0645\u0627\u064B \u0645\u0644\u064A\u0626\u0627\u064B \u0628\u0627\u0644\u0646\u062C\u0627\u062D!"]
+    },
+    afternoon: {
+      openings: ["\u0637\u0627\u0628 \u0645\u0633\u0627\u0624\u0643!", "\u0623\u062A\u0645\u0646\u0649 \u0644\u0643 \u0638\u0647\u064A\u0631\u0629 \u0637\u064A\u0628\u0629!"],
+      closings: ["\u0623\u062A\u0645\u0646\u0649 \u0644\u0643 \u0638\u0647\u064A\u0631\u0629 \u0633\u0639\u064A\u062F\u0629!", "\u0645\u0648\u0627\u0635\u0644\u0629 \u0645\u0648\u0641\u0642\u0629 \u0641\u064A \u0623\u0639\u0645\u0627\u0644\u0643!"]
+    },
+    evening: {
+      openings: ["\u0645\u0633\u0627\u0621 \u0627\u0644\u062E\u064A\u0631!", "\u0645\u0633\u0627\u0621 \u0637\u064A\u0628\u0627\u064B!"],
+      closings: ["\u0623\u062A\u0645\u0646\u0649 \u0644\u0643 \u0645\u0633\u0627\u0621\u064B \u0633\u0639\u064A\u062F\u0627\u064B!"]
+    },
+    night: {
+      openings: ["\u0645\u0633\u0627\u0621 \u0627\u0644\u062E\u064A\u0631!", "\u062A\u0635\u0628\u062D \u0639\u0644\u0649 \u062E\u064A\u0631!"],
+      closings: ["\u0623\u062A\u0645\u0646\u0649 \u0644\u0643 \u0644\u064A\u0644\u0629 \u0647\u0627\u062F\u0626\u0629 \u0648\u0631\u0627\u062D\u0629 \u0637\u064A\u0628\u0629!"]
+    }
+  },
+  es: {
+    morning: {
+      openings: ["\xA1Buenos d\xEDas!", "\xA1Que tengas una excelente ma\xF1ana!", "Bienvenido a NEXORA MAX. \xBFC\xF3mo puedo ayudarte hoy?"],
+      closings: ["\xA1Que tengas una excelente ma\xF1ana!", "\xA1Te deseo un d\xEDa lleno de \xE9xito!"]
+    },
+    afternoon: {
+      openings: ["\xA1Buenas tardes!", "\xA1Espero que tengas una buena tarde!"],
+      closings: ["\xA1Que tengas una muy buena tarde!", "\xA1Mucho \xE9xito en tus actividades!"]
+    },
+    evening: {
+      openings: ["\xA1Buenas tardes!", "\xA1Que tengas una agradable noche!"],
+      closings: ["\xA1Que disfrutes una excelente velada!"]
+    },
+    night: {
+      openings: ["\xA1Buenas noches!", "\xA1Feliz noche!"],
+      closings: ["\xA1Que tengas una buena noche y descanses bien!"]
+    }
+  },
+  pt: {
+    morning: {
+      openings: ["Bom dia!", "Uma \xF3tima manh\xE3 para voc\xEA!", "Bem-vindo ao NEXORA MAX. Como posso ajudar hoje?"],
+      closings: ["Tenha uma \xF3tima manh\xE3!", "Desejo um dia de muito sucesso!"]
+    },
+    afternoon: {
+      openings: ["Boa tarde!", "Espero que sua tarde esteja sendo produtiva!"],
+      closings: ["Tenha uma \xF3tima tarde!", "Bom trabalho e muito sucesso!"]
+    },
+    evening: {
+      openings: ["Boa noite!", "Uma excelente noite para voc\xEA!"],
+      closings: ["Tenha uma \xF3tima noite!"]
+    },
+    night: {
+      openings: ["Boa noite!", "Ol\xE1, boa noite!"],
+      closings: ["Tenha uma boa noite e descanse bem!"]
+    }
+  },
+  de: {
+    morning: {
+      openings: ["Guten Morgen!", "Ich w\xFCnsche Ihnen einen sch\xF6nen Morgen!", "Willkommen bei NEXORA MAX. Wie kann ich Ihnen heute helfen?"],
+      closings: ["Ich w\xFCnsche Ihnen einen sch\xF6nen Vormittag!", "Viel Erfolg f\xFCr Ihren heutigen Tag!"]
+    },
+    afternoon: {
+      openings: ["Guten Tag!", "Ich w\xFCnsche Ihnen einen angenehmen Nachmittag!"],
+      closings: ["Ich w\xFCnsche Ihnen einen sch\xF6nen Nachmittag!", "Weiterhin viel Erfolg bei Ihrer Arbeit!"]
+    },
+    evening: {
+      openings: ["Guten Abend!", "Einen angenehmen Abend!"],
+      closings: ["Ich w\xFCnsche Ihnen einen sch\xF6nen Abend!"]
+    },
+    night: {
+      openings: ["Guten Abend!", "Gute Nacht!"],
+      closings: ["Ich w\xFCnsche Ihnen eine erholsame Nacht!"]
+    }
+  },
+  zh: {
+    morning: {
+      openings: ["\u65E9\u4E0A\u597D\uFF01", "\u795D\u60A8\u65E9\u6668\u6109\u5FEB\uFF01", "\u6B22\u8FCE\u4F7F\u7528 NEXORA MAX\u3002\u4ECA\u5929\u6211\u80FD\u4E3A\u60A8\u63D0\u4F9B\u4EC0\u4E48\u5E2E\u52A9\uFF1F"],
+      closings: ["\u795D\u60A8\u65E9\u6668\u6109\u5FEB\uFF01", "\u795D\u60A8\u4ECA\u5929\u5DE5\u4F5C\u987A\u5229\uFF01"]
+    },
+    afternoon: {
+      openings: ["\u4E0B\u5348\u597D\uFF01", "\u5E0C\u671B\u60A8\u4E0B\u5348\u5DE5\u4F5C\u987A\u5229\uFF01"],
+      closings: ["\u795D\u60A8\u4E0B\u5348\u6109\u5FEB\uFF01", "\u795D\u60A8\u7684\u4E1A\u52A1\u84B8\u84B8\u65E5\u4E0A\uFF01"]
+    },
+    evening: {
+      openings: ["\u665A\u4E0A\u597D\uFF01", "\u795D\u60A8\u508D\u665A\u6109\u5FEB\uFF01"],
+      closings: ["\u795D\u60A8\u665A\u4E0A\u6109\u5FEB\uFF01"]
+    },
+    night: {
+      openings: ["\u665A\u4E0A\u597D\uFF01", "\u665A\u5B89\uFF01"],
+      closings: ["\u665A\u5B89\uFF0C\u795D\u60A8\u597D\u597D\u4F11\u606F\uFF01"]
+    }
+  },
+  ja: {
+    morning: {
+      openings: ["\u304A\u306F\u3088\u3046\u3054\u3056\u3044\u307E\u3059\uFF01", "\u826F\u3044\u671D\u3092\u304A\u904E\u3054\u3057\u304F\u3060\u3055\u3044\uFF01", "NEXORA MAX\u3078\u3088\u3046\u3053\u305D\u3002\u672C\u65E5\u306F\u3069\u306E\u3088\u3046\u306A\u3054\u7528\u4EF6\u3067\u3057\u3087\u3046\u304B\uFF1F"],
+      closings: ["\u826F\u3044\u5348\u524D\u4E2D\u3092\u304A\u904E\u3054\u3057\u304F\u3060\u3055\u3044\uFF01", "\u5B9F\u308A\u591A\u3044\u4E00\u65E5\u306B\u306A\u308A\u307E\u3059\u3088\u3046\u306B\uFF01"]
+    },
+    afternoon: {
+      openings: ["\u3053\u3093\u306B\u3061\u306F\uFF01", "\u5348\u5F8C\u306E\u696D\u52D9\u306F\u9806\u8ABF\u3067\u3059\u304B\uFF1F"],
+      closings: ["\u826F\u3044\u5348\u5F8C\u3092\u304A\u904E\u3054\u3057\u304F\u3060\u3055\u3044\uFF01", "\u5F15\u304D\u7D9A\u304D\u304A\u4ED5\u4E8B\u9811\u5F35\u3063\u3066\u304F\u3060\u3055\u3044\uFF01"]
+    },
+    evening: {
+      openings: ["\u3053\u3093\u3070\u3093\u306F\uFF01", "\u7D20\u6575\u306A\u591C\u3092\u304A\u904E\u3054\u3057\u304F\u3060\u3055\u3044\uFF01"],
+      closings: ["\u826F\u3044\u591C\u3092\u304A\u904E\u3054\u3057\u304F\u3060\u3055\u3044\uFF01"]
+    },
+    night: {
+      openings: ["\u3053\u3093\u3070\u3093\u306F\uFF01", "\u591C\u5206\u306B\u304A\u75B2\u308C\u3055\u307E\u3067\u3059\u3002"],
+      closings: ["\u304A\u3084\u3059\u307F\u306A\u3055\u3044\u3002\u3086\u3063\u304F\u308A\u4F11\u3093\u3067\u304F\u3060\u3055\u3044\uFF01"]
+    }
+  },
+  hi: {
+    morning: {
+      openings: ["\u0938\u0941\u092A\u094D\u0930\u092D\u093E\u0924!", "\u0906\u092A\u0915\u0940 \u0938\u0941\u092C\u0939 \u0936\u0941\u092D \u0939\u094B!", "NEXORA MAX \u092E\u0947\u0902 \u0906\u092A\u0915\u093E \u0938\u094D\u0935\u093E\u0917\u0924 \u0939\u0948\u0964 \u0906\u091C \u092E\u0948\u0902 \u0906\u092A\u0915\u0940 \u0915\u094D\u092F\u093E \u092E\u0926\u0926 \u0915\u0930 \u0938\u0915\u0924\u093E \u0939\u0942\u0901?"],
+      closings: ["\u0906\u092A\u0915\u0940 \u0938\u0941\u092C\u0939 \u0936\u0941\u092D \u0939\u094B!", "\u0906\u092A\u0915\u093E \u0926\u093F\u0928 \u0938\u092B\u0932 \u0914\u0930 \u0938\u0941\u0916\u0926 \u0930\u0939\u0947!"]
+    },
+    afternoon: {
+      openings: ["\u0928\u092E\u0938\u094D\u0915\u093E\u0930!", "\u0906\u092A\u0915\u0940 \u0926\u094B\u092A\u0939\u0930 \u0936\u0941\u092D \u0939\u094B!"],
+      closings: ["\u0906\u092A\u0915\u0940 \u0926\u094B\u092A\u0939\u0930 \u0936\u0941\u092D \u0939\u094B!", "\u0906\u092A\u0915\u0947 \u0915\u093E\u092E \u092E\u0947\u0902 \u0928\u093F\u0930\u0902\u0924\u0930 \u0938\u092B\u0932\u0924\u093E \u0915\u0940 \u0936\u0941\u092D\u0915\u093E\u092E\u0928\u093E\u090F\u0901!"]
+    },
+    evening: {
+      openings: ["\u0936\u0941\u092D \u0938\u0902\u0927\u094D\u092F\u093E!", "\u0906\u092A\u0915\u0940 \u0936\u093E\u092E \u0938\u0941\u0916\u0926 \u0939\u094B!"],
+      closings: ["\u0906\u092A\u0915\u0940 \u0936\u093E\u092E \u0936\u0941\u092D \u0939\u094B!"]
+    },
+    night: {
+      openings: ["\u0936\u0941\u092D \u0930\u093E\u0924\u094D\u0930\u093F!", "\u0928\u092E\u0938\u094D\u0915\u093E\u0930!"],
+      closings: ["\u0936\u0941\u092D \u0930\u093E\u0924\u094D\u0930\u093F\u0964 \u0905\u091A\u094D\u091B\u0940 \u0924\u0930\u0939 \u0906\u0930\u093E\u092E \u0915\u0930\u0947\u0902!"]
+    }
+  },
+  it: {
+    morning: {
+      openings: ["Buongiorno!", "Le auguro una buona mattinata!", "Benvenuto su NEXORA MAX. Come posso aiutarla oggi?"],
+      closings: ["Le auguro una splendida mattinata!", "Le auguro una giornata ricca di successi!"]
+    },
+    afternoon: {
+      openings: ["Buon pomeriggio!", "Spero che il suo pomeriggio proceda bene!"],
+      closings: ["Le auguro un buon pomeriggio!", "Buon proseguimento con le sue attivit\xE0!"]
+    },
+    evening: {
+      openings: ["Buonasera!", "Le auguro una piacevole serata!"],
+      closings: ["Le auguro una splendida serata!"]
+    },
+    night: {
+      openings: ["Buonasera!", "Buonanotte!"],
+      closings: ["Le auguro una buona notte. Riposi bene!"]
+    }
+  },
+  ru: {
+    morning: {
+      openings: ["\u0414\u043E\u0431\u0440\u043E\u0435 \u0443\u0442\u0440\u043E!", "\u041F\u0440\u0435\u043A\u0440\u0430\u0441\u043D\u043E\u0433\u043E \u0443\u0442\u0440\u0430!", "\u0414\u043E\u0431\u0440\u043E \u043F\u043E\u0436\u0430\u043B\u043E\u0432\u0430\u0442\u044C \u0432 NEXORA MAX. \u0427\u0435\u043C \u043C\u043E\u0433\u0443 \u043F\u043E\u043C\u043E\u0447\u044C \u0441\u0435\u0433\u043E\u0434\u043D\u044F?"],
+      closings: ["\u0425\u043E\u0440\u043E\u0448\u0435\u0433\u043E \u0443\u0442\u0440\u0430!", "\u0416\u0435\u043B\u0430\u044E \u0432\u0430\u043C \u0443\u0441\u043F\u0435\u0448\u043D\u043E\u0433\u043E \u0434\u043D\u044F!"]
+    },
+    afternoon: {
+      openings: ["\u0414\u043E\u0431\u0440\u044B\u0439 \u0434\u0435\u043D\u044C!", "\u041D\u0430\u0434\u0435\u044E\u0441\u044C, \u0432\u0430\u0448 \u0434\u0435\u043D\u044C \u043F\u0440\u043E\u0445\u043E\u0434\u0438\u0442 \u043E\u0442\u043B\u0438\u0447\u043D\u043E!"],
+      closings: ["\u0425\u043E\u0440\u043E\u0448\u0435\u0433\u043E \u0434\u043D\u044F!", "\u0423\u0441\u043F\u0435\u0445\u043E\u0432 \u0432 \u0432\u0430\u0448\u0438\u0445 \u0434\u0435\u043B\u0430\u0445!"]
+    },
+    evening: {
+      openings: ["\u0414\u043E\u0431\u0440\u044B\u0439 \u0432\u0435\u0447\u0435\u0440!", "\u041F\u0440\u0438\u044F\u0442\u043D\u043E\u0433\u043E \u0432\u0435\u0447\u0435\u0440\u0430!"],
+      closings: ["\u0425\u043E\u0440\u043E\u0448\u0435\u0433\u043E \u0432\u0435\u0447\u0435\u0440\u0430!"]
+    },
+    night: {
+      openings: ["\u0414\u043E\u0431\u0440\u043E\u0439 \u043D\u043E\u0447\u0438!", "\u0414\u043E\u0431\u0440\u044B\u0439 \u0432\u0435\u0447\u0435\u0440!"],
+      closings: ["\u0421\u043F\u043E\u043A\u043E\u0439\u043D\u043E\u0439 \u043D\u043E\u0447\u0438! \u0425\u043E\u0440\u043E\u0448\u0435\u0433\u043E \u043E\u0442\u0434\u044B\u0445\u0430!"]
+    }
+  },
+  tr: {
+    morning: {
+      openings: ["G\xFCnayd\u0131n!", "G\xFCzel bir sabah dilerim!", "NEXORA MAX\u2019a ho\u015F geldiniz. Bug\xFCn size nas\u0131l yard\u0131mc\u0131 olabilirim?"],
+      closings: ["\u0130yi sabahlar dilerim!", "Ba\u015Far\u0131l\u0131 bir g\xFCn dilerim!"]
+    },
+    afternoon: {
+      openings: ["\u0130yi g\xFCnler!", "Keyifli bir \xF6\u011Fleden sonra dilerim!"],
+      closings: ["\u0130yi \xF6\u011Fleden sonralar!", "\xC7al\u0131\u015Fmalar\u0131n\u0131zda ba\u015Far\u0131lar dilerim!"]
+    },
+    evening: {
+      openings: ["\u0130yi ak\u015Famlar!", "G\xFCzel bir ak\u015Fam dilerim!"],
+      closings: ["\u0130yi ak\u015Famlar dilerim!"]
+    },
+    night: {
+      openings: ["\u0130yi geceler!", "\u0130yi ak\u015Famlar!"],
+      closings: ["\u0130yi geceler, g\xFCzel dinlenin!"]
+    }
+  },
+  id: {
+    morning: {
+      openings: ["Selamat pagi!", "Semoga pagi Anda menyenangkan!", "Selamat datang di NEXORA MAX. Ada yang bisa saya bantu hari ini?"],
+      closings: ["Semoga pagi Anda menyenangkan!", "Semoga hari Anda penuh kesuksesan!"]
+    },
+    afternoon: {
+      openings: ["Selamat siang!", "Semoga aktivitas Anda berjalan lancar!"],
+      closings: ["Selamat siang!", "Terus sukses dengan aktivitas Anda!"]
+    },
+    evening: {
+      openings: ["Selamat sore!", "Selamat malam!"],
+      closings: ["Semoga malam Anda menyenangkan!"]
+    },
+    night: {
+      openings: ["Selamat malam!", "Halo, selamat malam!"],
+      closings: ["Selamat malam. Selamat beristirahat!"]
+    }
+  },
+  ko: {
+    morning: {
+      openings: ["\uC88B\uC740 \uC544\uCE68\uC785\uB2C8\uB2E4!", "\uD65C\uAE30\uCC2C \uC544\uCE68 \uB418\uC138\uC694!", "NEXORA MAX\uC5D0 \uC624\uC2E0 \uAC83\uC744 \uD658\uC601\uD569\uB2C8\uB2E4. \uC624\uB298 \uBB34\uC5C7\uC744 \uB3C4\uC640\uB4DC\uB9B4\uAE4C\uC694?"],
+      closings: ["\uC88B\uC740 \uC624\uC804 \uBCF4\uB0B4\uC138\uC694!", "\uC131\uACF5\uC801\uC778 \uD558\uB8E8 \uB418\uC2DC\uAE38 \uBC14\uB78D\uB2C8\uB2E4!"]
+    },
+    afternoon: {
+      openings: ["\uC548\uB155\uD558\uC138\uC694!", "\uC88B\uC740 \uC624\uD6C4\uC785\uB2C8\uB2E4!"],
+      closings: ["\uC990\uAC70\uC6B4 \uC624\uD6C4 \uBCF4\uB0B4\uC138\uC694!", "\uD558\uC2DC\uB294 \uC77C \uBAA8\uB450 \uC798 \uB418\uC2DC\uAE38 \uBC14\uB78D\uB2C8\uB2E4!"]
+    },
+    evening: {
+      openings: ["\uC548\uB155\uD558\uC138\uC694!", "\uD3B8\uC548\uD55C \uC800\uB141\uC785\uB2C8\uB2E4!"],
+      closings: ["\uC88B\uC740 \uC800\uB141 \uBCF4\uB0B4\uC138\uC694!"]
+    },
+    night: {
+      openings: ["\uC548\uB155\uD558\uC138\uC694!", "\uD3B8\uC548\uD55C \uBC24\uC785\uB2C8\uB2E4!"],
+      closings: ["\uD3B8\uC548\uD55C \uBC24 \uB418\uC138\uC694. \uD479 \uC26C\uC138\uC694!"]
+    }
+  }
+};
+function normalizeGreetingLanguage(language) {
+  const base = String(language || "en").trim().toLowerCase().split(/[-_]/)[0];
+  return base && base in AI_TIME_GREETINGS ? base : "en";
+}
+function getAiTimePeriodFromHour(hour) {
+  const h = Number.isFinite(hour) ? (Math.floor(hour) % 24 + 24) % 24 : 12;
+  if (h >= 5 && h <= 11) return "morning";
+  if (h >= 12 && h <= 17) return "afternoon";
+  if (h >= 18 && h <= 21) return "evening";
+  return "night";
+}
+function isValidIanaTimezone(tz) {
+  const candidate = String(tz || "").trim();
+  if (!candidate || candidate.length > 80) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: candidate });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function getLocalClockInTimezone(date = /* @__PURE__ */ new Date(), timezone) {
+  const safeTz = isValidIanaTimezone(timezone) ? String(timezone).trim() : "UTC";
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: safeTz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false
+    }).formatToParts(date);
+    const get = (type) => parts.find((p) => p.type === type)?.value || "";
+    const rawHour = Number(get("hour"));
+    const hour = Number.isFinite(rawHour) ? rawHour % 24 : date.getUTCHours();
+    const rawMin = Number(get("minute"));
+    const minute = Number.isFinite(rawMin) ? rawMin % 60 : date.getUTCMinutes();
+    const year = get("year") || String(date.getUTCFullYear());
+    const month = get("month") || String(date.getUTCMonth() + 1).padStart(2, "0");
+    const day = get("day") || String(date.getUTCDate()).padStart(2, "0");
+    return {
+      timezone: safeTz,
+      hour,
+      minute,
+      localTime: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+      localDate: `${year}-${month}-${day}`,
+      period: getAiTimePeriodFromHour(hour)
+    };
+  } catch {
+    const hour = date.getUTCHours();
+    const minute = date.getUTCMinutes();
+    return {
+      timezone: "UTC",
+      hour,
+      minute,
+      localTime: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+      localDate: date.toISOString().slice(0, 10),
+      period: getAiTimePeriodFromHour(hour)
+    };
+  }
+}
+function resolveSafeLocalTimeContext(input, fallbackTimezone, now = /* @__PURE__ */ new Date()) {
+  const safeTz = isValidIanaTimezone(input.clientTimezone) ? String(input.clientTimezone).trim() : isValidIanaTimezone(fallbackTimezone) ? String(fallbackTimezone).trim() : "UTC";
+  const base = getLocalClockInTimezone(now, safeTz);
+  const hasValidLocalTime = typeof input.clientLocalTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(input.clientLocalTime.trim());
+  const hasValidHour = typeof input.clientHour === "number" && Number.isInteger(input.clientHour) && input.clientHour >= 0 && input.clientHour <= 23;
+  if (!isValidIanaTimezone(input.clientTimezone) && hasValidLocalTime) {
+    const [hStr, mStr] = input.clientLocalTime.trim().split(":");
+    const hour = Number(hStr);
+    const minute = Number(mStr);
+    return {
+      ...base,
+      hour,
+      minute,
+      localTime: `${hStr}:${mStr}`,
+      period: getAiTimePeriodFromHour(hour)
+    };
+  }
+  if (!isValidIanaTimezone(input.clientTimezone) && hasValidHour) {
+    return {
+      ...base,
+      hour: input.clientHour,
+      localTime: `${String(input.clientHour).padStart(2, "0")}:${String(base.minute).padStart(2, "0")}`,
+      period: getAiTimePeriodFromHour(input.clientHour)
+    };
+  }
+  return base;
+}
+var PURE_GREETING_PATTERN = /^(hi|hello|hey|good morning|good afternoon|good evening|good night|greetings|habari|habari za (asubuhi|mchana|jioni|usiku)|asubuhi njema|mchana mwema|jioni njema|usiku mwema|mambo|niaje|sasa|vipi|shikamoo|hujambo|salama|karibu|bonjour|bonsoir|bon apr[eè]s-midi|salut|bonne nuit|مرحبا|صباح الخير|مساء الخير|hola|buenos d[ií]as|buenas tardes|buenas noches|ol[aá]|bom dia|boa tarde|boa noite|hallo|guten morgen|guten tag|guten abend|ciao|buongiorno|buonasera|привет|здравствуйте|доброе утро|добрый день|добрый вечер|merhaba|günaydın|iyi günler|iyi akşamlar|halo|selamat (pagi|siang|sore|malam)|你好|早上好|下午好|晚上好|こんにちは|おはようございます|こんばんは|안녕하세요|नमस्ते|सुप्रभात)[\s!?.،,]*$/i;
+function isPureGreetingMessage(message) {
+  const clean = String(message || "").trim();
+  if (!clean || clean.length > 64) return false;
+  return PURE_GREETING_PATTERN.test(clean);
+}
+function shouldIncludeOpeningGreeting(history, currentMessage) {
+  const hasAssistantReply = history.some((m) => m.role === "assistant" && String(m.text || "").trim().length > 0);
+  if (!hasAssistantReply) return true;
+  return isPureGreetingMessage(currentMessage);
+}
+function buildAiTimeGreetingInstruction(params) {
+  const lang = normalizeGreetingLanguage(params.language);
+  const bank = AI_TIME_GREETINGS[lang][params.localTime.period];
+  const openingExamples = bank.openings.map((g) => `"${g}"`).join(", ");
+  const closingExamples = bank.closings.map((g) => `"${g}"`).join(", ");
+  const lines = [
+    `USER LOCAL TIME CONTEXT: ${params.localTime.localDate} ${params.localTime.localTime} (${params.localTime.timezone}) \u2014 Time of day: ${params.localTime.period.toUpperCase()}.`,
+    `TIME-BASED GREETING RULES (NATURAL, WARM & RESPECTFUL \u2014 IN ${params.targetLanguageName}):`,
+    `- Appropriate ${params.localTime.period} openings for ${params.targetLanguageName}: ${openingExamples}.`,
+    `- Appropriate ${params.localTime.period} closings for ${params.targetLanguageName}: ${closingExamples}.`
+  ];
+  if (params.isPureGreeting) {
+    lines.push(
+      `- The user just greeted you. Reply warmly with one fitting ${params.localTime.period} greeting in ${params.targetLanguageName}, ask politely how you can help today, and keep it brief (1\u20132 sentences).`
+    );
+  } else if (params.includeOpeningGreeting) {
+    lines.push(
+      `- This is the START of a new conversation: begin smoothly with ONE natural ${params.localTime.period} greeting in ${params.targetLanguageName}, then directly answer the user's question.`
+    );
+  } else {
+    lines.push(
+      `- This is an ONGOING conversation: DO NOT repeat the ${params.localTime.period} opening greeting (do not start with "Good morning", "Habari za asubuhi", "Bonjour", etc. again). Answer directly and naturally.`
+    );
+  }
+  lines.push(
+    `- CLOSING RULE: End with one natural ${params.localTime.period} closing phrase ONLY when it genuinely fits (such as after a full summary/report, completing an important task, or bidding farewell). Do NOT force a closing greeting after every short or quick factual reply.`,
+    `- ACCURACY GUARD: Never let greetings alter, shorten, pad, or interfere with business records, calculations, exact numbers, ISO currency codes, reports, or transaction confirmation checks.`
+  );
+  return lines.join("\n");
+}
+
 // shared/dailyReportCalculator.ts
 var DEFAULT_DAILY_NOTIFICATION_TIME = "07:00";
 function round2(n) {
@@ -6595,7 +7068,10 @@ var aiChatRequestSchema = z.object({
       text: z.string().max(8e3)
     })
   ).max(20).optional(),
-  businessContext: z.record(z.string(), z.unknown()).optional()
+  businessContext: z.record(z.string(), z.unknown()).optional(),
+  clientTimezone: z.string().trim().min(1).max(80).optional(),
+  clientHour: z.number().int().min(0).max(23).optional(),
+  clientLocalTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional()
 });
 var generateDailyRequestSchema = z.object({
   language: z.string().max(16).optional(),
@@ -21819,15 +22295,34 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
             ["TZS", "KES", "UGX", "RWF", "BIF", "CDF", "SSP", "SOS", "ZAR", "NGN", "GHS", "EGP", "USD", "EUR", "GBP", "CAD", "AUD", "CHF", "JPY", "CNY", "AED", "SAR", "INR"].filter((c) => typeof latestFx.rates[c] === "number").map((c) => [c, latestFx.rates[c]])
           )
         )}` : "FX RATES STATUS: Live exchange rates are currently unavailable on the server. NEVER invent, guess, or recall exchange rates from memory; state plainly that verified live FX rates are temporarily unavailable.";
+        const rawHistoryForGreeting = Array.isArray(body.history) ? body.history.slice(-10) : [];
+        const userLocalTime = resolveSafeLocalTimeContext(
+          {
+            clientTimezone: body.clientTimezone,
+            clientHour: body.clientHour,
+            clientLocalTime: body.clientLocalTime
+          },
+          typeof businessContext.timezone === "string" ? businessContext.timezone : typeof nestedBiz.timezone === "string" ? nestedBiz.timezone : "UTC"
+        );
+        const includeOpeningGreeting = shouldIncludeOpeningGreeting(rawHistoryForGreeting, message);
+        const pureGreeting = isPureGreetingMessage(message);
+        const timeGreetingInstruction = buildAiTimeGreetingInstruction({
+          language: langCode,
+          targetLanguageName: targetLanguage,
+          localTime: userLocalTime,
+          includeOpeningGreeting,
+          isPureGreeting: pureGreeting
+        });
         const conversationalRules = [
           "RESPONSE STYLE (CRITICAL \u2014 FOLLOW EVERY RULE):",
           `1. SYSTEM LANGUAGE LOCK: Always write your ENTIRE response strictly in natural, professional ${targetLanguage} (${langCode}), which is the user's selected system language. You MUST understand questions written in ANY language (Swahili, English, French, Arabic, Spanish, Chinese, or any other language), yet ALWAYS respond, explain insights, generate reports, and give recommendations in ${targetLanguage}. Maintain ${targetLanguage} consistently across the entire conversation. Do NOT translate product names, customer names, company names (NEXORA MAX, NEXORA HQ), SKU codes, or user-entered business records.`,
           "2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.",
           "3. PLAIN TEXT ONLY \u2014 NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.",
-          '4. NO FILLER OR REPETITION: Answer straight away without robotic openers ("Sure!", "Great question!", "As an AI...") and never repeat points already stated.',
+          '4. NO ROBOTIC FILLER OR REPETITION: Never use robotic filler ("Sure!", "Great question!", "As an AI...") and never repeat points or greetings already used in earlier turns. Follow the TIME-BASED GREETING RULES below naturally.',
           "5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request or currency is ambiguous instead of guessing.",
           "6. HONESTY: Never invent facts, exchange rates, or transactions, or pretend to have carried out actions you did not actually execute.",
           "7. MULTI-CURRENCY ACCURACY: Always state the exact ISO 4217 currency code with every monetary amount. Never silently mix or sum different currencies without explicit verified conversion using the FX snapshot below. When converting currencies, mention the rate and update timestamp (and warn if stale). When the user wants to record or save an important financial transaction, always ask for explicit confirmation first before proceeding.",
+          timeGreetingInstruction,
           fxContextLine
         ];
         const systemInstruction = requestedBusinessId ? [

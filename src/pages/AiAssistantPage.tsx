@@ -455,6 +455,7 @@ export function AiAssistantPage() {
             businessId: activeBusiness.id,
             message: text,
             language: aiLang,
+            fallbackTimezone: activeBusiness.timezone,
             history: nextHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
             onStreamDelta: handleStreamDelta,
             businessContext: {
@@ -935,6 +936,7 @@ export function AiAssistantPage() {
           title="MY BUSINESS BRAIN"
           subtitle={t('nexoraBi.chatWelcome')}
           language={language}
+          timezone={activeBusiness.timezone}
           businessName={activeBusiness.name}
           currency={activeBusiness.currency}
           starterQuestions={starterQuestions}
