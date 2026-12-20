@@ -3687,6 +3687,7 @@ var ALL_EXPENSE_CATEGORIES = [
   "taxes_fees",
   "tax_payment",
   "licenses",
+  "packaging",
   "utilities",
   "equipment",
   "inventory_purchase",
@@ -3715,7 +3716,8 @@ function normalizeExpenseCategory(raw) {
   if (/^(usafiri|nauli|boda|delivery|shipping|freight|logistics)$/.test(value)) return "transport";
   if (/^(mafuta|petrol|diesel|fuel|carburant|gasoline)$/.test(value)) return "fuel";
   if (/^(matangazo|ads|promo|promotion|publicite|publicité)$/.test(value)) return "advertising";
-  if (/^(vifaa|supplies|stationery|consumables|fournitures|packaging|mifuko)$/.test(value)) return "supplies";
+  if (/^(vifaa|supplies|stationery|consumables|fournitures)$/.test(value)) return "supplies";
+  if (/^(packaging|vifungashio|mifuko|kufungasha|emballage|boxes|cartons)$/.test(value)) return "packaging";
   if (/^(ukarabati|matengenezo|repair|maintenance|reparation|réparation)$/.test(value)) return "repairs";
   if (/^(kodi_ya_serikali|ushuru|tra|vat|tax|impot|impôt|impots)$/.test(value)) return "taxes";
   if (/^(leseni|license|licence|permit|permis|brela|business_license)$/.test(value)) return "licenses";
@@ -3814,18 +3816,65 @@ function buildTrendDateKeys(period, startDateIso, endDateIso) {
   }
   return keys;
 }
-function computeExpensePeriodReport(expenses, sales = [], otherIncomes = [], period = "monthly", anchorDateIso, timezone = "Africa/Dar_es_Salaam") {
+function getPreviousPeriodRange(period, startDateIso, endDateIso) {
+  if (period === "monthly") {
+    const [y, m] = startDateIso.split("-").map(Number);
+    const prevDate = new Date(Date.UTC(y, (m || 1) - 2, 1));
+    const py = prevDate.getUTCFullYear();
+    const pm = prevDate.getUTCMonth() + 1;
+    const lastDay = new Date(Date.UTC(py, pm, 0)).getUTCDate();
+    const pmm = String(pm).padStart(2, "0");
+    return {
+      previousStartDateIso: `${py}-${pmm}-01`,
+      previousEndDateIso: `${py}-${pmm}-${String(lastDay).padStart(2, "0")}`
+    };
+  }
+  const s = (/* @__PURE__ */ new Date(`${startDateIso}T00:00:00Z`)).getTime();
+  const e = (/* @__PURE__ */ new Date(`${endDateIso}T00:00:00Z`)).getTime();
+  const spanDays = Math.max(1, Math.round((e - s) / 864e5) + 1);
+  return {
+    previousStartDateIso: shiftDateKey(startDateIso, -spanDays),
+    previousEndDateIso: shiftDateKey(startDateIso, -1)
+  };
+}
+function pctChange(current, previous) {
+  if (!Number.isFinite(previous) || previous <= 0) return null;
+  return Math.round((current - previous) / previous * 1e3) / 10;
+}
+function computeExpensePeriodReport(expenses, sales = [], otherIncomes = [], period = "monthly", anchorDateIso, timezone = "Africa/Dar_es_Salaam", customRange) {
   const effectiveAnchor = anchorDateIso && /^\d{4}-\d{2}-\d{2}/.test(anchorDateIso) ? anchorDateIso.slice(0, 10) : getLocalDateKey(/* @__PURE__ */ new Date(), timezone);
-  const { startDateIso, endDateIso } = getPeriodRange(period, effectiveAnchor);
+  let startDateIso;
+  let endDateIso;
+  if (period === "custom" && customRange?.startDateIso && customRange?.endDateIso && /^\d{4}-\d{2}-\d{2}$/.test(customRange.startDateIso) && /^\d{4}-\d{2}-\d{2}$/.test(customRange.endDateIso)) {
+    if (customRange.startDateIso <= customRange.endDateIso) {
+      startDateIso = customRange.startDateIso;
+      endDateIso = customRange.endDateIso;
+    } else {
+      startDateIso = customRange.endDateIso;
+      endDateIso = customRange.startDateIso;
+    }
+  } else {
+    const resolved = getPeriodRange(period === "custom" ? "monthly" : period, effectiveAnchor);
+    startDateIso = resolved.startDateIso;
+    endDateIso = resolved.endDateIso;
+  }
+  const { previousStartDateIso, previousEndDateIso } = getPreviousPeriodRange(
+    period,
+    startDateIso,
+    endDateIso
+  );
   let totalExpenses = 0;
   let operatingExpenses = 0;
   let inventoryPurchases = 0;
+  let previousTotalExpenses = 0;
+  let previousOperatingExpenses = 0;
   let expenseCount = 0;
   let operatingCount = 0;
   let inventoryPurchaseCount = 0;
   const byCategory = /* @__PURE__ */ new Map();
+  const prevByCategory = /* @__PURE__ */ new Map();
   const trendMap = /* @__PURE__ */ new Map();
-  const trendKeys = buildTrendDateKeys(period, startDateIso, endDateIso);
+  const trendKeys = buildTrendDateKeys(period === "custom" ? "monthly" : period, startDateIso, endDateIso);
   for (const key of trendKeys) {
     trendMap.set(key, { operating: 0, inventoryPurchase: 0 });
   }
@@ -3840,6 +3889,11 @@ function computeExpensePeriodReport(expenses, sales = [], otherIncomes = [], per
     if (bucket) {
       if (isInv) bucket.inventoryPurchase += amount;
       else bucket.operating += amount;
+    }
+    if (dateKey >= previousStartDateIso && dateKey <= previousEndDateIso) {
+      previousTotalExpenses += amount;
+      if (!isInv) previousOperatingExpenses += amount;
+      prevByCategory.set(cat, (prevByCategory.get(cat) || 0) + amount);
     }
     if (dateKey < startDateIso || dateKey > endDateIso) continue;
     totalExpenses += amount;
@@ -3887,13 +3941,16 @@ function computeExpensePeriodReport(expenses, sales = [], otherIncomes = [], per
   const estimatedNetProfit = costReliability === "missing" ? null : totalIncome - salesCogs - operatingExpenses;
   const categoryBreakdown = Array.from(byCategory.entries()).map(([category, data]) => {
     const isInv = isInventoryPurchaseCategory(category);
+    const prevTotal = prevByCategory.get(category) || 0;
     return {
       category,
       total: data.total,
       count: data.count,
       shareOfAllPct: totalExpenses > 0 ? Math.round(data.total / totalExpenses * 1e3) / 10 : 0,
       shareOfOperatingPct: !isInv && operatingExpenses > 0 ? Math.round(data.total / operatingExpenses * 1e3) / 10 : 0,
-      isInventoryPurchase: isInv
+      isInventoryPurchase: isInv,
+      previousTotal: prevTotal,
+      changePct: pctChange(data.total, prevTotal)
     };
   }).sort((a, b) => b.total - a.total);
   const majorOperatingCategory = categoryBreakdown.find((c) => !c.isInventoryPurchase) || null;
@@ -3912,10 +3969,16 @@ function computeExpensePeriodReport(expenses, sales = [], otherIncomes = [], per
     period,
     startDateIso,
     endDateIso,
+    previousStartDateIso,
+    previousEndDateIso,
     timezone,
     totalExpenses,
     operatingExpenses,
     inventoryPurchases,
+    previousTotalExpenses,
+    previousOperatingExpenses,
+    expenseChangePct: pctChange(totalExpenses, previousTotalExpenses),
+    operatingChangePct: pctChange(operatingExpenses, previousOperatingExpenses),
     expenseCount,
     operatingCount,
     inventoryPurchaseCount,
@@ -3993,7 +4056,7 @@ function parseKiswahiliVoiceExpenseFallback(transcript, defaultCurrency = "TZS",
     category = "electricity";
   } else if (/\b(maji|dawasa|water|eau)\b/.test(lower)) {
     category = "water";
-  } else if (/\b(intaneti|internet|wifi|bando|bundle|data|airtel|vodacom|tigo|halotel)\b/.test(lower)) {
+  } else if (/\b(intaneti|internet|wifi|bando|bundle|data|airtel(?!\s*money)|vodacom|tigo(?!\s*pesa)|halotel)\b/.test(lower)) {
     category = "internet";
   } else if (/\b(mafuta|petrol|diesel|fuel|carburant|shell|totalenergies|oryx|puma)\b/.test(lower)) {
     category = "fuel";
@@ -4011,7 +4074,9 @@ function parseKiswahiliVoiceExpenseFallback(transcript, defaultCurrency = "TZS",
     category = "transport";
   } else if (/\b(ukarabati|matengenezo|repair|repairs|maintenance|fundi|réparation|reparation)\b/.test(lower)) {
     category = "repairs";
-  } else if (/\b(vifaa|stationery|supplies|mifuko|packaging|fournitures)\b/.test(lower)) {
+  } else if (/\b(vifungashio|mifuko|packaging|emballage|boxes|cartons)\b/.test(lower)) {
+    category = "packaging";
+  } else if (/\b(vifaa|stationery|supplies|fournitures)\b/.test(lower)) {
     category = "supplies";
   } else if (/\b(mzigo|manunuzi ya mzigo|inventory|stock purchase|achats stock)\b/.test(lower)) {
     category = "inventory_purchase";
@@ -4021,7 +4086,11 @@ function parseKiswahiliVoiceExpenseFallback(transcript, defaultCurrency = "TZS",
     category = "rent";
   }
   let paymentMethod = "cash";
-  if (/\b(m-?pesa|mpesa|tigo ?pesa|airtel ?money|halo ?pesa|mixx|mobile money|simu|lipa namba)\b/.test(lower)) {
+  if (/\b(m-?pesa|mpesa)\b/.test(lower)) {
+    paymentMethod = "mpesa";
+  } else if (/\b(tigo ?pesa|tigopesa|mixx by yas)\b/.test(lower)) {
+    paymentMethod = "tigo_pesa";
+  } else if (/\b(airtel ?money|halo ?pesa|mobile money|simu|lipa namba)\b/.test(lower)) {
     paymentMethod = "mobile_money";
   } else if (/\b(benki|bank|crdb|nmb|nbc|equity|transfer|virement|banque)\b/.test(lower)) {
     paymentMethod = "bank_transfer";
@@ -4052,6 +4121,7 @@ function parseKiswahiliVoiceExpenseFallback(transcript, defaultCurrency = "TZS",
     taxes_fees: "Taxes & Fees",
     tax_payment: "Tax Payment",
     licenses: "Leseni / Licenses",
+    packaging: "Vifungashio / Packaging",
     utilities: "Utilities",
     equipment: "Equipment",
     inventory_purchase: "Manunuzi ya Mzigo / Inventory Purchase",
@@ -16342,7 +16412,15 @@ function registerHqRoutes(app, ctx) {
 // api/_expenseRoutes.ts
 import { GoogleGenAI } from "@google/genai";
 import { z as z4 } from "zod";
-var EXPENSE_PAYMENT_METHODS = ["cash", "mobile_money", "bank_transfer", "card"];
+var EXPENSE_PAYMENT_METHODS = [
+  "cash",
+  "bank_transfer",
+  "mpesa",
+  "tigo_pesa",
+  "mobile_money",
+  "card",
+  "other"
+];
 var scanRequestSchema = z4.object({
   businessId: z4.string().min(1).max(120),
   imageBase64: z4.string().min(20).max(12e6),
@@ -16417,10 +16495,15 @@ function estimateBase64Bytes(cleanB64) {
   return Math.max(0, Math.floor(cleanB64.length * 3 / 4) - padding);
 }
 function normalizePaymentMethod(raw) {
-  const s = String(raw || "").toLowerCase();
-  if (s === "mobile_money" || s === "mpesa" || s === "m-pesa") return "mobile_money";
-  if (s === "bank_transfer" || s === "bank") return "bank_transfer";
-  if (s === "card") return "card";
+  const s = String(raw || "").toLowerCase().replace(/[\s-]+/g, "_");
+  if (s === "mpesa" || s === "m_pesa") return "mpesa";
+  if (s === "tigo_pesa" || s === "tigopesa" || s === "mixx" || s === "mixx_by_yas") return "tigo_pesa";
+  if (s === "mobile_money" || s === "airtel" || s === "airtel_money" || s === "halopesa" || s === "halo_pesa") {
+    return "mobile_money";
+  }
+  if (s === "bank_transfer" || s === "bank" || s === "crdb" || s === "nmb" || s === "nbc") return "bank_transfer";
+  if (s === "card" || s === "visa" || s === "mastercard") return "card";
+  if (s === "other") return "other";
   return "cash";
 }
 function buildConfirmedDraftFromJson(parsed, defaults) {
@@ -16534,7 +16617,9 @@ function registerExpenseRoutes(app, ctx) {
       `- If the total amount is illegible or missing, set amount to null and confidence to "low".`,
       `- NEVER invent or guess numbers, vendors, or receipt numbers.`,
       `- Categorize accurately using one of: ${ALL_EXPENSE_CATEGORIES.join(", ")}.`,
-      `- Use "inventory_purchase" only if the receipt clearly shows goods/stock bought for resale.`
+      `- Use "packaging" for bags, boxes, cartons, labels, or wrapping materials (vifungashio/mifuko/emballage).`,
+      `- Use "inventory_purchase" only if the receipt clearly shows goods/stock bought for resale.`,
+      `- Payment methods: use "mpesa" for M-Pesa, "tigo_pesa" for Tigo Pesa / Mixx by Yas, "mobile_money" for other mobile wallets, "bank_transfer" for bank/CRDB/NMB, "card" for card, "cash" for cash, or "other".`
     ].join("\n");
     try {
       const ai = createGenAiClient(apiKeys[0]);
@@ -16616,7 +16701,7 @@ function registerExpenseRoutes(app, ctx) {
       `Parse this spoken business expense command into structured JSON strictly matching the schema.`,
       `Spoken command (may be in Kiswahili, English, or French): "${transcript}"`,
       `Write title and notes in ${langHint}. Business default currency: ${safeCurrency}. Today's date: ${safeToday}.`,
-      `Understand Kiswahili numbers and phrasing (e.g., "elfu hamsini" = 50000, "laki mbili" = 200000, "jana" = yesterday, "LUKU/umeme" = electricity, "maji" = water, "kodi ya duka" = rent, "mshahara" = salaries, "mafuta" = fuel, "matangazo" = advertising, "leseni" = licenses, "ukarabati" = repairs, "mzigo" = inventory_purchase, "M-Pesa/Tigo Pesa/Airtel Money" = mobile_money).`,
+      `Understand Kiswahili, English, and French numbers and phrasing (e.g., "elfu hamsini" = 50000, "laki mbili" = 200000, "jana" = yesterday, "LUKU/umeme" = electricity, "maji" = water, "kodi ya duka" = rent, "mshahara" = salaries, "mafuta" = fuel, "matangazo" = advertising, "leseni" = licenses, "ukarabati" = repairs, "vifungashio/mifuko/packaging/emballage" = packaging, "mzigo" = inventory_purchase, "M-Pesa" = mpesa, "Tigo Pesa/Mixx" = tigo_pesa, "Airtel Money/HaloPesa" = mobile_money, "benki/CRDB/NMB" = bank_transfer, "taslimu/cash" = cash).`,
       `If no amount is spoken, set amount to null and confidence to "low". NEVER fabricate amounts.`
     ].join("\n");
     try {
@@ -19184,8 +19269,20 @@ Respond in ${targetLanguage}.`,
         const daily = computeExpensePeriodReport(expenses, mergedSales, incomes, "daily", todayIso, effectiveTz);
         const weekly = computeExpensePeriodReport(expenses, mergedSales, incomes, "weekly", todayIso, effectiveTz);
         const monthly = computeExpensePeriodReport(expenses, mergedSales, incomes, "monthly", todayIso, effectiveTz);
+        const allTimeTotal = round2Local(
+          expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0)
+        );
+        const allTimeOperating = round2Local(
+          expenses.filter((e) => String(e.category || "") !== "inventory_purchase").reduce((sum, e) => sum + Number(e.amount || 0), 0)
+        );
         return {
-          note: "Inventory purchases (category === inventory_purchase) are separated from operatingExpenses to avoid double counting with sales COGS.",
+          note: "Inventory purchases (category === inventory_purchase) are separated from operatingExpenses to avoid double counting with sales COGS. Never invent figures or assume an automatic 16% tax deduction.",
+          allTime: {
+            totalExpenses: allTimeTotal,
+            operatingExpenses: allTimeOperating,
+            inventoryPurchases: round2Local(allTimeTotal - allTimeOperating),
+            count: expenses.length
+          },
           today: {
             date: daily.startDateIso,
             totalExpenses: daily.totalExpenses,
@@ -19199,6 +19296,8 @@ Respond in ${targetLanguage}.`,
             totalExpenses: weekly.totalExpenses,
             operatingExpenses: weekly.operatingExpenses,
             inventoryPurchases: weekly.inventoryPurchases,
+            previousTotalExpenses: weekly.previousTotalExpenses,
+            expenseChangePct: weekly.expenseChangePct,
             salesCogs: weekly.salesCogs,
             estimatedNetProfit: weekly.estimatedNetProfit,
             costReliability: weekly.costReliability,
@@ -19210,6 +19309,10 @@ Respond in ${targetLanguage}.`,
             totalExpenses: monthly.totalExpenses,
             operatingExpenses: monthly.operatingExpenses,
             inventoryPurchases: monthly.inventoryPurchases,
+            previousTotalExpenses: monthly.previousTotalExpenses,
+            previousOperatingExpenses: monthly.previousOperatingExpenses,
+            expenseChangePct: monthly.expenseChangePct,
+            operatingChangePct: monthly.operatingChangePct,
             salesRevenue: monthly.salesRevenue,
             otherIncome: monthly.otherIncome,
             salesCogs: monthly.salesCogs,

@@ -33,7 +33,16 @@ export interface ExpenseRouteContext {
   getGeminiApiKeys: () => string[];
 }
 
-const EXPENSE_PAYMENT_METHODS = ['cash', 'mobile_money', 'bank_transfer', 'card'] as const;
+const EXPENSE_PAYMENT_METHODS = [
+  'cash',
+  'bank_transfer',
+  'mpesa',
+  'tigo_pesa',
+  'mobile_money',
+  'card',
+  'other',
+] as const;
+type NormalizedExpensePaymentMethod = (typeof EXPENSE_PAYMENT_METHODS)[number];
 
 const scanRequestSchema = z.object({
   businessId: z.string().min(1).max(120),
@@ -113,11 +122,16 @@ function estimateBase64Bytes(cleanB64: string): number {
   return Math.max(0, Math.floor((cleanB64.length * 3) / 4) - padding);
 }
 
-function normalizePaymentMethod(raw: unknown): 'cash' | 'mobile_money' | 'bank_transfer' | 'card' {
-  const s = String(raw || '').toLowerCase();
-  if (s === 'mobile_money' || s === 'mpesa' || s === 'm-pesa') return 'mobile_money';
-  if (s === 'bank_transfer' || s === 'bank') return 'bank_transfer';
-  if (s === 'card') return 'card';
+function normalizePaymentMethod(raw: unknown): NormalizedExpensePaymentMethod {
+  const s = String(raw || '').toLowerCase().replace(/[\s-]+/g, '_');
+  if (s === 'mpesa' || s === 'm_pesa') return 'mpesa';
+  if (s === 'tigo_pesa' || s === 'tigopesa' || s === 'mixx' || s === 'mixx_by_yas') return 'tigo_pesa';
+  if (s === 'mobile_money' || s === 'airtel' || s === 'airtel_money' || s === 'halopesa' || s === 'halo_pesa') {
+    return 'mobile_money';
+  }
+  if (s === 'bank_transfer' || s === 'bank' || s === 'crdb' || s === 'nmb' || s === 'nbc') return 'bank_transfer';
+  if (s === 'card' || s === 'visa' || s === 'mastercard') return 'card';
+  if (s === 'other') return 'other';
   return 'cash';
 }
 
@@ -259,7 +273,9 @@ export function registerExpenseRoutes(app: Express, ctx: ExpenseRouteContext): v
       `- If the total amount is illegible or missing, set amount to null and confidence to "low".`,
       `- NEVER invent or guess numbers, vendors, or receipt numbers.`,
       `- Categorize accurately using one of: ${ALL_EXPENSE_CATEGORIES.join(', ')}.`,
+      `- Use "packaging" for bags, boxes, cartons, labels, or wrapping materials (vifungashio/mifuko/emballage).`,
       `- Use "inventory_purchase" only if the receipt clearly shows goods/stock bought for resale.`,
+      `- Payment methods: use "mpesa" for M-Pesa, "tigo_pesa" for Tigo Pesa / Mixx by Yas, "mobile_money" for other mobile wallets, "bank_transfer" for bank/CRDB/NMB, "card" for card, "cash" for cash, or "other".`,
     ].join('\n');
 
     try {
@@ -352,7 +368,7 @@ export function registerExpenseRoutes(app: Express, ctx: ExpenseRouteContext): v
       `Parse this spoken business expense command into structured JSON strictly matching the schema.`,
       `Spoken command (may be in Kiswahili, English, or French): "${transcript}"`,
       `Write title and notes in ${langHint}. Business default currency: ${safeCurrency}. Today's date: ${safeToday}.`,
-      `Understand Kiswahili numbers and phrasing (e.g., "elfu hamsini" = 50000, "laki mbili" = 200000, "jana" = yesterday, "LUKU/umeme" = electricity, "maji" = water, "kodi ya duka" = rent, "mshahara" = salaries, "mafuta" = fuel, "matangazo" = advertising, "leseni" = licenses, "ukarabati" = repairs, "mzigo" = inventory_purchase, "M-Pesa/Tigo Pesa/Airtel Money" = mobile_money).`,
+      `Understand Kiswahili, English, and French numbers and phrasing (e.g., "elfu hamsini" = 50000, "laki mbili" = 200000, "jana" = yesterday, "LUKU/umeme" = electricity, "maji" = water, "kodi ya duka" = rent, "mshahara" = salaries, "mafuta" = fuel, "matangazo" = advertising, "leseni" = licenses, "ukarabati" = repairs, "vifungashio/mifuko/packaging/emballage" = packaging, "mzigo" = inventory_purchase, "M-Pesa" = mpesa, "Tigo Pesa/Mixx" = tigo_pesa, "Airtel Money/HaloPesa" = mobile_money, "benki/CRDB/NMB" = bank_transfer, "taslimu/cash" = cash).`,
       `If no amount is spoken, set amount to null and confidence to "low". NEVER fabricate amounts.`,
     ].join('\n');
 

@@ -56,6 +56,13 @@ async function getIdTokenOrThrow(): Promise<string> {
   return user.getIdToken();
 }
 
+function getPaymentMethodLabel(t: (key: string) => string, method: string): string {
+  if (method === 'mpesa' || method === 'tigo_pesa' || method === 'other') {
+    return t(`expenses.methods.${method}`);
+  }
+  return t(`sales.methods.${method}`);
+}
+
 export function ExpenseReceiptScanModal(props: {
   open: boolean;
   businessId: string;
@@ -293,7 +300,7 @@ export function ExpenseReceiptScanModal(props: {
                 <div>
                   <dt className="text-slate-500">{t('sales.paymentMethod')}</dt>
                   <dd className="text-[#101B35] dark:text-slate-100">
-                    {t(`sales.methods.${draft.paymentMethod}`)}
+                    {getPaymentMethodLabel(t, draft.paymentMethod)}
                   </dd>
                 </div>
               </dl>
@@ -552,9 +559,19 @@ export function ExpenseVoiceModal(props: {
                   </dd>
                 </div>
                 <div>
+                  <dt className="text-slate-500">{t('common.date')}</dt>
+                  <dd className="font-mono-tabular text-[#101B35] dark:text-slate-100">{draft.expenseDate}</dd>
+                </div>
+                {draft.vendor && (
+                  <div>
+                    <dt className="text-slate-500">{t('expenses.vendor')}</dt>
+                    <dd className="text-[#101B35] dark:text-slate-100">{draft.vendor}</dd>
+                  </div>
+                )}
+                <div>
                   <dt className="text-slate-500">{t('sales.paymentMethod')}</dt>
                   <dd className="text-[#101B35] dark:text-slate-100">
-                    {t(`sales.methods.${draft.paymentMethod}`)}
+                    {getPaymentMethodLabel(t, draft.paymentMethod)}
                   </dd>
                 </div>
               </dl>

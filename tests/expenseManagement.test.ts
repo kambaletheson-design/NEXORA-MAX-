@@ -3,6 +3,8 @@ import {
   ALL_EXPENSE_CATEGORIES,
   PRIMARY_EXPENSE_CATEGORIES,
   computeExpensePeriodReport,
+  computeMonthlyExpenseTrend,
+  findPotentialDuplicateExpense,
   isInventoryPurchaseCategory,
   normalizeExpenseCategory,
   parseKiswahiliVoiceExpenseFallback,
@@ -40,6 +42,7 @@ test('Includes all required business expense categories plus legacy compatibilit
     'repairs',
     'taxes',
     'licenses',
+    'packaging',
     'other',
     'inventory_purchase',
   ];
@@ -59,6 +62,8 @@ test('Includes all required business expense categories plus legacy compatibilit
   assert.equal(normalizeExpenseCategory('intaneti'), 'internet');
   assert.equal(normalizeExpenseCategory('mafuta'), 'fuel');
   assert.equal(normalizeExpenseCategory('leseni'), 'licenses');
+  assert.equal(normalizeExpenseCategory('vifungashio'), 'packaging');
+  assert.equal(normalizeExpenseCategory('emballage'), 'packaging');
   assert.equal(normalizeExpenseCategory('payroll'), 'payroll');
   assert.equal(normalizeExpenseCategory('taxes_fees'), 'taxes_fees');
   assert.equal(isInventoryPurchaseCategory('inventory_purchase'), true);
@@ -145,9 +150,19 @@ test('Kiswahili voice parser extracts category, amount, payment method and ALWAY
   );
   assert.equal(d1.category, 'electricity');
   assert.equal(d1.amount, 50_000);
-  assert.equal(d1.paymentMethod, 'mobile_money');
+  assert.equal(d1.paymentMethod, 'mpesa');
   assert.equal(d1.needsConfirmation, true);
   assert.equal(d1.source, 'voice');
+
+  const dTigo = parseKiswahiliVoiceExpenseFallback(
+    'Nimenunua vifungashio elfu ishirini kwa Tigo Pesa',
+    'TZS',
+    '2026-12-20',
+  );
+  assert.equal(dTigo.category, 'packaging');
+  assert.equal(dTigo.amount, 20_000);
+  assert.equal(dTigo.paymentMethod, 'tigo_pesa');
+  assert.equal(dTigo.needsConfirmation, true);
 
   const d2 = parseKiswahiliVoiceExpenseFallback('Mafuta laki mbili jana CRDB', 'TZS', '2026-12-20');
   assert.equal(d2.category, 'fuel');
@@ -161,6 +176,86 @@ test('Kiswahili voice parser extracts category, amount, payment method and ALWAY
   assert.equal(d3.amount, null);
   assert.equal(d3.confidence, 'low');
   assert.equal(d3.needsConfirmation, true);
+});
+
+test('Custom date range report computes period-over-period change accurately', () => {
+  const expenses = [
+    { amount: 120_000, category: 'rent', expenseDate: '2026-12-10' },
+    { amount: 30_000, category: 'fuel', expenseDate: '2026-12-12' },
+    { amount: 100_000, category: 'rent', expenseDate: '2026-12-03' },
+  ];
+  const custom = computeExpensePeriodReport(
+    expenses,
+    [],
+    [],
+    'custom',
+    '2026-12-14',
+    'Africa/Dar_es_Salaam',
+    { startDateIso: '2026-12-08', endDateIso: '2026-12-14' },
+  );
+  assert.equal(custom.operatingExpenses, 150_000);
+  assert.equal(custom.previousOperatingExpenses, 100_000);
+  assert.equal(custom.operatingChangePct, 50);
+  const rentItem = custom.categoryBreakdown.find((c) => c.category === 'rent');
+  assert.equal(rentItem?.previousTotal, 100_000);
+  assert.equal(rentItem?.changePct, 20);
+  const fuelItem = custom.categoryBreakdown.find((c) => c.category === 'fuel');
+  assert.equal(fuelItem?.previousTotal, 0);
+  assert.equal(fuelItem?.changePct, null);
+});
+
+test('Monthly expense trend returns 6 ordered months without double-counting stock purchases', () => {
+  const trend = computeMonthlyExpenseTrend(
+    [
+      { amount: 200_000, category: 'rent', expenseDate: '2026-12-05' },
+      { amount: 500_000, category: 'inventory_purchase', expenseDate: '2026-12-06' },
+      { amount: 150_000, category: 'electricity', expenseDate: '2026-11-10' },
+    ],
+    [{ totalAmount: 900_000, totalCost: 400_000, saleDate: '2026-12-12', status: 'completed' }],
+    [{ amount: 100_000, incomeDate: '2026-12-14' }],
+    6,
+    '2026-12-20',
+    'Africa/Dar_es_Salaam',
+  );
+  assert.equal(trend.length, 6);
+  assert.equal(trend[5].monthKey, '2026-12');
+  assert.equal(trend[5].operatingExpenses, 200_000);
+  assert.equal(trend[5].inventoryPurchases, 500_000);
+  assert.equal(trend[5].income, 1_000_000);
+  // 1,000,000 - 400,000 COGS - 200,000 opex = 400,000 (stock NOT double-counted)
+  assert.equal(trend[5].estimatedNetProfit, 400_000);
+  assert.equal(trend[4].monthKey, '2026-11');
+  assert.equal(trend[4].operatingExpenses, 150_000);
+});
+
+test('Duplicate expense detector flags true duplicates and ignores distinct or self edits', () => {
+  const existing = [
+    { id: 'exp_1', title: 'Kodi ya duka', amount: 200_000, category: 'rent', expenseDate: '2026-12-20' },
+  ];
+  const dup = findPotentialDuplicateExpense(existing, {
+    title: 'kodi ya duka',
+    amount: 200_000,
+    category: 'rent',
+    expenseDate: '2026-12-20',
+  });
+  assert.equal(dup?.id, 'exp_1');
+
+  const diffAmt = findPotentialDuplicateExpense(existing, {
+    title: 'Kodi ya duka',
+    amount: 250_000,
+    category: 'rent',
+    expenseDate: '2026-12-20',
+  });
+  assert.equal(diffAmt, null);
+
+  const selfEdit = findPotentialDuplicateExpense(existing, {
+    id: 'exp_1',
+    title: 'Kodi ya duka',
+    amount: 200_000,
+    category: 'rent',
+    expenseDate: '2026-12-20',
+  });
+  assert.equal(selfEdit, null);
 });
 
 test('Daily & monthly expense push summary builders support SW/EN/FR with zero fake figures', () => {

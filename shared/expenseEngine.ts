@@ -30,6 +30,7 @@ export const ALL_EXPENSE_CATEGORIES = [
   'taxes_fees',
   'tax_payment',
   'licenses',
+  'packaging',
   'utilities',
   'equipment',
   'inventory_purchase',
@@ -52,10 +53,22 @@ export const PRIMARY_EXPENSE_CATEGORIES: readonly CanonicalExpenseCategory[] = [
   'repairs',
   'taxes',
   'licenses',
+  'packaging',
   'inventory_purchase',
   'equipment',
   'other',
 ];
+
+export const EXPENSE_PAYMENT_METHODS = [
+  'cash',
+  'bank_transfer',
+  'mpesa',
+  'tigo_pesa',
+  'mobile_money',
+  'card',
+  'other',
+] as const;
+export type CanonicalExpensePaymentMethod = (typeof EXPENSE_PAYMENT_METHODS)[number];
 
 export const EXPENSE_INPUT_SOURCES = ['manual', 'receipt_scan', 'voice'] as const;
 export type ExpenseInputSource = (typeof EXPENSE_INPUT_SOURCES)[number];
@@ -92,7 +105,8 @@ export function normalizeExpenseCategory(raw?: string | null): CanonicalExpenseC
   if (/^(usafiri|nauli|boda|delivery|shipping|freight|logistics)$/.test(value)) return 'transport';
   if (/^(mafuta|petrol|diesel|fuel|carburant|gasoline)$/.test(value)) return 'fuel';
   if (/^(matangazo|ads|promo|promotion|publicite|publicité)$/.test(value)) return 'advertising';
-  if (/^(vifaa|supplies|stationery|consumables|fournitures|packaging|mifuko)$/.test(value)) return 'supplies';
+  if (/^(vifaa|supplies|stationery|consumables|fournitures)$/.test(value)) return 'supplies';
+  if (/^(packaging|vifungashio|mifuko|kufungasha|emballage|boxes|cartons)$/.test(value)) return 'packaging';
   if (/^(ukarabati|matengenezo|repair|maintenance|reparation|réparation)$/.test(value)) return 'repairs';
   if (/^(kodi_ya_serikali|ushuru|tra|vat|tax|impot|impôt|impots)$/.test(value)) return 'taxes';
   if (/^(leseni|license|licence|permit|permis|brela|business_license)$/.test(value)) return 'licenses';
@@ -120,13 +134,15 @@ export function validateReceiptUpload(
   return { valid: true };
 }
 
-export type ExpenseReportPeriod = 'daily' | 'weekly' | 'monthly';
+export type ExpenseReportPeriod = 'daily' | 'weekly' | 'monthly' | 'custom';
 
 export interface ExpenseLike {
   id?: string;
   amount: number;
   category: string;
+  customCategoryLabel?: string;
   expenseDate?: string;
+  expenseTime?: string;
   createdAt?: unknown;
   currency?: string;
   paymentMethod?: string;
@@ -155,11 +171,14 @@ export interface OtherIncomeLike {
 
 export interface CategoryBreakdownItem {
   category: CanonicalExpenseCategory;
+  displayLabel?: string;
   total: number;
   count: number;
   shareOfAllPct: number;
   shareOfOperatingPct: number;
   isInventoryPurchase: boolean;
+  previousTotal: number;
+  changePct: number | null;
 }
 
 export interface ExpenseTrendBucket {
@@ -170,14 +189,33 @@ export interface ExpenseTrendBucket {
   total: number;
 }
 
+export interface MonthlyExpenseIncomePoint {
+  monthKey: string; // YYYY-MM
+  label: string;
+  income: number;
+  operatingExpenses: number;
+  inventoryPurchases: number;
+  totalExpenses: number;
+  cogs: number;
+  estimatedNetProfit: number | null;
+  hasMissingCost: boolean;
+}
+
 export interface ExpensePeriodReport {
   period: ExpenseReportPeriod;
   startDateIso: string;
   endDateIso: string;
+  previousStartDateIso: string;
+  previousEndDateIso: string;
   timezone: string;
   totalExpenses: number;
   operatingExpenses: number;
   inventoryPurchases: number;
+  previousTotalExpenses: number;
+  previousOperatingExpenses: number;
+  /** Percentage change vs immediately preceding equal-length period; null when previous is 0. */
+  expenseChangePct: number | null;
+  operatingChangePct: number | null;
   expenseCount: number;
   operatingCount: number;
   inventoryPurchaseCount: number;
@@ -307,9 +345,41 @@ function buildTrendDateKeys(
   return keys;
 }
 
+function getPreviousPeriodRange(
+  period: ExpenseReportPeriod,
+  startDateIso: string,
+  endDateIso: string,
+): { previousStartDateIso: string; previousEndDateIso: string } {
+  if (period === 'monthly') {
+    const [y, m] = startDateIso.split('-').map(Number);
+    const prevDate = new Date(Date.UTC(y, (m || 1) - 2, 1));
+    const py = prevDate.getUTCFullYear();
+    const pm = prevDate.getUTCMonth() + 1;
+    const lastDay = new Date(Date.UTC(py, pm, 0)).getUTCDate();
+    const pmm = String(pm).padStart(2, '0');
+    return {
+      previousStartDateIso: `${py}-${pmm}-01`,
+      previousEndDateIso: `${py}-${pmm}-${String(lastDay).padStart(2, '0')}`,
+    };
+  }
+  const s = new Date(`${startDateIso}T00:00:00Z`).getTime();
+  const e = new Date(`${endDateIso}T00:00:00Z`).getTime();
+  const spanDays = Math.max(1, Math.round((e - s) / 86_400_000) + 1);
+  return {
+    previousStartDateIso: shiftDateKey(startDateIso, -spanDays),
+    previousEndDateIso: shiftDateKey(startDateIso, -1),
+  };
+}
+
+function pctChange(current: number, previous: number): number | null {
+  if (!Number.isFinite(previous) || previous <= 0) return null;
+  return Math.round(((current - previous) / previous) * 1000) / 10;
+}
+
 /**
  * Computes an accurate, non-double-counted period report across expenses,
- * sales, and optional other income records.
+ * sales, and optional other income records. Supports daily, weekly, monthly,
+ * and custom date ranges plus period-over-period comparisons.
  */
 export function computeExpensePeriodReport(
   expenses: readonly ExpenseLike[],
@@ -318,23 +388,54 @@ export function computeExpensePeriodReport(
   period: ExpenseReportPeriod = 'monthly',
   anchorDateIso?: string,
   timezone = 'Africa/Dar_es_Salaam',
+  customRange?: { startDateIso?: string; endDateIso?: string },
 ): ExpensePeriodReport {
   const effectiveAnchor =
     anchorDateIso && /^\d{4}-\d{2}-\d{2}/.test(anchorDateIso)
       ? anchorDateIso.slice(0, 10)
       : getLocalDateKey(new Date(), timezone);
-  const { startDateIso, endDateIso } = getPeriodRange(period, effectiveAnchor);
+
+  let startDateIso: string;
+  let endDateIso: string;
+  if (
+    period === 'custom' &&
+    customRange?.startDateIso &&
+    customRange?.endDateIso &&
+    /^\d{4}-\d{2}-\d{2}$/.test(customRange.startDateIso) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(customRange.endDateIso)
+  ) {
+    if (customRange.startDateIso <= customRange.endDateIso) {
+      startDateIso = customRange.startDateIso;
+      endDateIso = customRange.endDateIso;
+    } else {
+      startDateIso = customRange.endDateIso;
+      endDateIso = customRange.startDateIso;
+    }
+  } else {
+    const resolved = getPeriodRange(period === 'custom' ? 'monthly' : period, effectiveAnchor);
+    startDateIso = resolved.startDateIso;
+    endDateIso = resolved.endDateIso;
+  }
+
+  const { previousStartDateIso, previousEndDateIso } = getPreviousPeriodRange(
+    period,
+    startDateIso,
+    endDateIso,
+  );
 
   let totalExpenses = 0;
   let operatingExpenses = 0;
   let inventoryPurchases = 0;
+  let previousTotalExpenses = 0;
+  let previousOperatingExpenses = 0;
   let expenseCount = 0;
   let operatingCount = 0;
   let inventoryPurchaseCount = 0;
 
   const byCategory = new Map<CanonicalExpenseCategory, { total: number; count: number }>();
+  const prevByCategory = new Map<CanonicalExpenseCategory, number>();
   const trendMap = new Map<string, { operating: number; inventoryPurchase: number }>();
-  const trendKeys = buildTrendDateKeys(period, startDateIso, endDateIso);
+  const trendKeys = buildTrendDateKeys(period === 'custom' ? 'monthly' : period, startDateIso, endDateIso);
   for (const key of trendKeys) {
     trendMap.set(key, { operating: 0, inventoryPurchase: 0 });
   }
@@ -353,6 +454,12 @@ export function computeExpensePeriodReport(
     if (bucket) {
       if (isInv) bucket.inventoryPurchase += amount;
       else bucket.operating += amount;
+    }
+
+    if (dateKey >= previousStartDateIso && dateKey <= previousEndDateIso) {
+      previousTotalExpenses += amount;
+      if (!isInv) previousOperatingExpenses += amount;
+      prevByCategory.set(cat, (prevByCategory.get(cat) || 0) + amount);
     }
 
     if (dateKey < startDateIso || dateKey > endDateIso) continue;
@@ -418,12 +525,14 @@ export function computeExpensePeriodReport(
   // Strict non-double-counting formula:
   // inventory_purchase is intentionally EXCLUDED from operatingExpenses here because
   // inventory cost enters profit when sold as salesCogs.
+  // No assumed 16% tax is ever deducted automatically.
   const estimatedNetProfit =
     costReliability === 'missing' ? null : totalIncome - salesCogs - operatingExpenses;
 
   const categoryBreakdown: CategoryBreakdownItem[] = Array.from(byCategory.entries())
     .map(([category, data]) => {
       const isInv = isInventoryPurchaseCategory(category);
+      const prevTotal = prevByCategory.get(category) || 0;
       return {
         category,
         total: data.total,
@@ -434,6 +543,8 @@ export function computeExpensePeriodReport(
             ? Math.round((data.total / operatingExpenses) * 1000) / 10
             : 0,
         isInventoryPurchase: isInv,
+        previousTotal: prevTotal,
+        changePct: pctChange(data.total, prevTotal),
       };
     })
     .sort((a, b) => b.total - a.total);
@@ -456,10 +567,16 @@ export function computeExpensePeriodReport(
     period,
     startDateIso,
     endDateIso,
+    previousStartDateIso,
+    previousEndDateIso,
     timezone,
     totalExpenses,
     operatingExpenses,
     inventoryPurchases,
+    previousTotalExpenses,
+    previousOperatingExpenses,
+    expenseChangePct: pctChange(totalExpenses, previousTotalExpenses),
+    operatingChangePct: pctChange(operatingExpenses, previousOperatingExpenses),
     expenseCount,
     operatingCount,
     inventoryPurchaseCount,
@@ -478,11 +595,145 @@ export function computeExpensePeriodReport(
   };
 }
 
+/**
+ * Computes a real multi-month trend comparing Income vs Operating Expenses
+ * vs Inventory Purchases vs COGS (never double counting, never inventing data).
+ */
+export function computeMonthlyExpenseTrend(
+  expenses: readonly ExpenseLike[],
+  sales: readonly SaleLike[] = [],
+  otherIncomes: readonly OtherIncomeLike[] = [],
+  monthsCount = 6,
+  anchorDateIso?: string,
+  timezone = 'Africa/Dar_es_Salaam',
+): MonthlyExpenseIncomePoint[] {
+  const effectiveAnchor =
+    anchorDateIso && /^\d{4}-\d{2}-\d{2}/.test(anchorDateIso)
+      ? anchorDateIso.slice(0, 10)
+      : getLocalDateKey(new Date(), timezone);
+  const [y, m] = effectiveAnchor.split('-').map(Number);
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  const buckets = new Map<string, MonthlyExpenseIncomePoint>();
+  const orderedKeys: string[] = [];
+
+  for (let i = monthsCount - 1; i >= 0; i--) {
+    const dt = new Date(Date.UTC(y, (m || 1) - 1 - i, 1));
+    const my = dt.getUTCFullYear();
+    const mm = dt.getUTCMonth();
+    const key = `${my}-${String(mm + 1).padStart(2, '0')}`;
+    orderedKeys.push(key);
+    buckets.set(key, {
+      monthKey: key,
+      label: monthNames[mm] || key,
+      income: 0,
+      operatingExpenses: 0,
+      inventoryPurchases: 0,
+      totalExpenses: 0,
+      cogs: 0,
+      estimatedNetProfit: 0,
+      hasMissingCost: false,
+    });
+  }
+
+  for (const exp of expenses) {
+    const amt = Number(exp.amount || 0);
+    if (!Number.isFinite(amt) || amt < 0) continue;
+    const dk = safeTimestampToDateKey(exp.expenseDate, exp.createdAt, timezone);
+    if (!dk) continue;
+    const b = buckets.get(dk.slice(0, 7));
+    if (!b) continue;
+    b.totalExpenses += amt;
+    if (isInventoryPurchaseCategory(normalizeExpenseCategory(exp.category))) {
+      b.inventoryPurchases += amt;
+    } else {
+      b.operatingExpenses += amt;
+    }
+  }
+
+  for (const sale of sales) {
+    if (sale.status === 'cancelled' || sale.status === 'refunded' || sale.status === 'voided') continue;
+    const dk = safeTimestampToDateKey(sale.saleDate, sale.createdAt, timezone);
+    if (!dk) continue;
+    const b = buckets.get(dk.slice(0, 7));
+    if (!b) continue;
+    const rev = Number(sale.totalAmount || 0);
+    if (Number.isFinite(rev) && rev >= 0) b.income += rev;
+    const rawCost =
+      sale.totalCost !== undefined
+        ? Number(sale.totalCost)
+        : sale.costOfGoodsSold !== undefined
+          ? Number(sale.costOfGoodsSold)
+          : sale.cogs !== undefined
+            ? Number(sale.cogs)
+            : NaN;
+    if (sale.hasMissingCost || !Number.isFinite(rawCost) || rawCost < 0) {
+      b.hasMissingCost = true;
+    } else {
+      b.cogs += rawCost;
+    }
+  }
+
+  for (const inc of otherIncomes) {
+    const dk = safeTimestampToDateKey(inc.incomeDate || inc.date, inc.createdAt, timezone);
+    if (!dk) continue;
+    const b = buckets.get(dk.slice(0, 7));
+    if (!b) continue;
+    const amt = Number(inc.amount || 0);
+    if (Number.isFinite(amt) && amt > 0) b.income += amt;
+  }
+
+  return orderedKeys.map((k) => {
+    const b = buckets.get(k)!;
+    b.estimatedNetProfit = b.hasMissingCost ? null : b.income - b.cogs - b.operatingExpenses;
+    return b;
+  });
+}
+
+/**
+ * Checks if a candidate expense looks like an accidental duplicate of an
+ * already recorded expense (same amount, date, category, and matching title or vendor).
+ */
+export function findPotentialDuplicateExpense<T extends ExpenseLike>(
+  existing: readonly T[],
+  candidate: {
+    id?: string;
+    amount: number;
+    category: string;
+    expenseDate: string;
+    title: string;
+    vendor?: string;
+  },
+): T | null {
+  const targetAmt = Number(candidate.amount || 0);
+  const targetDate = String(candidate.expenseDate || '').slice(0, 10);
+  const targetCat = normalizeExpenseCategory(candidate.category);
+  const targetTitle = candidate.title.trim().toLowerCase();
+  if (!Number.isFinite(targetAmt) || targetAmt <= 0 || !targetDate) return null;
+
+  for (const exp of existing) {
+    if (candidate.id && exp.id === candidate.id) continue;
+    if (String(exp.expenseDate || '').slice(0, 10) !== targetDate) continue;
+    if (normalizeExpenseCategory(exp.category) !== targetCat) continue;
+    if (Math.abs(Number(exp.amount || 0) - targetAmt) > 0.01) continue;
+    const expTitle = String(exp.title || '').trim().toLowerCase();
+    const expVendor = String(exp.vendor || '').trim().toLowerCase();
+    const targetVendor = String(candidate.vendor || '').trim().toLowerCase();
+    if (
+      expTitle === targetTitle ||
+      (targetVendor && expVendor && expVendor === targetVendor)
+    ) {
+      return exp;
+    }
+  }
+  return null;
+}
+
 export interface ParsedExpenseDraft {
   title: string;
   amount: number | null;
   category: CanonicalExpenseCategory;
-  paymentMethod: 'cash' | 'mobile_money' | 'bank_transfer' | 'card' | 'credit';
+  paymentMethod: CanonicalExpensePaymentMethod | 'credit';
   vendor: string;
   expenseDate: string;
   currency: string;
@@ -577,7 +828,7 @@ export function parseKiswahiliVoiceExpenseFallback(
     category = 'electricity';
   } else if (/\b(maji|dawasa|water|eau)\b/.test(lower)) {
     category = 'water';
-  } else if (/\b(intaneti|internet|wifi|bando|bundle|data|airtel|vodacom|tigo|halotel)\b/.test(lower)) {
+  } else if (/\b(intaneti|internet|wifi|bando|bundle|data|airtel(?!\s*money)|vodacom|tigo(?!\s*pesa)|halotel)\b/.test(lower)) {
     category = 'internet';
   } else if (/\b(mafuta|petrol|diesel|fuel|carburant|shell|totalenergies|oryx|puma)\b/.test(lower)) {
     category = 'fuel';
@@ -595,7 +846,9 @@ export function parseKiswahiliVoiceExpenseFallback(
     category = 'transport';
   } else if (/\b(ukarabati|matengenezo|repair|repairs|maintenance|fundi|réparation|reparation)\b/.test(lower)) {
     category = 'repairs';
-  } else if (/\b(vifaa|stationery|supplies|mifuko|packaging|fournitures)\b/.test(lower)) {
+  } else if (/\b(vifungashio|mifuko|packaging|emballage|boxes|cartons)\b/.test(lower)) {
+    category = 'packaging';
+  } else if (/\b(vifaa|stationery|supplies|fournitures)\b/.test(lower)) {
     category = 'supplies';
   } else if (/\b(mzigo|manunuzi ya mzigo|inventory|stock purchase|achats stock)\b/.test(lower)) {
     category = 'inventory_purchase';
@@ -605,9 +858,13 @@ export function parseKiswahiliVoiceExpenseFallback(
     category = 'rent';
   }
 
-  // Payment method detection
+  // Payment method detection (distinguishing M-Pesa & Tigo Pesa clearly)
   let paymentMethod: ParsedExpenseDraft['paymentMethod'] = 'cash';
-  if (/\b(m-?pesa|mpesa|tigo ?pesa|airtel ?money|halo ?pesa|mixx|mobile money|simu|lipa namba)\b/.test(lower)) {
+  if (/\b(m-?pesa|mpesa)\b/.test(lower)) {
+    paymentMethod = 'mpesa';
+  } else if (/\b(tigo ?pesa|tigopesa|mixx by yas)\b/.test(lower)) {
+    paymentMethod = 'tigo_pesa';
+  } else if (/\b(airtel ?money|halo ?pesa|mobile money|simu|lipa namba)\b/.test(lower)) {
     paymentMethod = 'mobile_money';
   } else if (/\b(benki|bank|crdb|nmb|nbc|equity|transfer|virement|banque)\b/.test(lower)) {
     paymentMethod = 'bank_transfer';
@@ -642,6 +899,7 @@ export function parseKiswahiliVoiceExpenseFallback(
     taxes_fees: 'Taxes & Fees',
     tax_payment: 'Tax Payment',
     licenses: 'Leseni / Licenses',
+    packaging: 'Vifungashio / Packaging',
     utilities: 'Utilities',
     equipment: 'Equipment',
     inventory_purchase: 'Manunuzi ya Mzigo / Inventory Purchase',

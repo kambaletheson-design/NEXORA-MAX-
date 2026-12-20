@@ -4,6 +4,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -81,12 +82,14 @@ import {
   type Employee,
   type Expense,
   type ExpenseCategory,
+  type ExpenseCustomCategory,
   type ExpenseObligationType,
   type ExpensePaymentMethod,
   type ExpensePaymentStatus,
   type Farm,
   type Harvest,
   type Income,
+  type IncomePaymentMethod,
   type IncomeSource,
   type MarketplaceListing,
   type MarketplaceOrder,
@@ -2013,7 +2016,7 @@ export async function createIncome(params: {
   source: IncomeSource;
   amount: number;
   payer?: string;
-  paymentMethod: ExpensePaymentMethod;
+  paymentMethod: IncomePaymentMethod;
   currency?: SupportedCurrency;
   incomeDate: string;
   notes?: string;
@@ -2075,7 +2078,7 @@ export async function updateIncome(
     source: IncomeSource;
     amount: number;
     payer?: string;
-    paymentMethod: ExpensePaymentMethod;
+    paymentMethod: IncomePaymentMethod;
     incomeDate: string;
     notes?: string;
   },
@@ -2158,6 +2161,8 @@ export async function createExpense(params: {
   reference?: string;
   currency?: SupportedCurrency;
   expenseDate: string;
+  expenseTime?: string;
+  customCategoryLabel?: string;
   dueDate?: string;
   paymentStatus?: ExpensePaymentStatus;
   obligationType?: ExpenseObligationType;
@@ -2193,6 +2198,10 @@ export async function createExpense(params: {
           updatedAt: serverTimestamp(),
         };
         if (params.currency) payload.currency = params.currency;
+        if (params.expenseTime && params.expenseTime.trim()) payload.expenseTime = clampStr(params.expenseTime, 12);
+        if (params.customCategoryLabel && params.customCategoryLabel.trim()) {
+          payload.customCategoryLabel = clampStr(params.customCategoryLabel, 60);
+        }
         if (params.vendor && params.vendor.trim()) payload.vendor = clampStr(params.vendor, FIELD_LIMITS.VENDOR_MAX);
         if (params.reference && params.reference.trim()) {
           payload.reference = clampStr(params.reference, FIELD_LIMITS.REFERENCE_MAX);
@@ -2235,6 +2244,8 @@ export async function updateExpense(
     paymentMethod: ExpensePaymentMethod;
     reference?: string;
     expenseDate: string;
+    expenseTime?: string;
+    customCategoryLabel?: string;
     dueDate?: string;
     paymentStatus?: ExpensePaymentStatus;
     obligationType?: ExpenseObligationType;
@@ -2267,6 +2278,14 @@ export async function updateExpense(
         if (updates.vendor !== undefined) payload.vendor = clampStr(updates.vendor, FIELD_LIMITS.VENDOR_MAX);
         if (updates.reference !== undefined) {
           payload.reference = clampStr(updates.reference, FIELD_LIMITS.REFERENCE_MAX);
+        }
+        if (updates.expenseTime !== undefined) {
+          const cleanTime = updates.expenseTime.trim();
+          payload.expenseTime = cleanTime ? clampStr(cleanTime, 12) : deleteField();
+        }
+        if (updates.customCategoryLabel !== undefined) {
+          const cleanCustom = updates.customCategoryLabel.trim();
+          payload.customCategoryLabel = cleanCustom ? clampStr(cleanCustom, 60) : deleteField();
         }
         if (updates.dueDate !== undefined) {
           const cleanDue = updates.dueDate.trim();
@@ -2331,6 +2350,62 @@ export async function deleteExpense(expense: Expense, actorUid: string) {
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `expenses/${expense.id}`);
+  }
+}
+
+export async function listCustomExpenseCategories(
+  businessId: string,
+): Promise<ExpenseCustomCategory[]> {
+  try {
+    const q = query(
+      collection(db, 'expense_categories'),
+      where('businessId', '==', businessId),
+      limit(60),
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as ExpenseCustomCategory)
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'expense_categories');
+    return [];
+  }
+}
+
+export async function createCustomExpenseCategory(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  name: string;
+}): Promise<ExpenseCustomCategory> {
+  const cleanName = clampStr(params.name, 60);
+  if (!cleanName) throw new Error('Category name is required.');
+  const catId = generateEntityId('ecat');
+  const record: ExpenseCustomCategory = {
+    id: catId,
+    businessId: params.businessId,
+    ownerId: params.ownerId,
+    createdBy: params.actorUid,
+    name: cleanName,
+  };
+  try {
+    await setDoc(doc(db, 'expense_categories', catId), {
+      ...record,
+      createdAt: serverTimestamp(),
+    });
+    return record;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `expense_categories/${catId}`);
+    throw error;
+  }
+}
+
+export async function deleteCustomExpenseCategory(catId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'expense_categories', catId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `expense_categories/${catId}`);
+    throw error;
   }
 }
 

@@ -649,6 +649,8 @@ export interface OfflineExpensePayload {
   reference?: string;
   currency?: SupportedCurrency;
   expenseDate: string;
+  expenseTime?: string;
+  customCategoryLabel?: string;
   dueDate?: string;
   paymentStatus?: ExpensePaymentStatus;
   obligationType?: ExpenseObligationType;
@@ -1141,12 +1143,14 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
           createdBy: op.uid,
           title: ep.title,
           category: ep.category,
+          ...(ep.customCategoryLabel ? { customCategoryLabel: ep.customCategoryLabel } : {}),
           amount: ep.amount,
           vendor: ep.vendor,
           paymentMethod: ep.paymentMethod,
           reference: ep.reference,
           currency: ep.currency,
           expenseDate: ep.expenseDate,
+          ...(ep.expenseTime ? { expenseTime: ep.expenseTime } : {}),
           ...(ep.dueDate ? { dueDate: ep.dueDate } : {}),
           ...(ep.paymentStatus ? { paymentStatus: ep.paymentStatus } : {}),
           ...(ep.obligationType ? { obligationType: ep.obligationType } : {}),

@@ -9,8 +9,9 @@ import {
   Camera,
   CheckCircle2,
   Clock,
-  Download,
   Edit3,
+  FileSpreadsheet,
+  FileText,
   History,
   Image as ImageIcon,
   Landmark,
@@ -20,6 +21,7 @@ import {
   Receipt,
   Search,
   Sparkles,
+  Tag,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -47,7 +49,11 @@ import {
   ExpenseVoiceModal,
 } from '../components/expenses/ExpenseAiModals';
 import { getModuleTheme } from '../lib/moduleTheme';
-import { downloadCsv, generateEntityId } from '../lib/format';
+import { generateEntityId } from '../lib/format';
+import {
+  downloadExpenseExcelReport,
+  downloadExpensePdfReport,
+} from '../lib/expenseExport';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { MAX_FINANCIAL_AMOUNT, safeSumMoney } from '../../shared/inventoryHelpers';
 import {
@@ -55,18 +61,29 @@ import {
   ALLOWED_RECEIPT_MIME_TYPES,
   MAX_RECEIPT_SIZE_BYTES,
   computeExpensePeriodReport,
+  computeMonthlyExpenseTrend,
+  findPotentialDuplicateExpense,
   validateReceiptUpload,
   type ExpenseInputSource,
   type ExpenseReportPeriod,
   type ParsedExpenseDraft,
 } from '../../shared/expenseEngine';
-import { createExpense, deleteExpense, updateExpense } from '../services/firestoreService';
+import {
+  createCustomExpenseCategory,
+  createExpense,
+  deleteCustomExpenseCategory,
+  deleteExpense,
+  listCustomExpenseCategories,
+  updateExpense,
+} from '../services/firestoreService';
 import { uploadBlobToCloudinarySigned } from '../services/cloudinaryMediaService';
 import {
   ALL_EXPENSE_FILTER_CATEGORIES,
   EXPENSE_CATEGORIES,
+  EXPENSE_PAYMENT_METHOD_OPTIONS,
   type Expense,
   type ExpenseCategory,
+  type ExpenseCustomCategory,
   type ExpenseObligationType,
   type ExpensePaymentMethod,
   type ExpensePaymentStatus,
@@ -74,17 +91,32 @@ import {
 
 const EXPENSES_PAGE_SIZE = 20;
 
+function getCurrentLocalTimeHHMM(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
 const expenseSchema = z.object({
   title: z.string().min(1).max(140),
   category: z.enum([...ALL_EXPENSE_CATEGORIES] as [ExpenseCategory, ...ExpenseCategory[]]),
+  customCategoryLabel: z.string().max(60).optional(),
   amount: z.number().positive().max(MAX_FINANCIAL_AMOUNT),
   vendor: z.string().max(120).optional(),
-  paymentMethod: z.enum(['cash', 'mobile_money', 'bank_transfer', 'card']),
+  paymentMethod: z.enum([
+    'cash',
+    'bank_transfer',
+    'mpesa',
+    'tigo_pesa',
+    'mobile_money',
+    'card',
+    'other',
+  ]),
   paymentStatus: z.enum(['paid', 'pending', 'unpaid']).optional(),
   obligationType: z.enum(['rent', 'loan', 'supplier', 'tax', 'utility', 'other']).optional(),
   dueDate: z.string().max(32).optional(),
   reference: z.string().max(80).optional(),
   expenseDate: z.string().min(8).max(32),
+  expenseTime: z.string().max(12).optional(),
   notes: z.string().max(500).optional(),
 });
 
@@ -113,6 +145,8 @@ export function ExpensesPage() {
   const highlightId = searchParams.get('highlight') || '';
 
   const [reportPeriod, setReportPeriod] = useState<ExpenseReportPeriod>('monthly');
+  const [customStartDate, setCustomStartDate] = useState(todayBizDate);
+  const [customEndDate, setCustomEndDate] = useState(todayBizDate);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExpenseCategory>('all');
   const [methodFilter, setMethodFilter] = useState<'all' | ExpensePaymentMethod>('all');
@@ -125,7 +159,14 @@ export function ExpensesPage() {
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [customCatsOpen, setCustomCatsOpen] = useState(false);
+  const [customCategories, setCustomCategories] = useState<ExpenseCustomCategory[]>([]);
+  const [newCustomCatName, setNewCustomCatName] = useState('');
+  const [customCatBusy, setCustomCatBusy] = useState(false);
   const [viewingReceipt, setViewingReceipt] = useState<{ url: string; title: string } | null>(null);
+  const [duplicateConfirmValues, setDuplicateConfirmValues] = useState<ExpenseFormValues | null>(null);
+  const [duplicateMatchLabel, setDuplicateMatchLabel] = useState('');
+  const [exportBusy, setExportBusy] = useState<'pdf' | 'excel' | null>(null);
 
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
@@ -146,11 +187,33 @@ export function ExpensesPage() {
   const expenseClientTxIdRef = useRef<string>('');
   const mutation = useMutationStatus();
 
+  const businessTz = activeBusiness?.timezone || 'Africa/Dar_es_Salaam';
+
+  // Load business-scoped custom categories from Firestore
+  useEffect(() => {
+    if (!activeBusiness?.id) {
+      setCustomCategories([]);
+      return;
+    }
+    let active = true;
+    listCustomExpenseCategories(activeBusiness.id)
+      .then((list) => {
+        if (active) setCustomCategories(list);
+      })
+      .catch(() => {
+        // Non-fatal; standard categories remain fully usable
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeBusiness?.id]);
+
   const form = useForm<ExpenseFormValues>({
     resolver: zodResolver(expenseSchema),
     defaultValues: {
       title: '',
       category: 'other',
+      customCategoryLabel: '',
       amount: 0,
       vendor: '',
       paymentMethod: 'cash',
@@ -159,11 +222,21 @@ export function ExpensesPage() {
       dueDate: '',
       reference: '',
       expenseDate: todayBizDate,
+      expenseTime: getCurrentLocalTimeHHMM(),
       notes: '',
     },
   });
 
-  // Period report using shared non-double-counting engine
+  // Always-visible summary metrics: Today, This Week, This Month, All-Time Total
+  const overviewSnapshots = useMemo(() => {
+    const todayRep = computeExpensePeriodReport(expenses, sales, incomes, 'daily', todayBizDate, businessTz);
+    const weekRep = computeExpensePeriodReport(expenses, sales, incomes, 'weekly', todayBizDate, businessTz);
+    const monthRep = computeExpensePeriodReport(expenses, sales, incomes, 'monthly', todayBizDate, businessTz);
+    const allTimeTotal = safeSumMoney(expenses, (e) => e.amount);
+    return { todayRep, weekRep, monthRep, allTimeTotal };
+  }, [expenses, sales, incomes, todayBizDate, businessTz]);
+
+  // Period report using shared non-double-counting engine (daily / weekly / monthly / custom)
   const periodReport = useMemo(
     () =>
       computeExpensePeriodReport(
@@ -172,9 +245,18 @@ export function ExpensesPage() {
         incomes,
         reportPeriod,
         todayBizDate,
-        activeBusiness?.timezone || 'Africa/Dar_es_Salaam',
+        businessTz,
+        reportPeriod === 'custom'
+          ? { startDateIso: customStartDate, endDateIso: customEndDate }
+          : undefined,
       ),
-    [expenses, sales, incomes, reportPeriod, todayBizDate, activeBusiness?.timezone],
+    [expenses, sales, incomes, reportPeriod, todayBizDate, businessTz, customStartDate, customEndDate],
+  );
+
+  // 6-month Income vs Operating Expenses trend (authentic Firestore data only)
+  const monthlyTrend = useMemo(
+    () => computeMonthlyExpenseTrend(expenses, sales, incomes, 6, todayBizDate, businessTz),
+    [expenses, sales, incomes, todayBizDate, businessTz],
   );
 
   const filteredExpenses = useMemo(() => {
@@ -200,13 +282,29 @@ export function ExpensesPage() {
     [filteredExpenses],
   );
 
+  const resolveCategoryLabel = (exp: Expense): string =>
+    exp.customCategoryLabel?.trim() || t(`expenses.categories.${exp.category}`);
+
+  const resolvePaymentMethodLabel = (method: string): string => {
+    if (method === 'mpesa') return t('expenses.methods.mpesa');
+    if (method === 'tigo_pesa') return t('expenses.methods.tigo_pesa');
+    if (method === 'other') return t('expenses.methods.other');
+    return t(`sales.methods.${method}`);
+  };
+
   const categoryChartItems = useMemo(
     () =>
-      periodReport.categoryBreakdown.slice(0, 6).map((item) => ({
-        label: t(`expenses.categories.${item.category}`),
-        value: item.total,
-        displayValue: `${fmtMoney(item.total)} (${item.shareOfAllPct}%)`,
-      })),
+      periodReport.categoryBreakdown.slice(0, 6).map((item) => {
+        const delta =
+          item.changePct === null
+            ? ''
+            : ` · ${item.changePct > 0 ? '+' : ''}${item.changePct}%`;
+        return {
+          label: t(`expenses.categories.${item.category}`),
+          value: item.total,
+          displayValue: `${fmtMoney(item.total)} (${item.shareOfAllPct}%${delta})`,
+        };
+      }),
     [periodReport.categoryBreakdown, fmtMoney, t],
   );
 
@@ -266,6 +364,7 @@ export function ExpensesPage() {
     form.reset({
       title: '',
       category: 'other',
+      customCategoryLabel: '',
       amount: 0,
       vendor: '',
       paymentMethod: 'cash',
@@ -274,6 +373,7 @@ export function ExpensesPage() {
       dueDate: '',
       reference: '',
       expenseDate: todayBizDate,
+      expenseTime: getCurrentLocalTimeHHMM(),
       notes: '',
     });
     expenseClientTxIdRef.current = generateEntityId('txexp');
@@ -296,6 +396,7 @@ export function ExpensesPage() {
     form.reset({
       title: '',
       category: 'other',
+      customCategoryLabel: '',
       amount: 0,
       vendor: '',
       paymentMethod: 'cash',
@@ -304,6 +405,7 @@ export function ExpensesPage() {
       dueDate: '',
       reference: '',
       expenseDate: todayBizDate,
+      expenseTime: getCurrentLocalTimeHHMM(),
       notes: '',
     });
     setModalOpen(true);
@@ -319,14 +421,16 @@ export function ExpensesPage() {
     form.reset({
       title: '',
       category: 'tax_payment',
+      customCategoryLabel: '',
       amount: 0,
       vendor: '',
-      paymentMethod: 'mobile_money',
+      paymentMethod: 'mpesa',
       paymentStatus: 'paid',
       obligationType: 'tax',
       dueDate: '',
       reference: '',
       expenseDate: todayBizDate,
+      expenseTime: getCurrentLocalTimeHHMM(),
       notes: '',
     });
     setModalOpen(true);
@@ -342,6 +446,7 @@ export function ExpensesPage() {
     form.reset({
       title: exp.title,
       category: exp.category,
+      customCategoryLabel: exp.customCategoryLabel || '',
       amount: exp.amount,
       vendor: exp.vendor || '',
       paymentMethod: exp.paymentMethod,
@@ -350,6 +455,7 @@ export function ExpensesPage() {
       dueDate: exp.dueDate || '',
       reference: exp.reference || '',
       expenseDate: exp.expenseDate,
+      expenseTime: exp.expenseTime || '',
       notes: exp.notes || '',
     });
     setModalOpen(true);
@@ -375,11 +481,12 @@ export function ExpensesPage() {
     }
 
     const safeMethod: ExpensePaymentMethod =
-      draft.paymentMethod === 'credit' ? 'cash' : draft.paymentMethod;
+      draft.paymentMethod === 'credit' ? 'other' : draft.paymentMethod;
 
     form.reset({
       title: draft.title || '',
       category: draft.category,
+      customCategoryLabel: '',
       amount: draft.amount ?? 0,
       vendor: draft.vendor || '',
       paymentMethod: safeMethod,
@@ -395,6 +502,7 @@ export function ExpensesPage() {
       dueDate: '',
       reference: draft.reference || '',
       expenseDate: draft.expenseDate || todayBizDate,
+      expenseTime: getCurrentLocalTimeHHMM(),
       notes: draft.notes || '',
     });
     setModalOpen(true);
@@ -424,7 +532,7 @@ export function ExpensesPage() {
     if (receiptInputRef.current) receiptInputRef.current.value = '';
   };
 
-  const handleSave = async (values: ExpenseFormValues) => {
+  const performSave = async (values: ExpenseFormValues) => {
     if (busy) return;
     setFormError(null);
     const txId = expenseClientTxIdRef.current || generateEntityId('txexp');
@@ -454,6 +562,8 @@ export function ExpensesPage() {
       }
 
       const cleanDueDate = values.dueDate?.trim() || '';
+      const cleanTime = values.expenseTime?.trim() || '';
+      const cleanCustomLabel = values.customCategoryLabel?.trim() || '';
       const resolvedPayStatus: ExpensePaymentStatus = values.paymentStatus || 'paid';
       const resolvedObligationType: ExpenseObligationType =
         values.category === 'tax_payment' || values.category === 'taxes'
@@ -466,6 +576,8 @@ export function ExpensesPage() {
             editingExpense,
             {
               ...values,
+              expenseTime: cleanTime,
+              customCategoryLabel: cleanCustomLabel,
               dueDate: cleanDueDate,
               paymentStatus: resolvedPayStatus,
               obligationType: resolvedObligationType,
@@ -484,6 +596,8 @@ export function ExpensesPage() {
             ownerId: activeBusiness.ownerId,
             actorUid: user.uid,
             ...values,
+            expenseTime: cleanTime || undefined,
+            customCategoryLabel: cleanCustomLabel || undefined,
             dueDate: cleanDueDate || undefined,
             reference: cleanReference || undefined,
             paymentStatus: resolvedPayStatus,
@@ -507,6 +621,7 @@ export function ExpensesPage() {
       );
       expenseClientTxIdRef.current = '';
       setAiDraftReview(false);
+      setDuplicateConfirmValues(null);
       resetReceiptState(null);
       setModalOpen(false);
     } catch (err) {
@@ -516,6 +631,62 @@ export function ExpensesPage() {
     } finally {
       setBusy(false);
       setReceiptUploading(false);
+    }
+  };
+
+  const handleSave = async (values: ExpenseFormValues) => {
+    if (!editingExpense) {
+      const dup = findPotentialDuplicateExpense(expenses, {
+        amount: values.amount,
+        category: values.category,
+        expenseDate: values.expenseDate,
+        title: values.title,
+        vendor: values.vendor,
+      });
+      if (dup) {
+        setDuplicateMatchLabel(
+          `${dup.title} · ${fmtMoney(dup.amount, dup.currency)} (${fmtDate(dup.expenseDate)})`,
+        );
+        setDuplicateConfirmValues(values);
+        return;
+      }
+    }
+    await performSave(values);
+  };
+
+  const handleCreateCustomCategory = async () => {
+    const name = newCustomCatName.trim();
+    if (!name || customCatBusy) return;
+    setCustomCatBusy(true);
+    setPageError(null);
+    try {
+      const created = await createCustomExpenseCategory({
+        businessId: activeBusiness.id,
+        ownerId: activeBusiness.ownerId,
+        actorUid: user.uid,
+        name,
+      });
+      setCustomCategories((prev) =>
+        [...prev, created].sort((a, b) => a.name.localeCompare(b.name)),
+      );
+      setNewCustomCatName('');
+    } catch (err) {
+      setPageError(getFriendlyErrorMessage(err));
+    } finally {
+      setCustomCatBusy(false);
+    }
+  };
+
+  const handleDeleteCustomCategory = async (catId: string) => {
+    if (customCatBusy) return;
+    setCustomCatBusy(true);
+    try {
+      await deleteCustomExpenseCategory(catId);
+      setCustomCategories((prev) => prev.filter((c) => c.id !== catId));
+    } catch (err) {
+      setPageError(getFriendlyErrorMessage(err));
+    } finally {
+      setCustomCatBusy(false);
     }
   };
 
@@ -576,36 +747,71 @@ export function ExpensesPage() {
     }
   };
 
-  const handleExport = () => {
-    downloadCsv(
-      `${activeBusiness.name.replace(/\s+/g, '_')}_expenses_${todayBizDate}.csv`,
-      [
-        t('common.date'),
-        t('expenses.expenseTitle'),
-        t('expenses.category'),
-        t('expenses.vendor'),
-        t('sales.paymentMethod'),
-        t('expenses.reference'),
-        t('onboarding.currency'),
-        t('common.amount'),
-      ],
-      filteredExpenses.map((e) => [
-        e.expenseDate,
-        e.title,
-        e.category,
-        e.vendor || '',
-        e.paymentMethod,
-        e.reference || '',
-        e.currency || activeBusiness.currency,
-        e.amount,
-      ]),
-    );
+  const buildExportInput = () => ({
+    businessName: activeBusiness.name,
+    currency: activeBusiness.currency,
+    periodReport,
+    expenses: filteredExpenses,
+    resolveCategoryLabel,
+    resolveCategoryKeyLabel: (cat: string) => t(`expenses.categories.${cat}`),
+    resolveMethodLabel: resolvePaymentMethodLabel,
+    fmtMoney: (amt: number, cur?: string) =>
+      fmtMoney(amt, (cur as typeof activeBusiness.currency) || activeBusiness.currency),
+    labels: {
+      title: t('expenses.title'),
+      period: t('expenses.exports.periodLabel'),
+      summarySheet: t('expenses.exports.summarySheet'),
+      categoriesSheet: t('expenses.exports.categoriesSheet'),
+      ledgerSheet: t('expenses.exports.ledgerSheet'),
+      income: t('expenses.reports.incomeLabel'),
+      operatingExpenses: t('expenses.reports.operatingLabel'),
+      inventoryPurchases: t('expenses.reports.inventoryPurchasesLabel'),
+      salesCogs: t('expenses.reports.cogsLabel'),
+      netProfit: t('expenses.reports.netProfitLabel'),
+      totalExpenses: t('expenses.overview.totalLabel'),
+      changeVsPrevious: t('expenses.reports.changeVsPrevious'),
+      noDoubleCountNote: t('expenses.reports.noDoubleCountNote'),
+      date: t('common.date'),
+      time: t('expenses.timeLabel'),
+      description: t('expenses.expenseTitle'),
+      category: t('expenses.category'),
+      vendor: t('expenses.vendor'),
+      method: t('sales.paymentMethod'),
+      reference: t('expenses.reference'),
+      status: t('smartAlerts.obligations.paymentStatusLabel'),
+      amount: t('common.amount'),
+      share: t('expenses.exports.sharePct'),
+      count: t('expenses.exports.countLabel'),
+      previous: t('expenses.exports.previousLabel'),
+      missingCostNote: t('expenses.reports.missingCostNote'),
+    },
+  });
+
+  const handleExportExcel = () => {
+    setExportBusy('excel');
+    try {
+      downloadExpenseExcelReport(buildExportInput());
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    setExportBusy('pdf');
+    setPageError(null);
+    try {
+      await downloadExpensePdfReport(buildExportInput());
+    } catch (err) {
+      setPageError(getFriendlyErrorMessage(err));
+    } finally {
+      setExportBusy(null);
+    }
   };
 
   const langCode = (i18n.language || 'sw').slice(0, 2);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       <NexoraAiInsightStrip context="expenses" />
 
       <ModuleHeader
@@ -618,24 +824,42 @@ export function ExpensesPage() {
           <>
             <button
               type="button"
+              onClick={() => setCustomCatsOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+            >
+              <Tag className="w-3.5 h-3.5" />
+              {t('expenses.customCategories.btn')}
+            </button>
+            <button
+              type="button"
               onClick={() => setAuditOpen(true)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+              className={`inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
             >
               <History className="w-3.5 h-3.5" />
               {t('expenses.audit.btn')}
             </button>
             <button
               type="button"
-              onClick={handleExport}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+              disabled={exportBusy !== null}
+              onClick={() => void handleExportPdf()}
+              className={`inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-50 ${financeTheme.softBtn}`}
             >
-              <Download className="w-3.5 h-3.5" />
-              {t('common.exportCsv')}
+              {exportBusy === 'pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+              {t('expenses.exports.pdfBtn')}
+            </button>
+            <button
+              type="button"
+              disabled={exportBusy !== null}
+              onClick={handleExportExcel}
+              className={`inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-50 ${financeTheme.softBtn}`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              {t('expenses.exports.excelBtn')}
             </button>
             <button
               type="button"
               onClick={() => setVoiceModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+              className={`inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
             >
               <Mic className="w-3.5 h-3.5" />
               {t('expenses.voice.btn')}
@@ -643,7 +867,7 @@ export function ExpensesPage() {
             <button
               type="button"
               onClick={() => setScanModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+              className={`inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
             >
               <Camera className="w-3.5 h-3.5" />
               {t('expenses.scan.btn')}
@@ -651,7 +875,7 @@ export function ExpensesPage() {
             <button
               type="button"
               onClick={openNewTaxPayment}
-              className={`hidden xl:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+              className={`hidden xl:inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
             >
               <Landmark className="w-3.5 h-3.5" />
               {t('expenses.recordTaxPayment')}
@@ -659,7 +883,7 @@ export function ExpensesPage() {
             <button
               type="button"
               onClick={openCreate}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.primaryBtn}`}
+              className={`inline-flex items-center gap-1.5 px-4 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.primaryBtn}`}
             >
               <Plus className="w-4 h-4" />
               {t('expenses.addExpense')}
@@ -679,28 +903,109 @@ export function ExpensesPage() {
         </div>
       )}
 
-      {/* Daily / Weekly / Monthly Report Switcher */}
+      {/* Quick Mobile-First Financial Overview: Today / This Week / This Month / All-Time Total */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 text-white p-4 shadow-sm">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-50/95">
+            {t('expenses.overview.todayLabel')}
+          </div>
+          <div className="mt-1 text-lg sm:text-xl font-display font-extrabold font-mono-tabular break-all">
+            {fmtMoney(overviewSnapshots.todayRep.totalExpenses)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-amber-50/90">
+            {fmtNum(overviewSnapshots.todayRep.expenseCount)} {t('expenses.exports.countLabel')}
+          </div>
+        </div>
+        <div className="rounded-2xl bg-gradient-to-br from-violet-600 to-purple-600 text-white p-4 shadow-sm">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-violet-100">
+            {t('expenses.overview.weekLabel')}
+          </div>
+          <div className="mt-1 text-lg sm:text-xl font-display font-extrabold font-mono-tabular break-all">
+            {fmtMoney(overviewSnapshots.weekRep.totalExpenses)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-violet-100/90">
+            {fmtNum(overviewSnapshots.weekRep.expenseCount)} {t('expenses.exports.countLabel')}
+          </div>
+        </div>
+        <div className="rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white p-4 shadow-sm">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-teal-100">
+            {t('expenses.overview.monthLabel')}
+          </div>
+          <div className="mt-1 text-lg sm:text-xl font-display font-extrabold font-mono-tabular break-all">
+            {fmtMoney(overviewSnapshots.monthRep.totalExpenses)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-teal-100/90">
+            {overviewSnapshots.monthRep.expenseChangePct !== null
+              ? `${overviewSnapshots.monthRep.expenseChangePct > 0 ? '+' : ''}${overviewSnapshots.monthRep.expenseChangePct}% vs prev`
+              : `${fmtNum(overviewSnapshots.monthRep.expenseCount)} ${t('expenses.exports.countLabel')}`}
+          </div>
+        </div>
+        <div className="rounded-2xl bg-gradient-to-br from-slate-800 to-slate-900 text-white p-4 shadow-sm">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">
+            {t('expenses.overview.totalLabel')}
+          </div>
+          <div className="mt-1 text-lg sm:text-xl font-display font-extrabold font-mono-tabular break-all">
+            {fmtMoney(overviewSnapshots.allTimeTotal)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-300">
+            {fmtNum(expenses.length)} {t('expenses.exports.countLabel')}
+          </div>
+        </div>
+      </div>
+
+      {/* Daily / Weekly / Monthly / Custom Report Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1">
-          {(['daily', 'weekly', 'monthly'] as const).map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => setReportPeriod(p)}
-              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                reportPeriod === p
-                  ? 'bg-[#8B5CF6] text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              {t(`expenses.reports.${p}`)}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1">
+            {(['daily', 'weekly', 'monthly', 'custom'] as const).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setReportPeriod(p)}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  reportPeriod === p
+                    ? 'bg-[#8B5CF6] text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {t(`expenses.reports.${p}`)}
+              </button>
+            ))}
+          </div>
+          {reportPeriod === 'custom' && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                aria-label={t('expenses.filters.fromDate')}
+                value={customStartDate}
+                onChange={(e) => setCustomStartDate(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-mono"
+              />
+              <span className="text-xs text-slate-400">→</span>
+              <input
+                type="date"
+                aria-label={t('expenses.filters.toDate')}
+                value={customEndDate}
+                onChange={(e) => setCustomEndDate(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-mono"
+              />
+            </div>
+          )}
         </div>
         <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
           {periodReport.startDateIso === periodReport.endDateIso
             ? fmtDate(periodReport.startDateIso)
             : `${fmtDate(periodReport.startDateIso)} — ${fmtDate(periodReport.endDateIso)}`}
+          {periodReport.expenseChangePct !== null && (
+            <span
+              className={`ms-2 font-semibold ${
+                periodReport.expenseChangePct > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              ({periodReport.expenseChangePct > 0 ? '+' : ''}
+              {periodReport.expenseChangePct}%)
+            </span>
+          )}
         </div>
       </div>
 
@@ -829,23 +1134,88 @@ export function ExpensesPage() {
           </div>
         )}
 
-      {/* Major Category Breakdown & Trend Charts */}
-      {!workspaceDataLoading && periodReport.expenseCount > 0 && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <ModuleBarDistributionChart
-            module="finance"
-            title={t('expenses.reports.majorCategory')}
-            subtitle={fmtMoney(periodReport.totalExpenses)}
-            items={categoryChartItems}
-            emptyText={t('common.noData')}
-          />
-          <ModuleSparkBars
-            module="finance"
-            title={`${t(`expenses.reports.${reportPeriod}`)} · ${t('expenses.title')}`}
-            totalLabel={fmtMoney(periodReport.totalExpenses)}
-            points={trendChartPoints}
-            emptyText={t('common.noData')}
-          />
+      {/* Major Category Breakdown, Period Trend & 6-Month Income vs Expenses */}
+      {!workspaceDataLoading && (expenses.length > 0 || sales.length > 0) && (
+        <div className="space-y-4">
+          {periodReport.expenseCount > 0 && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <ModuleBarDistributionChart
+                module="finance"
+                title={t('expenses.reports.majorCategory')}
+                subtitle={fmtMoney(periodReport.totalExpenses)}
+                items={categoryChartItems}
+                emptyText={t('common.noData')}
+              />
+              <ModuleSparkBars
+                module="finance"
+                title={`${t(`expenses.reports.${reportPeriod}`)} · ${t('expenses.title')}`}
+                totalLabel={fmtMoney(periodReport.totalExpenses)}
+                points={trendChartPoints}
+                emptyText={t('common.noData')}
+              />
+            </div>
+          )}
+
+          {/* 6-Month Income vs Operating Expenses Trend */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-display font-bold text-[#101B35] dark:text-white">
+                {t('expenses.reports.monthlyTrendTitle')}
+              </h3>
+              <div className="flex items-center gap-3 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
+                  {t('expenses.reports.incomeShort')}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-violet-600" />
+                  {t('expenses.reports.operatingShort')}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
+                  {t('expenses.reports.stockShort')}
+                </span>
+              </div>
+            </div>
+            {(() => {
+              const maxBar = Math.max(
+                1,
+                ...monthlyTrend.map((m) =>
+                  Math.max(m.income, m.operatingExpenses, m.inventoryPurchases),
+                ),
+              );
+              return (
+                <div className="grid grid-cols-6 gap-2 sm:gap-3 pt-2 items-end h-36">
+                  {monthlyTrend.map((m) => (
+                    <div key={m.monthKey} className="flex flex-col items-center gap-1.5 h-full justify-end">
+                      <div className="w-full flex items-end justify-center gap-1 flex-1">
+                        <div
+                          title={`${m.label} · ${t('expenses.reports.incomeShort')}: ${fmtMoney(m.income)}`}
+                          className="w-2.5 sm:w-3.5 rounded-t bg-emerald-500 transition-all"
+                          style={{ height: `${m.income > 0 ? Math.max(6, (m.income / maxBar) * 100) : 2}%` }}
+                        />
+                        <div
+                          title={`${m.label} · ${t('expenses.reports.operatingShort')}: ${fmtMoney(m.operatingExpenses)}`}
+                          className="w-2.5 sm:w-3.5 rounded-t bg-violet-600 transition-all"
+                          style={{ height: `${m.operatingExpenses > 0 ? Math.max(6, (m.operatingExpenses / maxBar) * 100) : 2}%` }}
+                        />
+                        {m.inventoryPurchases > 0 && (
+                          <div
+                            title={`${m.label} · ${t('expenses.reports.stockShort')}: ${fmtMoney(m.inventoryPurchases)}`}
+                            className="w-2 sm:w-3 rounded-t bg-amber-500 transition-all"
+                            style={{ height: `${Math.max(6, (m.inventoryPurchases / maxBar) * 100)}%` }}
+                          />
+                        )}
+                      </div>
+                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        {m.label}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
         </div>
       )}
 
@@ -882,10 +1252,11 @@ export function ExpensesPage() {
             className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium"
           >
             <option value="all">{t('expenses.filters.allMethods')}</option>
-            <option value="cash">{t('sales.methods.cash')}</option>
-            <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
-            <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
-            <option value="card">{t('sales.methods.card')}</option>
+            {EXPENSE_PAYMENT_METHOD_OPTIONS.map((m) => (
+              <option key={m} value={m}>
+                {resolvePaymentMethodLabel(m)}
+              </option>
+            ))}
           </select>
           <select
             value={statusFilter}
@@ -974,7 +1345,96 @@ export function ExpensesPage() {
         </div>
       ) : (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_3px_rgba(16,27,53,0.03)]">
-          <div className="overflow-x-auto">
+          {/* Mobile-First Card List View */}
+          <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
+            {pagedExpenses.map((e) => {
+              const payStatus = e.paymentStatus || 'paid';
+              const isOverdue =
+                payStatus !== 'paid' && Boolean(e.dueDate && e.dueDate.slice(0, 10) < todayBizDate);
+              return (
+                <div key={e.id} className="p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-sm font-semibold text-[#101B35] dark:text-slate-100 flex flex-wrap items-center gap-1.5">
+                        <span className="truncate">{e.title}</span>
+                        {e.inputSource === 'receipt_scan' && <Camera className="w-3.5 h-3.5 text-violet-500 shrink-0" />}
+                        {e.inputSource === 'voice' && <Mic className="w-3.5 h-3.5 text-violet-500 shrink-0" />}
+                        {pendingRecordIds.has(e.id) && (
+                          <StatusBadge tone="warning">{t('offline.pendingSyncBadge')}</StatusBadge>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>{fmtDate(e.expenseDate)}{e.expenseTime ? ` · ${e.expenseTime}` : ''}</span>
+                        <span>·</span>
+                        <span>{resolvePaymentMethodLabel(e.paymentMethod)}</span>
+                        {e.vendor && (
+                          <>
+                            <span>·</span>
+                            <span className="truncate max-w-[140px]">{e.vendor}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-end shrink-0">
+                      <div className="text-base font-display font-extrabold font-mono-tabular text-[#101B35] dark:text-white">
+                        {fmtMoney(e.amount, e.currency)}
+                      </div>
+                      <StatusBadge tone="purple">{resolveCategoryLabel(e)}</StatusBadge>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <StatusBadge tone={payStatus === 'paid' ? 'success' : isOverdue ? 'danger' : 'warning'}>
+                      {payStatus === 'paid'
+                        ? t('smartAlerts.obligations.statusPaid')
+                        : payStatus === 'pending'
+                          ? t('smartAlerts.obligations.statusPending')
+                          : t('smartAlerts.obligations.statusUnpaid')}
+                    </StatusBadge>
+                    <div className="flex items-center gap-1">
+                      {e.receiptUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setViewingReceipt({ url: e.receiptUrl!, title: e.title })}
+                          className="p-2 rounded-lg text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-slate-800"
+                          title={t('expenses.receipt.viewReceipt')}
+                        >
+                          <ImageIcon className="w-4 h-4" />
+                        </button>
+                      )}
+                      {payStatus !== 'paid' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleQuickMarkPaid(e)}
+                          className="px-2.5 min-h-[34px] rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold disabled:opacity-50"
+                        >
+                          {t('smartAlerts.debtMonitor.markPaidBtn')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openEdit(e)}
+                        className="p-2 rounded-lg text-slate-500 hover:text-violet-700 hover:bg-violet-50 dark:hover:bg-slate-800"
+                        title={t('common.edit')}
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(e)}
+                        className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800"
+                        title={t('common.delete')}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-violet-50/50 dark:bg-slate-800/60 text-xs text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                 <tr>
@@ -1002,7 +1462,12 @@ export function ExpensesPage() {
                       }`}
                     >
                       <td className="py-3 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        <div>{fmtDate(e.expenseDate)}</div>
+                        <div>
+                          {fmtDate(e.expenseDate)}
+                          {e.expenseTime ? (
+                            <span className="ms-1.5 text-[11px] font-mono text-slate-400">{e.expenseTime}</span>
+                          ) : null}
+                        </div>
                         {e.dueDate && (
                           <div className="text-[11px] font-mono-tabular text-slate-400">
                             {t('smartAlerts.obligations.dueDateLabel')}: {fmtDate(e.dueDate)}
@@ -1033,7 +1498,7 @@ export function ExpensesPage() {
                         )}
                       </td>
                       <td className="py-3 px-4">
-                        <StatusBadge tone="purple">{t(`expenses.categories.${e.category}`)}</StatusBadge>
+                        <StatusBadge tone="purple">{resolveCategoryLabel(e)}</StatusBadge>
                       </td>
                       <td className="py-3 px-4">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1054,7 +1519,7 @@ export function ExpensesPage() {
                                 : t('smartAlerts.obligations.statusUnpaid')}
                           </StatusBadge>
                           <span className="text-xs text-slate-500 dark:text-slate-400">
-                            · {t(`sales.methods.${e.paymentMethod}`)}
+                            · {resolvePaymentMethodLabel(e.paymentMethod)}
                           </span>
                         </div>
                       </td>
@@ -1241,17 +1706,38 @@ export function ExpensesPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                {/* Optional Custom Category Tag */}
+                {customCategories.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('expenses.customCategories.pickerLabel')} ({t('common.optional')})
+                    </label>
+                    <select
+                      {...form.register('customCategoryLabel')}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                    >
+                      <option value="">{t('expenses.customCategories.noneOption')}</option>
+                      {customCategories.map((c) => (
+                        <option key={c.id} value={c.name}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-medium mb-1">{t('sales.paymentMethod')}</label>
                     <select
                       {...form.register('paymentMethod')}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
                     >
-                      <option value="cash">{t('sales.methods.cash')}</option>
-                      <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
-                      <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
-                      <option value="card">{t('sales.methods.card')}</option>
+                      {EXPENSE_PAYMENT_METHOD_OPTIONS.map((m) => (
+                        <option key={m} value={m}>
+                          {resolvePaymentMethodLabel(m)}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div>
@@ -1263,6 +1749,16 @@ export function ExpensesPage() {
                     <input
                       type="date"
                       {...form.register('expenseDate')}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {t('expenses.timeLabel')} ({t('common.optional')})
+                    </label>
+                    <input
+                      type="time"
+                      {...form.register('expenseTime')}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
                     />
                   </div>
@@ -1466,6 +1962,89 @@ export function ExpensesPage() {
         url={viewingReceipt?.url || null}
         title={viewingReceipt?.title}
         onClose={() => setViewingReceipt(null)}
+      />
+
+      {/* Custom Categories Manager Modal */}
+      {customCatsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden">
+            <div className={`h-1 w-full ${financeTheme.topBarClass}`} />
+            <div className="p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Tag className="w-4 h-4 text-violet-600" />
+                  <h2 className="text-base font-display font-semibold text-[#101B35] dark:text-white">
+                    {t('expenses.customCategories.title')}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCustomCatsOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={newCustomCatName}
+                  onChange={(e) => setNewCustomCatName(e.target.value)}
+                  placeholder={t('expenses.customCategories.placeholder')}
+                  className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
+                />
+                <button
+                  type="button"
+                  disabled={customCatBusy || !newCustomCatName.trim()}
+                  onClick={() => void handleCreateCustomCategory()}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 ${financeTheme.primaryBtn}`}
+                >
+                  {customCatBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : t('expenses.customCategories.addBtn')}
+                </button>
+              </div>
+              <div className="max-h-60 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
+                {customCategories.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-6">
+                    {t('expenses.customCategories.empty')}
+                  </p>
+                ) : (
+                  customCategories.map((c) => (
+                    <div key={c.id} className="py-2.5 flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium text-[#101B35] dark:text-slate-100">
+                        {c.name}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={customCatBusy}
+                        onClick={() => void handleDeleteCustomCategory(c.id)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-slate-800"
+                        title={t('common.delete')}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(duplicateConfirmValues)}
+        title={t('expenses.duplicate.title')}
+        description={t('expenses.duplicate.description', { match: duplicateMatchLabel })}
+        confirmLabel={t('expenses.duplicate.saveAnyway')}
+        cancelLabel={t('common.cancel')}
+        busy={busy}
+        onConfirm={() => {
+          if (duplicateConfirmValues) {
+            void performSave(duplicateConfirmValues);
+          }
+        }}
+        onCancel={() => setDuplicateConfirmValues(null)}
       />
 
       <ConfirmDialog

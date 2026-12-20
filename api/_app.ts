@@ -3559,8 +3559,22 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         const daily = computeExpensePeriodReport(expenses, mergedSales, incomes, 'daily', todayIso, effectiveTz);
         const weekly = computeExpensePeriodReport(expenses, mergedSales, incomes, 'weekly', todayIso, effectiveTz);
         const monthly = computeExpensePeriodReport(expenses, mergedSales, incomes, 'monthly', todayIso, effectiveTz);
+        const allTimeTotal = round2Local(
+          expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0),
+        );
+        const allTimeOperating = round2Local(
+          expenses
+            .filter((e) => String(e.category || '') !== 'inventory_purchase')
+            .reduce((sum, e) => sum + Number(e.amount || 0), 0),
+        );
         return {
-          note: 'Inventory purchases (category === inventory_purchase) are separated from operatingExpenses to avoid double counting with sales COGS.',
+          note: 'Inventory purchases (category === inventory_purchase) are separated from operatingExpenses to avoid double counting with sales COGS. Never invent figures or assume an automatic 16% tax deduction.',
+          allTime: {
+            totalExpenses: allTimeTotal,
+            operatingExpenses: allTimeOperating,
+            inventoryPurchases: round2Local(allTimeTotal - allTimeOperating),
+            count: expenses.length,
+          },
           today: {
             date: daily.startDateIso,
             totalExpenses: daily.totalExpenses,
@@ -3574,6 +3588,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             totalExpenses: weekly.totalExpenses,
             operatingExpenses: weekly.operatingExpenses,
             inventoryPurchases: weekly.inventoryPurchases,
+            previousTotalExpenses: weekly.previousTotalExpenses,
+            expenseChangePct: weekly.expenseChangePct,
             salesCogs: weekly.salesCogs,
             estimatedNetProfit: weekly.estimatedNetProfit,
             costReliability: weekly.costReliability,
@@ -3585,6 +3601,10 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             totalExpenses: monthly.totalExpenses,
             operatingExpenses: monthly.operatingExpenses,
             inventoryPurchases: monthly.inventoryPurchases,
+            previousTotalExpenses: monthly.previousTotalExpenses,
+            previousOperatingExpenses: monthly.previousOperatingExpenses,
+            expenseChangePct: monthly.expenseChangePct,
+            operatingChangePct: monthly.operatingChangePct,
             salesRevenue: monthly.salesRevenue,
             otherIncome: monthly.otherIncome,
             salesCogs: monthly.salesCogs,

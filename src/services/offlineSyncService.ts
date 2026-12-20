@@ -1221,6 +1221,8 @@ export async function createExpenseOfflineFirst(params: {
   reference?: string;
   currency?: SupportedCurrency;
   expenseDate: string;
+  expenseTime?: string;
+  customCategoryLabel?: string;
   dueDate?: string;
   paymentStatus?: Expense['paymentStatus'];
   obligationType?: Expense['obligationType'];
@@ -1286,6 +1288,10 @@ export async function createExpenseOfflineFirst(params: {
         reference: params.reference?.trim() ? clampStr(params.reference, 80) : undefined,
         currency: params.currency,
         expenseDate: params.expenseDate,
+        expenseTime: params.expenseTime?.trim() ? clampStr(params.expenseTime, 12) : undefined,
+        customCategoryLabel: params.customCategoryLabel?.trim()
+          ? clampStr(params.customCategoryLabel, 60)
+          : undefined,
         dueDate:
           params.dueDate && params.dueDate.trim().length >= 8
             ? clampStr(params.dueDate, 32)
@@ -1321,6 +1327,8 @@ export async function updateExpenseOfflineFirst(params: {
     paymentMethod: Expense['paymentMethod'];
     reference?: string;
     expenseDate: string;
+    expenseTime?: string;
+    customCategoryLabel?: string;
     dueDate?: string;
     paymentStatus?: Expense['paymentStatus'];
     obligationType?: Expense['obligationType'];
@@ -3391,12 +3399,16 @@ async function replaySingleOperationToFirestore(
           createdBy: ep.actorUid || resolvedActorUid,
           title: clampStr(ep.title, 140),
           category: ep.category,
+          ...(ep.customCategoryLabel?.trim()
+            ? { customCategoryLabel: clampStr(ep.customCategoryLabel, 60) }
+            : {}),
           amount: safeAmount,
           ...(ep.vendor ? { vendor: clampStr(ep.vendor, 120) } : {}),
           paymentMethod: ep.paymentMethod,
           ...(ep.reference ? { reference: clampStr(ep.reference, 80) } : {}),
           ...(ep.currency ? { currency: ep.currency } : {}),
           expenseDate: ep.expenseDate,
+          ...(ep.expenseTime?.trim() ? { expenseTime: clampStr(ep.expenseTime, 12) } : {}),
           ...(ep.dueDate && ep.dueDate.trim().length >= 8 ? { dueDate: clampStr(ep.dueDate, 32) } : {}),
           ...(ep.paymentStatus ? { paymentStatus: ep.paymentStatus } : {}),
           ...(ep.obligationType ? { obligationType: ep.obligationType } : {}),
@@ -3451,11 +3463,25 @@ async function replaySingleOperationToFirestore(
         cleanObj({
           title: clampStr(updates.title, 140),
           category: updates.category,
+          ...(updates.customCategoryLabel !== undefined
+            ? {
+                customCategoryLabel: updates.customCategoryLabel.trim()
+                  ? clampStr(updates.customCategoryLabel, 60)
+                  : deleteField(),
+              }
+            : {}),
           amount: Math.max(0.01, roundCurrency(updates.amount)),
           ...(updates.vendor !== undefined ? { vendor: clampStr(updates.vendor, 120) } : {}),
           paymentMethod: updates.paymentMethod,
           ...(updates.reference !== undefined ? { reference: clampStr(updates.reference, 80) } : {}),
           expenseDate: updates.expenseDate,
+          ...(updates.expenseTime !== undefined
+            ? {
+                expenseTime: updates.expenseTime.trim()
+                  ? clampStr(updates.expenseTime, 12)
+                  : deleteField(),
+              }
+            : {}),
           ...(updates.dueDate !== undefined
             ? {
                 dueDate:

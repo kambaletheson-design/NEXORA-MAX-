@@ -319,7 +319,26 @@ export type SubscriptionPlan = 'free' | 'starter' | 'professional' | 'enterprise
 
 export type PaymentMethod = 'cash' | 'mobile_money' | 'bank_transfer' | 'card' | 'credit';
 
-export type ExpensePaymentMethod = 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
+export type IncomePaymentMethod = 'cash' | 'mobile_money' | 'bank_transfer' | 'card';
+
+export type ExpensePaymentMethod =
+  | 'cash'
+  | 'bank_transfer'
+  | 'mpesa'
+  | 'tigo_pesa'
+  | 'mobile_money'
+  | 'card'
+  | 'other';
+
+export const EXPENSE_PAYMENT_METHOD_OPTIONS: ExpensePaymentMethod[] = [
+  'cash',
+  'bank_transfer',
+  'mpesa',
+  'tigo_pesa',
+  'mobile_money',
+  'card',
+  'other',
+];
 
 export type ExpensePaymentStatus = 'paid' | 'pending' | 'unpaid';
 
@@ -344,6 +363,7 @@ export type ExpenseCategory =
   | 'taxes_fees'
   | 'tax_payment'
   | 'licenses'
+  | 'packaging'
   | 'utilities'
   | 'equipment'
   | 'inventory_purchase'
@@ -362,6 +382,7 @@ export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   'repairs',
   'taxes',
   'licenses',
+  'packaging',
   'inventory_purchase',
   'equipment',
   'other',
@@ -384,6 +405,7 @@ export const ALL_EXPENSE_FILTER_CATEGORIES: ExpenseCategory[] = [
   'taxes_fees',
   'tax_payment',
   'licenses',
+  'packaging',
   'utilities',
   'equipment',
   'inventory_purchase',
@@ -800,12 +822,21 @@ export interface Income {
   source: IncomeSource;
   amount: number;
   payer?: string;
-  paymentMethod: ExpensePaymentMethod;
+  paymentMethod: IncomePaymentMethod;
   currency?: SupportedCurrency;
   incomeDate: string;
   notes?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface ExpenseCustomCategory {
+  id: string;
+  businessId: string;
+  ownerId: string;
+  createdBy: string;
+  name: string;
+  createdAt?: unknown;
 }
 
 export interface Expense {
@@ -815,12 +846,14 @@ export interface Expense {
   createdBy: string;
   title: string;
   category: ExpenseCategory;
+  customCategoryLabel?: string;
   amount: number;
   vendor?: string;
   paymentMethod: ExpensePaymentMethod;
   reference?: string;
   currency?: SupportedCurrency;
   expenseDate: string;
+  expenseTime?: string;
   dueDate?: string;
   paymentStatus?: ExpensePaymentStatus;
   obligationType?: ExpenseObligationType;
