@@ -58,12 +58,23 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cacheId: 'nexora-max-v2026-12-20',
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+          globIgnores: ['**/node_modules/**/*', 'firebase-messaging-sw.js', 'registerSW.js'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /^\/\.well-known\//, /^\/firebase-messaging-sw\.js$/],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/__\//,
+            /^\/\.well-known\//,
+            /^\/firebase-messaging-sw\.js$/,
+            /^\/sw\.js$/,
+            /^\/registerSW\.js$/,
+            /^\/manifest\.json$/,
+            /^\/manifest\.webmanifest$/,
+          ],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {

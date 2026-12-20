@@ -7,9 +7,10 @@ import { initialLanguageReady } from './lib/i18n';
 import { performanceMonitor } from './lib/performanceMonitor';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (refreshing) return;
+    if (!hadController || refreshing) return;
     refreshing = true;
     window.location.reload();
   });
@@ -21,11 +22,18 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
+      const checkForUpdate = () => {
+        if (navigator.onLine) {
           void registration.update();
         }
+      };
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          checkForUpdate();
+        }
       });
+      window.addEventListener('online', checkForUpdate);
+      window.setInterval(checkForUpdate, 30 * 60 * 1000);
     },
     onRegisterError(error) {
       console.warn('PWA service worker registration warning:', error);
