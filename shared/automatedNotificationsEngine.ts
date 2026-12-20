@@ -654,3 +654,197 @@ export function buildInstantEventNotification(
       };
   }
 }
+
+export interface ExpenseSummaryNotification {
+  id: string;
+  period: 'daily' | 'monthly';
+  reportDate: string; // YYYY-MM-DD for daily, YYYY-MM for monthly
+  category: 'expense_alert';
+  severity: 'info' | 'warning';
+  priority: 'low' | 'medium';
+  title: string;
+  message: string;
+  pushBody: string;
+  route: string;
+  fingerprint: string;
+}
+
+export function isMonthlyExpenseSummaryDue(params: {
+  enabled?: boolean;
+  timezone?: string;
+  lastSentMonth?: string;
+  now: Date;
+}): { due: boolean; monthKey: string; prevMonthKey: string } {
+  const clock = getLocalClockParts(params.now, params.timezone);
+  const [yStr, mStr, dStr] = clock.dateKey.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  const prevY = m === 1 ? y - 1 : y;
+  const prevM = m === 1 ? 12 : m - 1;
+  const prevMonthKey = `${prevY}-${String(prevM).padStart(2, '0')}`;
+  const monthKey = `${y}-${String(m).padStart(2, '0')}`;
+
+  if (params.enabled === false) {
+    return { due: false, monthKey, prevMonthKey };
+  }
+  if (d !== 1 || params.lastSentMonth === prevMonthKey) {
+    return { due: false, monthKey, prevMonthKey };
+  }
+  return { due: true, monthKey, prevMonthKey };
+}
+
+export function buildDailyExpenseSummary(input: {
+  businessId: string;
+  businessName: string;
+  currency: string;
+  language?: string;
+  reportDate: string; // YYYY-MM-DD
+  operatingExpenses: number;
+  inventoryPurchases: number;
+  expenseCount: number;
+  topCategoryLabel?: string | null;
+}): ExpenseSummaryNotification {
+  const lang = normalizeLang(input.language);
+  const id = `notif_${input.businessId}_daily_exp_${input.reportDate.replace(/-/g, '')}`;
+  const opStr = formatMoneyClean(input.operatingExpenses, input.currency);
+  const invStr = formatMoneyClean(input.inventoryPurchases, input.currency);
+  const biz = input.businessName || 'NEXORA';
+  const topCat = input.topCategoryLabel ? input.topCategoryLabel.trim() : '';
+
+  if (lang === 'sw') {
+    const body =
+      input.expenseCount === 0
+        ? `Hakuna matumizi yaliyorekodiwa leo (${input.reportDate}).`
+        : `Matumizi ya uendeshaji: ${opStr}${input.inventoryPurchases > 0 ? ` | Mzigo: ${invStr}` : ''} (${input.expenseCount} rekodi)${topCat ? `. Kubwa: ${topCat}.` : '.'}`;
+    return {
+      id,
+      period: 'daily',
+      reportDate: input.reportDate,
+      category: 'expense_alert',
+      severity: 'info',
+      priority: 'low',
+      title: `Muhtasari wa Matumizi ya Leo · ${biz}`,
+      message: body,
+      pushBody: body,
+      route: '/expenses',
+      fingerprint: id,
+    };
+  }
+  if (lang === 'fr') {
+    const body =
+      input.expenseCount === 0
+        ? `Aucune dépense enregistrée aujourd'hui (${input.reportDate}).`
+        : `Charges d'exploitation : ${opStr}${input.inventoryPurchases > 0 ? ` | Stock : ${invStr}` : ''} (${input.expenseCount} entrées)${topCat ? `. Majeure : ${topCat}.` : '.'}`;
+    return {
+      id,
+      period: 'daily',
+      reportDate: input.reportDate,
+      category: 'expense_alert',
+      severity: 'info',
+      priority: 'low',
+      title: `Résumé des dépenses du jour · ${biz}`,
+      message: body,
+      pushBody: body,
+      route: '/expenses',
+      fingerprint: id,
+    };
+  }
+  const body =
+    input.expenseCount === 0
+      ? `No expenses recorded today (${input.reportDate}).`
+      : `Operating expenses: ${opStr}${input.inventoryPurchases > 0 ? ` | Inventory purchases: ${invStr}` : ''} (${input.expenseCount} entries)${topCat ? `. Top category: ${topCat}.` : '.'}`;
+  return {
+    id,
+    period: 'daily',
+    reportDate: input.reportDate,
+    category: 'expense_alert',
+    severity: 'info',
+    priority: 'low',
+    title: `Daily Expense Summary · ${biz}`,
+    message: body,
+    pushBody: body,
+    route: '/expenses',
+    fingerprint: id,
+  };
+}
+
+export function buildMonthlyExpenseSummary(input: {
+  businessId: string;
+  businessName: string;
+  currency: string;
+  language?: string;
+  monthKey: string; // YYYY-MM
+  operatingExpenses: number;
+  inventoryPurchases: number;
+  expenseCount: number;
+  topCategoryLabel?: string | null;
+  topCategoryAmount?: number;
+}): ExpenseSummaryNotification {
+  const lang = normalizeLang(input.language);
+  const id = `notif_${input.businessId}_monthly_exp_${input.monthKey.replace(/-/g, '')}`;
+  const opStr = formatMoneyClean(input.operatingExpenses, input.currency);
+  const invStr = formatMoneyClean(input.inventoryPurchases, input.currency);
+  const biz = input.businessName || 'NEXORA';
+  const topDetail =
+    input.topCategoryLabel && Number(input.topCategoryAmount || 0) > 0
+      ? `${input.topCategoryLabel} (${formatMoneyClean(Number(input.topCategoryAmount), input.currency)})`
+      : input.topCategoryLabel || '';
+
+  if (lang === 'sw') {
+    const body =
+      input.expenseCount === 0
+        ? `Hakuna matumizi yaliyorekodiwa kwa mwezi ${input.monthKey}.`
+        : `Mwezi ${input.monthKey} — Uendeshaji: ${opStr}${input.inventoryPurchases > 0 ? ` | Manunuzi ya mzigo: ${invStr}` : ''} (${input.expenseCount} rekodi)${topDetail ? `. Sehemu kubwa: ${topDetail}.` : '.'}`;
+    return {
+      id,
+      period: 'monthly',
+      reportDate: input.monthKey,
+      category: 'expense_alert',
+      severity: 'info',
+      priority: 'medium',
+      title: `Muhtasari wa Matumizi ya Mwezi ${input.monthKey} · ${biz}`,
+      message: body,
+      pushBody: body,
+      route: '/expenses',
+      fingerprint: id,
+    };
+  }
+  if (lang === 'fr') {
+    const body =
+      input.expenseCount === 0
+        ? `Aucune dépense enregistrée pour ${input.monthKey}.`
+        : `${input.monthKey} — Exploitation : ${opStr}${input.inventoryPurchases > 0 ? ` | Achats stock : ${invStr}` : ''} (${input.expenseCount} entrées)${topDetail ? `. Catégorie majeure : ${topDetail}.` : '.'}`;
+    return {
+      id,
+      period: 'monthly',
+      reportDate: input.monthKey,
+      category: 'expense_alert',
+      severity: 'info',
+      priority: 'medium',
+      title: `Résumé mensuel des dépenses ${input.monthKey} · ${biz}`,
+      message: body,
+      pushBody: body,
+      route: '/expenses',
+      fingerprint: id,
+    };
+  }
+  const body =
+    input.expenseCount === 0
+      ? `No expenses recorded for ${input.monthKey}.`
+      : `${input.monthKey} — Operating: ${opStr}${input.inventoryPurchases > 0 ? ` | Inventory purchases: ${invStr}` : ''} (${input.expenseCount} entries)${topDetail ? `. Top category: ${topDetail}.` : '.'}`;
+  return {
+    id,
+    period: 'monthly',
+    reportDate: input.monthKey,
+    category: 'expense_alert',
+    severity: 'info',
+    priority: 'medium',
+    title: `Monthly Expense Summary ${input.monthKey} · ${biz}`,
+    message: body,
+    pushBody: body,
+    route: '/expenses',
+    fingerprint: id,
+  };
+}
+

@@ -653,6 +653,9 @@ export interface OfflineExpensePayload {
   paymentStatus?: ExpensePaymentStatus;
   obligationType?: ExpenseObligationType;
   notes?: string;
+  receiptUrl?: string;
+  receiptPublicId?: string;
+  inputSource?: Expense['inputSource'];
   actorUid?: string;
   updates?: Partial<Expense>;
 }
@@ -1148,6 +1151,9 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
           ...(ep.paymentStatus ? { paymentStatus: ep.paymentStatus } : {}),
           ...(ep.obligationType ? { obligationType: ep.obligationType } : {}),
           notes: ep.notes,
+          ...(ep.receiptUrl ? { receiptUrl: ep.receiptUrl } : {}),
+          ...(ep.receiptPublicId ? { receiptPublicId: ep.receiptPublicId } : {}),
+          ...(ep.inputSource ? { inputSource: ep.inputSource } : {}),
           createdAt: op.recordedOfflineAtIso,
           updatedAt: op.recordedOfflineAtIso,
         };

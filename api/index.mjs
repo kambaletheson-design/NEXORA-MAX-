@@ -4,7 +4,7 @@ import crypto7 from "node:crypto";
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { GoogleGenAI as GoogleGenAI2, ThinkingLevel, Type } from "@google/genai";
 
 // shared/dailyReportCalculator.ts
 var DEFAULT_DAILY_NOTIFICATION_TIME = "07:00";
@@ -3541,6 +3541,535 @@ function buildInstantEventNotification(input) {
         message: (input.detail || "").trim() || (lang === "sw" ? `Kuna tukio muhimu linalohitaji umakini wako katika ${biz}.` : lang === "fr" ? `Un \xE9v\xE9nement important requiert votre attention dans ${biz}.` : `An important activity requires your attention in ${biz}.`)
       };
   }
+}
+function isMonthlyExpenseSummaryDue(params) {
+  const clock = getLocalClockParts(params.now, params.timezone);
+  const [yStr, mStr, dStr] = clock.dateKey.split("-");
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  const prevY = m === 1 ? y - 1 : y;
+  const prevM = m === 1 ? 12 : m - 1;
+  const prevMonthKey = `${prevY}-${String(prevM).padStart(2, "0")}`;
+  const monthKey = `${y}-${String(m).padStart(2, "0")}`;
+  if (params.enabled === false) {
+    return { due: false, monthKey, prevMonthKey };
+  }
+  if (d !== 1 || params.lastSentMonth === prevMonthKey) {
+    return { due: false, monthKey, prevMonthKey };
+  }
+  return { due: true, monthKey, prevMonthKey };
+}
+function buildDailyExpenseSummary(input) {
+  const lang = normalizeLang(input.language);
+  const id = `notif_${input.businessId}_daily_exp_${input.reportDate.replace(/-/g, "")}`;
+  const opStr = formatMoneyClean(input.operatingExpenses, input.currency);
+  const invStr = formatMoneyClean(input.inventoryPurchases, input.currency);
+  const biz = input.businessName || "NEXORA";
+  const topCat = input.topCategoryLabel ? input.topCategoryLabel.trim() : "";
+  if (lang === "sw") {
+    const body2 = input.expenseCount === 0 ? `Hakuna matumizi yaliyorekodiwa leo (${input.reportDate}).` : `Matumizi ya uendeshaji: ${opStr}${input.inventoryPurchases > 0 ? ` | Mzigo: ${invStr}` : ""} (${input.expenseCount} rekodi)${topCat ? `. Kubwa: ${topCat}.` : "."}`;
+    return {
+      id,
+      period: "daily",
+      reportDate: input.reportDate,
+      category: "expense_alert",
+      severity: "info",
+      priority: "low",
+      title: `Muhtasari wa Matumizi ya Leo \xB7 ${biz}`,
+      message: body2,
+      pushBody: body2,
+      route: "/expenses",
+      fingerprint: id
+    };
+  }
+  if (lang === "fr") {
+    const body2 = input.expenseCount === 0 ? `Aucune d\xE9pense enregistr\xE9e aujourd'hui (${input.reportDate}).` : `Charges d'exploitation : ${opStr}${input.inventoryPurchases > 0 ? ` | Stock : ${invStr}` : ""} (${input.expenseCount} entr\xE9es)${topCat ? `. Majeure : ${topCat}.` : "."}`;
+    return {
+      id,
+      period: "daily",
+      reportDate: input.reportDate,
+      category: "expense_alert",
+      severity: "info",
+      priority: "low",
+      title: `R\xE9sum\xE9 des d\xE9penses du jour \xB7 ${biz}`,
+      message: body2,
+      pushBody: body2,
+      route: "/expenses",
+      fingerprint: id
+    };
+  }
+  const body = input.expenseCount === 0 ? `No expenses recorded today (${input.reportDate}).` : `Operating expenses: ${opStr}${input.inventoryPurchases > 0 ? ` | Inventory purchases: ${invStr}` : ""} (${input.expenseCount} entries)${topCat ? `. Top category: ${topCat}.` : "."}`;
+  return {
+    id,
+    period: "daily",
+    reportDate: input.reportDate,
+    category: "expense_alert",
+    severity: "info",
+    priority: "low",
+    title: `Daily Expense Summary \xB7 ${biz}`,
+    message: body,
+    pushBody: body,
+    route: "/expenses",
+    fingerprint: id
+  };
+}
+function buildMonthlyExpenseSummary(input) {
+  const lang = normalizeLang(input.language);
+  const id = `notif_${input.businessId}_monthly_exp_${input.monthKey.replace(/-/g, "")}`;
+  const opStr = formatMoneyClean(input.operatingExpenses, input.currency);
+  const invStr = formatMoneyClean(input.inventoryPurchases, input.currency);
+  const biz = input.businessName || "NEXORA";
+  const topDetail = input.topCategoryLabel && Number(input.topCategoryAmount || 0) > 0 ? `${input.topCategoryLabel} (${formatMoneyClean(Number(input.topCategoryAmount), input.currency)})` : input.topCategoryLabel || "";
+  if (lang === "sw") {
+    const body2 = input.expenseCount === 0 ? `Hakuna matumizi yaliyorekodiwa kwa mwezi ${input.monthKey}.` : `Mwezi ${input.monthKey} \u2014 Uendeshaji: ${opStr}${input.inventoryPurchases > 0 ? ` | Manunuzi ya mzigo: ${invStr}` : ""} (${input.expenseCount} rekodi)${topDetail ? `. Sehemu kubwa: ${topDetail}.` : "."}`;
+    return {
+      id,
+      period: "monthly",
+      reportDate: input.monthKey,
+      category: "expense_alert",
+      severity: "info",
+      priority: "medium",
+      title: `Muhtasari wa Matumizi ya Mwezi ${input.monthKey} \xB7 ${biz}`,
+      message: body2,
+      pushBody: body2,
+      route: "/expenses",
+      fingerprint: id
+    };
+  }
+  if (lang === "fr") {
+    const body2 = input.expenseCount === 0 ? `Aucune d\xE9pense enregistr\xE9e pour ${input.monthKey}.` : `${input.monthKey} \u2014 Exploitation : ${opStr}${input.inventoryPurchases > 0 ? ` | Achats stock : ${invStr}` : ""} (${input.expenseCount} entr\xE9es)${topDetail ? `. Cat\xE9gorie majeure : ${topDetail}.` : "."}`;
+    return {
+      id,
+      period: "monthly",
+      reportDate: input.monthKey,
+      category: "expense_alert",
+      severity: "info",
+      priority: "medium",
+      title: `R\xE9sum\xE9 mensuel des d\xE9penses ${input.monthKey} \xB7 ${biz}`,
+      message: body2,
+      pushBody: body2,
+      route: "/expenses",
+      fingerprint: id
+    };
+  }
+  const body = input.expenseCount === 0 ? `No expenses recorded for ${input.monthKey}.` : `${input.monthKey} \u2014 Operating: ${opStr}${input.inventoryPurchases > 0 ? ` | Inventory purchases: ${invStr}` : ""} (${input.expenseCount} entries)${topDetail ? `. Top category: ${topDetail}.` : "."}`;
+  return {
+    id,
+    period: "monthly",
+    reportDate: input.monthKey,
+    category: "expense_alert",
+    severity: "info",
+    priority: "medium",
+    title: `Monthly Expense Summary ${input.monthKey} \xB7 ${biz}`,
+    message: body,
+    pushBody: body,
+    route: "/expenses",
+    fingerprint: id
+  };
+}
+
+// shared/expenseEngine.ts
+var ALL_EXPENSE_CATEGORIES = [
+  "rent",
+  "salaries",
+  "payroll",
+  "electricity",
+  "water",
+  "internet",
+  "transport",
+  "fuel",
+  "advertising",
+  "marketing",
+  "supplies",
+  "repairs",
+  "taxes",
+  "taxes_fees",
+  "tax_payment",
+  "licenses",
+  "utilities",
+  "equipment",
+  "inventory_purchase",
+  "other"
+];
+var ALLOWED_RECEIPT_MIME_TYPES = [
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp"
+];
+var MAX_RECEIPT_SIZE_BYTES = 8 * 1024 * 1024;
+function isInventoryPurchaseCategory(category) {
+  return category === "inventory_purchase";
+}
+function normalizeExpenseCategory(raw) {
+  const value = String(raw || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (ALL_EXPENSE_CATEGORIES.includes(value)) {
+    return value;
+  }
+  if (/^(kodi|kodi_ya_duka|loyer|office_rent|shop_rent)$/.test(value)) return "rent";
+  if (/^(mshahara|mishahara|salary|wage|wages|salaire|salaires)$/.test(value)) return "salaries";
+  if (/^(umeme|luku|electric|power|electricite|électricité)$/.test(value)) return "electricity";
+  if (/^(maji|eau|water_bill)$/.test(value)) return "water";
+  if (/^(intaneti|wifi|data|bundle|bando|broadband|telecom)$/.test(value)) return "internet";
+  if (/^(usafiri|nauli|boda|delivery|shipping|freight|logistics)$/.test(value)) return "transport";
+  if (/^(mafuta|petrol|diesel|fuel|carburant|gasoline)$/.test(value)) return "fuel";
+  if (/^(matangazo|ads|promo|promotion|publicite|publicité)$/.test(value)) return "advertising";
+  if (/^(vifaa|supplies|stationery|consumables|fournitures|packaging|mifuko)$/.test(value)) return "supplies";
+  if (/^(ukarabati|matengenezo|repair|maintenance|reparation|réparation)$/.test(value)) return "repairs";
+  if (/^(kodi_ya_serikali|ushuru|tra|vat|tax|impot|impôt|impots)$/.test(value)) return "taxes";
+  if (/^(leseni|license|licence|permit|permis|brela|business_license)$/.test(value)) return "licenses";
+  if (/^(mzigo|manunuzi|stock|inventory|purchase|achats)$/.test(value)) return "inventory_purchase";
+  if (/^(mashine|equipment|equipement|équipement|tools|hardware)$/.test(value)) return "equipment";
+  return "other";
+}
+function validateReceiptUpload(mimeType, sizeBytes) {
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+    return { valid: false, reason: "empty" };
+  }
+  const normalizedMime = String(mimeType || "").trim().toLowerCase();
+  if (!ALLOWED_RECEIPT_MIME_TYPES.includes(normalizedMime)) {
+    return { valid: false, reason: "unsupported_type" };
+  }
+  if (sizeBytes > MAX_RECEIPT_SIZE_BYTES) {
+    return { valid: false, reason: "too_large" };
+  }
+  return { valid: true };
+}
+function safeTimestampToDateKey(explicitDate, fallbackCreatedAt, timezone = "Africa/Dar_es_Salaam") {
+  if (typeof explicitDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(explicitDate.trim())) {
+    return explicitDate.trim().slice(0, 10);
+  }
+  let parsed = null;
+  if (fallbackCreatedAt && typeof fallbackCreatedAt === "object" && "toDate" in fallbackCreatedAt && typeof fallbackCreatedAt.toDate === "function") {
+    parsed = fallbackCreatedAt.toDate();
+  } else if (typeof fallbackCreatedAt === "string" && fallbackCreatedAt.trim()) {
+    const d = new Date(fallbackCreatedAt);
+    if (!Number.isNaN(d.getTime())) parsed = d;
+  }
+  if (!parsed || Number.isNaN(parsed.getTime())) return null;
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).format(parsed);
+  } catch {
+    return parsed.toISOString().slice(0, 10);
+  }
+}
+function getLocalDateKey(now = /* @__PURE__ */ new Date(), timezone = "Africa/Dar_es_Salaam") {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit"
+    }).format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+function shiftDateKey(dateKey, deltaDays) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+function getPeriodRange(period, anchorDateIso) {
+  const clean = /^\d{4}-\d{2}-\d{2}$/.test(anchorDateIso) ? anchorDateIso : (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const [y, m, d] = clean.split("-").map(Number);
+  if (period === "daily") {
+    return { startDateIso: clean, endDateIso: clean };
+  }
+  if (period === "weekly") {
+    const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+    const dayOfWeek = dt.getUTCDay();
+    const daysSinceMonday = (dayOfWeek + 6) % 7;
+    const startDateIso = shiftDateKey(clean, -daysSinceMonday);
+    const endDateIso = shiftDateKey(startDateIso, 6);
+    return { startDateIso, endDateIso };
+  }
+  const lastDay = new Date(Date.UTC(y, m || 1, 0)).getUTCDate();
+  const mm = String(m || 1).padStart(2, "0");
+  return {
+    startDateIso: `${y}-${mm}-01`,
+    endDateIso: `${y}-${mm}-${String(lastDay).padStart(2, "0")}`
+  };
+}
+function buildTrendDateKeys(period, startDateIso, endDateIso) {
+  const keys = [];
+  if (period === "daily") {
+    for (let i = -6; i <= 0; i++) {
+      keys.push(shiftDateKey(endDateIso, i));
+    }
+    return keys;
+  }
+  let cursor = startDateIso;
+  let guard = 0;
+  while (cursor <= endDateIso && guard < 35) {
+    keys.push(cursor);
+    cursor = shiftDateKey(cursor, 1);
+    guard += 1;
+  }
+  return keys;
+}
+function computeExpensePeriodReport(expenses, sales = [], otherIncomes = [], period = "monthly", anchorDateIso, timezone = "Africa/Dar_es_Salaam") {
+  const effectiveAnchor = anchorDateIso && /^\d{4}-\d{2}-\d{2}/.test(anchorDateIso) ? anchorDateIso.slice(0, 10) : getLocalDateKey(/* @__PURE__ */ new Date(), timezone);
+  const { startDateIso, endDateIso } = getPeriodRange(period, effectiveAnchor);
+  let totalExpenses = 0;
+  let operatingExpenses = 0;
+  let inventoryPurchases = 0;
+  let expenseCount = 0;
+  let operatingCount = 0;
+  let inventoryPurchaseCount = 0;
+  const byCategory = /* @__PURE__ */ new Map();
+  const trendMap = /* @__PURE__ */ new Map();
+  const trendKeys = buildTrendDateKeys(period, startDateIso, endDateIso);
+  for (const key of trendKeys) {
+    trendMap.set(key, { operating: 0, inventoryPurchase: 0 });
+  }
+  for (const exp of expenses) {
+    const amount = Number(exp.amount || 0);
+    if (!Number.isFinite(amount) || amount < 0) continue;
+    const dateKey = safeTimestampToDateKey(exp.expenseDate, exp.createdAt, timezone);
+    if (!dateKey) continue;
+    const cat = normalizeExpenseCategory(exp.category);
+    const isInv = isInventoryPurchaseCategory(cat);
+    const bucket = trendMap.get(dateKey);
+    if (bucket) {
+      if (isInv) bucket.inventoryPurchase += amount;
+      else bucket.operating += amount;
+    }
+    if (dateKey < startDateIso || dateKey > endDateIso) continue;
+    totalExpenses += amount;
+    expenseCount += 1;
+    if (isInv) {
+      inventoryPurchases += amount;
+      inventoryPurchaseCount += 1;
+    } else {
+      operatingExpenses += amount;
+      operatingCount += 1;
+    }
+    const prev = byCategory.get(cat) || { total: 0, count: 0 };
+    byCategory.set(cat, { total: prev.total + amount, count: prev.count + 1 });
+  }
+  let salesRevenue = 0;
+  let salesCogs = 0;
+  let salesCount = 0;
+  let salesWithMissingCost = 0;
+  for (const sale of sales) {
+    if (sale.status === "cancelled" || sale.status === "refunded" || sale.status === "voided") {
+      continue;
+    }
+    const dateKey = safeTimestampToDateKey(sale.saleDate, sale.createdAt, timezone);
+    if (!dateKey || dateKey < startDateIso || dateKey > endDateIso) continue;
+    const rev = Number(sale.totalAmount || 0);
+    if (!Number.isFinite(rev) || rev < 0) continue;
+    salesRevenue += rev;
+    salesCount += 1;
+    const rawCost = sale.totalCost !== void 0 ? Number(sale.totalCost) : sale.costOfGoodsSold !== void 0 ? Number(sale.costOfGoodsSold) : sale.cogs !== void 0 ? Number(sale.cogs) : NaN;
+    if (sale.hasMissingCost || !Number.isFinite(rawCost) || rawCost < 0) {
+      salesWithMissingCost += 1;
+    } else {
+      salesCogs += rawCost;
+    }
+  }
+  let otherIncome = 0;
+  for (const inc of otherIncomes) {
+    const dateKey = safeTimestampToDateKey(inc.incomeDate || inc.date, inc.createdAt, timezone);
+    if (!dateKey || dateKey < startDateIso || dateKey > endDateIso) continue;
+    const amt = Number(inc.amount || 0);
+    if (Number.isFinite(amt) && amt > 0) otherIncome += amt;
+  }
+  const totalIncome = salesRevenue + otherIncome;
+  const costReliability = salesCount === 0 ? "no_sales" : salesWithMissingCost > 0 ? "missing" : "complete";
+  const estimatedNetProfit = costReliability === "missing" ? null : totalIncome - salesCogs - operatingExpenses;
+  const categoryBreakdown = Array.from(byCategory.entries()).map(([category, data]) => {
+    const isInv = isInventoryPurchaseCategory(category);
+    return {
+      category,
+      total: data.total,
+      count: data.count,
+      shareOfAllPct: totalExpenses > 0 ? Math.round(data.total / totalExpenses * 1e3) / 10 : 0,
+      shareOfOperatingPct: !isInv && operatingExpenses > 0 ? Math.round(data.total / operatingExpenses * 1e3) / 10 : 0,
+      isInventoryPurchase: isInv
+    };
+  }).sort((a, b) => b.total - a.total);
+  const majorOperatingCategory = categoryBreakdown.find((c) => !c.isInventoryPurchase) || null;
+  const trendBuckets = trendKeys.map((key) => {
+    const data = trendMap.get(key) || { operating: 0, inventoryPurchase: 0 };
+    return {
+      key,
+      label: key.slice(5),
+      // MM-DD
+      operating: data.operating,
+      inventoryPurchase: data.inventoryPurchase,
+      total: data.operating + data.inventoryPurchase
+    };
+  });
+  return {
+    period,
+    startDateIso,
+    endDateIso,
+    timezone,
+    totalExpenses,
+    operatingExpenses,
+    inventoryPurchases,
+    expenseCount,
+    operatingCount,
+    inventoryPurchaseCount,
+    salesRevenue,
+    otherIncome,
+    totalIncome,
+    salesCogs,
+    salesCount,
+    salesWithMissingCost,
+    costReliability,
+    estimatedNetProfit,
+    operatingBalanceWithoutCogs: totalIncome - operatingExpenses,
+    majorOperatingCategory,
+    categoryBreakdown,
+    trendBuckets
+  };
+}
+var SWAHILI_NUMBER_WORDS = {
+  moja: 1,
+  mbili: 2,
+  tatu: 3,
+  nne: 4,
+  tano: 5,
+  sita: 6,
+  saba: 7,
+  nane: 8,
+  tisa: 9,
+  kumi: 10,
+  ishirini: 20,
+  thelathini: 30,
+  arobaini: 40,
+  hamsini: 50,
+  sitini: 60,
+  sabini: 70,
+  themanini: 80,
+  tisini: 90
+};
+function parseSpokenAmount(text) {
+  const lower = text.toLowerCase().replace(/,/g, "");
+  const kMatch = lower.match(/\b(\d+(?:\.\d+)?)\s*(k|elfu)\b/);
+  if (kMatch) {
+    return Math.round(Number(kMatch[1]) * 1e3);
+  }
+  const mMatch = lower.match(/\b(\d+(?:\.\d+)?)\s*(m|milioni|million)\b/);
+  if (mMatch) {
+    return Math.round(Number(mMatch[1]) * 1e6);
+  }
+  const swElfu = lower.match(/\belfu\s+([a-z]+)(?:\s+na\s+([a-z]+))?\b/);
+  if (swElfu) {
+    const first = SWAHILI_NUMBER_WORDS[swElfu[1]];
+    const second = swElfu[2] ? SWAHILI_NUMBER_WORDS[swElfu[2]] || 0 : 0;
+    if (first) return (first + second) * 1e3;
+  }
+  const lakiNum = lower.match(/\blaki\s+(\d+(?:\.\d+)?)\b/);
+  if (lakiNum) {
+    return Math.round(Number(lakiNum[1]) * 1e5);
+  }
+  const lakiWord = lower.match(/\blaki\s+([a-z]+)\b/);
+  if (lakiWord && SWAHILI_NUMBER_WORDS[lakiWord[1]]) {
+    return SWAHILI_NUMBER_WORDS[lakiWord[1]] * 1e5;
+  }
+  const numericMatches = [...lower.matchAll(/\b(\d{2,10}(?:\.\d{1,2})?)\b/g)].map((m) => Number(m[1])).filter((n) => Number.isFinite(n) && n > 0);
+  if (numericMatches.length > 0) {
+    const nonYear = numericMatches.find((n) => n < 1900 || n > 2100);
+    return nonYear ?? numericMatches[0];
+  }
+  return null;
+}
+function parseKiswahiliVoiceExpenseFallback(transcript, defaultCurrency = "TZS", todayIso) {
+  const clean = String(transcript || "").trim();
+  const lower = clean.toLowerCase();
+  const expenseDate = todayIso && /^\d{4}-\d{2}-\d{2}$/.test(todayIso) ? todayIso : getLocalDateKey(/* @__PURE__ */ new Date(), "Africa/Dar_es_Salaam");
+  let category = "other";
+  if (/\b(umeme|luku|tanesco|electric|electricity|power|électricit|electricit)\b/.test(lower)) {
+    category = "electricity";
+  } else if (/\b(maji|dawasa|water|eau)\b/.test(lower)) {
+    category = "water";
+  } else if (/\b(intaneti|internet|wifi|bando|bundle|data|airtel|vodacom|tigo|halotel)\b/.test(lower)) {
+    category = "internet";
+  } else if (/\b(mafuta|petrol|diesel|fuel|carburant|shell|totalenergies|oryx|puma)\b/.test(lower)) {
+    category = "fuel";
+  } else if (/\b(kodi ya duka|kodi ya nyumba|pango|rent|loyer)\b/.test(lower)) {
+    category = "rent";
+  } else if (/\b(kodi ya serikali|tra|vat|tax|taxes|ushuru|impôt|impot)\b/.test(lower)) {
+    category = "taxes";
+  } else if (/\b(leseni|license|licence|permit|permis|brela)\b/.test(lower)) {
+    category = "licenses";
+  } else if (/\b(mshahara|mishahara|salary|salaries|payroll|wages|salaire|salaires)\b/.test(lower)) {
+    category = "salaries";
+  } else if (/\b(matangazo|advertising|marketing|ads|promo|publicité|publicite|facebook|instagram|tiktok)\b/.test(lower)) {
+    category = "advertising";
+  } else if (/\b(usafiri|nauli|transport|bodaboda|boda|uber|bolt|taxi|delivery|courier)\b/.test(lower)) {
+    category = "transport";
+  } else if (/\b(ukarabati|matengenezo|repair|repairs|maintenance|fundi|réparation|reparation)\b/.test(lower)) {
+    category = "repairs";
+  } else if (/\b(vifaa|stationery|supplies|mifuko|packaging|fournitures)\b/.test(lower)) {
+    category = "supplies";
+  } else if (/\b(mzigo|manunuzi ya mzigo|inventory|stock purchase|achats stock)\b/.test(lower)) {
+    category = "inventory_purchase";
+  } else if (/\b(mashine|equipment|équipement|equipement)\b/.test(lower)) {
+    category = "equipment";
+  } else if (/\bkodi\b/.test(lower)) {
+    category = "rent";
+  }
+  let paymentMethod = "cash";
+  if (/\b(m-?pesa|mpesa|tigo ?pesa|airtel ?money|halo ?pesa|mixx|mobile money|simu|lipa namba)\b/.test(lower)) {
+    paymentMethod = "mobile_money";
+  } else if (/\b(benki|bank|crdb|nmb|nbc|equity|transfer|virement|banque)\b/.test(lower)) {
+    paymentMethod = "bank_transfer";
+  } else if (/\b(kadi|card|visa|mastercard|carte)\b/.test(lower)) {
+    paymentMethod = "card";
+  } else if (/\b(mkopo|deni|credit|crédit)\b/.test(lower)) {
+    paymentMethod = "credit";
+  }
+  const amount = parseSpokenAmount(clean);
+  let resolvedDate = expenseDate;
+  if (/\b(jana|yesterday|hier)\b/.test(lower)) {
+    resolvedDate = shiftDateKey(expenseDate, -1);
+  }
+  const defaultTitles = {
+    rent: "Kodi / Rent",
+    salaries: "Mishahara / Salaries",
+    payroll: "Payroll",
+    electricity: "Umeme / Electricity",
+    water: "Maji / Water",
+    internet: "Intaneti / Internet",
+    transport: "Usafiri / Transport",
+    fuel: "Mafuta / Fuel",
+    advertising: "Matangazo / Advertising",
+    marketing: "Marketing",
+    supplies: "Vifaa / Supplies",
+    repairs: "Ukarabati / Repairs",
+    taxes: "Kodi ya Serikali / Taxes",
+    taxes_fees: "Taxes & Fees",
+    tax_payment: "Tax Payment",
+    licenses: "Leseni / Licenses",
+    utilities: "Utilities",
+    equipment: "Equipment",
+    inventory_purchase: "Manunuzi ya Mzigo / Inventory Purchase",
+    other: "Matumizi / Expense"
+  };
+  return {
+    title: clean.length > 0 && clean.length <= 80 ? clean : defaultTitles[category],
+    amount,
+    category,
+    paymentMethod,
+    vendor: "",
+    expenseDate: resolvedDate,
+    currency: defaultCurrency || "TZS",
+    notes: clean,
+    confidence: amount !== null && category !== "other" ? "medium" : "low",
+    needsConfirmation: true,
+    source: "voice"
+  };
 }
 
 // shared/salesAggregation.ts
@@ -15810,6 +16339,338 @@ function registerHqRoutes(app, ctx) {
   });
 }
 
+// api/_expenseRoutes.ts
+import { GoogleGenAI } from "@google/genai";
+import { z as z4 } from "zod";
+var EXPENSE_PAYMENT_METHODS = ["cash", "mobile_money", "bank_transfer", "card"];
+var scanRequestSchema = z4.object({
+  businessId: z4.string().min(1).max(120),
+  imageBase64: z4.string().min(20).max(12e6),
+  mimeType: z4.string().min(3).max(64),
+  currency: z4.string().min(3).max(6).optional(),
+  language: z4.string().min(2).max(10).optional(),
+  todayDate: z4.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
+});
+var voiceParseRequestSchema = z4.object({
+  businessId: z4.string().min(1).max(120),
+  transcript: z4.string().min(2).max(1e3),
+  currency: z4.string().min(3).max(6).optional(),
+  language: z4.string().min(2).max(10).optional(),
+  todayDate: z4.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
+});
+var EXPENSE_DRAFT_JSON_SCHEMA = {
+  type: "object",
+  properties: {
+    title: {
+      type: "string",
+      description: "Concise expense title/description extracted from the receipt or voice command."
+    },
+    amount: {
+      type: ["number", "null"],
+      description: "Total numeric expense amount as printed/spoken. Return null if unclear."
+    },
+    category: {
+      type: "string",
+      enum: [...ALL_EXPENSE_CATEGORIES],
+      description: "Best matching NEXORA business expense category."
+    },
+    vendor: {
+      type: "string",
+      description: "Supplier, merchant, utility company, or payee name if present, else empty string."
+    },
+    expenseDate: {
+      type: ["string", "null"],
+      description: "ISO date YYYY-MM-DD if clearly stated, else null."
+    },
+    paymentMethod: {
+      type: "string",
+      enum: [...EXPENSE_PAYMENT_METHODS],
+      description: "Payment method inferred from receipt or command."
+    },
+    reference: {
+      type: "string",
+      description: "Receipt number, invoice number, or M-Pesa/transaction reference if present."
+    },
+    currency: {
+      type: ["string", "null"],
+      description: "3-letter ISO currency code if clearly printed/spoken, else null."
+    },
+    notes: {
+      type: "string",
+      description: "Brief line-item summary or helpful note without inventing facts."
+    },
+    confidence: {
+      type: "string",
+      enum: ["high", "medium", "low"],
+      description: "Confidence level in the extracted fields."
+    }
+  },
+  required: ["title", "amount", "category", "vendor", "paymentMethod", "notes", "confidence"]
+};
+function sanitizeBase64Payload(raw) {
+  const idx = raw.indexOf(",");
+  const stripped = raw.startsWith("data:") && idx > 0 ? raw.slice(idx + 1) : raw;
+  return stripped.replace(/\s+/g, "");
+}
+function estimateBase64Bytes(cleanB64) {
+  const padding = cleanB64.endsWith("==") ? 2 : cleanB64.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor(cleanB64.length * 3 / 4) - padding);
+}
+function normalizePaymentMethod(raw) {
+  const s = String(raw || "").toLowerCase();
+  if (s === "mobile_money" || s === "mpesa" || s === "m-pesa") return "mobile_money";
+  if (s === "bank_transfer" || s === "bank") return "bank_transfer";
+  if (s === "card") return "card";
+  return "cash";
+}
+function buildConfirmedDraftFromJson(parsed, defaults) {
+  const rawAmt = parsed.amount;
+  const amount = typeof rawAmt === "number" && Number.isFinite(rawAmt) && rawAmt > 0 ? rawAmt : null;
+  const rawDate = typeof parsed.expenseDate === "string" ? parsed.expenseDate.trim() : "";
+  const expenseDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : defaults.todayDate;
+  const rawCurrency = typeof parsed.currency === "string" ? parsed.currency.trim().toUpperCase() : "";
+  const currency = /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : defaults.currency;
+  const rawConfidence = String(parsed.confidence || "medium").toLowerCase();
+  const confidence = rawConfidence === "high" || rawConfidence === "low" ? rawConfidence : "medium";
+  const category = normalizeExpenseCategory(
+    typeof parsed.category === "string" ? parsed.category : "other"
+  );
+  return {
+    title: String(parsed.title || "").trim().slice(0, 140) || "Expense",
+    amount,
+    category,
+    paymentMethod: normalizePaymentMethod(parsed.paymentMethod),
+    vendor: String(parsed.vendor || "").trim().slice(0, 120),
+    expenseDate,
+    currency,
+    reference: String(parsed.reference || "").trim().slice(0, 80) || void 0,
+    notes: String(parsed.notes || defaults.fallbackNotes || "").trim().slice(0, 500),
+    confidence: amount === null ? "low" : confidence,
+    needsConfirmation: true,
+    source: defaults.source
+  };
+}
+function createGenAiClient(apiKey) {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build"
+      }
+    }
+  });
+}
+async function extractBearerAndAuthorize(req, res, ctx, businessId) {
+  const authHeader = String(req.headers.authorization || "");
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!token) {
+    res.status(401).json({ errorCode: "UNAUTHORIZED", error: "Authentication required." });
+    return null;
+  }
+  const account = await ctx.verifyFirebaseIdToken(token);
+  if (!account || account.disabled) {
+    res.status(401).json({ errorCode: "UNAUTHORIZED", error: "Invalid or expired session token." });
+    return null;
+  }
+  if (!account.emailVerified) {
+    res.status(403).json({ errorCode: "EMAIL_NOT_VERIFIED", error: "Verified email required." });
+    return null;
+  }
+  const perm = await ctx.verifyBusinessMemberPermission(
+    ctx.firestoreBase,
+    token,
+    account.uid,
+    businessId,
+    "finance"
+  );
+  if (!perm.ok) {
+    res.status(perm.status || 403).json({
+      errorCode: "FORBIDDEN",
+      error: perm.error || "You do not have permission to record expenses for this business."
+    });
+    return null;
+  }
+  return { uid: account.uid, ownerId: perm.ownerId || account.uid };
+}
+function registerExpenseRoutes(app, ctx) {
+  app.post("/api/ai/expense-scan", async (req, res) => {
+    const parsedBody = scanRequestSchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      res.status(400).json({
+        errorCode: "INVALID_REQUEST",
+        error: "Valid businessId, mimeType, and receipt imageBase64 are required."
+      });
+      return;
+    }
+    const { businessId, imageBase64, mimeType, currency, language, todayDate } = parsedBody.data;
+    const cleanB64 = sanitizeBase64Payload(imageBase64);
+    const estimatedBytes = estimateBase64Bytes(cleanB64);
+    const check = validateReceiptUpload(mimeType, estimatedBytes);
+    if (!check.valid) {
+      const msg = check.reason === "too_large" ? `Receipt image exceeds maximum allowed size (${Math.round(MAX_RECEIPT_SIZE_BYTES / (1024 * 1024))} MB).` : "Only JPEG, PNG, and WebP receipt images are supported.";
+      res.status(400).json({ errorCode: "INVALID_RECEIPT_IMAGE", error: msg });
+      return;
+    }
+    const auth = await extractBearerAndAuthorize(req, res, ctx, businessId);
+    if (!auth) return;
+    const apiKeys = ctx.getGeminiApiKeys();
+    if (!apiKeys.length) {
+      res.status(503).json({
+        errorCode: "AI_NOT_CONFIGURED",
+        error: "Receipt scanning requires a configured Gemini API key on the server."
+      });
+      return;
+    }
+    const safeCurrency = (currency || "TZS").toUpperCase();
+    const safeToday = todayDate || getLocalDateKey(/* @__PURE__ */ new Date(), "Africa/Dar_es_Salaam");
+    const langHint = language === "sw" ? "Kiswahili" : language === "fr" ? "French" : "English";
+    const prompt = [
+      `Extract structured business expense details from this receipt image.`,
+      `Reply with JSON strictly matching the schema.`,
+      `Write title and notes concisely in ${langHint} (keeping printed vendor names/references intact).`,
+      `Business default currency: ${safeCurrency}. Today's date: ${safeToday}.`,
+      `STRICT RULES:`,
+      `- Extract ONLY facts visibly printed on the receipt.`,
+      `- If the total amount is illegible or missing, set amount to null and confidence to "low".`,
+      `- NEVER invent or guess numbers, vendors, or receipt numbers.`,
+      `- Categorize accurately using one of: ${ALL_EXPENSE_CATEGORIES.join(", ")}.`,
+      `- Use "inventory_purchase" only if the receipt clearly shows goods/stock bought for resale.`
+    ].join("\n");
+    try {
+      const ai = createGenAiClient(apiKeys[0]);
+      const normalizedMime = mimeType.toLowerCase() === "image/jpg" ? "image/jpeg" : mimeType.toLowerCase();
+      const interaction = await ai.interactions.create({
+        model: "gemini-helium",
+        store: false,
+        input: [
+          { type: "text", text: prompt },
+          {
+            type: "image",
+            data: cleanB64,
+            mime_type: normalizedMime
+          }
+        ],
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: EXPENSE_DRAFT_JSON_SCHEMA
+        }
+      });
+      const rawText = (interaction.output_text || "").trim();
+      if (!rawText) {
+        res.status(502).json({
+          errorCode: "AI_EMPTY_RESPONSE",
+          error: "Could not read details from this receipt image. Please retry with a clearer photo or enter manually."
+        });
+        return;
+      }
+      const jsonObj = JSON.parse(rawText);
+      const extracted = buildConfirmedDraftFromJson(jsonObj, {
+        currency: safeCurrency,
+        todayDate: safeToday,
+        source: "receipt_scan"
+      });
+      res.json({
+        ok: true,
+        needsConfirmation: true,
+        usedFallback: false,
+        model: "gemini-helium",
+        extracted
+      });
+    } catch (err) {
+      console.error("[expense-scan] AI extraction error:", err instanceof Error ? err.message : err);
+      res.status(502).json({
+        errorCode: "RECEIPT_SCAN_FAILED",
+        error: "Unable to extract receipt details right now. Please try a clearer image or enter the expense manually."
+      });
+    }
+  });
+  app.post("/api/ai/expense-parse-voice", async (req, res) => {
+    const parsedBody = voiceParseRequestSchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      res.status(400).json({
+        errorCode: "INVALID_REQUEST",
+        error: "Valid businessId and spoken transcript are required."
+      });
+      return;
+    }
+    const { businessId, transcript, currency, language, todayDate } = parsedBody.data;
+    const auth = await extractBearerAndAuthorize(req, res, ctx, businessId);
+    if (!auth) return;
+    const safeCurrency = (currency || "TZS").toUpperCase();
+    const safeToday = todayDate || getLocalDateKey(/* @__PURE__ */ new Date(), "Africa/Dar_es_Salaam");
+    const langHint = language === "sw" ? "Kiswahili" : language === "fr" ? "French" : "English";
+    const apiKeys = ctx.getGeminiApiKeys();
+    if (!apiKeys.length) {
+      const fallback = parseKiswahiliVoiceExpenseFallback(transcript, safeCurrency, safeToday);
+      res.json({
+        ok: true,
+        needsConfirmation: true,
+        usedFallback: true,
+        model: "deterministic_parser",
+        extracted: fallback
+      });
+      return;
+    }
+    const prompt = [
+      `Parse this spoken business expense command into structured JSON strictly matching the schema.`,
+      `Spoken command (may be in Kiswahili, English, or French): "${transcript}"`,
+      `Write title and notes in ${langHint}. Business default currency: ${safeCurrency}. Today's date: ${safeToday}.`,
+      `Understand Kiswahili numbers and phrasing (e.g., "elfu hamsini" = 50000, "laki mbili" = 200000, "jana" = yesterday, "LUKU/umeme" = electricity, "maji" = water, "kodi ya duka" = rent, "mshahara" = salaries, "mafuta" = fuel, "matangazo" = advertising, "leseni" = licenses, "ukarabati" = repairs, "mzigo" = inventory_purchase, "M-Pesa/Tigo Pesa/Airtel Money" = mobile_money).`,
+      `If no amount is spoken, set amount to null and confidence to "low". NEVER fabricate amounts.`
+    ].join("\n");
+    try {
+      const ai = createGenAiClient(apiKeys[0]);
+      const interaction = await ai.interactions.create({
+        model: "gemini-helium",
+        store: false,
+        input: prompt,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: EXPENSE_DRAFT_JSON_SCHEMA
+        }
+      });
+      const rawText = (interaction.output_text || "").trim();
+      if (!rawText) {
+        const fallback = parseKiswahiliVoiceExpenseFallback(transcript, safeCurrency, safeToday);
+        res.json({
+          ok: true,
+          needsConfirmation: true,
+          usedFallback: true,
+          model: "deterministic_parser",
+          extracted: fallback
+        });
+        return;
+      }
+      const jsonObj = JSON.parse(rawText);
+      const extracted = buildConfirmedDraftFromJson(jsonObj, {
+        currency: safeCurrency,
+        todayDate: safeToday,
+        source: "voice",
+        fallbackNotes: transcript
+      });
+      res.json({
+        ok: true,
+        needsConfirmation: true,
+        usedFallback: false,
+        model: "gemini-helium",
+        extracted
+      });
+    } catch (err) {
+      console.warn("[expense-parse-voice] Falling back to deterministic parser:", err instanceof Error ? err.message : err);
+      const fallback = parseKiswahiliVoiceExpenseFallback(transcript, safeCurrency, safeToday);
+      res.json({
+        ok: true,
+        needsConfirmation: true,
+        usedFallback: true,
+        model: "deterministic_parser",
+        extracted: fallback
+      });
+    }
+  });
+}
+
 // api/_app.ts
 var DEFAULT_FIREBASE_CONFIG = {
   projectId: "nexora-max",
@@ -15915,7 +16776,7 @@ function resolveVertexOverrideFlag() {
 }
 function buildGeminiClientForKey(apiKey, mode = "developer") {
   const useVertex = mode === "vertex";
-  return new GoogleGenAI({
+  return new GoogleGenAI2({
     apiKey,
     vertexai: useVertex,
     httpOptions: {
@@ -17094,7 +17955,7 @@ function createApiApp(options) {
         financial_analysis: "Perform a comprehensive Financial Analysis covering gross margin, operating expense ratio, cash collection efficiency, debt exposure, and profitability recommendations.",
         sales_predictions: "Generate Sales Predictions & Demand Trends based strictly on recorded sales velocity, top-performing SKUs, average order value, and period duration\u2014without inventing figures.",
         stock_predictions: "Generate Stock Predictions & Reorder Priorities by comparing current stock levels against units sold and minimum stock thresholds, quantifying stock cost vs retail value.",
-        expense_audit: "Audit operating expense categories and purchase volume relative to revenue and gross profit, highlighting key cost drivers and savings levers.",
+        expense_audit: "Audit expenseIntelligence and operating expense categories separately from inventory_purchase (stock purchases) and sales COGS so costs are never double-counted. Identify the major operating expense categories, daily/weekly/monthly totals, and concrete savings actions strictly from saved data.",
         custom_query: `Answer or translate insights for the user's question directly in ${targetLanguage} using the authorized metrics: "${userPrompt}"`
       };
       const selectedTask = taskInstructions[reportType] || taskInstructions.daily_brief;
@@ -18319,6 +19180,46 @@ Respond in ${targetLanguage}.`,
         profitMarginPct: net7d !== null && rev7d > 0 ? round2Local(net7d / rev7d * 100) : null,
         topProductsByUnits: Array.from(prod7dMap.values()).sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue).slice(0, 5)
       },
+      expenseIntelligence: (() => {
+        const daily = computeExpensePeriodReport(expenses, mergedSales, incomes, "daily", todayIso, effectiveTz);
+        const weekly = computeExpensePeriodReport(expenses, mergedSales, incomes, "weekly", todayIso, effectiveTz);
+        const monthly = computeExpensePeriodReport(expenses, mergedSales, incomes, "monthly", todayIso, effectiveTz);
+        return {
+          note: "Inventory purchases (category === inventory_purchase) are separated from operatingExpenses to avoid double counting with sales COGS.",
+          today: {
+            date: daily.startDateIso,
+            totalExpenses: daily.totalExpenses,
+            operatingExpenses: daily.operatingExpenses,
+            inventoryPurchases: daily.inventoryPurchases,
+            count: daily.expenseCount,
+            topCategory: daily.majorOperatingCategory?.category ?? null
+          },
+          currentWeek: {
+            range: `${weekly.startDateIso}..${weekly.endDateIso}`,
+            totalExpenses: weekly.totalExpenses,
+            operatingExpenses: weekly.operatingExpenses,
+            inventoryPurchases: weekly.inventoryPurchases,
+            salesCogs: weekly.salesCogs,
+            estimatedNetProfit: weekly.estimatedNetProfit,
+            costReliability: weekly.costReliability,
+            majorOperatingCategory: weekly.majorOperatingCategory,
+            topCategories: weekly.categoryBreakdown.slice(0, 6)
+          },
+          currentMonth: {
+            range: `${monthly.startDateIso}..${monthly.endDateIso}`,
+            totalExpenses: monthly.totalExpenses,
+            operatingExpenses: monthly.operatingExpenses,
+            inventoryPurchases: monthly.inventoryPurchases,
+            salesRevenue: monthly.salesRevenue,
+            otherIncome: monthly.otherIncome,
+            salesCogs: monthly.salesCogs,
+            estimatedNetProfit: monthly.estimatedNetProfit,
+            costReliability: monthly.costReliability,
+            majorOperatingCategory: monthly.majorOperatingCategory,
+            topCategories: monthly.categoryBreakdown.slice(0, 8)
+          }
+        };
+      })(),
       weeklyCycle: {
         timezone: WEEKLY_CYCLE_TIMEZONE,
         currentWeek: {
@@ -19511,6 +20412,155 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           }
           prefDateUpdates.lastEveningSentDate = { stringValue: localClock.dateKey };
           prefMaskPaths.push("lastEveningSentDate");
+          const expAlertsEnabled = !pref.categories || pref.categories.expenseAlerts !== false;
+          if (expAlertsEnabled) {
+            const dailyExpReport = computeExpensePeriodReport(
+              bizExpensesList,
+              mergedSales,
+              bizIncomesList,
+              "daily",
+              localClock.dateKey,
+              effectiveTimezone
+            );
+            const dailyExpNotif = buildDailyExpenseSummary({
+              businessId,
+              businessName: effectiveBizName,
+              currency: effectiveCurrency,
+              language: effectiveLang,
+              reportDate: localClock.dateKey,
+              operatingExpenses: dailyExpReport.operatingExpenses,
+              inventoryPurchases: dailyExpReport.inventoryPurchases,
+              expenseCount: dailyExpReport.expenseCount,
+              topCategoryLabel: dailyExpReport.majorOperatingCategory?.category ?? null
+            });
+            if (!existingNotifMap.has(dailyExpNotif.id) && dailyExpReport.expenseCount > 0) {
+              writes.push({
+                update: {
+                  name: `${baseDocPath}/business_notifications/${dailyExpNotif.id}`,
+                  fields: toFirestoreValue({
+                    id: dailyExpNotif.id,
+                    ownerId,
+                    businessId,
+                    businessName: effectiveBizName,
+                    reportId,
+                    reportDate: dailyExpNotif.reportDate,
+                    reportPeriod: `daily_exp:${dailyExpNotif.reportDate}`,
+                    category: dailyExpNotif.category,
+                    severity: dailyExpNotif.severity,
+                    priority: dailyExpNotif.priority,
+                    status: "active",
+                    title: dailyExpNotif.title,
+                    message: dailyExpNotif.message,
+                    route: dailyExpNotif.route,
+                    fingerprint: dailyExpNotif.fingerprint,
+                    isRead: false,
+                    pushDelivered: false
+                  }).mapValue.fields
+                },
+                updateTransforms: [
+                  { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+                  { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }
+                ]
+              });
+              briefingPushCandidates.push({
+                id: dailyExpNotif.id,
+                ownerId,
+                businessId,
+                businessName: effectiveBizName,
+                reportId,
+                reportDate: dailyExpNotif.reportDate,
+                category: dailyExpNotif.category,
+                severity: dailyExpNotif.severity,
+                priority: dailyExpNotif.priority,
+                title: dailyExpNotif.title,
+                message: dailyExpNotif.message,
+                route: dailyExpNotif.route,
+                isRead: false,
+                pushDelivered: false,
+                pushBodyOverride: dailyExpNotif.pushBody,
+                fingerprint: dailyExpNotif.fingerprint
+              });
+            }
+          }
+        }
+        const monthlyExpDue = isMonthlyExpenseSummaryDue({
+          enabled: !pref.categories || pref.categories.expenseAlerts !== false,
+          timezone: effectiveTimezone,
+          lastSentMonth: typeof pref.lastMonthlyExpenseSummaryMonth === "string" ? pref.lastMonthlyExpenseSummaryMonth : void 0,
+          now
+        });
+        if (monthlyExpDue.due && !quietActive) {
+          const prevAnchor = `${monthlyExpDue.prevMonthKey}-15`;
+          const monthlyExpReport = computeExpensePeriodReport(
+            bizExpensesList,
+            mergedSales,
+            bizIncomesList,
+            "monthly",
+            prevAnchor,
+            effectiveTimezone
+          );
+          const monthlyExpNotif = buildMonthlyExpenseSummary({
+            businessId,
+            businessName: effectiveBizName,
+            currency: effectiveCurrency,
+            language: effectiveLang,
+            monthKey: monthlyExpDue.prevMonthKey,
+            operatingExpenses: monthlyExpReport.operatingExpenses,
+            inventoryPurchases: monthlyExpReport.inventoryPurchases,
+            expenseCount: monthlyExpReport.expenseCount,
+            topCategoryLabel: monthlyExpReport.majorOperatingCategory?.category ?? null,
+            topCategoryAmount: monthlyExpReport.majorOperatingCategory?.total ?? 0
+          });
+          if (!existingNotifMap.has(monthlyExpNotif.id) && monthlyExpReport.expenseCount > 0) {
+            writes.push({
+              update: {
+                name: `${baseDocPath}/business_notifications/${monthlyExpNotif.id}`,
+                fields: toFirestoreValue({
+                  id: monthlyExpNotif.id,
+                  ownerId,
+                  businessId,
+                  businessName: effectiveBizName,
+                  reportId,
+                  reportDate: `${monthlyExpDue.prevMonthKey}-01`,
+                  reportPeriod: `monthly_exp:${monthlyExpDue.prevMonthKey}`,
+                  category: monthlyExpNotif.category,
+                  severity: monthlyExpNotif.severity,
+                  priority: monthlyExpNotif.priority,
+                  status: "active",
+                  title: monthlyExpNotif.title,
+                  message: monthlyExpNotif.message,
+                  route: monthlyExpNotif.route,
+                  fingerprint: monthlyExpNotif.fingerprint,
+                  isRead: false,
+                  pushDelivered: false
+                }).mapValue.fields
+              },
+              updateTransforms: [
+                { fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" },
+                { fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }
+              ]
+            });
+            briefingPushCandidates.push({
+              id: monthlyExpNotif.id,
+              ownerId,
+              businessId,
+              businessName: effectiveBizName,
+              reportId,
+              reportDate: `${monthlyExpDue.prevMonthKey}-01`,
+              category: monthlyExpNotif.category,
+              severity: monthlyExpNotif.severity,
+              priority: monthlyExpNotif.priority,
+              title: monthlyExpNotif.title,
+              message: monthlyExpNotif.message,
+              route: monthlyExpNotif.route,
+              isRead: false,
+              pushDelivered: false,
+              pushBodyOverride: monthlyExpNotif.pushBody,
+              fingerprint: monthlyExpNotif.fingerprint
+            });
+          }
+          prefDateUpdates.lastMonthlyExpenseSummaryMonth = { stringValue: monthlyExpDue.prevMonthKey };
+          prefMaskPaths.push("lastMonthlyExpenseSummaryMonth");
         }
         if (prefMaskPaths.length > 0) {
           writes.push({
@@ -22088,6 +23138,12 @@ ${JSON.stringify(compactBrain).slice(0, 14e3)}`,
       verifyFirebaseIdToken,
       mintAdminAccessToken: sharedMintAdminToken,
       decodeFirestoreFields
+    });
+    registerExpenseRoutes(app, {
+      firestoreBase,
+      verifyFirebaseIdToken,
+      verifyBusinessMemberPermission,
+      getGeminiApiKeys: getResolvedGeminiApiKeys
     });
   }
   app.use((err, _req, res, _next) => {

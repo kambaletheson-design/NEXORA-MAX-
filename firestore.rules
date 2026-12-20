@@ -596,17 +596,25 @@ service cloud.firestore {
       allow delete: if canBizDelete();
     }
 
+    function isValidExpenseCat(c) {
+      return c in ['rent', 'salaries', 'payroll', 'electricity', 'water', 'internet', 'transport', 'fuel', 'advertising', 'marketing', 'supplies', 'repairs', 'taxes', 'taxes_fees', 'tax_payment', 'licenses', 'utilities', 'equipment', 'inventory_purchase', 'other'];
+    }
+
     match /expenses/{expenseId} {
       allow read: if canBizRead2('finance', 'reports');
       allow create: if isVerifiedUser()
         && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'amount', 'paymentMethod', 'expenseDate', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'currency', 'expenseDate', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'currency', 'expenseDate', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'receiptUrl', 'receiptPublicId', 'inputSource', 'createdAt', 'updatedAt'])
         && incoming().id == expenseId && isValidId(expenseId)
-        && incoming().category in ['inventory_purchase', 'rent', 'utilities', 'payroll', 'transport', 'marketing', 'equipment', 'taxes_fees', 'tax_payment', 'other']
+        && isValidExpenseCat(incoming().category)
         && isNum(incoming().amount) && incoming().amount > 0
         && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card']
+        && (!('inputSource' in incoming()) || incoming().inputSource in ['manual', 'receipt_scan', 'voice'])
         && canBizCreate('finance');
-      allow update: if isVerifiedUser() && canBizUpdate('finance', ['title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'expenseDate', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'updatedAt']) && isNum(incoming().amount) && incoming().amount > 0;
+      allow update: if isVerifiedUser()
+        && canBizUpdate('finance', ['title', 'category', 'amount', 'vendor', 'paymentMethod', 'reference', 'expenseDate', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'receiptUrl', 'receiptPublicId', 'inputSource', 'updatedAt'])
+        && isValidExpenseCat(incoming().category)
+        && isNum(incoming().amount) && incoming().amount > 0;
       allow delete: if canBizDelete();
     }
 

@@ -1225,6 +1225,9 @@ export async function createExpenseOfflineFirst(params: {
   paymentStatus?: Expense['paymentStatus'];
   obligationType?: Expense['obligationType'];
   notes?: string;
+  receiptUrl?: string;
+  receiptPublicId?: string;
+  inputSource?: Expense['inputSource'];
   clientTxId?: string;
   liveCommitFn: (expenseId: string) => Promise<void>;
 }): Promise<OfflineMutationResult> {
@@ -1290,6 +1293,9 @@ export async function createExpenseOfflineFirst(params: {
         paymentStatus: params.paymentStatus,
         obligationType: params.obligationType,
         notes: params.notes?.trim() ? clampStr(params.notes, 500) : undefined,
+        receiptUrl: params.receiptUrl?.trim() ? clampStr(params.receiptUrl, 600) : undefined,
+        receiptPublicId: params.receiptPublicId?.trim() ? clampStr(params.receiptPublicId, 240) : undefined,
+        inputSource: params.inputSource,
         actorUid: scopeActorUid,
       },
       status: 'pending',
@@ -1319,6 +1325,9 @@ export async function updateExpenseOfflineFirst(params: {
     paymentStatus?: Expense['paymentStatus'];
     obligationType?: Expense['obligationType'];
     notes?: string;
+    receiptUrl?: string;
+    receiptPublicId?: string;
+    inputSource?: Expense['inputSource'];
   };
   actorUid: string;
   clientTxId?: string;
@@ -3392,6 +3401,9 @@ async function replaySingleOperationToFirestore(
           ...(ep.paymentStatus ? { paymentStatus: ep.paymentStatus } : {}),
           ...(ep.obligationType ? { obligationType: ep.obligationType } : {}),
           ...(ep.notes ? { notes: clampStr(ep.notes, 500) } : {}),
+          ...(ep.receiptUrl ? { receiptUrl: clampStr(ep.receiptUrl, 600) } : {}),
+          ...(ep.receiptPublicId ? { receiptPublicId: clampStr(ep.receiptPublicId, 240) } : {}),
+          ...(ep.inputSource ? { inputSource: ep.inputSource } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }),
@@ -3455,6 +3467,21 @@ async function replaySingleOperationToFirestore(
           ...(updates.paymentStatus !== undefined ? { paymentStatus: updates.paymentStatus } : {}),
           ...(updates.obligationType !== undefined ? { obligationType: updates.obligationType } : {}),
           ...(updates.notes !== undefined ? { notes: clampStr(updates.notes, 500) } : {}),
+          ...(updates.receiptUrl !== undefined
+            ? {
+                receiptUrl: updates.receiptUrl.trim()
+                  ? clampStr(updates.receiptUrl, 600)
+                  : deleteField(),
+              }
+            : {}),
+          ...(updates.receiptPublicId !== undefined
+            ? {
+                receiptPublicId: updates.receiptPublicId.trim()
+                  ? clampStr(updates.receiptPublicId, 240)
+                  : deleteField(),
+              }
+            : {}),
+          ...(updates.inputSource !== undefined ? { inputSource: updates.inputSource } : {}),
           updatedAt: serverTimestamp(),
         }),
       );

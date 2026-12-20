@@ -325,28 +325,68 @@ export type ExpensePaymentStatus = 'paid' | 'pending' | 'unpaid';
 
 export type ExpenseObligationType = 'rent' | 'loan' | 'supplier' | 'tax' | 'utility' | 'other';
 
+export type ExpenseInputSource = 'manual' | 'receipt_scan' | 'voice';
+
 export type ExpenseCategory =
-  | 'inventory_purchase'
   | 'rent'
-  | 'utilities'
+  | 'salaries'
   | 'payroll'
+  | 'electricity'
+  | 'water'
+  | 'internet'
   | 'transport'
+  | 'fuel'
+  | 'advertising'
   | 'marketing'
-  | 'equipment'
+  | 'supplies'
+  | 'repairs'
+  | 'taxes'
   | 'taxes_fees'
   | 'tax_payment'
+  | 'licenses'
+  | 'utilities'
+  | 'equipment'
+  | 'inventory_purchase'
   | 'other';
 
 export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
-  'inventory_purchase',
   'rent',
-  'utilities',
-  'payroll',
+  'salaries',
+  'electricity',
+  'water',
+  'internet',
   'transport',
-  'marketing',
+  'fuel',
+  'advertising',
+  'supplies',
+  'repairs',
+  'taxes',
+  'licenses',
+  'inventory_purchase',
   'equipment',
+  'other',
+];
+
+export const ALL_EXPENSE_FILTER_CATEGORIES: ExpenseCategory[] = [
+  'rent',
+  'salaries',
+  'payroll',
+  'electricity',
+  'water',
+  'internet',
+  'transport',
+  'fuel',
+  'advertising',
+  'marketing',
+  'supplies',
+  'repairs',
+  'taxes',
   'taxes_fees',
   'tax_payment',
+  'licenses',
+  'utilities',
+  'equipment',
+  'inventory_purchase',
   'other',
 ];
 
@@ -785,6 +825,9 @@ export interface Expense {
   paymentStatus?: ExpensePaymentStatus;
   obligationType?: ExpenseObligationType;
   notes?: string;
+  receiptUrl?: string;
+  receiptPublicId?: string;
+  inputSource?: ExpenseInputSource;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

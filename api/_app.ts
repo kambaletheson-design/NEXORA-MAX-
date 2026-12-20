@@ -41,18 +41,22 @@ import {
   ALL_INSTANT_EVENT_TYPES,
   DEFAULT_EVENING_TIME,
   DEFAULT_MORNING_TIME,
+  buildDailyExpenseSummary,
   buildEveningSummary,
   buildInstantEventNotification,
+  buildMonthlyExpenseSummary,
   buildMorningBriefing,
   getLocalClockParts,
   isDailySlotDue,
   isInstantEventEnabled,
+  isMonthlyExpenseSummaryDue,
   isQuietHoursActive,
   shiftIsoDate,
   type InstantEventType,
   type InstantEventsConfig,
   type QuietHoursConfig,
 } from '../shared/automatedNotificationsEngine.js';
+import { computeExpensePeriodReport } from '../shared/expenseEngine.js';
 import { mergeSalesRecords, resolveSaleDateKey } from '../shared/salesAggregation.js';
 import { buildMessagingFcmNotification } from '../shared/messagingEngine.js';
 import { validateMarketplaceUploadRequest } from '../shared/marketplaceEngine.js';
@@ -152,6 +156,9 @@ import {
 import {
   registerHqRoutes,
 } from './_hqRoutes.js';
+import {
+  registerExpenseRoutes,
+} from './_expenseRoutes.js';
 
 interface FirebaseConfigFile {
   projectId: string;
@@ -2100,7 +2107,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         stock_predictions:
           'Generate Stock Predictions & Reorder Priorities by comparing current stock levels against units sold and minimum stock thresholds, quantifying stock cost vs retail value.',
         expense_audit:
-          'Audit operating expense categories and purchase volume relative to revenue and gross profit, highlighting key cost drivers and savings levers.',
+          'Audit expenseIntelligence and operating expense categories separately from inventory_purchase (stock purchases) and sales COGS so costs are never double-counted. Identify the major operating expense categories, daily/weekly/monthly totals, and concrete savings actions strictly from saved data.',
         custom_query: `Answer or translate insights for the user's question directly in ${targetLanguage} using the authorized metrics: "${userPrompt}"`,
       };
 
@@ -3548,6 +3555,46 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           .sort((a, b) => b.unitsSold - a.unitsSold || b.revenue - a.revenue)
           .slice(0, 5),
       },
+      expenseIntelligence: (() => {
+        const daily = computeExpensePeriodReport(expenses, mergedSales, incomes, 'daily', todayIso, effectiveTz);
+        const weekly = computeExpensePeriodReport(expenses, mergedSales, incomes, 'weekly', todayIso, effectiveTz);
+        const monthly = computeExpensePeriodReport(expenses, mergedSales, incomes, 'monthly', todayIso, effectiveTz);
+        return {
+          note: 'Inventory purchases (category === inventory_purchase) are separated from operatingExpenses to avoid double counting with sales COGS.',
+          today: {
+            date: daily.startDateIso,
+            totalExpenses: daily.totalExpenses,
+            operatingExpenses: daily.operatingExpenses,
+            inventoryPurchases: daily.inventoryPurchases,
+            count: daily.expenseCount,
+            topCategory: daily.majorOperatingCategory?.category ?? null,
+          },
+          currentWeek: {
+            range: `${weekly.startDateIso}..${weekly.endDateIso}`,
+            totalExpenses: weekly.totalExpenses,
+            operatingExpenses: weekly.operatingExpenses,
+            inventoryPurchases: weekly.inventoryPurchases,
+            salesCogs: weekly.salesCogs,
+            estimatedNetProfit: weekly.estimatedNetProfit,
+            costReliability: weekly.costReliability,
+            majorOperatingCategory: weekly.majorOperatingCategory,
+            topCategories: weekly.categoryBreakdown.slice(0, 6),
+          },
+          currentMonth: {
+            range: `${monthly.startDateIso}..${monthly.endDateIso}`,
+            totalExpenses: monthly.totalExpenses,
+            operatingExpenses: monthly.operatingExpenses,
+            inventoryPurchases: monthly.inventoryPurchases,
+            salesRevenue: monthly.salesRevenue,
+            otherIncome: monthly.otherIncome,
+            salesCogs: monthly.salesCogs,
+            estimatedNetProfit: monthly.estimatedNetProfit,
+            costReliability: monthly.costReliability,
+            majorOperatingCategory: monthly.majorOperatingCategory,
+            topCategories: monthly.categoryBreakdown.slice(0, 8),
+          },
+        };
+      })(),
       weeklyCycle: {
         timezone: WEEKLY_CYCLE_TIMEZONE,
         currentWeek: {
@@ -4768,7 +4815,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           businessName: string;
           reportId: string;
           reportDate: string;
-          category: 'daily_summary';
+          category: 'daily_summary' | 'expense_alert';
           severity: 'info' | 'warning' | 'critical';
           priority: 'low' | 'medium' | 'high';
           title: string;
@@ -4936,6 +4983,168 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           }
           prefDateUpdates.lastEveningSentDate = { stringValue: localClock.dateKey };
           prefMaskPaths.push('lastEveningSentDate');
+
+          // Daily expense summary push notification (respects categories.expenseAlerts)
+          const expAlertsEnabled =
+            !pref.categories || (pref.categories as Record<string, boolean>).expenseAlerts !== false;
+          if (expAlertsEnabled) {
+            const dailyExpReport = computeExpensePeriodReport(
+              bizExpensesList,
+              mergedSales,
+              bizIncomesList,
+              'daily',
+              localClock.dateKey,
+              effectiveTimezone,
+            );
+            const dailyExpNotif = buildDailyExpenseSummary({
+              businessId,
+              businessName: effectiveBizName,
+              currency: effectiveCurrency,
+              language: effectiveLang,
+              reportDate: localClock.dateKey,
+              operatingExpenses: dailyExpReport.operatingExpenses,
+              inventoryPurchases: dailyExpReport.inventoryPurchases,
+              expenseCount: dailyExpReport.expenseCount,
+              topCategoryLabel: dailyExpReport.majorOperatingCategory?.category ?? null,
+            });
+            if (!existingNotifMap.has(dailyExpNotif.id) && dailyExpReport.expenseCount > 0) {
+              writes.push({
+                update: {
+                  name: `${baseDocPath}/business_notifications/${dailyExpNotif.id}`,
+                  fields: (
+                    toFirestoreValue({
+                      id: dailyExpNotif.id,
+                      ownerId,
+                      businessId,
+                      businessName: effectiveBizName,
+                      reportId,
+                      reportDate: dailyExpNotif.reportDate,
+                      reportPeriod: `daily_exp:${dailyExpNotif.reportDate}`,
+                      category: dailyExpNotif.category,
+                      severity: dailyExpNotif.severity,
+                      priority: dailyExpNotif.priority,
+                      status: 'active',
+                      title: dailyExpNotif.title,
+                      message: dailyExpNotif.message,
+                      route: dailyExpNotif.route,
+                      fingerprint: dailyExpNotif.fingerprint,
+                      isRead: false,
+                      pushDelivered: false,
+                    }).mapValue as { fields: Record<string, unknown> }
+                  ).fields,
+                },
+                updateTransforms: [
+                  { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                  { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+                ],
+              });
+              briefingPushCandidates.push({
+                id: dailyExpNotif.id,
+                ownerId,
+                businessId,
+                businessName: effectiveBizName,
+                reportId,
+                reportDate: dailyExpNotif.reportDate,
+                category: dailyExpNotif.category,
+                severity: dailyExpNotif.severity,
+                priority: dailyExpNotif.priority,
+                title: dailyExpNotif.title,
+                message: dailyExpNotif.message,
+                route: dailyExpNotif.route,
+                isRead: false,
+                pushDelivered: false,
+                pushBodyOverride: dailyExpNotif.pushBody,
+                fingerprint: dailyExpNotif.fingerprint,
+              });
+            }
+          }
+        }
+
+        // Monthly expense summary push notification (sent on day 1 of local month summarizing previous month)
+        const monthlyExpDue = isMonthlyExpenseSummaryDue({
+          enabled:
+            !pref.categories || (pref.categories as Record<string, boolean>).expenseAlerts !== false,
+          timezone: effectiveTimezone,
+          lastSentMonth:
+            typeof pref.lastMonthlyExpenseSummaryMonth === 'string'
+              ? pref.lastMonthlyExpenseSummaryMonth
+              : undefined,
+          now,
+        });
+        if (monthlyExpDue.due && !quietActive) {
+          const prevAnchor = `${monthlyExpDue.prevMonthKey}-15`;
+          const monthlyExpReport = computeExpensePeriodReport(
+            bizExpensesList,
+            mergedSales,
+            bizIncomesList,
+            'monthly',
+            prevAnchor,
+            effectiveTimezone,
+          );
+          const monthlyExpNotif = buildMonthlyExpenseSummary({
+            businessId,
+            businessName: effectiveBizName,
+            currency: effectiveCurrency,
+            language: effectiveLang,
+            monthKey: monthlyExpDue.prevMonthKey,
+            operatingExpenses: monthlyExpReport.operatingExpenses,
+            inventoryPurchases: monthlyExpReport.inventoryPurchases,
+            expenseCount: monthlyExpReport.expenseCount,
+            topCategoryLabel: monthlyExpReport.majorOperatingCategory?.category ?? null,
+            topCategoryAmount: monthlyExpReport.majorOperatingCategory?.total ?? 0,
+          });
+          if (!existingNotifMap.has(monthlyExpNotif.id) && monthlyExpReport.expenseCount > 0) {
+            writes.push({
+              update: {
+                name: `${baseDocPath}/business_notifications/${monthlyExpNotif.id}`,
+                fields: (
+                  toFirestoreValue({
+                    id: monthlyExpNotif.id,
+                    ownerId,
+                    businessId,
+                    businessName: effectiveBizName,
+                    reportId,
+                    reportDate: `${monthlyExpDue.prevMonthKey}-01`,
+                    reportPeriod: `monthly_exp:${monthlyExpDue.prevMonthKey}`,
+                    category: monthlyExpNotif.category,
+                    severity: monthlyExpNotif.severity,
+                    priority: monthlyExpNotif.priority,
+                    status: 'active',
+                    title: monthlyExpNotif.title,
+                    message: monthlyExpNotif.message,
+                    route: monthlyExpNotif.route,
+                    fingerprint: monthlyExpNotif.fingerprint,
+                    isRead: false,
+                    pushDelivered: false,
+                  }).mapValue as { fields: Record<string, unknown> }
+                ).fields,
+              },
+              updateTransforms: [
+                { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+            });
+            briefingPushCandidates.push({
+              id: monthlyExpNotif.id,
+              ownerId,
+              businessId,
+              businessName: effectiveBizName,
+              reportId,
+              reportDate: `${monthlyExpDue.prevMonthKey}-01`,
+              category: monthlyExpNotif.category,
+              severity: monthlyExpNotif.severity,
+              priority: monthlyExpNotif.priority,
+              title: monthlyExpNotif.title,
+              message: monthlyExpNotif.message,
+              route: monthlyExpNotif.route,
+              isRead: false,
+              pushDelivered: false,
+              pushBodyOverride: monthlyExpNotif.pushBody,
+              fingerprint: monthlyExpNotif.fingerprint,
+            });
+          }
+          prefDateUpdates.lastMonthlyExpenseSummaryMonth = { stringValue: monthlyExpDue.prevMonthKey };
+          prefMaskPaths.push('lastMonthlyExpenseSummaryMonth');
         }
 
         if (prefMaskPaths.length > 0) {
@@ -7980,6 +8189,12 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       verifyFirebaseIdToken,
       mintAdminAccessToken: sharedMintAdminToken,
       decodeFirestoreFields,
+    });
+    registerExpenseRoutes(app, {
+      firestoreBase,
+      verifyFirebaseIdToken,
+      verifyBusinessMemberPermission,
+      getGeminiApiKeys: getResolvedGeminiApiKeys,
     });
   }
 

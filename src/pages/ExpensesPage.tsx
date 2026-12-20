@@ -6,17 +6,25 @@ import { z } from 'zod';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  Camera,
   CheckCircle2,
   Clock,
   Download,
   Edit3,
+  History,
+  Image as ImageIcon,
   Landmark,
-  Layers,
+  Loader2,
+  Mic,
   Plus,
   Receipt,
   Search,
+  Sparkles,
   Trash2,
   TrendingDown,
+  TrendingUp,
+  Upload,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -32,14 +40,30 @@ import {
   ModuleStatCard,
   StatusBadge,
 } from '../components/ui/ModuleChrome';
+import {
+  ExpenseAuditDrawer,
+  ExpenseReceiptScanModal,
+  ExpenseReceiptViewerModal,
+  ExpenseVoiceModal,
+} from '../components/expenses/ExpenseAiModals';
 import { getModuleTheme } from '../lib/moduleTheme';
 import { downloadCsv, generateEntityId } from '../lib/format';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import { MAX_FINANCIAL_AMOUNT, safeSumMoney } from '../../shared/inventoryHelpers';
-import { createExpense, deleteExpense, updateExpense } from '../services/firestoreService';
-
-const EXPENSES_PAGE_SIZE = 20;
 import {
+  ALL_EXPENSE_CATEGORIES,
+  ALLOWED_RECEIPT_MIME_TYPES,
+  MAX_RECEIPT_SIZE_BYTES,
+  computeExpensePeriodReport,
+  validateReceiptUpload,
+  type ExpenseInputSource,
+  type ExpenseReportPeriod,
+  type ParsedExpenseDraft,
+} from '../../shared/expenseEngine';
+import { createExpense, deleteExpense, updateExpense } from '../services/firestoreService';
+import { uploadBlobToCloudinarySigned } from '../services/cloudinaryMediaService';
+import {
+  ALL_EXPENSE_FILTER_CATEGORIES,
   EXPENSE_CATEGORIES,
   type Expense,
   type ExpenseCategory,
@@ -48,20 +72,11 @@ import {
   type ExpensePaymentStatus,
 } from '../types/domain';
 
+const EXPENSES_PAGE_SIZE = 20;
+
 const expenseSchema = z.object({
   title: z.string().min(1).max(140),
-  category: z.enum([
-    'inventory_purchase',
-    'rent',
-    'utilities',
-    'payroll',
-    'transport',
-    'marketing',
-    'equipment',
-    'taxes_fees',
-    'tax_payment',
-    'other',
-  ]),
+  category: z.enum([...ALL_EXPENSE_CATEGORIES] as [ExpenseCategory, ...ExpenseCategory[]]),
   amount: z.number().positive().max(MAX_FINANCIAL_AMOUNT),
   vendor: z.string().max(120).optional(),
   paymentMethod: z.enum(['cash', 'mobile_money', 'bank_transfer', 'card']),
@@ -76,7 +91,7 @@ const expenseSchema = z.object({
 type ExpenseFormValues = z.infer<typeof expenseSchema>;
 
 export function ExpensesPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const financeTheme = getModuleTheme('finance');
   const {
     user,
@@ -86,6 +101,9 @@ export function ExpensesPage() {
     fmtDate,
     todayBizDate,
     expenses,
+    sales,
+    incomes,
+    auditLogs,
     suppliers,
     smartAlertEvaluation,
     workspaceDataLoading,
@@ -94,15 +112,37 @@ export function ExpensesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const highlightId = searchParams.get('highlight') || '';
 
+  const [reportPeriod, setReportPeriod] = useState<ExpenseReportPeriod>('monthly');
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExpenseCategory>('all');
+  const [methodFilter, setMethodFilter] = useState<'all' | ExpensePaymentMethod>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | ExpensePaymentStatus>('all');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [expensesPage, setExpensesPage] = useState(1);
+
   const [modalOpen, setModalOpen] = useState(false);
+  const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [viewingReceipt, setViewingReceipt] = useState<{ url: string; title: string } | null>(null);
+
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Expense | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [draftSource, setDraftSource] = useState<ExpenseInputSource>('manual');
+  const [aiDraftReview, setAiDraftReview] = useState(false);
+
+  // Receipt upload state for Add/Edit modal
+  const receiptInputRef = useRef<HTMLInputElement>(null);
+  const [receiptUrl, setReceiptUrl] = useState<string>('');
+  const [receiptPublicId, setReceiptPublicId] = useState<string>('');
+  const [receiptPreviewLocal, setReceiptPreviewLocal] = useState<string | null>(null);
+  const [pendingReceiptFile, setPendingReceiptFile] = useState<File | null>(null);
+  const [receiptUploading, setReceiptUploading] = useState(false);
+
   const expenseClientTxIdRef = useRef<string>('');
   const mutation = useMutationStatus();
 
@@ -123,63 +163,73 @@ export function ExpensesPage() {
     },
   });
 
+  // Period report using shared non-double-counting engine
+  const periodReport = useMemo(
+    () =>
+      computeExpensePeriodReport(
+        expenses,
+        sales,
+        incomes,
+        reportPeriod,
+        todayBizDate,
+        activeBusiness?.timezone || 'Africa/Dar_es_Salaam',
+      ),
+    [expenses, sales, incomes, reportPeriod, todayBizDate, activeBusiness?.timezone],
+  );
+
   const filteredExpenses = useMemo(() => {
     const q = search.trim().toLowerCase();
     return expenses.filter((e) => {
       if (categoryFilter !== 'all' && e.category !== categoryFilter) return false;
+      if (methodFilter !== 'all' && e.paymentMethod !== methodFilter) return false;
+      if (statusFilter !== 'all' && (e.paymentStatus || 'paid') !== statusFilter) return false;
+      if (fromDate && e.expenseDate < fromDate) return false;
+      if (toDate && e.expenseDate > toDate) return false;
       if (!q) return true;
       return (
         e.title.toLowerCase().includes(q) ||
         (e.vendor || '').toLowerCase().includes(q) ||
-        (e.reference || '').toLowerCase().includes(q)
+        (e.reference || '').toLowerCase().includes(q) ||
+        (e.notes || '').toLowerCase().includes(q)
       );
     });
-  }, [expenses, search, categoryFilter]);
+  }, [expenses, search, categoryFilter, methodFilter, statusFilter, fromDate, toDate]);
 
   const totalFiltered = useMemo(
     () => safeSumMoney(filteredExpenses, (e) => e.amount),
     [filteredExpenses],
   );
 
-  const totalAllExpenses = useMemo(
-    () => safeSumMoney(expenses, (e) => e.amount),
-    [expenses],
+  const categoryChartItems = useMemo(
+    () =>
+      periodReport.categoryBreakdown.slice(0, 6).map((item) => ({
+        label: t(`expenses.categories.${item.category}`),
+        value: item.total,
+        displayValue: `${fmtMoney(item.total)} (${item.shareOfAllPct}%)`,
+      })),
+    [periodReport.categoryBreakdown, fmtMoney, t],
   );
 
-  const categoryBreakdown = useMemo(() => {
-    const map = new Map<ExpenseCategory, number>();
-    for (const e of filteredExpenses) {
-      map.set(e.category, (map.get(e.category) || 0) + (e.amount || 0));
-    }
-    return Array.from(map.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([cat, val]) => ({
-        label: t(`expenses.categories.${cat}`),
-        value: val,
-        displayValue: fmtMoney(val),
-      }));
-  }, [filteredExpenses, fmtMoney, t]);
+  const trendChartPoints = useMemo(
+    () =>
+      periodReport.trendBuckets.map((b) => ({
+        label: b.label,
+        value: b.total,
+      })),
+    [periodReport.trendBuckets],
+  );
 
-  const recentExpenseBars = useMemo(() => {
-    const byDate = new Map<string, number>();
-    for (const e of filteredExpenses) {
-      byDate.set(e.expenseDate, (byDate.get(e.expenseDate) || 0) + (e.amount || 0));
-    }
-    return Array.from(byDate.entries())
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .slice(-7)
-      .map(([d, val]) => ({
-        label: d.slice(5),
-        value: val,
-      }));
-  }, [filteredExpenses]);
-
-  const topCategoryLabel = categoryBreakdown[0]?.label || '—';
+  const hasActiveFilters =
+    Boolean(search.trim()) ||
+    categoryFilter !== 'all' ||
+    methodFilter !== 'all' ||
+    statusFilter !== 'all' ||
+    Boolean(fromDate) ||
+    Boolean(toDate);
 
   useEffect(() => {
     setExpensesPage(1);
-  }, [search, categoryFilter]);
+  }, [search, categoryFilter, methodFilter, statusFilter, fromDate, toDate]);
 
   useEffect(() => {
     if (!highlightId) return;
@@ -196,12 +246,23 @@ export function ExpensesPage() {
     return filteredExpenses.slice(start, start + EXPENSES_PAGE_SIZE);
   }, [filteredExpenses, safeExpensePage]);
 
+  const resetReceiptState = (existing?: Expense | null) => {
+    setReceiptUrl(existing?.receiptUrl || '');
+    setReceiptPublicId(existing?.receiptPublicId || '');
+    setReceiptPreviewLocal(null);
+    setPendingReceiptFile(null);
+    if (receiptInputRef.current) receiptInputRef.current.value = '';
+  };
+
   useEffect(() => {
     if (!activeBusiness || !user) return;
     if (searchParams.get('new') !== '1') return;
 
     setEditingExpense(null);
     setFormError(null);
+    setDraftSource('manual');
+    setAiDraftReview(false);
+    resetReceiptState(null);
     form.reset({
       title: '',
       category: 'other',
@@ -228,6 +289,9 @@ export function ExpensesPage() {
   const openCreate = () => {
     setEditingExpense(null);
     setFormError(null);
+    setDraftSource('manual');
+    setAiDraftReview(false);
+    resetReceiptState(null);
     expenseClientTxIdRef.current = generateEntityId('txexp');
     form.reset({
       title: '',
@@ -248,6 +312,9 @@ export function ExpensesPage() {
   const openNewTaxPayment = () => {
     setEditingExpense(null);
     setFormError(null);
+    setDraftSource('manual');
+    setAiDraftReview(false);
+    resetReceiptState(null);
     expenseClientTxIdRef.current = generateEntityId('txexp');
     form.reset({
       title: '',
@@ -268,6 +335,9 @@ export function ExpensesPage() {
   const openEdit = (exp: Expense) => {
     setEditingExpense(exp);
     setFormError(null);
+    setDraftSource(exp.inputSource || 'manual');
+    setAiDraftReview(false);
+    resetReceiptState(exp);
     expenseClientTxIdRef.current = generateEntityId('txuexp');
     form.reset({
       title: exp.title,
@@ -285,6 +355,75 @@ export function ExpensesPage() {
     setModalOpen(true);
   };
 
+  const applyAiDraftToForm = (draft: ParsedExpenseDraft, receiptFile: File | null = null) => {
+    setScanModalOpen(false);
+    setVoiceModalOpen(false);
+    setEditingExpense(null);
+    setFormError(null);
+    setDraftSource(draft.source);
+    setAiDraftReview(true);
+    expenseClientTxIdRef.current = generateEntityId('txexp');
+
+    if (receiptFile) {
+      setPendingReceiptFile(receiptFile);
+      const localUrl = URL.createObjectURL(receiptFile);
+      setReceiptPreviewLocal(localUrl);
+      setReceiptUrl('');
+      setReceiptPublicId('');
+    } else {
+      resetReceiptState(null);
+    }
+
+    const safeMethod: ExpensePaymentMethod =
+      draft.paymentMethod === 'credit' ? 'cash' : draft.paymentMethod;
+
+    form.reset({
+      title: draft.title || '',
+      category: draft.category,
+      amount: draft.amount ?? 0,
+      vendor: draft.vendor || '',
+      paymentMethod: safeMethod,
+      paymentStatus: 'paid',
+      obligationType:
+        draft.category === 'rent'
+          ? 'rent'
+          : draft.category === 'taxes' || draft.category === 'tax_payment' || draft.category === 'taxes_fees'
+            ? 'tax'
+            : draft.category === 'electricity' || draft.category === 'water' || draft.category === 'internet' || draft.category === 'utilities'
+              ? 'utility'
+              : 'other',
+      dueDate: '',
+      reference: draft.reference || '',
+      expenseDate: draft.expenseDate || todayBizDate,
+      notes: draft.notes || '',
+    });
+    setModalOpen(true);
+  };
+
+  const handleReceiptFilePick = (file: File | null) => {
+    setFormError(null);
+    if (!file) return;
+    const check = validateReceiptUpload(file.type, file.size);
+    if (!check.valid) {
+      setFormError(
+        check.reason === 'too_large'
+          ? t('expenses.receipt.tooLarge', { maxMb: Math.round(MAX_RECEIPT_SIZE_BYTES / (1024 * 1024)) })
+          : t('expenses.receipt.invalidType'),
+      );
+      return;
+    }
+    setPendingReceiptFile(file);
+    setReceiptPreviewLocal(URL.createObjectURL(file));
+  };
+
+  const handleRemoveReceipt = () => {
+    setPendingReceiptFile(null);
+    setReceiptPreviewLocal(null);
+    setReceiptUrl('');
+    setReceiptPublicId('');
+    if (receiptInputRef.current) receiptInputRef.current.value = '';
+  };
+
   const handleSave = async (values: ExpenseFormValues) => {
     if (busy) return;
     setFormError(null);
@@ -293,11 +432,35 @@ export function ExpensesPage() {
     setBusy(true);
     mutation.setSaving();
     try {
+      let finalReceiptUrl = receiptUrl;
+      let finalReceiptPublicId = receiptPublicId;
+
+      if (pendingReceiptFile) {
+        setReceiptUploading(true);
+        try {
+          const uploaded = await uploadBlobToCloudinarySigned({
+            scope: 'business_document',
+            blob: pendingReceiptFile,
+            mimeType: pendingReceiptFile.type,
+            fileName: pendingReceiptFile.name || `receipt_${Date.now()}.jpg`,
+            expectedUid: user.uid,
+            businessId: activeBusiness.id,
+          });
+          finalReceiptUrl = uploaded.url;
+          finalReceiptPublicId = uploaded.publicId;
+        } finally {
+          setReceiptUploading(false);
+        }
+      }
+
       const cleanDueDate = values.dueDate?.trim() || '';
       const resolvedPayStatus: ExpensePaymentStatus = values.paymentStatus || 'paid';
       const resolvedObligationType: ExpenseObligationType =
-        values.category === 'tax_payment' ? 'tax' : values.obligationType || 'other';
+        values.category === 'tax_payment' || values.category === 'taxes'
+          ? 'tax'
+          : values.obligationType || 'other';
       const cleanReference = values.reference?.trim() || '';
+
       const res = editingExpense
         ? await updateExpense(
             editingExpense,
@@ -309,6 +472,9 @@ export function ExpensesPage() {
               category: values.category as ExpenseCategory,
               paymentMethod: values.paymentMethod as ExpensePaymentMethod,
               reference: cleanReference,
+              receiptUrl: finalReceiptUrl,
+              receiptPublicId: finalReceiptPublicId,
+              inputSource: draftSource,
             },
             user.uid,
             txId,
@@ -325,8 +491,12 @@ export function ExpensesPage() {
             currency: activeBusiness.currency,
             category: values.category as ExpenseCategory,
             paymentMethod: values.paymentMethod as ExpensePaymentMethod,
+            receiptUrl: finalReceiptUrl || undefined,
+            receiptPublicId: finalReceiptPublicId || undefined,
+            inputSource: draftSource,
             clientTxId: txId,
           });
+
       mutation.applyOutcome(
         res.mode,
         {
@@ -336,6 +506,8 @@ export function ExpensesPage() {
         res.entityId,
       );
       expenseClientTxIdRef.current = '';
+      setAiDraftReview(false);
+      resetReceiptState(null);
       setModalOpen(false);
     } catch (err) {
       const msg = getFriendlyErrorMessage(err);
@@ -343,6 +515,7 @@ export function ExpensesPage() {
       mutation.setFailed(msg);
     } finally {
       setBusy(false);
+      setReceiptUploading(false);
     }
   };
 
@@ -429,6 +602,8 @@ export function ExpensesPage() {
     );
   };
 
+  const langCode = (i18n.language || 'sw').slice(0, 2);
+
   return (
     <div className="space-y-6">
       <NexoraAiInsightStrip context="expenses" />
@@ -438,25 +613,45 @@ export function ExpensesPage() {
         icon={Receipt}
         title={t('expenses.title')}
         subtitle={t('expenses.subtitle')}
-        badge={
-          <StatusBadge tone="purple">
-            {fmtNum(filteredExpenses.length)}
-          </StatusBadge>
-        }
+        badge={<StatusBadge tone="purple">{fmtNum(filteredExpenses.length)}</StatusBadge>}
         actions={
           <>
             <button
               type="button"
+              onClick={() => setAuditOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+            >
+              <History className="w-3.5 h-3.5" />
+              {t('expenses.audit.btn')}
+            </button>
+            <button
+              type="button"
               onClick={handleExport}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
             >
               <Download className="w-3.5 h-3.5" />
               {t('common.exportCsv')}
             </button>
             <button
               type="button"
+              onClick={() => setVoiceModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+            >
+              <Mic className="w-3.5 h-3.5" />
+              {t('expenses.voice.btn')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setScanModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              {t('expenses.scan.btn')}
+            </button>
+            <button
+              type="button"
               onClick={openNewTaxPayment}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
+              className={`hidden xl:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${financeTheme.softBtn}`}
             >
               <Landmark className="w-3.5 h-3.5" />
               {t('expenses.recordTaxPayment')}
@@ -484,34 +679,105 @@ export function ExpensesPage() {
         </div>
       )}
 
-      {/* Finance KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* Daily / Weekly / Monthly Report Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1">
+          {(['daily', 'weekly', 'monthly'] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setReportPeriod(p)}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                reportPeriod === p
+                  ? 'bg-[#8B5CF6] text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              {t(`expenses.reports.${p}`)}
+            </button>
+          ))}
+        </div>
+        <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
+          {periodReport.startDateIso === periodReport.endDateIso
+            ? fmtDate(periodReport.startDateIso)
+            : `${fmtDate(periodReport.startDateIso)} — ${fmtDate(periodReport.endDateIso)}`}
+        </div>
+      </div>
+
+      {/* Income vs Operating Expenses vs Inventory Purchases vs COGS vs Net Profit */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
+        <ModuleStatCard
+          module="finance"
+          icon={TrendingUp}
+          label={t('expenses.reports.incomeLabel')}
+          value={fmtMoney(periodReport.totalIncome)}
+          isMoney
+          subtext={`${fmtNum(periodReport.salesCount)} ${t('nav.sales')}`}
+        />
         <ModuleStatCard
           module="finance"
           icon={TrendingDown}
-          label={t('common.amount')}
-          value={fmtMoney(totalFiltered)}
+          label={t('expenses.reports.operatingLabel')}
+          value={fmtMoney(periodReport.operatingExpenses)}
           isMoney
-          subtext={`${fmtNum(filteredExpenses.length)} ${t('expenses.title')}`}
+          subtext={`${fmtNum(periodReport.operatingCount)} · ${periodReport.majorOperatingCategory ? t(`expenses.categories.${periodReport.majorOperatingCategory.category}`) : '—'}`}
         />
         <ModuleStatCard
           module="finance"
           icon={Receipt}
-          label={t('expenses.title')}
-          value={fmtMoney(totalAllExpenses)}
+          label={t('expenses.reports.inventoryPurchasesLabel')}
+          value={fmtMoney(periodReport.inventoryPurchases)}
           isMoney
-          subtext={`${fmtNum(expenses.length)} ${t('common.all')}`}
+          subtext={`${fmtNum(periodReport.inventoryPurchaseCount)} · excl. from profit`}
         />
         <ModuleStatCard
           module="finance"
-          icon={Layers}
-          label={t('expenses.category')}
-          value={topCategoryLabel}
-          subtext={categoryBreakdown[0]?.displayValue}
+          icon={Wallet}
+          label={t('expenses.reports.cogsLabel')}
+          value={periodReport.costReliability === 'missing' ? '—' : fmtMoney(periodReport.salesCogs)}
+          isMoney={periodReport.costReliability !== 'missing'}
+          subtext={
+            periodReport.costReliability === 'missing'
+              ? `${periodReport.salesWithMissingCost} missing cost`
+              : `${fmtNum(periodReport.salesCount)} sales`
+          }
+        />
+        <ModuleStatCard
+          module="finance"
+          icon={CheckCircle2}
+          label={t('expenses.reports.netProfitLabel')}
+          value={
+            periodReport.estimatedNetProfit === null
+              ? '—'
+              : fmtMoney(periodReport.estimatedNetProfit)
+          }
+          isMoney={periodReport.estimatedNetProfit !== null}
+          subtext={
+            periodReport.costReliability === 'missing'
+              ? t('expenses.reports.missingCostNote')
+              : periodReport.majorOperatingCategory
+                ? `${t('expenses.reports.majorCategory')}: ${t(`expenses.categories.${periodReport.majorOperatingCategory.category}`)}`
+                : undefined
+          }
         />
       </div>
 
-      {/* Monthly Expense Budget Tracker (shown when monthly budget is configured) */}
+      {/* Explicit Accounting Integrity Notice */}
+      {(periodReport.inventoryPurchases > 0 || periodReport.costReliability === 'missing') && (
+        <div className="p-3 rounded-xl border border-violet-200 dark:border-violet-900/60 bg-violet-50/50 dark:bg-violet-950/20 text-xs text-slate-700 dark:text-slate-300 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            {periodReport.inventoryPurchases > 0 && <p>{t('expenses.reports.noDoubleCountNote')}</p>}
+            {periodReport.costReliability === 'missing' && (
+              <p className="text-amber-700 dark:text-amber-300 font-medium">
+                {t('expenses.reports.missingCostNote')}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Monthly Expense Budget Tracker */}
       {smartAlertEvaluation?.budgetStatus.monthlyBudget &&
         smartAlertEvaluation.budgetStatus.monthlyBudget > 0 && (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
@@ -563,30 +829,30 @@ export function ExpensesPage() {
           </div>
         )}
 
-      {/* Category & Outflow Trend Charts */}
-      {!workspaceDataLoading && filteredExpenses.length > 0 && (
+      {/* Major Category Breakdown & Trend Charts */}
+      {!workspaceDataLoading && periodReport.expenseCount > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <ModuleBarDistributionChart
             module="finance"
-            title={t('expenses.category')}
-            subtitle={fmtMoney(totalFiltered)}
-            items={categoryBreakdown}
+            title={t('expenses.reports.majorCategory')}
+            subtitle={fmtMoney(periodReport.totalExpenses)}
+            items={categoryChartItems}
             emptyText={t('common.noData')}
           />
           <ModuleSparkBars
             module="finance"
-            title={t('expenses.title')}
-            totalLabel={fmtMoney(totalFiltered)}
-            points={recentExpenseBars}
+            title={`${t(`expenses.reports.${reportPeriod}`)} · ${t('expenses.title')}`}
+            totalLabel={fmtMoney(periodReport.totalExpenses)}
+            points={trendChartPoints}
             emptyText={t('common.noData')}
           />
         </div>
       )}
 
-      {/* Filters & Total */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 flex-1">
-          <div className="relative flex-1 min-w-[220px] max-w-md">
+      {/* Advanced Filters Bar */}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[200px] max-w-sm">
             <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -599,37 +865,112 @@ export function ExpensesPage() {
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value as 'all' | ExpenseCategory)}
-            className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
+            className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium"
           >
             <option value="all">
               {t('expenses.category')}: {t('common.all')}
             </option>
-            {EXPENSE_CATEGORIES.map((cat) => (
+            {ALL_EXPENSE_FILTER_CATEGORIES.map((cat) => (
               <option key={cat} value={cat}>
                 {t(`expenses.categories.${cat}`)}
               </option>
             ))}
           </select>
+          <select
+            value={methodFilter}
+            onChange={(e) => setMethodFilter(e.target.value as 'all' | ExpensePaymentMethod)}
+            className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium"
+          >
+            <option value="all">{t('expenses.filters.allMethods')}</option>
+            <option value="cash">{t('sales.methods.cash')}</option>
+            <option value="mobile_money">{t('sales.methods.mobile_money')}</option>
+            <option value="bank_transfer">{t('sales.methods.bank_transfer')}</option>
+            <option value="card">{t('sales.methods.card')}</option>
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | ExpensePaymentStatus)}
+            className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium"
+          >
+            <option value="all">{t('expenses.filters.allStatuses')}</option>
+            <option value="paid">{t('smartAlerts.obligations.statusPaid')}</option>
+            <option value="pending">{t('smartAlerts.obligations.statusPending')}</option>
+            <option value="unpaid">{t('smartAlerts.obligations.statusUnpaid')}</option>
+          </select>
+          <input
+            type="date"
+            aria-label={t('expenses.filters.fromDate')}
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-mono"
+          />
+          <input
+            type="date"
+            aria-label={t('expenses.filters.toDate')}
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-mono"
+          />
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setCategoryFilter('all');
+                setMethodFilter('all');
+                setStatusFilter('all');
+                setFromDate('');
+                setToDate('');
+              }}
+              className="px-3 py-2 rounded-lg text-xs font-medium text-violet-700 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-slate-800"
+            >
+              {t('expenses.filters.clearFilters')}
+            </button>
+          )}
         </div>
 
-        <div className="text-sm font-mono-tabular font-semibold text-[#101B35] dark:text-slate-100 break-words">
-          {t('common.amount')}: <span className="text-violet-700 dark:text-violet-400">{fmtMoney(totalFiltered)}</span>
+        <div className="flex items-center justify-between text-xs text-slate-500">
+          <span>
+            {fmtNum(filteredExpenses.length)} / {fmtNum(expenses.length)}
+          </span>
+          <span className="text-sm font-mono-tabular font-semibold text-[#101B35] dark:text-slate-100">
+            {t('common.amount')}:{' '}
+            <span className="text-violet-700 dark:text-violet-400">{fmtMoney(totalFiltered)}</span>
+          </span>
         </div>
       </div>
 
       {workspaceDataLoading ? (
         <TableSkeleton rows={6} />
       ) : filteredExpenses.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center">
-          <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">{t('common.noData')}</p>
-          <button
-            type="button"
-            onClick={openCreate}
-            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold ${financeTheme.primaryBtn}`}
-          >
-            <Plus className="w-4 h-4" />
-            {t('expenses.addExpense')}
-          </button>
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center space-y-4">
+          <p className="text-sm text-slate-500 dark:text-slate-400">{t('common.noData')}</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <button
+              type="button"
+              onClick={openCreate}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold ${financeTheme.primaryBtn}`}
+            >
+              <Plus className="w-4 h-4" />
+              {t('expenses.addExpense')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setScanModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold ${financeTheme.softBtn}`}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              {t('expenses.scan.btn')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setVoiceModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold ${financeTheme.softBtn}`}
+            >
+              <Mic className="w-3.5 h-3.5" />
+              {t('expenses.voice.btn')}
+            </button>
+          </div>
         </div>
       ) : (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-[0_1px_3px_rgba(16,27,53,0.03)]">
@@ -671,10 +1012,18 @@ export function ExpensesPage() {
                       <td className="py-3 px-4">
                         <div className="font-medium text-[#101B35] dark:text-slate-100 flex flex-wrap items-center gap-2">
                           <span>{e.title}</span>
+                          {e.inputSource === 'receipt_scan' && (
+                            <span title="Receipt Scan AI" className="text-violet-600 dark:text-violet-400">
+                              <Camera className="w-3.5 h-3.5" />
+                            </span>
+                          )}
+                          {e.inputSource === 'voice' && (
+                            <span title="Voice Entry" className="text-violet-600 dark:text-violet-400">
+                              <Mic className="w-3.5 h-3.5" />
+                            </span>
+                          )}
                           {pendingRecordIds.has(e.id) && (
-                            <StatusBadge tone="warning">
-                              {t('offline.pendingSyncBadge')}
-                            </StatusBadge>
+                            <StatusBadge tone="warning">{t('offline.pendingSyncBadge')}</StatusBadge>
                           )}
                         </div>
                         {(e.vendor || e.reference) && (
@@ -684,20 +1033,12 @@ export function ExpensesPage() {
                         )}
                       </td>
                       <td className="py-3 px-4">
-                        <StatusBadge tone="purple">
-                          {t(`expenses.categories.${e.category}`)}
-                        </StatusBadge>
+                        <StatusBadge tone="purple">{t(`expenses.categories.${e.category}`)}</StatusBadge>
                       </td>
                       <td className="py-3 px-4">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <StatusBadge
-                            tone={
-                              payStatus === 'paid'
-                                ? 'success'
-                                : isOverdue
-                                  ? 'danger'
-                                  : 'warning'
-                            }
+                            tone={payStatus === 'paid' ? 'success' : isOverdue ? 'danger' : 'warning'}
                           >
                             {isOverdue ? (
                               <AlertTriangle className="w-3 h-3" />
@@ -722,6 +1063,16 @@ export function ExpensesPage() {
                       </td>
                       <td className="py-3 px-4 text-end">
                         <div className="inline-flex items-center gap-1">
+                          {e.receiptUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setViewingReceipt({ url: e.receiptUrl!, title: e.title })}
+                              className="p-1.5 rounded-lg text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-slate-800 transition-colors"
+                              title={t('expenses.receipt.viewReceipt')}
+                            >
+                              <ImageIcon className="w-4 h-4" />
+                            </button>
+                          )}
                           {payStatus !== 'paid' && (
                             <button
                               type="button"
@@ -788,9 +1139,9 @@ export function ExpensesPage() {
       {/* Add / Edit Expense Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl my-auto">
             <div className={`h-1 w-full ${financeTheme.topBarClass}`} />
-            <div className="p-6">
+            <div className="p-6 max-h-[88vh] overflow-y-auto">
               <div className="flex items-center justify-between mb-4">
                 <h2 className="text-lg font-display font-semibold text-[#101B35] dark:text-white">
                   {editingExpense
@@ -807,6 +1158,13 @@ export function ExpensesPage() {
                   <X className="w-4 h-4" />
                 </button>
               </div>
+
+              {aiDraftReview && (
+                <div className="mb-4 p-3 rounded-lg bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 text-xs text-violet-800 dark:text-violet-200 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  <span>{t('expenses.scan.confirmNotice')}</span>
+                </div>
+              )}
 
               {formError && (
                 <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
@@ -842,7 +1200,7 @@ export function ExpensesPage() {
                     <select
                       {...form.register('category', {
                         onChange: (e) => {
-                          if (e.target.value === 'tax_payment') {
+                          if (e.target.value === 'tax_payment' || e.target.value === 'taxes') {
                             form.setValue('obligationType', 'tax');
                           }
                         },
@@ -854,6 +1212,11 @@ export function ExpensesPage() {
                           {t(`expenses.categories.${cat}`)}
                         </option>
                       ))}
+                      {editingExpense && !EXPENSE_CATEGORIES.includes(editingExpense.category) && (
+                        <option value={editingExpense.category}>
+                          {t(`expenses.categories.${editingExpense.category}`)}
+                        </option>
+                      )}
                     </select>
                   </div>
                   <div>
@@ -873,7 +1236,7 @@ export function ExpensesPage() {
                       }
                     />
                     {form.formState.errors.amount && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
+                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
                     )}
                   </div>
                 </div>
@@ -902,9 +1265,6 @@ export function ExpensesPage() {
                       {...form.register('expenseDate')}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
                     />
-                    {form.formState.errors.expenseDate && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                    )}
                   </div>
                 </div>
 
@@ -979,6 +1339,57 @@ export function ExpensesPage() {
                   </div>
                 </div>
 
+                {/* Optional Receipt Image Upload */}
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    {t('expenses.receipt.title')} ({t('common.optional')})
+                  </label>
+                  <input
+                    ref={receiptInputRef}
+                    type="file"
+                    accept={ALLOWED_RECEIPT_MIME_TYPES.join(',')}
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => handleReceiptFilePick(e.target.files?.[0] || null)}
+                  />
+                  {receiptPreviewLocal || receiptUrl ? (
+                    <div className="flex items-center gap-3 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50">
+                      <img
+                        src={receiptPreviewLocal || receiptUrl}
+                        alt={t('expenses.receipt.previewAlt')}
+                        className="w-14 h-14 rounded object-cover border border-slate-200 dark:border-slate-700"
+                      />
+                      <div className="flex-1 min-w-0 text-xs">
+                        <p className="font-medium text-[#101B35] dark:text-slate-100 truncate">
+                          {pendingReceiptFile?.name || t('expenses.receipt.title')}
+                        </p>
+                        {receiptUploading && (
+                          <p className="text-violet-600 flex items-center gap-1 mt-0.5">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            {t('expenses.receipt.uploading')}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRemoveReceipt}
+                        className="px-2.5 py-1 rounded text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                      >
+                        {t('expenses.receipt.remove')}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => receiptInputRef.current?.click()}
+                      className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-violet-50/40 dark:hover:bg-slate-800"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      {t('expenses.receipt.attach')}
+                    </button>
+                  )}
+                </div>
+
                 <div>
                   <label className="block text-xs font-medium mb-1">
                     {t('common.notes')} ({t('common.optional')})
@@ -1000,10 +1411,14 @@ export function ExpensesPage() {
                   </button>
                   <button
                     type="submit"
-                    disabled={busy}
+                    disabled={busy || receiptUploading}
                     className={`px-4 py-2 rounded-lg text-sm font-semibold disabled:opacity-50 ${financeTheme.primaryBtn}`}
                   >
-                    {busy ? '...' : t('common.save')}
+                    {busy || receiptUploading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      t('common.save')
+                    )}
                   </button>
                 </div>
               </form>
@@ -1011,6 +1426,47 @@ export function ExpensesPage() {
           </div>
         </div>
       )}
+
+      <ExpenseReceiptScanModal
+        open={scanModalOpen}
+        businessId={activeBusiness.id}
+        currency={activeBusiness.currency}
+        language={langCode}
+        todayBizDate={todayBizDate}
+        fmtMoney={(amt, cur) => fmtMoney(amt, (cur as typeof activeBusiness.currency) || activeBusiness.currency)}
+        onClose={() => setScanModalOpen(false)}
+        onConfirmDraft={(draft, file) => applyAiDraftToForm(draft, file)}
+      />
+
+      <ExpenseVoiceModal
+        open={voiceModalOpen}
+        businessId={activeBusiness.id}
+        currency={activeBusiness.currency}
+        language={langCode}
+        todayBizDate={todayBizDate}
+        fmtMoney={(amt, cur) => fmtMoney(amt, (cur as typeof activeBusiness.currency) || activeBusiness.currency)}
+        onClose={() => setVoiceModalOpen(false)}
+        onConfirmDraft={(draft) => applyAiDraftToForm(draft, null)}
+      />
+
+      <ExpenseAuditDrawer
+        open={auditOpen}
+        logs={auditLogs}
+        fmtDate={(v) => {
+          if (typeof v === 'string' && v.length >= 10) return fmtDate(v);
+          if (v && typeof v === 'object' && 'toDate' in v && typeof (v as { toDate?: unknown }).toDate === 'function') {
+            return fmtDate((v as { toDate: () => Date }).toDate().toISOString().slice(0, 10));
+          }
+          return '';
+        }}
+        onClose={() => setAuditOpen(false)}
+      />
+
+      <ExpenseReceiptViewerModal
+        url={viewingReceipt?.url || null}
+        title={viewingReceipt?.title}
+        onClose={() => setViewingReceipt(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}

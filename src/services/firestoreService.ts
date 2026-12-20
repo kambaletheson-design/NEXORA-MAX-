@@ -2162,6 +2162,9 @@ export async function createExpense(params: {
   paymentStatus?: ExpensePaymentStatus;
   obligationType?: ExpenseObligationType;
   notes?: string;
+  receiptUrl?: string;
+  receiptPublicId?: string;
+  inputSource?: Expense['inputSource'];
   clientTxId?: string;
 }): Promise<OfflineMutationResult> {
   const cleanDueDate =
@@ -2198,6 +2201,9 @@ export async function createExpense(params: {
         if (params.paymentStatus) payload.paymentStatus = params.paymentStatus;
         if (params.obligationType) payload.obligationType = params.obligationType;
         if (params.notes && params.notes.trim()) payload.notes = clampStr(params.notes, FIELD_LIMITS.NOTES_MAX);
+        if (params.receiptUrl && params.receiptUrl.trim()) payload.receiptUrl = clampStr(params.receiptUrl, 600);
+        if (params.receiptPublicId && params.receiptPublicId.trim()) payload.receiptPublicId = clampStr(params.receiptPublicId, 240);
+        if (params.inputSource) payload.inputSource = params.inputSource;
 
         batch.set(doc(db, 'expenses', expenseId), payload);
         batch.set(doc(db, 'audit_logs', logId), {
@@ -2233,6 +2239,9 @@ export async function updateExpense(
     paymentStatus?: ExpensePaymentStatus;
     obligationType?: ExpenseObligationType;
     notes?: string;
+    receiptUrl?: string;
+    receiptPublicId?: string;
+    inputSource?: Expense['inputSource'];
   },
   actorUid: string,
   clientTxId?: string,
@@ -2270,6 +2279,17 @@ export async function updateExpense(
           payload.obligationType = updates.obligationType;
         }
         if (updates.notes !== undefined) payload.notes = clampStr(updates.notes, FIELD_LIMITS.NOTES_MAX);
+        if (updates.receiptUrl !== undefined) {
+          payload.receiptUrl = updates.receiptUrl.trim() ? clampStr(updates.receiptUrl, 600) : deleteField();
+        }
+        if (updates.receiptPublicId !== undefined) {
+          payload.receiptPublicId = updates.receiptPublicId.trim()
+            ? clampStr(updates.receiptPublicId, 240)
+            : deleteField();
+        }
+        if (updates.inputSource !== undefined) {
+          payload.inputSource = updates.inputSource;
+        }
 
         batch.update(doc(db, 'expenses', expense.id), payload);
         batch.set(doc(db, 'audit_logs', logId), {
