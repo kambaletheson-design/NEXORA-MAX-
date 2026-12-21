@@ -93,6 +93,7 @@ export function DashboardPage() {
     todayBizDate,
     sales,
     verifiedWorkspace,
+    offlinePendingSummary,
     workspaceDataLoading,
     messagingUnreadCount,
   } = useAuth();
@@ -410,6 +411,9 @@ export function DashboardPage() {
                     {todayExpenseSummary.count > 0
                       ? `${t('expenses.reports.daily')}: ${fmtMoney(todayExpenseSummary.total)} · ${fmtNum(todayExpenseSummary.count)}`
                       : t('expenses.subtitle')}
+                    {offlinePendingSummary.pendingExpensesCount > 0
+                      ? ` · ${fmtNum(offlinePendingSummary.pendingExpensesCount)} ${t('offline.pendingSyncBadge')}`
+                      : ''}
                   </div>
                 </div>
               </div>

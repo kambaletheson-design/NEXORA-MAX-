@@ -16,6 +16,7 @@ import { auth } from '../../lib/firebase';
 import {
   ALLOWED_RECEIPT_MIME_TYPES,
   MAX_RECEIPT_SIZE_BYTES,
+  parseKiswahiliVoiceExpenseFallback,
   validateReceiptUpload,
   type ParsedExpenseDraft,
 } from '../../../shared/expenseEngine';
@@ -305,6 +306,12 @@ export function ExpenseReceiptScanModal(props: {
                 </div>
               </dl>
 
+              {draft.amount === null && (
+                <p className="text-[11px] font-medium text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5">
+                  {t('expenses.voice.amountUncertain')}
+                </p>
+              )}
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -360,6 +367,13 @@ export function ExpenseVoiceModal(props: {
       setDraft(null);
       setUsedFallback(false);
     }
+    return () => {
+      try {
+        recRef.current?.stop();
+      } catch {
+        // ignore stop errors on unmount
+      }
+    };
   }, [props.open]);
 
   if (!props.open) return null;
@@ -413,22 +427,40 @@ export function ExpenseVoiceModal(props: {
     if (clean.length < 2 || parsing) return;
     setError(null);
     setParsing(true);
+    const applyLocalFallback = () => {
+      const localDraft = parseKiswahiliVoiceExpenseFallback(clean, props.currency, props.todayBizDate);
+      setDraft(localDraft);
+      setUsedFallback(true);
+    };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      applyLocalFallback();
+      setParsing(false);
+      return;
+    }
     try {
       const token = await getIdTokenOrThrow();
-      const res = await fetch('/api/ai/expense-parse-voice', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          businessId: props.businessId,
-          transcript: clean,
-          currency: props.currency,
-          language: props.language,
-          todayDate: props.todayBizDate,
-        }),
-      });
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 8000);
+      let res: Response;
+      try {
+        res = await fetch('/api/ai/expense-parse-voice', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            businessId: props.businessId,
+            transcript: clean,
+            currency: props.currency,
+            language: props.language,
+            todayDate: props.todayBizDate,
+          }),
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timer);
+      }
       const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         extracted?: ParsedExpenseDraft;
@@ -436,13 +468,18 @@ export function ExpenseVoiceModal(props: {
         error?: string;
       };
       if (!res.ok || !json.ok || !json.extracted) {
+        if (res.status >= 500) {
+          applyLocalFallback();
+          return;
+        }
         setError(json.error || t('expenses.voice.parseFailed'));
         return;
       }
       setDraft(json.extracted);
       setUsedFallback(Boolean(json.usedFallback));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('expenses.voice.parseFailed'));
+    } catch {
+      // Network timeout or transient failure: fall back cleanly to deterministic parser (never auto-saves)
+      applyLocalFallback();
     } finally {
       setParsing(false);
     }
@@ -575,6 +612,12 @@ export function ExpenseVoiceModal(props: {
                   </dd>
                 </div>
               </dl>
+
+              {draft.amount === null && (
+                <p className="text-[11px] font-medium text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5">
+                  {t('expenses.voice.amountUncertain')}
+                </p>
+              )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

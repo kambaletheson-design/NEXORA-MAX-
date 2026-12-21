@@ -99,13 +99,14 @@ export function normalizeExpenseCategory(raw?: string | null): CanonicalExpenseC
   // Helpful synonyms in EN / SW / FR
   if (/^(kodi|kodi_ya_duka|loyer|office_rent|shop_rent)$/.test(value)) return 'rent';
   if (/^(mshahara|mishahara|salary|wage|wages|salaire|salaires)$/.test(value)) return 'salaries';
+  if (/^(umeme_na_maji|maji_na_umeme|electricity_and_water|water_and_electricity|services_publics)$/.test(value)) return 'utilities';
   if (/^(umeme|luku|electric|power|electricite|électricité)$/.test(value)) return 'electricity';
   if (/^(maji|eau|water_bill)$/.test(value)) return 'water';
-  if (/^(intaneti|wifi|data|bundle|bando|broadband|telecom)$/.test(value)) return 'internet';
+  if (/^(intaneti|wifi|data|bundle|bando|broadband|telecom|communication|mawasiliano|internet_and_communication)$/.test(value)) return 'internet';
   if (/^(usafiri|nauli|boda|delivery|shipping|freight|logistics)$/.test(value)) return 'transport';
   if (/^(mafuta|petrol|diesel|fuel|carburant|gasoline)$/.test(value)) return 'fuel';
-  if (/^(matangazo|ads|promo|promotion|publicite|publicité)$/.test(value)) return 'advertising';
-  if (/^(vifaa|supplies|stationery|consumables|fournitures)$/.test(value)) return 'supplies';
+  if (/^(matangazo|ads|promo|promotion|publicite|publicité|marketing_and_advertising)$/.test(value)) return 'advertising';
+  if (/^(vifaa|vifaa_vya_ofisi|matumizi_ya_ofisi|office_supplies|supplies|stationery|consumables|fournitures|fournitures_de_bureau)$/.test(value)) return 'supplies';
   if (/^(packaging|vifungashio|mifuko|kufungasha|emballage|boxes|cartons)$/.test(value)) return 'packaging';
   if (/^(ukarabati|matengenezo|repair|maintenance|reparation|réparation)$/.test(value)) return 'repairs';
   if (/^(kodi_ya_serikali|ushuru|tra|vat|tax|impot|impôt|impots)$/.test(value)) return 'taxes';
@@ -766,9 +767,13 @@ const SWAHILI_NUMBER_WORDS: Record<string, number> = {
 };
 
 function parseSpokenAmount(text: string): number | null {
-  const lower = text.toLowerCase().replace(/,/g, '');
+  // Collapse comma and space thousands separators (e.g., "20,000", "1 500 000 000")
+  const lower = text
+    .toLowerCase()
+    .replace(/,/g, '')
+    .replace(/(\d)\s+(?=\d{3}(?:\D|$))/g, '$1');
 
-  // Numeric with shorthand suffix: 50k, 1.5m, 50,000, 50000/=
+  // Numeric with shorthand suffix: 50k, 1.5m, 50000/=
   const kMatch = lower.match(/\b(\d+(?:\.\d+)?)\s*(k|elfu)\b/);
   if (kMatch) {
     return Math.round(Number(kMatch[1]) * 1000);
@@ -794,13 +799,19 @@ function parseSpokenAmount(text: string): number | null {
     return SWAHILI_NUMBER_WORDS[lakiWord[1]] * 100_000;
   }
 
-  // Plain integer/decimal amount (ignore 4-digit years like 2025/2026 if another number exists)
-  const numericMatches = [...lower.matchAll(/\b(\d{2,10}(?:\.\d{1,2})?)\b/g)]
+  // Plain integer/decimal amount up to 13 digits (supports trillion-scale entries; ignore 4-digit years when another number exists)
+  const numericMatches = [...lower.matchAll(/\b(\d{2,13}(?:\.\d{1,2})?)\b/g)]
     .map((m) => Number(m[1]))
     .filter((n) => Number.isFinite(n) && n > 0);
   if (numericMatches.length > 0) {
     const nonYear = numericMatches.find((n) => n < 1900 || n > 2100);
     return nonYear ?? numericMatches[0];
+  }
+  // Single-digit amount only when explicitly paired with currency marker (e.g., "usd 5", "5 dollars")
+  const currencySingle = lower.match(/(?:tzs|kes|ugx|usd|eur|gbp|shilingi|tsh)\s*(\d(?:\.\d{1,2})?)\b|\b(\d(?:\.\d{1,2})?)\s*(?:usd|eur|gbp|dollars?|euros?|shilingi)\b/);
+  if (currencySingle) {
+    const n = Number(currencySingle[1] || currencySingle[2]);
+    if (Number.isFinite(n) && n > 0) return n;
   }
   return null;
 }
@@ -824,11 +835,13 @@ export function parseKiswahiliVoiceExpenseFallback(
 
   // Category detection (SW + EN + FR)
   let category: CanonicalExpenseCategory = 'other';
-  if (/\b(umeme|luku|tanesco|electric|electricity|power|électricit|electricit)\b/.test(lower)) {
+  if (/\b(umeme na maji|maji na umeme|electricity and water|water and electricity)\b/.test(lower)) {
+    category = 'utilities';
+  } else if (/\b(umeme|luku|tanesco|electric|electricity|power|électricit|electricit)\b/.test(lower)) {
     category = 'electricity';
   } else if (/\b(maji|dawasa|water|eau)\b/.test(lower)) {
     category = 'water';
-  } else if (/\b(intaneti|internet|wifi|bando|bundle|data|airtel(?!\s*money)|vodacom|tigo(?!\s*pesa)|halotel)\b/.test(lower)) {
+  } else if (/\b(intaneti|internet|wifi|bando|bundle|data|mawasiliano|communication|airtel(?!\s*money)|vodacom|tigo(?!\s*pesa)|halotel)\b/.test(lower)) {
     category = 'internet';
   } else if (/\b(mafuta|petrol|diesel|fuel|carburant|shell|totalenergies|oryx|puma)\b/.test(lower)) {
     category = 'fuel';
@@ -848,7 +861,7 @@ export function parseKiswahiliVoiceExpenseFallback(
     category = 'repairs';
   } else if (/\b(vifungashio|mifuko|packaging|emballage|boxes|cartons)\b/.test(lower)) {
     category = 'packaging';
-  } else if (/\b(vifaa|stationery|supplies|fournitures)\b/.test(lower)) {
+  } else if (/\b(vifaa vya ofisi|matumizi ya ofisi|office supplies|vifaa|stationery|supplies|fournitures)\b/.test(lower)) {
     category = 'supplies';
   } else if (/\b(mzigo|manunuzi ya mzigo|inventory|stock purchase|achats stock)\b/.test(lower)) {
     category = 'inventory_purchase';

@@ -1135,12 +1135,16 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
         break;
       }
       case 'expense_create': {
-        const ep = p as unknown as OfflineExpensePayload;
+        const ep = p as unknown as OfflineExpensePayload & { ownerId?: string };
+        const resolvedOwner =
+          typeof ep.ownerId === 'string' && ep.ownerId.trim() ? ep.ownerId : op.uid;
+        const resolvedActor =
+          typeof ep.actorUid === 'string' && ep.actorUid.trim() ? ep.actorUid : op.uid;
         const expDoc: Expense = {
           id: op.entityId,
           businessId: op.businessId,
-          ownerId: op.uid,
-          createdBy: op.uid,
+          ownerId: resolvedOwner,
+          createdBy: resolvedActor,
           title: ep.title,
           category: ep.category,
           ...(ep.customCategoryLabel ? { customCategoryLabel: ep.customCategoryLabel } : {}),
@@ -1173,10 +1177,13 @@ export function overlayPendingOperationsOnWorkspaceData(params: {
         const updates = (p.updates || {}) as Partial<Expense>;
         if (existing) {
           const nextExp: Expense = { ...existing, ...updates };
-          if (updates.dueDate === '') {
-            delete nextExp.dueDate;
-          }
+          if (updates.dueDate === '') delete nextExp.dueDate;
+          if (updates.expenseTime === '') delete nextExp.expenseTime;
+          if (updates.customCategoryLabel === '') delete nextExp.customCategoryLabel;
+          if (updates.receiptUrl === '') delete nextExp.receiptUrl;
+          if (updates.receiptPublicId === '') delete nextExp.receiptPublicId;
           expensesMap.set(op.entityId, nextExp);
+          summary.pendingExpensesCount += 1;
         }
         break;
       }

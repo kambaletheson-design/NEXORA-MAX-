@@ -15,6 +15,7 @@ import {
   buildMonthlyExpenseSummary,
   isMonthlyExpenseSummaryDue,
 } from '../shared/automatedNotificationsEngine.js';
+import { overlayPendingOperationsOnWorkspaceData } from '../shared/offlineSyncEngine.js';
 import { en } from '../src/locales/en.js';
 import { sw } from '../src/locales/sw.js';
 import { fr } from '../src/locales/fr.js';
@@ -328,7 +329,174 @@ test('EN / SW / FR expense locale keys have 100% parity', () => {
   const frKeys = flattenKeys(fr.expenses as unknown as Record<string, unknown>);
   assert.deepEqual(swKeys, enKeys, 'SW expense keys must match EN');
   assert.deepEqual(frKeys, enKeys, 'FR expense keys must match EN');
-  assert.ok(enKeys.length >= 45);
+  assert.ok(enKeys.length >= 48);
+});
+
+test('Exact Swahili voice prompt extracts 20,000 TZS fuel purchase for today and requires confirmation', () => {
+  const draft = parseKiswahiliVoiceExpenseFallback(
+    'Leo nimetumia shilingi 20,000 kununua mafuta.',
+    'TZS',
+    '2026-12-21',
+  );
+  assert.equal(draft.amount, 20_000);
+  assert.equal(draft.category, 'fuel');
+  assert.equal(draft.expenseDate, '2026-12-21');
+  assert.equal(draft.currency, 'TZS');
+  assert.equal(draft.needsConfirmation, true);
+  assert.equal(draft.source, 'voice');
+});
+
+test('Large expense amounts (billions / half-trillion) calculate and parse accurately with zero automatic 16% tax', () => {
+  const hugeAmt = 500_000_000_000;
+  const rep = computeExpensePeriodReport(
+    [
+      { amount: hugeAmt, category: 'equipment', expenseDate: '2026-12-21' },
+      { amount: 12_500_000, category: 'taxes', expenseDate: '2026-12-21' },
+    ],
+    [{ totalAmount: 600_000_000_000, totalCost: 50_000_000_000, saleDate: '2026-12-21', status: 'completed' }],
+    [],
+    'daily',
+    '2026-12-21',
+  );
+  assert.equal(rep.operatingExpenses, 500_012_500_000);
+  // Strict manual tax only: 600B - 50B COGS - 500.0125B opex = 49,987,500,000 (NO automatic 16% tax deducted!)
+  assert.equal(rep.estimatedNetProfit, 49_987_500_000);
+
+  const voiceBillion = parseKiswahiliVoiceExpenseFallback('Tumelipa kodi 1,500,000,000', 'TZS', '2026-12-21');
+  assert.equal(voiceBillion.amount, 1_500_000_000);
+  assert.equal(voiceBillion.category, 'rent');
+  assert.equal(voiceBillion.needsConfirmation, true);
+
+  const voiceSpaced = parseKiswahiliVoiceExpenseFallback('Paid fuel 2 500 000 000', 'TZS', '2026-12-21');
+  assert.equal(voiceSpaced.amount, 2_500_000_000);
+  assert.equal(voiceSpaced.category, 'fuel');
+});
+
+test('Offline overlay preserves staff/owner IDs, cleans updated fields, and strictly isolates businesses', () => {
+  const bizAResult = overlayPendingOperationsOnWorkspaceData({
+    products: [],
+    sales: [],
+    expenses: [
+      {
+        id: 'exp_existing',
+        businessId: 'biz_A',
+        ownerId: 'owner_1',
+        createdBy: 'owner_1',
+        title: 'Old Rent',
+        category: 'rent',
+        amount: 100_000,
+        paymentMethod: 'cash',
+        expenseDate: '2026-12-20',
+        expenseTime: '09:00',
+        customCategoryLabel: 'Main Shop',
+      },
+    ],
+    customers: [],
+    marketplaceOrders: [],
+    shipments: [],
+    queue: [
+      {
+        id: 'op_1',
+        clientTxId: 'tx_1',
+        scopeKey: 'staff_2::biz_A',
+        uid: 'staff_2',
+        businessId: 'biz_A',
+        module: 'expenses',
+        opType: 'expense_create',
+        entityId: 'exp_offline_a',
+        summary: 'Fuel',
+        payload: {
+          ownerId: 'owner_1',
+          actorUid: 'staff_2',
+          title: 'Mafuta',
+          category: 'fuel',
+          amount: 20_000,
+          paymentMethod: 'cash',
+          expenseDate: '2026-12-21',
+        },
+        status: 'pending',
+        attemptCount: 0,
+        createdAtMs: 1000,
+        recordedOfflineAtIso: '2026-12-21T08:00:00.000Z',
+        nextRetryAtMs: 1000,
+      },
+      {
+        id: 'op_2',
+        clientTxId: 'tx_2',
+        scopeKey: 'staff_2::biz_A',
+        uid: 'staff_2',
+        businessId: 'biz_A',
+        module: 'expenses',
+        opType: 'expense_update',
+        entityId: 'exp_existing',
+        summary: 'Edit Rent',
+        payload: {
+          expenseId: 'exp_existing',
+          updates: {
+            title: 'Updated Rent',
+            expenseTime: '',
+            customCategoryLabel: '',
+          },
+        },
+        status: 'pending',
+        attemptCount: 0,
+        createdAtMs: 2000,
+        recordedOfflineAtIso: '2026-12-21T08:05:00.000Z',
+        nextRetryAtMs: 2000,
+      },
+      {
+        id: 'op_3',
+        clientTxId: 'tx_3',
+        scopeKey: 'staff_2::biz_B',
+        uid: 'staff_2',
+        businessId: 'biz_B',
+        module: 'expenses',
+        opType: 'expense_create',
+        entityId: 'exp_offline_b',
+        summary: 'Water B',
+        payload: {
+          ownerId: 'owner_1',
+          actorUid: 'staff_2',
+          title: 'Water B',
+          category: 'water',
+          amount: 15_000,
+          paymentMethod: 'mpesa',
+          expenseDate: '2026-12-21',
+        },
+        status: 'pending',
+        attemptCount: 0,
+        createdAtMs: 3000,
+        recordedOfflineAtIso: '2026-12-21T08:10:00.000Z',
+        nextRetryAtMs: 3000,
+      },
+    ],
+    activeUid: 'staff_2',
+    activeBusinessId: 'biz_A',
+  });
+
+  // Biz A sees its created expense with preserved ownerId & actorUid, plus its update — NEVER Biz B!
+  assert.equal(bizAResult.expenses.length, 2);
+  const createdA = bizAResult.expenses.find((e) => e.id === 'exp_offline_a');
+  assert.equal(createdA?.ownerId, 'owner_1');
+  assert.equal(createdA?.createdBy, 'staff_2');
+  assert.equal(createdA?.amount, 20_000);
+  const updatedA = bizAResult.expenses.find((e) => e.id === 'exp_existing');
+  assert.equal(updatedA?.title, 'Updated Rent');
+  assert.equal('expenseTime' in (updatedA || {}), false);
+  assert.equal('customCategoryLabel' in (updatedA || {}), false);
+  assert.equal(bizAResult.expenses.some((e) => e.id === 'exp_offline_b'), false);
+  assert.equal(bizAResult.summary.pendingExpensesCount, 2);
+  assert.equal(bizAResult.summary.pendingExpensesTotal, 20_000);
+});
+
+test('Office supplies, electricity and water, and communication synonyms normalize cleanly', () => {
+  assert.equal(normalizeExpenseCategory('office supplies'), 'supplies');
+  assert.equal(normalizeExpenseCategory('vifaa vya ofisi'), 'supplies');
+  assert.equal(normalizeExpenseCategory('electricity and water'), 'utilities');
+  assert.equal(normalizeExpenseCategory('umeme na maji'), 'utilities');
+  assert.equal(normalizeExpenseCategory('communication'), 'internet');
+  assert.equal(normalizeExpenseCategory('mawasiliano'), 'internet');
+  assert.equal(normalizeExpenseCategory('marketing and advertising'), 'advertising');
 });
 
 console.log(`\nAll ${passed} expense management tests passed.`);

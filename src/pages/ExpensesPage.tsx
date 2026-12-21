@@ -183,20 +183,79 @@ export function ExpensesPage() {
   const [receiptPreviewLocal, setReceiptPreviewLocal] = useState<string | null>(null);
   const [pendingReceiptFile, setPendingReceiptFile] = useState<File | null>(null);
   const [receiptUploading, setReceiptUploading] = useState(false);
+  const [receiptUploadError, setReceiptUploadError] = useState(false);
 
+  const submittingRef = useRef(false);
+  const blobPreviewUrlRef = useRef<string | null>(null);
   const expenseClientTxIdRef = useRef<string>('');
+  const prevBusinessIdRef = useRef<string | undefined>(activeBusiness?.id);
   const mutation = useMutationStatus();
 
   const businessTz = activeBusiness?.timezone || 'Africa/Dar_es_Salaam';
 
-  // Load business-scoped custom categories from Firestore
+  const replaceLocalPreview = (nextUrl: string | null) => {
+    if (blobPreviewUrlRef.current && blobPreviewUrlRef.current !== nextUrl) {
+      URL.revokeObjectURL(blobPreviewUrlRef.current);
+    }
+    blobPreviewUrlRef.current = nextUrl;
+    setReceiptPreviewLocal(nextUrl);
+  };
+
   useEffect(() => {
-    if (!activeBusiness?.id) {
+    return () => {
+      if (blobPreviewUrlRef.current) {
+        URL.revokeObjectURL(blobPreviewUrlRef.current);
+        blobPreviewUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  // Load business-scoped custom categories from Firestore and reset stale UI state on business switch
+  useEffect(() => {
+    const nextBizId = activeBusiness?.id;
+    if (prevBusinessIdRef.current !== nextBizId) {
+      prevBusinessIdRef.current = nextBizId;
+      setModalOpen(false);
+      setScanModalOpen(false);
+      setVoiceModalOpen(false);
+      setAuditOpen(false);
+      setCustomCatsOpen(false);
+      setEditingExpense(null);
+      setDeleteTarget(null);
+      setDuplicateConfirmValues(null);
+      setDuplicateMatchLabel('');
+      setViewingReceipt(null);
+      setFormError(null);
+      setPageError(null);
+      setNewCustomCatName('');
+      setSearch('');
+      setCategoryFilter('all');
+      setMethodFilter('all');
+      setStatusFilter('all');
+      setFromDate('');
+      setToDate('');
+      setExpensesPage(1);
+      setCustomStartDate(todayBizDate);
+      setCustomEndDate(todayBizDate);
+      setAiDraftReview(false);
+      setDraftSource('manual');
+      setReceiptUrl('');
+      setReceiptPublicId('');
+      setPendingReceiptFile(null);
+      setReceiptUploadError(false);
+      replaceLocalPreview(null);
+      expenseClientTxIdRef.current = '';
+      submittingRef.current = false;
+      setBusy(false);
+      setReceiptUploading(false);
+      mutation.reset();
+    }
+    if (!nextBizId) {
       setCustomCategories([]);
       return;
     }
     let active = true;
-    listCustomExpenseCategories(activeBusiness.id)
+    listCustomExpenseCategories(nextBizId)
       .then((list) => {
         if (active) setCustomCategories(list);
       })
@@ -206,6 +265,7 @@ export function ExpensesPage() {
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeBusiness?.id]);
 
   const form = useForm<ExpenseFormValues>({
@@ -347,8 +407,9 @@ export function ExpensesPage() {
   const resetReceiptState = (existing?: Expense | null) => {
     setReceiptUrl(existing?.receiptUrl || '');
     setReceiptPublicId(existing?.receiptPublicId || '');
-    setReceiptPreviewLocal(null);
+    replaceLocalPreview(null);
     setPendingReceiptFile(null);
+    setReceiptUploadError(false);
     if (receiptInputRef.current) receiptInputRef.current.value = '';
   };
 
@@ -472,10 +533,10 @@ export function ExpensesPage() {
 
     if (receiptFile) {
       setPendingReceiptFile(receiptFile);
-      const localUrl = URL.createObjectURL(receiptFile);
-      setReceiptPreviewLocal(localUrl);
+      replaceLocalPreview(URL.createObjectURL(receiptFile));
       setReceiptUrl('');
       setReceiptPublicId('');
+      setReceiptUploadError(false);
     } else {
       resetReceiptState(null);
     }
@@ -510,6 +571,7 @@ export function ExpensesPage() {
 
   const handleReceiptFilePick = (file: File | null) => {
     setFormError(null);
+    setReceiptUploadError(false);
     if (!file) return;
     const check = validateReceiptUpload(file.type, file.size);
     if (!check.valid) {
@@ -521,29 +583,38 @@ export function ExpensesPage() {
       return;
     }
     setPendingReceiptFile(file);
-    setReceiptPreviewLocal(URL.createObjectURL(file));
+    replaceLocalPreview(URL.createObjectURL(file));
   };
 
   const handleRemoveReceipt = () => {
     setPendingReceiptFile(null);
-    setReceiptPreviewLocal(null);
+    replaceLocalPreview(null);
     setReceiptUrl('');
     setReceiptPublicId('');
+    setReceiptUploadError(false);
     if (receiptInputRef.current) receiptInputRef.current.value = '';
   };
 
-  const performSave = async (values: ExpenseFormValues) => {
-    if (busy) return;
+  const performSave = async (values: ExpenseFormValues, skipReceiptUpload = false) => {
+    if (submittingRef.current || busy) return;
+    submittingRef.current = true;
     setFormError(null);
+    setReceiptUploadError(false);
     const txId = expenseClientTxIdRef.current || generateEntityId('txexp');
     expenseClientTxIdRef.current = txId;
     setBusy(true);
-    mutation.setSaving();
+    mutation.setSaving(t('expenses.savingLabel'));
     try {
       let finalReceiptUrl = receiptUrl;
       let finalReceiptPublicId = receiptPublicId;
 
-      if (pendingReceiptFile) {
+      if (pendingReceiptFile && !skipReceiptUpload) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setReceiptUploadError(true);
+          setFormError(t('expenses.receipt.uploadFailedOffline'));
+          mutation.setFailed(t('expenses.receipt.uploadFailedOffline'));
+          return;
+        }
         setReceiptUploading(true);
         try {
           const uploaded = await uploadBlobToCloudinarySigned({
@@ -556,6 +627,11 @@ export function ExpensesPage() {
           });
           finalReceiptUrl = uploaded.url;
           finalReceiptPublicId = uploaded.publicId;
+        } catch {
+          setReceiptUploadError(true);
+          setFormError(t('expenses.receipt.uploadFailedOffline'));
+          mutation.setFailed(t('expenses.receipt.uploadFailedOffline'));
+          return;
         } finally {
           setReceiptUploading(false);
         }
@@ -629,12 +705,14 @@ export function ExpensesPage() {
       setFormError(msg);
       mutation.setFailed(msg);
     } finally {
+      submittingRef.current = false;
       setBusy(false);
       setReceiptUploading(false);
     }
   };
 
   const handleSave = async (values: ExpenseFormValues) => {
+    if (submittingRef.current || busy) return;
     if (!editingExpense) {
       const dup = findPotentialDuplicateExpense(expenses, {
         amount: values.amount,
@@ -691,11 +769,12 @@ export function ExpensesPage() {
   };
 
   const handleQuickMarkPaid = async (exp: Expense) => {
-    if (busy) return;
+    if (submittingRef.current || busy) return;
+    submittingRef.current = true;
     setPageError(null);
     const txId = generateEntityId('txuexp');
     setBusy(true);
-    mutation.setSaving();
+    mutation.setSaving(t('expenses.savingLabel'));
     try {
       const res = await updateExpense(
         exp,
@@ -728,21 +807,29 @@ export function ExpensesPage() {
       setPageError(msg);
       mutation.setFailed(msg);
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || submittingRef.current || busy) return;
+    submittingRef.current = true;
+    const deletedTitle = deleteTarget.title;
     setPageError(null);
     setBusy(true);
+    mutation.setSaving(t('expenses.savingLabel'));
     try {
       await deleteExpense(deleteTarget, user.uid);
       setDeleteTarget(null);
+      mutation.setSaved(`${deletedTitle} deleted.`);
     } catch (err) {
-      setPageError(getFriendlyErrorMessage(err));
+      const msg = getFriendlyErrorMessage(err);
+      setPageError(msg);
+      mutation.setFailed(msg);
       setDeleteTarget(null);
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   };
@@ -1617,8 +1704,9 @@ export function ExpensesPage() {
                 </h2>
                 <button
                   type="button"
+                  disabled={busy || receiptUploading}
                   onClick={() => setModalOpen(false)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-40"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1632,34 +1720,43 @@ export function ExpensesPage() {
               )}
 
               {formError && (
-                <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
-                  {formError}
+                <div className="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 space-y-2">
+                  <p>{formError}</p>
+                  {receiptUploadError && pendingReceiptFile && (
+                    <button
+                      type="button"
+                      disabled={busy || receiptUploading}
+                      onClick={() => void performSave(form.getValues(), true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white dark:bg-slate-900 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-200 font-semibold hover:bg-red-50 dark:hover:bg-red-950/60 disabled:opacity-50"
+                    >
+                      {t('expenses.receipt.saveWithoutReceipt')}
+                    </button>
+                  )}
                 </div>
               )}
 
               <form onSubmit={form.handleSubmit(handleSave)} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-medium mb-1">
-                    {form.watch('category') === 'tax_payment'
-                      ? t('expenses.taxDescription')
-                      : t('expenses.expenseTitle')}
-                  </label>
-                  <input
-                    type="text"
-                    placeholder={
-                      form.watch('category') === 'tax_payment'
-                        ? t('expenses.taxDescriptionPlaceholder')
-                        : undefined
-                    }
-                    {...form.register('title')}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
-                  />
-                  {form.formState.errors.title && (
-                    <p className="text-xs text-red-600 mt-1">{t('common.errorOccurred')}</p>
-                  )}
-                </div>
-
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {form.watch('category') === 'tax_payment'
+                        ? t('expenses.taxAmount')
+                        : t('common.amount')}
+                    </label>
+                    <CurrencyInput
+                      allowDecimals
+                      allowZero={false}
+                      currencyPrefix={activeBusiness.currency}
+                      value={form.watch('amount') || ''}
+                      hasError={Boolean(form.formState.errors.amount)}
+                      onValueChange={(val) =>
+                        form.setValue('amount', val === '' ? 0 : val, { shouldValidate: true })
+                      }
+                    />
+                    {form.formState.errors.amount && (
+                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                    )}
+                  </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">{t('expenses.category')}</label>
                     <select
@@ -1684,26 +1781,27 @@ export function ExpensesPage() {
                       )}
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1">
-                      {form.watch('category') === 'tax_payment'
-                        ? t('expenses.taxAmount')
-                        : t('common.amount')}
-                    </label>
-                    <CurrencyInput
-                      allowDecimals
-                      allowZero={false}
-                      currencyPrefix={activeBusiness.currency}
-                      value={form.watch('amount') || ''}
-                      hasError={Boolean(form.formState.errors.amount)}
-                      onValueChange={(val) =>
-                        form.setValue('amount', val === '' ? 0 : val, { shouldValidate: true })
-                      }
-                    />
-                    {form.formState.errors.amount && (
-                      <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
-                    )}
-                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    {form.watch('category') === 'tax_payment'
+                      ? t('expenses.taxDescription')
+                      : t('expenses.expenseTitle')}
+                  </label>
+                  <input
+                    type="text"
+                    placeholder={
+                      form.watch('category') === 'tax_payment'
+                        ? t('expenses.taxDescriptionPlaceholder')
+                        : undefined
+                    }
+                    {...form.register('title')}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-[#8B5CF6]"
+                  />
+                  {form.formState.errors.title && (
+                    <p className="text-xs text-red-600 mt-1">{t('common.required')}</p>
+                  )}
                 </div>
 
                 {/* Optional Custom Category Tag */}
@@ -1900,18 +1998,24 @@ export function ExpensesPage() {
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     type="button"
+                    disabled={busy || receiptUploading}
                     onClick={() => setModalOpen(false)}
-                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium"
+                    className="px-4 min-h-[44px] py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium disabled:opacity-40"
                   >
                     {t('common.cancel')}
                   </button>
                   <button
                     type="submit"
                     disabled={busy || receiptUploading}
-                    className={`px-4 py-2 rounded-lg text-sm font-semibold disabled:opacity-50 ${financeTheme.primaryBtn}`}
+                    className={`inline-flex items-center justify-center gap-2 px-5 min-h-[44px] py-2 rounded-lg text-sm font-semibold disabled:opacity-60 ${financeTheme.primaryBtn}`}
                   >
                     {busy || receiptUploading ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>
+                          {receiptUploading ? t('expenses.receipt.uploading') : t('expenses.savingLabel')}
+                        </span>
+                      </>
                     ) : (
                       t('common.save')
                     )}
