@@ -127,7 +127,11 @@ export function ExpensesPage() {
   const financeTheme = getModuleTheme('finance');
   const {
     user,
+    authReady,
+    emailVerified,
+    isAdmin,
     activeBusiness,
+    activeBusinessPermissions,
     fmtMoney,
     fmtNum,
     fmtDate,
@@ -141,6 +145,10 @@ export function ExpensesPage() {
     workspaceDataLoading,
     pendingRecordIds,
   } = useAuth();
+  const isBizOwner = Boolean(activeBusiness && user && (activeBusiness.ownerId === user.uid || isAdmin));
+  const canReadExpenses =
+    isBizOwner || Boolean(activeBusinessPermissions?.finance || activeBusinessPermissions?.reports);
+  const canWriteExpenses = isBizOwner || Boolean(activeBusinessPermissions?.finance);
   const [searchParams, setSearchParams] = useSearchParams();
   const highlightId = searchParams.get('highlight') || '';
 
@@ -250,12 +258,12 @@ export function ExpensesPage() {
       setReceiptUploading(false);
       mutation.reset();
     }
-    if (!nextBizId) {
+    if (!authReady || !user || !emailVerified || !nextBizId || !canReadExpenses) {
       setCustomCategories([]);
       return;
     }
     let active = true;
-    listCustomExpenseCategories(nextBizId)
+    listCustomExpenseCategories(nextBizId, activeBusiness?.ownerId)
       .then((list) => {
         if (active) setCustomCategories(list);
       })
@@ -266,7 +274,7 @@ export function ExpensesPage() {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeBusiness?.id]);
+  }, [activeBusiness?.id, activeBusiness?.ownerId, authReady, user?.uid, emailVerified, canReadExpenses]);
 
   const form = useForm<ExpenseFormValues>({
     resolver: zodResolver(expenseSchema),
@@ -595,8 +603,35 @@ export function ExpensesPage() {
     if (receiptInputRef.current) receiptInputRef.current.value = '';
   };
 
+  const getWriteAccessError = (): string | null => {
+    if (!authReady || !user) {
+      return getFriendlyErrorMessage({ code: 'unauthenticated' }, { language: langCode, operation: 'write' });
+    }
+    if (!emailVerified) {
+      return langCode === 'sw'
+        ? 'Tafadhali thibitisha barua pepe yako kwanza ili uweze kuhifadhi au kubadilisha matumizi.'
+        : langCode === 'fr'
+          ? 'Veuillez vérifier votre adresse e-mail avant d’enregistrer ou de modifier des dépenses.'
+          : 'Please verify your email address before saving or updating expenses.';
+    }
+    if (!canWriteExpenses) {
+      return langCode === 'sw'
+        ? 'Akaunti yako haina ruhusa ya kuhifadhi au kubadilisha matumizi kwenye biashara hii.'
+        : langCode === 'fr'
+          ? 'Votre compte n’a pas l’autorisation d’enregistrer ou de modifier les dépenses de cette entreprise.'
+          : 'Your account does not have permission to save or update expenses for this business.';
+    }
+    return null;
+  };
+
   const performSave = async (values: ExpenseFormValues, skipReceiptUpload = false) => {
     if (submittingRef.current || busy) return;
+    const accessErr = getWriteAccessError();
+    if (accessErr) {
+      setFormError(accessErr);
+      mutation.setFailed(accessErr);
+      return;
+    }
     submittingRef.current = true;
     setFormError(null);
     setReceiptUploadError(false);
@@ -701,7 +736,7 @@ export function ExpensesPage() {
       resetReceiptState(null);
       setModalOpen(false);
     } catch (err) {
-      const msg = getFriendlyErrorMessage(err);
+      const msg = getFriendlyErrorMessage(err, { language: langCode, operation: 'write' });
       setFormError(msg);
       mutation.setFailed(msg);
     } finally {
@@ -735,6 +770,11 @@ export function ExpensesPage() {
   const handleCreateCustomCategory = async () => {
     const name = newCustomCatName.trim();
     if (!name || customCatBusy) return;
+    const accessErr = getWriteAccessError();
+    if (accessErr) {
+      setPageError(accessErr);
+      return;
+    }
     setCustomCatBusy(true);
     setPageError(null);
     try {
@@ -749,7 +789,7 @@ export function ExpensesPage() {
       );
       setNewCustomCatName('');
     } catch (err) {
-      setPageError(getFriendlyErrorMessage(err));
+      setPageError(getFriendlyErrorMessage(err, { language: langCode, operation: 'write' }));
     } finally {
       setCustomCatBusy(false);
     }
@@ -757,12 +797,17 @@ export function ExpensesPage() {
 
   const handleDeleteCustomCategory = async (catId: string) => {
     if (customCatBusy) return;
+    const accessErr = getWriteAccessError();
+    if (accessErr) {
+      setPageError(accessErr);
+      return;
+    }
     setCustomCatBusy(true);
     try {
       await deleteCustomExpenseCategory(catId);
       setCustomCategories((prev) => prev.filter((c) => c.id !== catId));
     } catch (err) {
-      setPageError(getFriendlyErrorMessage(err));
+      setPageError(getFriendlyErrorMessage(err, { language: langCode, operation: 'write' }));
     } finally {
       setCustomCatBusy(false);
     }
@@ -770,6 +815,12 @@ export function ExpensesPage() {
 
   const handleQuickMarkPaid = async (exp: Expense) => {
     if (submittingRef.current || busy) return;
+    const accessErr = getWriteAccessError();
+    if (accessErr) {
+      setPageError(accessErr);
+      mutation.setFailed(accessErr);
+      return;
+    }
     submittingRef.current = true;
     setPageError(null);
     const txId = generateEntityId('txuexp');
@@ -803,7 +854,7 @@ export function ExpensesPage() {
         res.entityId,
       );
     } catch (err) {
-      const msg = getFriendlyErrorMessage(err);
+      const msg = getFriendlyErrorMessage(err, { language: langCode, operation: 'write' });
       setPageError(msg);
       mutation.setFailed(msg);
     } finally {
@@ -814,6 +865,19 @@ export function ExpensesPage() {
 
   const handleDelete = async () => {
     if (!deleteTarget || submittingRef.current || busy) return;
+    if (!emailVerified || !isBizOwner) {
+      const msg = !emailVerified
+        ? getWriteAccessError() || ''
+        : langCode === 'sw'
+          ? 'Mmiliki wa biashara pekee anaweza kufuta rekodi ya matumizi.'
+          : langCode === 'fr'
+            ? 'Seul le propriétaire de l’entreprise peut supprimer une dépense.'
+            : 'Only the business owner can delete an expense record.';
+      setPageError(msg);
+      mutation.setFailed(msg);
+      setDeleteTarget(null);
+      return;
+    }
     submittingRef.current = true;
     const deletedTitle = deleteTarget.title;
     setPageError(null);
@@ -824,7 +888,7 @@ export function ExpensesPage() {
       setDeleteTarget(null);
       mutation.setSaved(`${deletedTitle} deleted.`);
     } catch (err) {
-      const msg = getFriendlyErrorMessage(err);
+      const msg = getFriendlyErrorMessage(err, { language: langCode, operation: 'write' });
       setPageError(msg);
       mutation.setFailed(msg);
       setDeleteTarget(null);
@@ -980,6 +1044,32 @@ export function ExpensesPage() {
       />
 
       <MutationFeedbackBanner status={mutation.status} onDismiss={mutation.reset} />
+
+      {!emailVerified && (
+        <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>
+            {langCode === 'sw'
+              ? 'Tafadhali thibitisha barua pepe yako kwanza ili uweze kuhifadhi na kuona matumizi ya biashara yako.'
+              : langCode === 'fr'
+                ? 'Veuillez vérifier votre adresse e-mail avant de consulter ou d’enregistrer les dépenses de votre entreprise.'
+                : 'Please verify your email address first to view and save your business expenses.'}
+          </span>
+        </div>
+      )}
+
+      {emailVerified && !canReadExpenses && (
+        <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>
+            {langCode === 'sw'
+              ? 'Akaunti yako haina ruhusa ya kuona matumizi ya biashara hii. Omba mmiliki akupe ruhusa ya Fedha au Ripoti.'
+              : langCode === 'fr'
+                ? 'Votre compte n’a pas l’autorisation de consulter les dépenses de cette entreprise. Demandez l’accès Finance ou Rapports au propriétaire.'
+                : 'Your account does not have permission to view expenses for this business. Ask the owner for Finance or Reports access.'}
+          </span>
+        </div>
+      )}
 
       {pageError && (
         <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">

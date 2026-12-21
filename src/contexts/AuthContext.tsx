@@ -1333,7 +1333,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       (a, b) => b.expenseDate.localeCompare(a.expenseDate) || b.id.localeCompare(a.id),
       undefined,
       true,
-      hasPerm('finance', 'reports', 'ai'),
+      hasPerm('finance', 'reports'),
+      bizOwnerId ? [where('ownerId', '==', bizOwnerId)] : [],
     );
     listenBizCollection<Customer>(
       'customers',

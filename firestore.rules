@@ -73,36 +73,37 @@ service cloud.firestore {
 
     function hasMemberPerm(businessId, perm) {
       let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
-      let d = get(p).data;
-      return businessId is string && businessId.size() > 0 && exists(p) && d.status == 'active' && d.permissions[perm] == true;
+      return businessId is string && businessId.size() > 0 && exists(p)
+        && get(p).data.status == 'active'
+        && get(p).data.permissions.get(perm, false) == true;
     }
 
     function hasAnyMemberPerm2(businessId, p1, p2) {
       let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
-      let d = get(p).data;
-      return businessId is string && businessId.size() > 0 && exists(p) && d.status == 'active'
-        && (d.permissions[p1] == true || d.permissions[p2] == true);
+      return businessId is string && businessId.size() > 0 && exists(p)
+        && get(p).data.status == 'active'
+        && (get(p).data.permissions.get(p1, false) == true || get(p).data.permissions.get(p2, false) == true);
     }
 
     function hasAnyMemberPerm3(businessId, p1, p2, p3) {
       let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
-      let d = get(p).data;
-      return businessId is string && businessId.size() > 0 && exists(p) && d.status == 'active'
-        && (d.permissions[p1] == true || d.permissions[p2] == true || d.permissions[p3] == true);
+      return businessId is string && businessId.size() > 0 && exists(p)
+        && get(p).data.status == 'active'
+        && (get(p).data.permissions.get(p1, false) == true || get(p).data.permissions.get(p2, false) == true || get(p).data.permissions.get(p3, false) == true);
     }
 
     function hasDebtMemberPerm(bid, allowReports) {
       let p = /databases/$(database)/documents/business_members/$(bid + '_' + request.auth.uid);
-      let d = get(p).data;
-      return bid is string && bid.size() > 0 && exists(p) && d.status == 'active'
-        && (d.permissions.finance == true || d.permissions.sales == true || d.permissions.customers == true || (allowReports && d.permissions.reports == true));
+      return bid is string && bid.size() > 0 && exists(p)
+        && get(p).data.status == 'active'
+        && (get(p).data.permissions.get('finance', false) == true || get(p).data.permissions.get('sales', false) == true || get(p).data.permissions.get('customers', false) == true || (allowReports && get(p).data.permissions.get('reports', false) == true));
     }
 
     function hasOpsMemberPerm(businessId) {
       let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
-      let d = get(p).data;
-      return businessId is string && businessId.size() > 0 && exists(p) && d.status == 'active'
-        && (d.permissions.reports == true || d.permissions.sales == true || d.permissions.inventory == true || d.permissions.finance == true || d.permissions.logistics == true);
+      return businessId is string && businessId.size() > 0 && exists(p)
+        && get(p).data.status == 'active'
+        && (get(p).data.permissions.get('reports', false) == true || get(p).data.permissions.get('sales', false) == true || get(p).data.permissions.get('inventory', false) == true || get(p).data.permissions.get('finance', false) == true || get(p).data.permissions.get('logistics', false) == true);
     }
 
     function canWaRead() {
@@ -146,7 +147,7 @@ service cloud.firestore {
     }
 
     function canBizRead2(p1, p2) {
-      return isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || hasAnyMemberPerm2(resource.data.businessId, p1, p2));
+      return isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || isBusinessOwner(resource.data.businessId) || hasAnyMemberPerm2(resource.data.businessId, p1, p2));
     }
 
     function canBizUpdate(perm, keys) {
@@ -175,6 +176,10 @@ service cloud.firestore {
 
     function isOptStr(k, maxLen) {
       return !(k in incoming()) || (incoming()[k] is string && incoming()[k].size() <= maxLen);
+    }
+
+    function isStr(v, minLen, maxLen) {
+      return v is string && v.size() >= minLen && v.size() <= maxLen;
     }
 
     function canLogisticsCreate(inc) {
@@ -646,7 +651,9 @@ service cloud.firestore {
         && incoming().keys().toSet() == ['id', 'businessId', 'ownerId', 'createdBy', 'name', 'createdAt'].toSet()
         && incoming().id == catId && isValidId(catId)
         && isStr(incoming().name, 1, 60)
-        && canBizCreate('finance');
+        && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'finance'));
       allow delete: if canBizDelete();
     }
 

@@ -60,6 +60,8 @@ function extractRawErrorDetails(error: unknown): {
   rawMessage: string;
   parsedInnerError: string;
   serverResponse: string;
+  parsedOperationType: string;
+  parsedEmailVerified: boolean | null;
 } {
   let code = '';
   if (error && typeof error === 'object' && 'code' in error) {
@@ -85,22 +87,42 @@ function extractRawErrorDetails(error: unknown): {
         : '';
 
   let parsedInnerError = '';
+  let parsedOperationType = '';
+  let parsedEmailVerified: boolean | null = null;
   const trimmed = rawMessage.trim();
   if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
     try {
-      const parsed = JSON.parse(trimmed) as { error?: unknown; code?: unknown };
+      const parsed = JSON.parse(trimmed) as {
+        error?: unknown;
+        code?: unknown;
+        operationType?: unknown;
+        authInfo?: { emailVerified?: unknown; userId?: unknown };
+      };
       if (typeof parsed.error === 'string') {
         parsedInnerError = parsed.error;
       }
       if (!code && typeof parsed.code === 'string') {
         code = parsed.code.toLowerCase();
       }
+      if (typeof parsed.operationType === 'string') {
+        parsedOperationType = parsed.operationType.toLowerCase();
+      }
+      if (parsed.authInfo && typeof parsed.authInfo.emailVerified === 'boolean') {
+        parsedEmailVerified = parsed.authInfo.emailVerified;
+      }
     } catch {
       // Not valid JSON
     }
   }
 
-  return { code, rawMessage, parsedInnerError, serverResponse };
+  return {
+    code,
+    rawMessage,
+    parsedInnerError,
+    serverResponse,
+    parsedOperationType,
+    parsedEmailVerified,
+  };
 }
 
 export function containsSensitiveOrTechnicalDetails(text: string): boolean {
@@ -362,7 +384,8 @@ export function getFriendlyErrorMessage(
   const lang = resolveActiveLanguage(options.language);
   const isSw = lang.startsWith('sw');
   const isFr = lang.startsWith('fr');
-  const { code, rawMessage } = extractRawErrorDetails(error);
+  const { code, rawMessage, parsedOperationType, parsedEmailVerified } =
+    extractRawErrorDetails(error);
 
   if (options.context === 'storage' || code.startsWith('storage/') || code === 'auth/email-not-verified') {
     return getFriendlyStorageErrorMessage(error, lang);
@@ -381,7 +404,19 @@ export function getFriendlyErrorMessage(
   }
 
   if (kind === 'permission_denied') {
-    if (options.operation === 'write') {
+    if (parsedEmailVerified === false) {
+      return isSw
+        ? 'Tafadhali thibitisha barua pepe yako kwanza ili uweze kuhifadhi au kubadilisha taarifa hizi.'
+        : isFr
+          ? 'Veuillez vérifier votre adresse e-mail avant d’enregistrer ou de modifier ces informations.'
+          : 'Please verify your email address before saving or updating this information.';
+    }
+    const isWriteOp =
+      options.operation === 'write' ||
+      parsedOperationType === 'create' ||
+      parsedOperationType === 'update' ||
+      parsedOperationType === 'delete';
+    if (isWriteOp) {
       return isSw
         ? 'Huna ruhusa ya kuhifadhi au kubadilisha taarifa hizi.'
         : isFr

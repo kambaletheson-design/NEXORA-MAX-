@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   ALL_EXPENSE_CATEGORIES,
   PRIMARY_EXPENSE_CATEGORIES,
@@ -16,6 +18,7 @@ import {
   isMonthlyExpenseSummaryDue,
 } from '../shared/automatedNotificationsEngine.js';
 import { overlayPendingOperationsOnWorkspaceData } from '../shared/offlineSyncEngine.js';
+import { getFriendlyErrorMessage } from '../src/lib/friendlyError.js';
 import { en } from '../src/locales/en.js';
 import { sw } from '../src/locales/sw.js';
 import { fr } from '../src/locales/fr.js';
@@ -497,6 +500,206 @@ test('Office supplies, electricity and water, and communication synonyms normali
   assert.equal(normalizeExpenseCategory('communication'), 'internet');
   assert.equal(normalizeExpenseCategory('mawasiliano'), 'internet');
   assert.equal(normalizeExpenseCategory('marketing and advertising'), 'advertising');
+});
+
+test('Firestore rules define isStr and every called helper, keep strict isolation, and align expense schemas', () => {
+  const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
+  const rules = fs.readFileSync(rulesPath, 'utf8');
+
+  // Never allow open read/write anywhere in rules
+  assert.equal(
+    /allow\s+read\s*,\s*write\s*:\s*if\s+true\b/.test(rules),
+    false,
+    'firestore.rules must NEVER use allow read, write: if true',
+  );
+
+  // Explicit helper definitions called by expenses & expense_categories
+  for (const helper of [
+    'isStr',
+    'isNum',
+    'isOptStr',
+    'isValidExpenseBody',
+    'canBizCreate',
+    'canBizRead2',
+    'canBizUpdate',
+    'canBizDelete',
+    'isBusinessOwner',
+    'matchesBusinessOwner',
+    'hasMemberPerm',
+    'hasAnyMemberPerm2',
+  ]) {
+    assert.match(rules, new RegExp(`function\\s+${helper}\\s*\\(`), `Missing helper: ${helper}`);
+  }
+
+  // Every non-builtin function call in firestore.rules must be defined
+  const defs = new Set([...rules.matchAll(/\bfunction\s+([a-zA-Z_]\w*)\s*\(/g)].map((m) => m[1]));
+  const builtins = new Set([
+    'if','exists','get','getAfter','math','abs','ceil','floor','round','isNaN','isInfinite','pow','sqrt','max','min',
+    'timestamp','date','duration','value','size','matches','split','trim','lower','upper','replace','join','hasAll','hasAny','hasOnly','keys','values','toSet','union','intersection','difference','concat','removeAll','existsAfter','path','string','int','float','bool','list','map','set','latlng','debug','hashing','sha256','md5','crc32','crc32c','toUtf8','toHexString','toBase64','time','year','month','day','hours','minutes','seconds','nanos','dayOfWeek','dayOfYear','toMillis','allow','match','service','rules_version','return','let','in','is','true','false','null','request','resource','database','auth','uid','token','email','email_verified','firebase','sign_in_provider','data','id','writeFields','affectedKeys','addedKeys','removedKeys','changedKeys','diff','unchangedKeys','has',
+  ]);
+  const missing: string[] = [];
+  rules.split('\n').forEach((line, idx) => {
+    const cleaned = line.replace(/\/\/.*$/, '').replace(/'[^']*'/g, "''");
+    for (const m of cleaned.matchAll(/(?<![.\w])([a-zA-Z_]\w*)\s*\(/g)) {
+      if (!defs.has(m[1]) && !builtins.has(m[1])) {
+        missing.push(`${m[1]}@${idx + 1}`);
+      }
+    }
+  });
+  assert.deepEqual(missing, [], `Undefined functions in firestore.rules: ${missing.join(', ')}`);
+
+  // expense_categories allow create must NOT call canBizCreate('finance') (which requires updatedAt)
+  const catBlockMatch = rules.match(/match\s+\/expense_categories\/\{catId\}\s*\{[\s\S]*?\n\s*\}/);
+  assert.ok(catBlockMatch, 'Missing match /expense_categories/{catId}');
+  assert.equal(catBlockMatch[0].includes("canBizCreate('finance')"), false);
+  assert.match(catBlockMatch[0], /matchesBusinessOwner\(incoming\(\)\)/);
+  assert.match(catBlockMatch[0], /incoming\(\)\.createdBy\s*==\s*request\.auth\.uid/);
+  assert.match(catBlockMatch[0], /incoming\(\)\.createdAt\s*==\s*request\.time/);
+
+  // expenses block preserves strict verified auth + finance/reports rules
+  const expBlockMatch = rules.match(/match\s+\/expenses\/\{expenseId\}\s*\{[\s\S]*?\n\s*\}/);
+  assert.ok(expBlockMatch, 'Missing match /expenses/{expenseId}');
+  assert.match(expBlockMatch[0], /allow read:\s*if canBizRead2\('finance',\s*'reports'\)/);
+  assert.match(expBlockMatch[0], /allow create:\s*if isVerifiedUser\(\)/);
+  assert.match(expBlockMatch[0], /canBizCreate\('finance'\)/);
+  assert.match(expBlockMatch[0], /canBizUpdate\('finance'/);
+  assert.match(expBlockMatch[0], /'expenseTime'/);
+  assert.match(expBlockMatch[0], /'customCategoryLabel'/);
+  assert.match(expBlockMatch[0], /allow delete:\s*if canBizDelete\(\)/);
+
+  // canBizRead2 proves ownership via ownerId or businesses/{businessId}.ownerId
+  const readHelperMatch = rules.match(/function\s+canBizRead2\([^)]*\)\s*\{[\s\S]*?\}/);
+  assert.ok(readHelperMatch, 'Missing canBizRead2');
+  assert.match(readHelperMatch[0], /isBusinessOwner\(resource\.data\.businessId\)/);
+  assert.match(readHelperMatch[0], /resource\.data\.ownerId\s*==\s*request\.auth\.uid/);
+});
+
+test('TZS 5,000 expense totals in reports, prevents duplicate entries, and isolates two businesses', () => {
+  const bizAExpenses = [
+    {
+      id: 'exp_5000_a',
+      businessId: 'biz_A',
+      ownerId: 'owner_A',
+      title: 'Usafiri sokoni',
+      category: 'transport' as const,
+      amount: 5_000,
+      paymentMethod: 'cash' as const,
+      expenseDate: '2026-12-21',
+      expenseTime: '09:30',
+    },
+  ];
+  const bizBExpenses = [
+    {
+      id: 'exp_99000_b',
+      businessId: 'biz_B',
+      ownerId: 'owner_B',
+      title: 'Kodi B',
+      category: 'rent' as const,
+      amount: 99_000,
+      paymentMethod: 'bank_transfer' as const,
+      expenseDate: '2026-12-21',
+    },
+  ];
+
+  const reportA = computeExpensePeriodReport(bizAExpenses, [], [], 'daily', '2026-12-21');
+  const reportB = computeExpensePeriodReport(bizBExpenses, [], [], 'daily', '2026-12-21');
+  assert.equal(reportA.totalExpenses, 5_000);
+  assert.equal(reportA.operatingExpenses, 5_000);
+  assert.equal(reportA.expenseCount, 1);
+  assert.equal(reportB.totalExpenses, 99_000);
+
+  // Duplicate check catches an accidental second TZS 5,000 entry on the same day
+  const dup = findPotentialDuplicateExpense(bizAExpenses, {
+    title: 'usafiri sokoni',
+    amount: 5_000,
+    category: 'transport',
+    expenseDate: '2026-12-21',
+  });
+  assert.equal(dup?.id, 'exp_5000_a');
+
+  // Offline overlay strictly excludes Biz B expense from Biz A
+  const isolated = overlayPendingOperationsOnWorkspaceData({
+    products: [],
+    sales: [],
+    expenses: bizAExpenses.map((e) => ({ ...e, createdBy: 'owner_A' })),
+    customers: [],
+    marketplaceOrders: [],
+    shipments: [],
+    queue: [
+      {
+        id: 'op_b_only',
+        clientTxId: 'tx_b',
+        scopeKey: 'owner_B::biz_B',
+        uid: 'owner_B',
+        businessId: 'biz_B',
+        module: 'expenses',
+        opType: 'expense_create',
+        entityId: 'exp_b_queued',
+        summary: 'Biz B Water',
+        payload: {
+          ownerId: 'owner_B',
+          actorUid: 'owner_B',
+          title: 'Biz B Water',
+          category: 'water',
+          amount: 12_000,
+          paymentMethod: 'mpesa',
+          expenseDate: '2026-12-21',
+        },
+        status: 'pending',
+        attemptCount: 0,
+        createdAtMs: 5000,
+        recordedOfflineAtIso: '2026-12-21T09:30:00.000Z',
+        nextRetryAtMs: 5000,
+      },
+    ],
+    activeUid: 'owner_A',
+    activeBusinessId: 'biz_A',
+  });
+  assert.equal(isolated.expenses.length, 1);
+  assert.equal(isolated.expenses[0].id, 'exp_5000_a');
+});
+
+test('getFriendlyErrorMessage distinguishes write permission and unverified-email errors from read errors', () => {
+  const createErr = new Error(
+    JSON.stringify({
+      error: 'Missing or insufficient permissions.',
+      authInfo: { userId: 'uid_test', email: 'test@example.com', emailVerified: true },
+      operationType: 'create',
+      path: 'expenses',
+    }),
+  );
+  assert.equal(
+    getFriendlyErrorMessage(createErr, { language: 'sw' }),
+    'Huna ruhusa ya kuhifadhi au kubadilisha taarifa hizi.',
+  );
+
+  const updateErr = new Error(
+    JSON.stringify({
+      error: 'Missing or insufficient permissions.',
+      authInfo: { userId: 'uid_test', email: 'test@example.com', emailVerified: true },
+      operationType: 'update',
+      path: 'expenses/exp_1',
+    }),
+  );
+  assert.equal(
+    getFriendlyErrorMessage(updateErr, { language: 'en' }),
+    'You do not have permission to save or update this information.',
+  );
+
+  const unverifiedErr = new Error(
+    JSON.stringify({
+      error: 'Missing or insufficient permissions.',
+      authInfo: { userId: 'uid_test', email: 'test@example.com', emailVerified: false },
+      operationType: 'create',
+      path: 'expenses',
+    }),
+  );
+  assert.equal(
+    getFriendlyErrorMessage(unverifiedErr, { language: 'sw' }),
+    'Tafadhali thibitisha barua pepe yako kwanza ili uweze kuhifadhi au kubadilisha taarifa hizi.',
+  );
+  assert.equal(getFriendlyErrorMessage(unverifiedErr, { language: 'sw' }).includes('uid_test'), false);
+  assert.equal(getFriendlyErrorMessage(unverifiedErr, { language: 'sw' }).includes('test@example.com'), false);
 });
 
 console.log(`\nAll ${passed} expense management tests passed.`);

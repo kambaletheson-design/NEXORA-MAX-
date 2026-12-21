@@ -2400,11 +2400,16 @@ export async function deleteExpense(expense: Expense, actorUid: string) {
 
 export async function listCustomExpenseCategories(
   businessId: string,
+  ownerId?: string,
 ): Promise<ExpenseCustomCategory[]> {
   try {
+    const constraints = [where('businessId', '==', businessId)];
+    if (ownerId) {
+      constraints.push(where('ownerId', '==', ownerId));
+    }
     const q = query(
       collection(db, 'expense_categories'),
-      where('businessId', '==', businessId),
+      ...constraints,
       limit(60),
     );
     const snap = await getDocs(q);
