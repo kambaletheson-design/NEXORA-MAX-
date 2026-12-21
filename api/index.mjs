@@ -7365,6 +7365,33 @@ function evaluateGpsSignal(params) {
   return { isLive: true, ageSeconds, reason: "active" };
 }
 
+// shared/driverGpsConsent.ts
+var GPS_HISTORY_RETENTION_DAYS = 30;
+var GPS_HISTORY_RETENTION_MS = GPS_HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1e3;
+var TERMINAL_SHIPMENT_STATUS_SET = /* @__PURE__ */ new Set([
+  "delivered",
+  "cancelled",
+  "returned"
+]);
+function isTerminalStatus(status) {
+  return Boolean(status && TERMINAL_SHIPMENT_STATUS_SET.has(status));
+}
+function computeGpsRetentionExpiryIso(fromIsoOrMs = Date.now()) {
+  const baseMs = typeof fromIsoOrMs === "number" ? fromIsoOrMs : Number.isNaN(Date.parse(fromIsoOrMs)) ? Date.now() : Date.parse(fromIsoOrMs);
+  return new Date(baseMs + GPS_HISTORY_RETENTION_MS).toISOString();
+}
+function canCollectDriverGps(shipment) {
+  if (!shipment) return { allowed: false, reason: "shipment_missing" };
+  if (isTerminalStatus(shipment.status)) return { allowed: false, reason: "shipment_terminal" };
+  if (shipment.driverConsentStatus === "revoked") return { allowed: false, reason: "consent_revoked" };
+  if (shipment.driverConsentStatus === "declined") return { allowed: false, reason: "consent_declined" };
+  if (shipment.driverConsentStatus === "pending") return { allowed: false, reason: "consent_pending" };
+  if (shipment.driverConsentStatus === "accepted") {
+    return shipment.gpsConsentGranted === false ? { allowed: false, reason: "consent_revoked" } : { allowed: true, reason: "ok" };
+  }
+  return shipment.gpsConsentGranted === true ? { allowed: true, reason: "ok" } : { allowed: false, reason: "consent_missing" };
+}
+
 // shared/personalTrackingEngine.ts
 var DEFAULT_ACCESS_TOKEN_TTL_HOURS = 168;
 function isInviteOrTokenActive(params) {
@@ -7388,6 +7415,7 @@ function isInviteOrTokenActive(params) {
 }
 function canExposeLiveGpsToViewer(params) {
   const nowMs = params.nowMs ?? Date.now();
+  const consentCheck = canCollectDriverGps(params.shipment);
   if (params.permission) {
     const permCheck = isInviteOrTokenActive({
       active: params.permission.active,
@@ -7406,20 +7434,20 @@ function canExposeLiveGpsToViewer(params) {
     }
   }
   if (params.isOwner) {
-    return params.shipment.gpsConsentGranted ? { allowed: true, reason: "owner" } : { allowed: false, reason: "no_consent" };
+    return consentCheck.allowed ? { allowed: true, reason: "owner" } : { allowed: false, reason: "no_consent" };
   }
   if (params.isLogisticsMember) {
-    return params.shipment.gpsConsentGranted ? { allowed: true, reason: "staff" } : { allowed: false, reason: "no_consent" };
+    return consentCheck.allowed ? { allowed: true, reason: "staff" } : { allowed: false, reason: "no_consent" };
   }
   if (params.isAssignedDriver) {
-    return params.shipment.gpsConsentGranted ? { allowed: true, reason: "driver" } : { allowed: false, reason: "no_consent" };
+    return consentCheck.allowed ? { allowed: true, reason: "driver" } : { allowed: false, reason: "no_consent" };
   }
   if (params.participant) {
     if (params.participant.status === "revoked" || params.participant.revokedAtIso) {
       return { allowed: false, reason: "revoked_permission" };
     }
     if (params.participant.status === "accepted" && params.participant.canViewLiveGps) {
-      return params.shipment.gpsConsentGranted ? { allowed: true, reason: "participant" } : { allowed: false, reason: "no_consent" };
+      return consentCheck.allowed ? { allowed: true, reason: "participant" } : { allowed: false, reason: "no_consent" };
     }
   }
   if (params.verifiedTokenMatches) {
@@ -7436,7 +7464,10 @@ function canExposeLiveGpsToViewer(params) {
         };
       }
     }
-    if (params.shipment.gpsConsentGranted) {
+    if (params.shipment.gpsPrivacyMode !== "public_with_consent") {
+      return { allowed: false, reason: "unauthorized_bare_code" };
+    }
+    if (consentCheck.allowed) {
       return { allowed: true, reason: "valid_token" };
     }
     return { allowed: false, reason: "no_consent" };
@@ -8788,7 +8819,7 @@ function registerGlobalTrackingRoutes(app, ctx) {
         }
         if (revokeDriverConsent) {
           await fetchImpl(
-            `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(shipmentId)}?updateMask.fieldPaths=liveGpsEnabled&updateMask.fieldPaths=gpsConsentGranted&updateMask.fieldPaths=updatedAt`,
+            `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(shipmentId)}?updateMask.fieldPaths=liveGpsEnabled&updateMask.fieldPaths=gpsConsentGranted&updateMask.fieldPaths=driverConsentStatus&updateMask.fieldPaths=revokedAt&updateMask.fieldPaths=trackingSessionStatus&updateMask.fieldPaths=updatedAt`,
             {
               method: "PATCH",
               headers: {
@@ -8799,11 +8830,22 @@ function registerGlobalTrackingRoutes(app, ctx) {
                 fields: encodeFsFields({
                   liveGpsEnabled: false,
                   gpsConsentGranted: false,
+                  driverConsentStatus: "revoked",
+                  revokedAt: nowIso,
+                  trackingSessionStatus: "stopped",
                   updatedAt: { __serverTimestamp: true }
                 })
               })
             }
           );
+          const adminToken = ctx.deps?.getServiceAccessToken ? await ctx.deps.getServiceAccessToken() : await ctx.mintAdminAccessToken();
+          await fetchImpl(
+            `${ctx.firestoreBase}/documents/live_locations/${encodeURIComponent(shipmentId)}`,
+            {
+              method: "DELETE",
+              headers: { Authorization: `Bearer ${adminToken || caller.token}` }
+            }
+          ).catch(() => null);
         }
         await writeAuditWithAuth({
           authToken: caller.token,
@@ -8842,8 +8884,54 @@ function registerGlobalTrackingRoutes(app, ctx) {
           });
           return;
         }
+        let resolvedOwnerId = caller.account.uid;
+        if (body.shipmentId) {
+          const shpRes = await fetchImpl(
+            `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(body.shipmentId)}`,
+            {
+              method: "GET",
+              headers: { Authorization: `Bearer ${caller.token}` }
+            }
+          ).catch(() => null);
+          if (shpRes && shpRes.status === 403) {
+            res.status(403).json({
+              errorCode: "UNAUTHORIZED_DRIVER",
+              error: "You are not authorized to transmit GPS updates for this shipment."
+            });
+            return;
+          }
+          if (shpRes?.ok) {
+            const shpJson = await shpRes.json().catch(() => ({}));
+            if (shpJson.fields) {
+              const shp = ctx.decodeFirestoreFields(shpJson.fields);
+              if (shp.ownerId) {
+                resolvedOwnerId = shp.ownerId;
+              }
+              const consentCheck = canCollectDriverGps(shp);
+              if (!consentCheck.allowed) {
+                res.status(403).json({
+                  errorCode: consentCheck.reason === "shipment_terminal" ? "SHIPMENT_INACTIVE" : "GPS_CONSENT_REQUIRED",
+                  error: consentCheck.reason === "shipment_terminal" ? "GPS tracking has stopped because this shipment is completed or cancelled." : "Active driver GPS consent is required before transmitting coordinates."
+                });
+                return;
+              }
+              const callerEmail = (caller.account.email || "").toLowerCase();
+              const isAssigned = shp.ownerId === caller.account.uid || shp.assignedDriverUid === caller.account.uid || shp.driverId === caller.account.uid || Boolean(
+                caller.account.emailVerified && callerEmail && shp.assignedDriverEmail && shp.assignedDriverEmail.toLowerCase() === callerEmail
+              );
+              if (!isAssigned) {
+                res.status(403).json({
+                  errorCode: "UNAUTHORIZED_DRIVER",
+                  error: "Only the assigned driver or shipment owner can transmit GPS coordinates."
+                });
+                return;
+              }
+            }
+          }
+        }
         const nowMs = nowFn();
         const timestampUtc = body.timestampUtc || new Date(nowMs).toISOString();
+        const retentionExpiresAtIso = computeGpsRetentionExpiryIso(timestampUtc);
         const entityKey = `drv_${caller.account.uid}_${body.shipmentId || body.vehicleId || "active"}`;
         const prev = lastTelemetryByDeviceId.get(entityKey);
         const spoofCheck = detectGpsSpoofingAnomaly({
@@ -8919,7 +9007,7 @@ function registerGlobalTrackingRoutes(app, ctx) {
             ...body.shipmentId ? { shipmentId: body.shipmentId } : {},
             ...body.vehicleId ? { vehicleId: body.vehicleId } : {},
             businessId: body.businessId,
-            ownerId: caller.account.uid,
+            ownerId: resolvedOwnerId,
             assignedDriverUid: caller.account.uid,
             lat: body.lat,
             lng: body.lng,
@@ -8932,6 +9020,7 @@ function registerGlobalTrackingRoutes(app, ctx) {
             operationalStatus,
             consentGranted: true,
             timestampUtc,
+            retentionExpiresAtIso,
             updatedAt: { __serverTimestamp: true }
           };
           const saveRes = await fetchImpl(

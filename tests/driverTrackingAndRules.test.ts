@@ -225,20 +225,31 @@ const fullShipment: Shipment = {
   scheduledDate: '2026-11-22',
 };
 
-const sanitized = sanitizePublicShipmentRecord({
+const sanitizedDefault = sanitizePublicShipmentRecord({
   shipment: fullShipment,
   events: [],
 });
-assert.equal('senderName' in sanitized, false);
-assert.equal('senderPhone' in sanitized, false);
-assert.equal('recipientName' in sanitized, false);
-assert.equal('recipientPhone' in sanitized, false);
-assert.equal('driverName' in sanitized, false);
-assert.equal('assignedDriverUid' in sanitized, false);
-assert.equal('assignedDriverEmail' in sanitized, false);
-assert.equal('deliveryFee' in sanitized, false);
-assert.equal(sanitized.gpsSpeedKmh, 62);
-assert.equal(sanitized.liveGpsActive, true);
+assert.equal('senderName' in sanitizedDefault, false);
+assert.equal('senderPhone' in sanitizedDefault, false);
+assert.equal('recipientName' in sanitizedDefault, false);
+assert.equal('recipientPhone' in sanitizedDefault, false);
+assert.equal('driverName' in sanitizedDefault, false);
+assert.equal('assignedDriverUid' in sanitizedDefault, false);
+assert.equal('assignedDriverEmail' in sanitizedDefault, false);
+assert.equal('deliveryFee' in sanitizedDefault, false);
+// Privacy by default: public tracking links must NOT expose precise GPS coordinates or speed
+assert.equal('currentLat' in sanitizedDefault, false);
+assert.equal('currentLng' in sanitizedDefault, false);
+assert.equal(sanitizedDefault.liveGpsActive, false);
+assert.equal(sanitizedDefault.gpsAccessRequiresAuthorization, true);
+
+// Explicit opt-in public_with_consent + active driver consent exposes consented coordinates
+const sanitizedOptIn = sanitizePublicShipmentRecord({
+  shipment: { ...fullShipment, gpsPrivacyMode: 'public_with_consent', driverConsentStatus: 'accepted' },
+  events: [],
+});
+assert.equal(sanitizedOptIn.gpsSpeedKmh, 62);
+assert.equal(sanitizedOptIn.liveGpsActive, true);
 
 // 4. Driver GPS throttling & speed derivation
 assert.equal(
@@ -334,9 +345,12 @@ assert.ok(rulesText.includes('function isAssignedDriverData(data)'));
 assert.ok(rulesText.includes('function matchesDriverIdentity(data)'));
 assert.ok(rulesText.includes('allow get: if isValidCompositeId(trackingCode);'));
 assert.ok(rulesText.includes('allow list: if false;'));
-assert.ok(rulesText.includes('data.gpsConsentGranted == true'));
+assert.ok(rulesText.includes('function isAcceptedGps(d)'));
+assert.ok(rulesText.includes('d.gpsConsentGranted == true'));
+assert.ok(rulesText.includes("d.driverConsentStatus == 'accepted'"));
 assert.ok(rulesText.includes('data.consentGranted == true'));
-assert.ok(rulesText.includes("!(existing().status in ['delivered', 'cancelled', 'returned'])"));
+assert.ok(rulesText.includes('function isTerminalStatus(s)'));
+assert.ok(rulesText.includes('!isTerminalStatus(existing().status)'));
 assert.ok(rulesText.includes("incoming().category == 'shipment_update'"));
 
 // 6. Road route provider safeguards — never fabricates straight lines or uses public demo OSRM

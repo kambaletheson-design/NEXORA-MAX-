@@ -16,6 +16,10 @@ import {
 import { auth } from './firebase';
 import { isDriverAssignedToActiveShipment } from '../services/gpsLogger';
 import { isTerminalShipmentStatus } from '../../shared/nexoraTrackEngine';
+import {
+  canCollectDriverGps,
+  shouldStopTrackingForShipment,
+} from '../../shared/driverGpsConsent';
 import type { Shipment, ShipmentEvent, VehicleTrip } from '../types/domain';
 
 let gpsPingSeq = 0;
@@ -91,6 +95,41 @@ export function useDriverLiveGps(params: {
     getQueuedOfflineGpsPings(actorUid).length,
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [browserPermissionState, setBrowserPermissionState] = useState<
+    'granted' | 'prompt' | 'denied' | 'unavailable'
+  >('prompt');
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setBrowserPermissionState('unavailable');
+      return;
+    }
+    let mounted = true;
+    let statusObj: PermissionStatus | null = null;
+    if ('permissions' in navigator && typeof navigator.permissions.query === 'function') {
+      void navigator.permissions
+        .query({ name: 'geolocation' })
+        .then((res) => {
+          if (!mounted) return;
+          statusObj = res;
+          setBrowserPermissionState(res.state);
+          res.onchange = () => {
+            if (!mounted) return;
+            setBrowserPermissionState(res.state);
+            if (res.state === 'denied') {
+              setState('denied');
+            }
+          };
+        })
+        .catch(() => {
+          // Permissions API optional on older browsers
+        });
+    }
+    return () => {
+      mounted = false;
+      if (statusObj) statusObj.onchange = null;
+    };
+  }, []);
 
   const watchIdRef = useRef<number | null>(null);
   const lastDispatchRef = useRef<{ atMs: number | null; lat: number | null; lng: number | null }>({
@@ -153,10 +192,10 @@ export function useDriverLiveGps(params: {
   }, [actorUid, flushQueue, shipments.length]);
 
   const stopTracking = useCallback(
-    async (opts?: { shipment?: Shipment; pauseRemote?: boolean }) => {
+    async (opts?: { shipment?: Shipment; pauseRemote?: boolean; revokeConsent?: boolean }) => {
       clearGpsWatch();
       setActiveShipmentId(null);
-      setState('paused');
+      setState(opts?.revokeConsent ? 'idle' : 'paused');
 
       if (opts?.pauseRemote && opts.shipment && !isTerminalShipmentStatus(opts.shipment.status)) {
         try {
@@ -164,7 +203,8 @@ export function useDriverLiveGps(params: {
             shipment: opts.shipment,
             existingEvents: latestEventsRef.current,
             liveGpsEnabled: false,
-            gpsConsentGranted: Boolean(opts.shipment.gpsConsentGranted),
+            gpsConsentGranted: opts.revokeConsent ? false : Boolean(opts.shipment.gpsConsentGranted),
+            driverConsentStatus: opts.revokeConsent ? 'revoked' : opts.shipment.driverConsentStatus,
             actorUid,
           });
         } catch {
@@ -175,11 +215,12 @@ export function useDriverLiveGps(params: {
     [actorUid, clearGpsWatch],
   );
 
-  // Automatically halt GPS sharing if the tracked shipment transitions to Delivered/Returned
+  // Automatically halt GPS sharing if the tracked shipment transitions to Delivered/Cancelled/Returned
+  // OR if driver consent is declined/revoked/pending
   useEffect(() => {
     if (!activeShipmentId) return;
     const current = shipments.find((s) => s.id === activeShipmentId);
-    if (!current || isTerminalShipmentStatus(current.status)) {
+    if (shouldStopTrackingForShipment(current)) {
       clearGpsWatch();
       setActiveShipmentId(null);
       setState('idle');
@@ -208,7 +249,7 @@ export function useDriverLiveGps(params: {
         emailVerified: auth.currentUser?.emailVerified ?? false,
         isAnonymous: auth.currentUser?.isAnonymous,
       });
-      if (!targetShipment || !authCheck.authorized) {
+      if (!targetShipment || !authCheck.authorized || !canCollectDriverGps(targetShipment).allowed) {
         clearGpsWatch();
         setActiveShipmentId(null);
         setState('idle');
@@ -282,13 +323,22 @@ export function useDriverLiveGps(params: {
 
   const startTracking = useCallback(
     (shipment: Shipment, consentGranted: boolean): Promise<StartTrackingResult> => {
-      if (!consentGranted) {
+      const consentGate = canCollectDriverGps({
+        status: shipment.status,
+        driverConsentStatus: consentGranted ? 'accepted' : shipment.driverConsentStatus,
+        gpsConsentGranted: consentGranted && shipment.gpsConsentGranted !== false,
+      });
+      if (!consentGranted || !consentGate.allowed) {
         setState('paused');
-        setErrorMessage('Driver GPS consent is required before starting live location sharing.');
+        const msg =
+          consentGate.reason === 'shipment_terminal'
+            ? 'GPS tracking is disabled for completed or cancelled shipments.'
+            : 'Driver GPS consent is required before starting live location sharing.';
+        setErrorMessage(msg);
         return Promise.resolve({
           ok: false,
           errorReason: 'no_consent',
-          errorMessage: 'Driver GPS consent is required before starting live location sharing.',
+          errorMessage: msg,
         });
       }
 
@@ -419,6 +469,8 @@ export function useDriverLiveGps(params: {
     lastSentAtIso,
     queuedCount,
     errorMessage,
+    browserPermissionState,
+    supportsContinuousBackground: BROWSER_FOREGROUND_GPS_PROVIDER.supportsContinuousBackground,
     startTracking,
     stopTracking,
     flushQueue,

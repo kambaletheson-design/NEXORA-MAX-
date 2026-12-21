@@ -19,6 +19,10 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function diffOnly(keys) {
+      return incoming().diff(existing()).affectedKeys().hasOnly(keys);
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
@@ -146,7 +150,7 @@ service cloud.firestore {
     }
 
     function canBizUpdate(perm, keys) {
-      return isAdmin() || ((existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, perm)) && sameBizCore() && incoming().diff(existing()).affectedKeys().hasOnly(keys));
+      return isAdmin() || ((existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, perm)) && sameBizCore() && diffOnly(keys));
     }
 
     function canBizDelete() {
@@ -191,12 +195,43 @@ service cloud.firestore {
       return isVerifiedUser() && matchesDriverIdentity(data);
     }
 
+    function isTerminalStatus(s) {
+      return s in ['delivered', 'cancelled', 'returned'];
+    }
+
+    function isAcceptedGps(d) {
+      return ('gpsConsentGranted' in d) && d.gpsConsentGranted == true
+        && (!('driverConsentStatus' in d) || d.driverConsentStatus == 'accepted');
+    }
+
+    function isValidConsentFields(d) {
+      return (!('driverConsentStatus' in d) || d.driverConsentStatus in ['pending', 'accepted', 'declined', 'revoked'])
+        && (!('trackingSessionStatus' in d) || d.trackingSessionStatus in ['idle', 'pending_consent', 'active', 'paused', 'stopped', 'completed', 'cancelled']);
+    }
+
     function isDriverOfShipmentDoc(shipmentId, data) {
       let s = get(/databases/$(database)/documents/shipments/$(shipmentId)).data;
       return exists(/databases/$(database)/documents/shipments/$(shipmentId))
         && s.ownerId == data.ownerId && s.businessId == data.businessId
-        && !(s.status in ['delivered', 'cancelled', 'returned'])
+        && !isTerminalStatus(s.status)
         && matchesDriverIdentity(s) && matchesDriverIdentity(data);
+    }
+
+    function isAcceptedParticipant(shipmentId, requireGps) {
+      let p = get(/databases/$(database)/documents/shipment_participants/$(shipmentId + '_' + request.auth.uid)).data;
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/shipment_participants/$(shipmentId + '_' + request.auth.uid))
+        && p.status == 'accepted'
+        && (!requireGps || p.canViewLiveGps == true);
+    }
+
+    function isDriverAuditShipment(d) {
+      let s = get(/databases/$(database)/documents/shipments/$(d.targetId)).data;
+      return 'actorUid' in d && d.actorUid == request.auth.uid
+        && 'targetId' in d && isValidId(d.targetId)
+        && exists(/databases/$(database)/documents/shipments/$(d.targetId))
+        && s.businessId == d.businessId
+        && matchesDriverIdentity(s);
     }
 
     function isValidMemberPermissions(perms) {
@@ -261,7 +296,7 @@ service cloud.firestore {
 
     function isValidShipment(data, shipmentId) {
       return data.keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'cargoDescription', 'weightKg', 'origin', 'destination', 'deliveryFee', 'status', 'scheduledDate', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'shipmentName', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'createdAtIso', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'whatsappConsentGranted', 'whatsappConsentUpdatedAtIso', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'branchId', 'tripId', 'recipientConfirmCodeHash', 'customerConfirmedAt', 'customerConfirmationNote', 'shipmentType', 'gpsPrivacyMode', 'recipientUid', 'recipientEmail', 'senderDialCode', 'recipientDialCode', 'gpsDeviceId', 'gpsSourceType', 'accessTokenExpiresAtIso', 'pickupLocation', 'destinationLocation', 'pickupContactName', 'pickupContactPhone', 'deliveryType', 'packageCount', 'deliveryInstructions', 'photoUrl', 'requiresHub', 'suggestedHubId', 'hubOptional', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'trackingCode', 'shipmentName', 'cargoDescription', 'weightKg', 'dimensionsCm', 'senderName', 'senderPhone', 'senderAddress', 'recipientName', 'recipientPhone', 'recipientAddress', 'origin', 'destination', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'vehicleReg', 'driverName', 'driverId', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'deliveryFee', 'currency', 'status', 'scheduledDate', 'createdAtIso', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'driverConsentStatus', 'consentAt', 'revokedAt', 'trackingSessionStatus', 'gpsRetentionExpiresAtIso', 'whatsappConsentGranted', 'whatsappConsentUpdatedAtIso', 'lastGpsUpdateAt', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'proofOfDelivery', 'deliveredAt', 'branchId', 'tripId', 'recipientConfirmCodeHash', 'customerConfirmedAt', 'customerConfirmationNote', 'shipmentType', 'gpsPrivacyMode', 'recipientUid', 'recipientEmail', 'senderDialCode', 'recipientDialCode', 'gpsDeviceId', 'gpsSourceType', 'accessTokenExpiresAtIso', 'pickupLocation', 'destinationLocation', 'pickupContactName', 'pickupContactPhone', 'deliveryType', 'packageCount', 'deliveryInstructions', 'photoUrl', 'requiresHub', 'suggestedHubId', 'hubOptional', 'createdAt', 'updatedAt'])
         && data.id == shipmentId && isValidId(shipmentId)
         && data.trackingCode is string && data.trackingCode.size() >= 2 && data.trackingCode.size() <= 64
         && (data.weightKg is int || data.weightKg is float) && data.weightKg > 0 && data.weightKg <= 10000000
@@ -269,7 +304,8 @@ service cloud.firestore {
         && (!('originLat' in data) || isLat(data.originLat)) && (!('originLng' in data) || isLng(data.originLng))
         && (!('destinationLat' in data) || isLat(data.destinationLat)) && (!('destinationLng' in data) || isLng(data.destinationLng))
         && (!('currentLat' in data) || isLat(data.currentLat)) && (!('currentLng' in data) || isLng(data.currentLng))
-        && (!('liveGpsEnabled' in data) || (data.liveGpsEnabled is bool && (data.liveGpsEnabled == false || (('gpsConsentGranted' in data) && data.gpsConsentGranted == true))))
+        && isValidConsentFields(data)
+        && (!('liveGpsEnabled' in data) || (data.liveGpsEnabled is bool && (data.liveGpsEnabled == false || isAcceptedGps(data))))
         && (!('proofOfDelivery' in data) || (
           data.proofOfDelivery is map
           && data.proofOfDelivery.keys().hasAll(['recipientConfirmed', 'confirmedByName', 'deliveredAt', 'authorizedUserUid', 'authorizedUserName'])
@@ -333,7 +369,7 @@ service cloud.firestore {
             isOwner(userId)
             && incoming().role == existing().role
             && (!('lastLoginAt' in incoming().diff(existing()).affectedKeys()) || incoming().lastLoginAt == request.time)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'language', 'photoUrl', 'tagline', 'businessName', 'activeBusinessId', 'idleTimeoutMinutes', 'mfaEnrolled', 'lastLoginAt', 'updatedAt'])
+            && diffOnly(['displayName', 'language', 'photoUrl', 'tagline', 'businessName', 'activeBusinessId', 'idleTimeoutMinutes', 'mfaEnrolled', 'lastLoginAt', 'updatedAt'])
           )
         );
       allow delete: if isVerifiedUser() && (isOwner(userId) || isAdminCore());
@@ -349,7 +385,7 @@ service cloud.firestore {
         allow update: if isVerifiedUser() && docId == 'info'
           && incoming().keys().hasOnly(['uid', 'email', 'phone', 'updatedAt'])
           && incoming().uid == existing().uid && incoming().updatedAt == request.time
-          && (isAdminCore() || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt'])));
+          && (isAdminCore() || (isOwner(userId) && diffOnly(['email', 'phone', 'updatedAt'])));
         allow delete: if isVerifiedUser() && docId == 'info' && (isOwner(userId) || isAdminCore());
       }
     }
@@ -384,7 +420,7 @@ service cloud.firestore {
           && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 120
           && isSupportedCurrency(incoming().currency)
           && incoming().get('status', 'active') in ['active', 'inactive', 'archived']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'updatedAt'])
+          && diffOnly(['name', 'industry', 'country', 'currency', 'language', 'timezone', 'dateFormat', 'numberFormat', 'taxRate', 'lowStockThreshold', 'monthlyExpenseBudget', 'notifications', 'phone', 'location', 'logoUrl', 'status', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();
@@ -408,8 +444,8 @@ service cloud.firestore {
                 && isNum(incoming().balanceDue) && incoming().balanceDue <= existing().totalAmount
                 && incoming().paymentStatus in ['paid', 'partial', 'unpaid']
                 && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
-                && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
-              ) || incoming().diff(existing()).affectedKeys().hasOnly(['receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
+                && diffOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
+              ) || diffOnly(['receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
             )
           )
         );
@@ -437,7 +473,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
           && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
           && incoming().status in ['active', 'suspended'] && isValidMemberPermissions(incoming().permissions)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['memberName', 'role', 'permissions', 'status', 'businessName', 'updatedAt'])
+          && diffOnly(['memberName', 'role', 'permissions', 'status', 'businessName', 'updatedAt'])
         )
       );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || existing().memberUid == request.auth.uid || isAdminCore());
@@ -461,7 +497,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
           && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
           && incoming().status in ['pending', 'accepted', 'revoked'] && isValidMemberPermissions(incoming().permissions)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'role', 'permissions', 'memberName', 'updatedAt'])
+          && diffOnly(['status', 'role', 'permissions', 'memberName', 'updatedAt'])
         ) || (
           existing().status == 'pending' && incoming().status == 'accepted'
           && 'email' in request.auth.token && request.auth.token.email is string
@@ -470,7 +506,7 @@ service cloud.firestore {
           && incoming().id == existing().id && incoming().businessId == existing().businessId
           && incoming().ownerId == existing().ownerId && incoming().role == existing().role
           && incoming().permissions == existing().permissions && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedUid', 'acceptedAt', 'updatedAt'])
+          && diffOnly(['status', 'acceptedUid', 'acceptedAt', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();
@@ -488,7 +524,7 @@ service cloud.firestore {
       allow update: if isVerifiedUser() && (
         isAdminCore()
         || (
-          incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt'])
+          diffOnly(['quantity', 'updatedAt'])
           && isNum(incoming().quantity) && incoming().id == productId && incoming().id == existing().id
           && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
           && (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy)
@@ -501,7 +537,7 @@ service cloud.firestore {
           && (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'inventory'))
           && isNum(incoming().costPrice) && isNum(incoming().sellingPrice) && isNum(incoming().quantity)
           && incoming().status in ['active', 'archived']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'status', 'updatedAt'])
+          && diffOnly(['sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'status', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();
@@ -521,8 +557,8 @@ service cloud.firestore {
               && isNum(incoming().balanceDue) && incoming().balanceDue <= existing().totalAmount
               && incoming().paymentStatus in ['paid', 'partial', 'unpaid']
               && incoming().paymentMethod in ['cash', 'mobile_money', 'bank_transfer', 'card', 'credit']
-              && incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
-            ) || incoming().diff(existing()).affectedKeys().hasOnly(['receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
+              && diffOnly(['amountPaid', 'balanceDue', 'paymentStatus', 'paymentMethod', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
+            ) || diffOnly(['receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'updatedAt'])
           )
         )
       );
@@ -549,7 +585,7 @@ service cloud.firestore {
           && isNum(incoming().amountPaid) && incoming().amountPaid >= existing().amountPaid && incoming().amountPaid <= existing().originalAmount
           && isNum(incoming().remainingBalance) && incoming().remainingBalance <= existing().remainingBalance
           && incoming().status in ['new', 'pending', 'due_soon', 'overdue', 'partial', 'paid']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['counterpartyName', 'phone', 'amountPaid', 'remainingBalance', 'dueDate', 'status', 'notes', 'lastPaymentDate', 'lastPaymentMethod', 'whatsappReminderOptIn', 'autoReminderEnabled', 'lastWhatsappReminderAtIso', 'lastWhatsappStatus', 'lastWhatsappPaymentConfirmAtIso', 'updatedAt'])
+          && diffOnly(['counterpartyName', 'phone', 'amountPaid', 'remainingBalance', 'dueDate', 'status', 'notes', 'lastPaymentDate', 'lastPaymentMethod', 'whatsappReminderOptIn', 'autoReminderEnabled', 'lastWhatsappReminderAtIso', 'lastWhatsappStatus', 'lastWhatsappPaymentConfirmAtIso', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();
@@ -718,14 +754,14 @@ service cloud.firestore {
           && (
             (
               (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics'))
-              && incoming().diff(existing()).affectedKeys().hasOnly(['registration', 'vehicleType', 'capacityKg', 'status', 'operationalStatus', 'gpsSignalHealth', 'branchId', 'branchName', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'gpsAccuracyMeters', 'activeTripId', 'assignedDriverUid', 'assignedDriverName', 'gpsDeviceId', 'gpsDeviceName', 'gpsAdapter', 'gpsSourceType', 'lastTelemetryError', 'odometerKm', 'updatedAt'])
+              && diffOnly(['registration', 'vehicleType', 'capacityKg', 'status', 'operationalStatus', 'gpsSignalHealth', 'branchId', 'branchName', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'gpsAccuracyMeters', 'activeTripId', 'assignedDriverUid', 'assignedDriverName', 'gpsDeviceId', 'gpsDeviceName', 'gpsAdapter', 'gpsSourceType', 'lastTelemetryError', 'odometerKm', 'updatedAt'])
             ) || (
               (
                 ('assignedDriverUid' in existing() && existing().assignedDriverUid == request.auth.uid)
                 || ('activeTripId' in incoming() && incoming().activeTripId is string && exists(/databases/$(database)/documents/vehicle_trips/$(incoming().activeTripId)) && matchesDriverIdentity(get(/databases/$(database)/documents/vehicle_trips/$(incoming().activeTripId)).data))
                 || ('activeTripId' in existing() && existing().activeTripId is string && exists(/databases/$(database)/documents/vehicle_trips/$(existing().activeTripId)) && matchesDriverIdentity(get(/databases/$(database)/documents/vehicle_trips/$(existing().activeTripId)).data))
               )
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'operationalStatus', 'gpsSignalHealth', 'activeTripId', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'gpsAccuracyMeters', 'gpsSourceType', 'odometerKm', 'updatedAt'])
+              && diffOnly(['status', 'operationalStatus', 'gpsSignalHealth', 'activeTripId', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'gpsAccuracyMeters', 'gpsSourceType', 'odometerKm', 'updatedAt'])
             )
           )
         )
@@ -747,24 +783,25 @@ service cloud.firestore {
 
     match /shipments/{shipmentId} {
       allow get: if canBizRead('logistics') || isAssignedDriverData(resource.data)
-        || (isVerifiedUser() && exists(/databases/$(database)/documents/shipment_participants/$(shipmentId + '_' + request.auth.uid)) && get(/databases/$(database)/documents/shipment_participants/$(shipmentId + '_' + request.auth.uid)).data.status == 'accepted');
+        || isAcceptedParticipant(shipmentId, false);
       allow list: if canBizRead('logistics') || isAssignedDriverData(resource.data)
         || (isVerifiedUser() && 'recipientUid' in resource.data && resource.data.recipientUid == request.auth.uid);
       allow create: if isVerifiedUser() && isValidShipment(incoming(), shipmentId) && canLogisticsCreate(incoming());
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
-          !(existing().status in ['delivered', 'cancelled', 'returned'])
+          !isTerminalStatus(existing().status)
           && sameBizCore() && incoming().trackingCode == existing().trackingCode
           && isValidShipmentStatus(incoming().status)
-          && (!(incoming().status in ['delivered', 'cancelled', 'returned']) || !('liveGpsEnabled' in incoming()) || incoming().liveGpsEnabled == false)
-          && (!incoming().diff(existing()).affectedKeys().hasAny(['currentLat', 'currentLng', 'lastGpsUpdateAt']) || incoming().gpsConsentGranted == true)
+          && (!isTerminalStatus(incoming().status) || ((!('liveGpsEnabled' in incoming()) || incoming().liveGpsEnabled == false) && (!('trackingSessionStatus' in incoming()) || incoming().trackingSessionStatus in ['completed', 'cancelled', 'stopped'])))
+          && isValidConsentFields(incoming())
+          && (!incoming().diff(existing()).affectedKeys().hasAny(['currentLat', 'currentLng', 'lastGpsUpdateAt']) || isAcceptedGps(incoming()))
           && (
             (
               (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics'))
-              && incoming().diff(existing()).affectedKeys().hasOnly(['shipmentName', 'vehicleReg', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'whatsappConsentGranted', 'whatsappConsentUpdatedAtIso', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'branchId', 'tripId', 'customerConfirmedAt', 'customerConfirmationNote', 'recipientUid', 'recipientEmail', 'gpsDeviceId', 'gpsSourceType', 'gpsPrivacyMode', 'accessTokenExpiresAtIso', 'pickupLocation', 'destinationLocation', 'deliveryType', 'packageCount', 'deliveryInstructions', 'photoUrl', 'requiresHub', 'suggestedHubId', 'hubOptional', 'status', 'updatedAt'])
+              && diffOnly(['shipmentName', 'vehicleReg', 'driverName', 'driverId', 'assignedDriverUid', 'assignedDriverEmail', 'carrierId', 'carrierName', 'externalTrackingNumber', 'originLat', 'originLng', 'destinationLat', 'destinationLng', 'currentLat', 'currentLng', 'latestLocation', 'estimatedDeliveryDate', 'liveGpsEnabled', 'gpsConsentGranted', 'driverConsentStatus', 'consentAt', 'revokedAt', 'trackingSessionStatus', 'gpsRetentionExpiresAtIso', 'whatsappConsentGranted', 'whatsappConsentUpdatedAtIso', 'lastGpsUpdateAt', 'proofOfDelivery', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'deliveredAt', 'branchId', 'tripId', 'customerConfirmedAt', 'customerConfirmationNote', 'recipientUid', 'recipientEmail', 'gpsDeviceId', 'gpsSourceType', 'gpsPrivacyMode', 'accessTokenExpiresAtIso', 'pickupLocation', 'destinationLocation', 'deliveryType', 'packageCount', 'deliveryInstructions', 'photoUrl', 'requiresHub', 'suggestedHubId', 'hubOptional', 'status', 'updatedAt'])
             ) || (
               matchesDriverIdentity(existing())
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestLocation', 'currentLat', 'currentLng', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'liveGpsEnabled', 'gpsConsentGranted', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'tripId', 'updatedAt'])
+              && diffOnly(['status', 'latestLocation', 'currentLat', 'currentLng', 'gpsAccuracyMeters', 'gpsSpeedKmh', 'liveGpsEnabled', 'gpsConsentGranted', 'driverConsentStatus', 'consentAt', 'revokedAt', 'trackingSessionStatus', 'gpsRetentionExpiresAtIso', 'lastGpsUpdateAt', 'proofOfDelivery', 'deliveredAt', 'tripId', 'updatedAt'])
             )
           )
         )
@@ -793,10 +830,10 @@ service cloud.firestore {
           && (
             (
               (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics'))
-              && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'branchId', 'branchName', 'shipmentIds', 'status', 'startOdometerKm', 'endOdometerKm', 'gpsConsentGranted', 'liveGpsActive', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'startedAtIso', 'endedAtIso', 'notes', 'updatedAt'])
+              && diffOnly(['driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'branchId', 'branchName', 'shipmentIds', 'status', 'startOdometerKm', 'endOdometerKm', 'gpsConsentGranted', 'liveGpsActive', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'startedAtIso', 'endedAtIso', 'notes', 'updatedAt'])
             ) || (
               matchesDriverIdentity(existing())
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'startOdometerKm', 'endOdometerKm', 'gpsConsentGranted', 'liveGpsActive', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'startedAtIso', 'endedAtIso', 'notes', 'updatedAt'])
+              && diffOnly(['status', 'startOdometerKm', 'endOdometerKm', 'gpsConsentGranted', 'liveGpsActive', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'startedAtIso', 'endedAtIso', 'notes', 'updatedAt'])
             )
           )
         )
@@ -879,7 +916,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (!('moderationStatus' in incoming()) || incoming().moderationStatus in ['active', 'removed'])
           && incoming().status in ['active', 'paused', 'sold_out']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['moderationStatus', 'status', 'updatedAt']))
+          && diffOnly(['moderationStatus', 'status', 'updatedAt']))
         || (canBizUpdate('sales', ['title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'originCountry', 'currency', 'status', 'description', 'imageUrls', 'thumbnailUrl', 'videoUrl', 'videoPosterUrl', 'city', 'contactPhone', 'contactEmail', 'contactWhatsApp', 'availability', 'updatedAt'])
           && isNum(incoming().unitPrice) && incoming().unitPrice >= 0
           && isNum(incoming().availableQty) && incoming().availableQty >= 0
@@ -923,7 +960,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && isNotSuspended()
         && existing().reviewerUid == request.auth.uid
-        && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'comment', 'updatedAt'])
+        && diffOnly(['rating', 'comment', 'updatedAt'])
         && incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5
         && incoming().comment is string && incoming().comment.size() <= 1000
         && incoming().updatedAt == request.time;
@@ -946,7 +983,7 @@ service cloud.firestore {
           && existing().orderStatus != 'completed' && sameBizCore()
           && incoming().paymentStatus in ['pending', 'paid', 'escrow', 'unpaid']
           && incoming().orderStatus in ['pending', 'confirmed', 'shipped', 'completed', 'cancelled']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'orderStatus', 'updatedAt'])
+          && diffOnly(['paymentStatus', 'orderStatus', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();
@@ -990,7 +1027,7 @@ service cloud.firestore {
         && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 120
         && incoming().lastMessagePreview is string && incoming().lastMessagePreview.size() <= 200
         && incoming().messageCount is int && incoming().messageCount >= 0 && incoming().messageCount <= 5000
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'language', 'messageCount', 'lastMessagePreview', 'lastMessageAtIso', 'updatedAt']);
+        && diffOnly(['title', 'language', 'messageCount', 'lastMessagePreview', 'lastMessageAtIso', 'updatedAt']);
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
 
       match /messages/{messageId} {
@@ -1018,7 +1055,7 @@ service cloud.firestore {
     }
 
     function isCounterStep(field, allowDec) {
-      return incoming().diff(existing()).affectedKeys().hasOnly([field])
+      return diffOnly([field])
         && ((incoming()[field] == existing()[field] + 1) || (allowDec && incoming()[field] == existing()[field] - 1 && incoming()[field] >= 0));
     }
 
@@ -1037,7 +1074,7 @@ service cloud.firestore {
         && (!('businessId' in incoming()) || isValidId(incoming().businessId))
         && isValidAiChatMsgs(incoming())
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['businessId', 'messages', 'updatedAt']);
+        && diffOnly(['businessId', 'messages', 'updatedAt']);
       allow delete: if isVerifiedUser() && (isOwner(userId) || isAdminCore());
     }
 
@@ -1118,7 +1155,7 @@ service cloud.firestore {
     match /community_notifications/{notificationId} {
       allow read: if isSignedIn() && (resource.data.recipientUid == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser() && incoming().id == notificationId && incoming().actorUid == request.auth.uid && incoming().createdAt == request.time;
-      allow update: if isVerifiedUser() && (isAdminCore() || (existing().recipientUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])));
+      allow update: if isVerifiedUser() && (isAdminCore() || (existing().recipientUid == request.auth.uid && diffOnly(['isRead'])));
       allow delete: if isVerifiedUser() && (existing().recipientUid == request.auth.uid || isAdminCore());
     }
 
@@ -1175,7 +1212,7 @@ service cloud.firestore {
           (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'reports'))
           && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
           && incoming().enabled is bool
-          && incoming().diff(existing()).affectedKeys().hasOnly(notifPrefMutableKeys())
+          && diffOnly(notifPrefMutableKeys())
         )
       );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
@@ -1247,7 +1284,7 @@ service cloud.firestore {
           (existing().ownerId == request.auth.uid || hasOpsMemberPerm(existing().businessId))
           && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId
           && incoming().reportId == existing().reportId && incoming().reportDate == existing().reportDate && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'pushDelivered', 'status', 'resolvedAtIso', 'resolvedBy', 'title', 'message', 'severity', 'priority', 'reportPeriod', 'route', 'recommendedAction', 'aiExplanation', 'fingerprint', 'metricValue', 'currency', 'dueDate', 'businessName', 'relatedEntityType', 'relatedEntityId', 'updatedAt'])
+          && diffOnly(['isRead', 'pushDelivered', 'status', 'resolvedAtIso', 'resolvedBy', 'title', 'message', 'severity', 'priority', 'reportPeriod', 'route', 'recommendedAction', 'aiExplanation', 'fingerprint', 'metricValue', 'currency', 'dueDate', 'businessName', 'relatedEntityType', 'relatedEntityId', 'updatedAt'])
         )
       );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
@@ -1268,7 +1305,7 @@ service cloud.firestore {
           existing().ownerId == request.auth.uid && incoming().id == existing().id && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
           && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId) || isOwnTransporterWorkspace(incoming().businessId))
-          && incoming().diff(existing()).affectedKeys().hasOnly(['businessId', 'token', 'platform', 'userAgent', 'enabled', 'updatedAt'])
+          && diffOnly(['businessId', 'token', 'platform', 'userAgent', 'enabled', 'updatedAt'])
         )
       );
       allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
@@ -1328,7 +1365,7 @@ service cloud.firestore {
           (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
           && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId && incoming().fingerprint == existing().fingerprint && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
           && incoming().status in ['open', 'investigating', 'resolved', 'dismissed']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNotes', 'resolvedBy', 'resolvedAt', 'updatedAt'])
+          && diffOnly(['status', 'resolutionNotes', 'resolvedBy', 'resolvedAt', 'updatedAt'])
         )
       );
       allow delete: if isAdmin();
@@ -1393,7 +1430,7 @@ service cloud.firestore {
     function canUpdatePublicFromShipment(sd) {
       return sd.ownerId == request.auth.uid
         || hasMemberPerm(sd.businessId, 'logistics')
-        || (matchesDriverIdentity(sd) && !(sd.status in ['delivered', 'cancelled', 'returned']));
+        || (matchesDriverIdentity(sd) && !isTerminalStatus(sd.status));
     }
 
     match /public_shipments/{trackingCode} {
@@ -1436,8 +1473,8 @@ service cloud.firestore {
           && incoming().status in ['scheduled', 'accepted', 'dispatched', 'out_for_delivery', 'attempted', 'delivered', 'failed']
           && incoming().podCompleted is bool
           && (
-            ((existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics')) && incoming().diff(existing()).affectedKeys().hasOnly(['driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'vehicleId', 'vehicleReg', 'scheduledWindowStart', 'scheduledWindowEnd', 'attemptCount', 'status', 'lastAttemptNotes', 'podCompleted', 'updatedAt']))
-            || (matchesDriverIdentity(existing()) && incoming().trackingCode == existing().trackingCode && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attemptCount', 'lastAttemptNotes', 'podCompleted', 'updatedAt']))
+            ((existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics')) && diffOnly(['driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'vehicleId', 'vehicleReg', 'scheduledWindowStart', 'scheduledWindowEnd', 'attemptCount', 'status', 'lastAttemptNotes', 'podCompleted', 'updatedAt']))
+            || (matchesDriverIdentity(existing()) && incoming().trackingCode == existing().trackingCode && diffOnly(['status', 'attemptCount', 'lastAttemptNotes', 'podCompleted', 'updatedAt']))
           )
         )
       );
@@ -1472,7 +1509,7 @@ service cloud.firestore {
           && incoming().id == existing().id && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
           && incoming().selectedPlan in ['FREE', 'PRO', 'BUSINESS', 'ENTERPRISE']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['selectedPlan', 'defaultGpsIntervalSec', 'gpsStaleThresholdSec', 'notifyOnMilestones', 'autoPublishPublicTracking', 'defaultOriginHub', 'activeBranchId', 'additionalVehiclesPaid', 'enforceVehicleQuota', 'updatedAt'])
+          && diffOnly(['selectedPlan', 'defaultGpsIntervalSec', 'gpsStaleThresholdSec', 'notifyOnMilestones', 'autoPublishPublicTracking', 'defaultOriginHub', 'activeBranchId', 'additionalVehiclesPaid', 'enforceVehicleQuota', 'updatedAt'])
         )
       );
       allow delete: if canBizDelete();
@@ -1508,7 +1545,7 @@ service cloud.firestore {
           existing().ownerId == request.auth.uid
           && incoming().verified == existing().verified && incoming().followerCount == existing().followerCount
           && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'logoUrl', 'coverUrl', 'bio', 'category', 'location', 'country', 'currency', 'contactPhone', 'contactWhatsApp', 'contactEmail', 'showContactPublicly', 'inquiryEnabled', 'postCount', 'videoCount', 'updatedAt'])
+          && diffOnly(['businessName', 'logoUrl', 'coverUrl', 'bio', 'category', 'location', 'country', 'currency', 'contactPhone', 'contactWhatsApp', 'contactEmail', 'showContactPublicly', 'inquiryEnabled', 'postCount', 'videoCount', 'updatedAt'])
           && isOptStr('coverUrl', 1500) && isOptStr('contactPhone', 40) && isOptStr('contactWhatsApp', 40) && isOptStr('contactEmail', 160)
           && (!('showContactPublicly' in incoming()) || incoming().showContactPublicly is bool)
         ) || (
@@ -1544,7 +1581,7 @@ service cloud.firestore {
           existing().ownerId == request.auth.uid && incoming().businessVerified == existing().businessVerified && incoming().ownerId == existing().ownerId
           && incoming().authorUid == existing().authorUid && incoming().businessId == existing().businessId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
           && incoming().visibility in ['public', 'followers'] && incoming().moderationStatus in ['active', 'removed']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'description', 'category', 'location', 'country', 'products', 'visibility', 'moderationStatus', 'updatedAt'])
+          && diffOnly(['caption', 'description', 'category', 'location', 'country', 'products', 'visibility', 'moderationStatus', 'updatedAt'])
         ) || (
           isNotSuspended() && (
             (isCounterStep('likesCount', true) && ((incoming().likesCount == existing().likesCount + 1 && existsAfter(/databases/$(database)/documents/social_likes/$(postId + '_' + request.auth.uid))) || (incoming().likesCount == existing().likesCount - 1 && !existsAfter(/databases/$(database)/documents/social_likes/$(postId + '_' + request.auth.uid)))))
@@ -1572,7 +1609,7 @@ service cloud.firestore {
         isAdminCore() || (
           existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
           && incoming().privacy in ['public', 'followers'] && incoming().moderationStatus in ['active', 'removed']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'privacy', 'moderationStatus', 'updatedAt'])
+          && diffOnly(['caption', 'privacy', 'moderationStatus', 'updatedAt'])
         ) || (
           isNotSuspended() && isCounterStep('viewsCount', false)
           && existsAfter(/databases/$(database)/documents/social_status_views/$(statusId + '_' + request.auth.uid))
@@ -1631,7 +1668,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && (isAdminCore() || (
         existing().authorUid == request.auth.uid && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'moderationStatus', 'updatedAt'])
+        && diffOnly(['content', 'moderationStatus', 'updatedAt'])
       ));
       allow delete: if isVerifiedUser() && (existing().authorUid == request.auth.uid || isAdminCore());
     }
@@ -1648,7 +1685,7 @@ service cloud.firestore {
       allow update: if isVerifiedUser() && (isAdminCore() || (
         existing().recipientOwnerId == request.auth.uid && incoming().updatedAt == request.time
         && incoming().status in ['pending', 'replied', 'closed']
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && diffOnly(['status', 'updatedAt'])
       ));
       allow delete: if isVerifiedUser() && (existing().senderUid == request.auth.uid || existing().recipientOwnerId == request.auth.uid || isAdminCore());
     }
@@ -1694,7 +1731,7 @@ service cloud.firestore {
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           existing().recipientUid == request.auth.uid
-          && incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])
+          && diffOnly(['isRead'])
           && incoming().isRead is bool
         )
       );
@@ -1730,9 +1767,9 @@ service cloud.firestore {
         (
           isOwner(userId) && incoming().uid == existing().uid && incoming().updatedAt == request.time
           && (!('tagline' in incoming()) || (incoming().tagline is string && incoming().tagline.size() <= 160))
-          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'displayNameLower', 'photoUrl', 'role', 'businessName', 'tagline', 'country', 'isOnline', 'lastSeenAtIso', 'updatedAt'])
+          && diffOnly(['displayName', 'displayNameLower', 'photoUrl', 'role', 'businessName', 'tagline', 'country', 'isOnline', 'lastSeenAtIso', 'updatedAt'])
         ) || (
-          isNotSuspended() && incoming().diff(existing()).affectedKeys().hasOnly(['followerCount'])
+          isNotSuspended() && diffOnly(['followerCount'])
           && incoming().followerCount is int && incoming().followerCount >= 0
           && (
             (incoming().followerCount == existing().get('followerCount', 0) + 1 && existsAfter(/databases/$(database)/documents/social_follows/$(userId + '_' + request.auth.uid)))
@@ -1894,7 +1931,7 @@ service cloud.firestore {
           isAdminCore()
           || existing().ownerId == request.auth.uid
           || hasMemberPerm(existing().businessId, 'logistics')
-          || (existing().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedAtIso', 'revokedAtIso', 'canViewLiveGps', 'updatedAt']) && incoming().status in ['accepted', 'declined', 'revoked'])
+          || (existing().uid == request.auth.uid && diffOnly(['status', 'acceptedAtIso', 'revokedAtIso', 'canViewLiveGps', 'updatedAt']) && incoming().status in ['accepted', 'declined', 'revoked'])
         );
       allow delete: if canBizDelete();
     }
@@ -1929,7 +1966,7 @@ service cloud.firestore {
             existing().status == 'pending'
             && incoming().status in ['accepted', 'declined']
             && incoming().respondedByUid == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'recipientUid', 'respondedAtIso', 'respondedByUid', 'updatedAt'])
+            && diffOnly(['status', 'recipientUid', 'respondedAtIso', 'respondedByUid', 'updatedAt'])
             && (('recipientUid' in existing() && existing().recipientUid == request.auth.uid) || ('recipientEmail' in existing() && 'email' in request.auth.token && existing().recipientEmail == request.auth.token.email.lower()))
           )
         );
@@ -1952,7 +1989,7 @@ service cloud.firestore {
         && (
           isAdminCore()
           || canTrackingOwnerOrPerm(existing())
-          || ('subjectUid' in existing() && existing().subjectUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['consentGranted', 'active', 'revokedAtIso', 'revokedByUid', 'reason', 'updatedByUid', 'updatedAt']))
+          || ('subjectUid' in existing() && existing().subjectUid == request.auth.uid && diffOnly(['consentGranted', 'active', 'revokedAtIso', 'revokedByUid', 'reason', 'updatedByUid', 'updatedAt']))
         );
       allow delete: if canBizDelete();
     }
@@ -2014,19 +2051,19 @@ service cloud.firestore {
           isAdminCore()
           || existing().ownerId == request.auth.uid
           || hasMemberPerm(existing().businessId, 'logistics')
-          || ('driverUid' in existing() && existing().driverUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['consentGranted', 'status', 'endedAtIso', 'lastHeartbeatAtIso', 'updatedAt']))
+          || ('driverUid' in existing() && existing().driverUid == request.auth.uid && diffOnly(['consentGranted', 'status', 'endedAtIso', 'lastHeartbeatAtIso', 'updatedAt']))
         );
       allow delete: if canBizDelete();
     }
 
     match /live_locations/{locationId} {
       allow get: if canBizRead('logistics') || isAssignedDriverData(resource.data)
-        || (isVerifiedUser() && 'shipmentId' in resource.data && exists(/databases/$(database)/documents/shipment_participants/$(resource.data.shipmentId + '_' + request.auth.uid)) && get(/databases/$(database)/documents/shipment_participants/$(resource.data.shipmentId + '_' + request.auth.uid)).data.status == 'accepted' && get(/databases/$(database)/documents/shipment_participants/$(resource.data.shipmentId + '_' + request.auth.uid)).data.canViewLiveGps == true);
+        || ('shipmentId' in resource.data && isAcceptedParticipant(resource.data.shipmentId, true));
       allow list: if canBizRead('logistics') || isAssignedDriverData(resource.data);
       allow create, update: if isVerifiedUser()
         && incoming().id == locationId && isValidCompositeId(locationId)
         && incoming().keys().hasAll(['id', 'entityType', 'businessId', 'ownerId', 'lat', 'lng', 'sourceType', 'signalHealth', 'operationalStatus', 'consentGranted', 'timestampUtc', 'updatedAt'])
-        && incoming().keys().hasOnly(['id', 'entityType', 'shipmentId', 'vehicleId', 'deviceId', 'businessId', 'ownerId', 'assignedDriverUid', 'lat', 'lng', 'speedKmh', 'headingDeg', 'accuracyMeters', 'batteryPct', 'gnssConstellation', 'satellitesCount', 'hdop', 'altitudeMeters', 'sourceType', 'signalHealth', 'operationalStatus', 'consentGranted', 'timestampUtc', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'entityType', 'shipmentId', 'vehicleId', 'deviceId', 'businessId', 'ownerId', 'assignedDriverUid', 'lat', 'lng', 'speedKmh', 'headingDeg', 'accuracyMeters', 'batteryPct', 'gnssConstellation', 'satellitesCount', 'hdop', 'altitudeMeters', 'sourceType', 'signalHealth', 'operationalStatus', 'consentGranted', 'timestampUtc', 'retentionExpiresAtIso', 'updatedAt'])
         && incoming().entityType in ['shipment', 'vehicle']
         && incoming().signalHealth in ['live', 'gps_signal_lost', 'offline']
         && incoming().consentGranted == true
@@ -2063,7 +2100,7 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && incoming().id == existing().id && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'centerLat', 'centerLng', 'radiusMeters', 'alertOnEntry', 'alertOnExit', 'active', 'corridorOriginLat', 'corridorOriginLng', 'corridorDestLat', 'corridorDestLng', 'maxRouteDeviationMeters', 'updatedAt'])
+        && diffOnly(['name', 'centerLat', 'centerLng', 'radiusMeters', 'alertOnEntry', 'alertOnExit', 'active', 'corridorOriginLat', 'corridorOriginLng', 'corridorDestLat', 'corridorDestLng', 'maxRouteDeviationMeters', 'updatedAt'])
         && (isAdminCore() || canTrackingOwnerOrPerm(existing()));
       allow delete: if canBizDelete();
     }
@@ -2074,10 +2111,10 @@ service cloud.firestore {
         && incoming().id == logId && isValidCompositeId(logId)
         && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'eventType', 'severity', 'details', 'timestampUtc', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'actorUid', 'eventType', 'severity', 'targetId', 'details', 'timestampUtc', 'createdAt'])
-        && incoming().eventType in ['invalid_device_auth', 'replay_blocked', 'gps_spoofing_flagged', 'unauthorized_tracking_attempt', 'expired_token_rejected', 'revoked_access_rejected', 'gps_consent_revoked', 'device_registered', 'device_disconnected', 'geofence_breach', 'route_deviation', 'unusual_movement']
+        && incoming().eventType in ['invalid_device_auth', 'replay_blocked', 'gps_spoofing_flagged', 'unauthorized_tracking_attempt', 'expired_token_rejected', 'revoked_access_rejected', 'gps_consent_requested', 'gps_consent_accepted', 'gps_consent_declined', 'gps_consent_revoked', 'device_registered', 'device_disconnected', 'geofence_breach', 'route_deviation', 'unusual_movement']
         && incoming().severity in ['low', 'medium', 'high', 'critical']
         && incoming().createdAt == request.time
-        && canTrackingOwnerOrPerm(incoming());
+        && (canTrackingOwnerOrPerm(incoming()) || (incoming().eventType in ['gps_consent_accepted', 'gps_consent_declined', 'gps_consent_revoked'] && isDriverAuditShipment(incoming())));
       allow update, delete: if false;
     }
 
@@ -2103,7 +2140,7 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().status in ['new', 'reviewed', 'resolved']
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+        && diffOnly(['status']);
       allow delete: if isAdminCore() || (isVerifiedUser() && existing().userId == request.auth.uid);
     }
 
@@ -2130,7 +2167,7 @@ service cloud.firestore {
         && incoming().referrerUid == existing().referrerUid && incoming().referredUid == existing().referredUid
         && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
         && incoming().status == 'business_created' && incoming().businessCreated == true
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'businessCreated', 'businessId', 'updatedAt']);
+        && diffOnly(['status', 'businessCreated', 'businessId', 'updatedAt']);
       allow delete: if isAdmin();
     }
 
@@ -2166,7 +2203,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().refCount is int && incoming().refCount >= 0 && incoming().refCount <= 25
           && incoming().references is list && incoming().references.size() <= 25
-          && incoming().diff(existing()).affectedKeys().hasOnly(['references', 'refCount', 'updatedAt'])
+          && diffOnly(['references', 'refCount', 'updatedAt'])
         )
       );
       allow delete: if isVerifiedUser() && ((existing().ownerId == request.auth.uid && existing().refCount == 0) || isAdminCore());
@@ -2189,13 +2226,13 @@ service cloud.firestore {
           existing().status == 'pending' && existing().recipientUid == request.auth.uid
           && incoming().status in ['accepted', 'declined']
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && diffOnly(['status', 'updatedAt'])
         ) || (
           isNotSuspended() && existing().status == 'declined' && request.auth.uid in existing().participantUids
           && incoming().status == 'pending' && incoming().requesterUid == request.auth.uid
           && incoming().recipientUid in existing().participantUids && incoming().recipientUid != request.auth.uid
           && incoming().participantUids == existing().participantUids
-          && incoming().diff(existing()).affectedKeys().hasOnly(['requesterUid', 'requesterName', 'requesterPhotoUrl', 'requesterBusinessName', 'recipientUid', 'recipientName', 'recipientPhotoUrl', 'recipientBusinessName', 'status', 'note', 'createdAt', 'updatedAt'])
+          && diffOnly(['requesterUid', 'requesterName', 'requesterPhotoUrl', 'requesterBusinessName', 'recipientUid', 'recipientName', 'recipientPhotoUrl', 'recipientBusinessName', 'status', 'note', 'createdAt', 'updatedAt'])
           && incoming().createdAt == request.time && incoming().updatedAt == request.time
         )
       );

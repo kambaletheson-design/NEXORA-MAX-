@@ -18,6 +18,10 @@ import {
   canExposeLiveGpsToViewer,
   DEFAULT_ACCESS_TOKEN_TTL_HOURS,
 } from '../shared/personalTrackingEngine.js';
+import {
+  canCollectDriverGps,
+  computeGpsRetentionExpiryIso,
+} from '../shared/driverGpsConsent.js';
 import type {
   GeofenceAlertEvent,
   GeofenceZone,
@@ -1751,7 +1755,7 @@ export function registerGlobalTrackingRoutes(
 
         if (revokeDriverConsent) {
           await fetchImpl(
-            `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(shipmentId)}?updateMask.fieldPaths=liveGpsEnabled&updateMask.fieldPaths=gpsConsentGranted&updateMask.fieldPaths=updatedAt`,
+            `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(shipmentId)}?updateMask.fieldPaths=liveGpsEnabled&updateMask.fieldPaths=gpsConsentGranted&updateMask.fieldPaths=driverConsentStatus&updateMask.fieldPaths=revokedAt&updateMask.fieldPaths=trackingSessionStatus&updateMask.fieldPaths=updatedAt`,
             {
               method: 'PATCH',
               headers: {
@@ -1762,11 +1766,25 @@ export function registerGlobalTrackingRoutes(
                 fields: encodeFsFields({
                   liveGpsEnabled: false,
                   gpsConsentGranted: false,
+                  driverConsentStatus: 'revoked',
+                  revokedAt: nowIso,
+                  trackingSessionStatus: 'stopped',
                   updatedAt: { __serverTimestamp: true },
                 }),
               }),
             },
           );
+          // Clear cached live_locations entry so stale coordinates cannot be served after revocation
+          const adminToken = ctx.deps?.getServiceAccessToken
+            ? await ctx.deps.getServiceAccessToken()
+            : await ctx.mintAdminAccessToken();
+          await fetchImpl(
+            `${ctx.firestoreBase}/documents/live_locations/${encodeURIComponent(shipmentId)}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${adminToken || caller.token}` },
+            },
+          ).catch(() => null);
         }
 
         await writeAuditWithAuth({
@@ -1812,8 +1830,71 @@ export function registerGlobalTrackingRoutes(
           return;
         }
 
+        // Server-side verification of shipment consent, active status, and driver assignment
+        let resolvedOwnerId = caller.account.uid;
+        if (body.shipmentId) {
+          const shpRes = await fetchImpl(
+            `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(body.shipmentId)}`,
+            {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${caller.token}` },
+            },
+          ).catch(() => null);
+          if (shpRes && shpRes.status === 403) {
+            res.status(403).json({
+              errorCode: 'UNAUTHORIZED_DRIVER',
+              error: 'You are not authorized to transmit GPS updates for this shipment.',
+            });
+            return;
+          }
+          if (shpRes?.ok) {
+            const shpJson = (await shpRes.json().catch(() => ({}))) as {
+              fields?: Record<string, Record<string, unknown>>;
+            };
+            if (shpJson.fields) {
+              const shp = ctx.decodeFirestoreFields(shpJson.fields) as unknown as Shipment;
+              if (shp.ownerId) {
+                resolvedOwnerId = shp.ownerId;
+              }
+              const consentCheck = canCollectDriverGps(shp);
+              if (!consentCheck.allowed) {
+                res.status(403).json({
+                  errorCode:
+                    consentCheck.reason === 'shipment_terminal'
+                      ? 'SHIPMENT_INACTIVE'
+                      : 'GPS_CONSENT_REQUIRED',
+                  error:
+                    consentCheck.reason === 'shipment_terminal'
+                      ? 'GPS tracking has stopped because this shipment is completed or cancelled.'
+                      : 'Active driver GPS consent is required before transmitting coordinates.',
+                });
+                return;
+              }
+              const callerEmail = (caller.account.email || '').toLowerCase();
+              const isAssigned =
+                shp.ownerId === caller.account.uid ||
+                shp.assignedDriverUid === caller.account.uid ||
+                shp.driverId === caller.account.uid ||
+                Boolean(
+                  caller.account.emailVerified &&
+                    callerEmail &&
+                    shp.assignedDriverEmail &&
+                    shp.assignedDriverEmail.toLowerCase() === callerEmail,
+                );
+              if (!isAssigned) {
+                res.status(403).json({
+                  errorCode: 'UNAUTHORIZED_DRIVER',
+                  error: 'Only the assigned driver or shipment owner can transmit GPS coordinates.',
+                });
+                return;
+              }
+            }
+          }
+        }
+
         const nowMs = nowFn();
         const timestampUtc = body.timestampUtc || new Date(nowMs).toISOString();
+        const retentionExpiresAtIso = computeGpsRetentionExpiryIso(timestampUtc);
         const entityKey = `drv_${caller.account.uid}_${body.shipmentId || body.vehicleId || 'active'}`;
         const prev = lastTelemetryByDeviceId.get(entityKey);
         const spoofCheck = detectGpsSpoofingAnomaly({
@@ -1898,7 +1979,7 @@ export function registerGlobalTrackingRoutes(
             ...(body.shipmentId ? { shipmentId: body.shipmentId } : {}),
             ...(body.vehicleId ? { vehicleId: body.vehicleId } : {}),
             businessId: body.businessId,
-            ownerId: caller.account.uid,
+            ownerId: resolvedOwnerId,
             assignedDriverUid: caller.account.uid,
             lat: body.lat,
             lng: body.lng,
@@ -1911,6 +1992,7 @@ export function registerGlobalTrackingRoutes(
             operationalStatus,
             consentGranted: true,
             timestampUtc,
+            retentionExpiresAtIso,
             updatedAt: { __serverTimestamp: true },
           };
           const saveRes = await fetchImpl(

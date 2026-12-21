@@ -6,6 +6,7 @@ import type {
   TrackingInvite,
   TrackingPermission,
 } from '../src/types/domain.js';
+import { canCollectDriverGps } from './driverGpsConsent.js';
 
 export interface CountryDialOption {
   code: string;
@@ -154,7 +155,10 @@ export interface LiveGpsAuthorizationCheck {
  * OR a verified, non-expired, non-revoked share/invite access token + active GPS consent.
  */
 export function canExposeLiveGpsToViewer(params: {
-  shipment: Pick<Shipment, 'gpsConsentGranted' | 'gpsPrivacyMode' | 'status'>;
+  shipment: Pick<
+    Shipment,
+    'gpsConsentGranted' | 'gpsPrivacyMode' | 'status' | 'driverConsentStatus'
+  >;
   isOwner?: boolean;
   isLogisticsMember?: boolean;
   isAssignedDriver?: boolean;
@@ -165,6 +169,7 @@ export function canExposeLiveGpsToViewer(params: {
   nowMs?: number;
 }): LiveGpsAuthorizationCheck {
   const nowMs = params.nowMs ?? Date.now();
+  const consentCheck = canCollectDriverGps(params.shipment);
 
   if (params.permission) {
     const permCheck = isInviteOrTokenActive({
@@ -185,17 +190,17 @@ export function canExposeLiveGpsToViewer(params: {
   }
 
   if (params.isOwner) {
-    return params.shipment.gpsConsentGranted
+    return consentCheck.allowed
       ? { allowed: true, reason: 'owner' }
       : { allowed: false, reason: 'no_consent' };
   }
   if (params.isLogisticsMember) {
-    return params.shipment.gpsConsentGranted
+    return consentCheck.allowed
       ? { allowed: true, reason: 'staff' }
       : { allowed: false, reason: 'no_consent' };
   }
   if (params.isAssignedDriver) {
-    return params.shipment.gpsConsentGranted
+    return consentCheck.allowed
       ? { allowed: true, reason: 'driver' }
       : { allowed: false, reason: 'no_consent' };
   }
@@ -205,7 +210,7 @@ export function canExposeLiveGpsToViewer(params: {
       return { allowed: false, reason: 'revoked_permission' };
     }
     if (params.participant.status === 'accepted' && params.participant.canViewLiveGps) {
-      return params.shipment.gpsConsentGranted
+      return consentCheck.allowed
         ? { allowed: true, reason: 'participant' }
         : { allowed: false, reason: 'no_consent' };
     }
@@ -225,7 +230,11 @@ export function canExposeLiveGpsToViewer(params: {
         };
       }
     }
-    if (params.shipment.gpsConsentGranted) {
+    // Public/recipient tracking links must NOT expose precise driver GPS by default
+    if (params.shipment.gpsPrivacyMode !== 'public_with_consent') {
+      return { allowed: false, reason: 'unauthorized_bare_code' };
+    }
+    if (consentCheck.allowed) {
       return { allowed: true, reason: 'valid_token' };
     }
     return { allowed: false, reason: 'no_consent' };

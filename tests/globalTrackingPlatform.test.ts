@@ -125,19 +125,21 @@ async function runGlobalTrackingPlatformTests() {
       assert.equal(bareBody.privacyProtected, true);
       assert.equal(bareBody.liveLocation, undefined);
 
-      // Valid non-expired share link token -> authorized
+      // Valid share link token without explicit public_with_consent -> still privacy-locked by default
       const tokRes = await fetch(`${baseUrl}/api/track/access`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ trackingCode: 'NXR-2026-PRIV01', token: 'valid_share_token_abc123' }),
       });
-      assert.equal(tokRes.status, 200);
+      assert.equal(tokRes.status, 403);
       const tokBody = (await tokRes.json()) as {
         liveGpsAuthorized: boolean;
+        privacyProtected: boolean;
         liveLocation?: { lat: number; lng: number };
       };
-      assert.equal(tokBody.liveGpsAuthorized, true);
-      assert.equal(tokBody.liveLocation?.lat, -6.7924);
+      assert.equal(tokBody.liveGpsAuthorized, false);
+      assert.equal(tokBody.privacyProtected, true);
+      assert.equal(tokBody.liveLocation, undefined);
     });
   });
 

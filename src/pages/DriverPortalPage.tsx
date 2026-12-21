@@ -36,12 +36,18 @@ import {
   acceptAssignedShipmentAtomic,
   completeProofOfDeliveryAtomic,
   createTrackedShipmentAtomic,
+  respondToDriverGpsConsentAtomic,
   startAssignedDeliveryAtomic,
   subscribeDriverAssignedShipments,
   subscribeDriverAssignments,
   subscribeDriverShipmentEvents,
   transitionShipmentStatusAtomic,
 } from '../services/nexoraTrackService';
+import {
+  getDriverConsentLocaleCopy,
+  MANUAL_PROGRESS_MILESTONES,
+  resolveEffectiveDriverConsentStatus,
+} from '../../shared/driverGpsConsent';
 import { useDriverLiveGps } from '../lib/driverGpsTracker';
 import { getFriendlyErrorMessage } from '../lib/friendlyError';
 import {
@@ -394,7 +400,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     setActionError(null);
     setActionSuccess(null);
 
-    if (!gpsConsentChecked) {
+    if (resolveEffectiveDriverConsentStatus(selectedShipment) !== 'accepted') {
       setActionError(t('logistics.nx.gpsConsentRequired'));
       return;
     }
@@ -445,11 +451,21 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     setActionSuccess(null);
     setBusy(true);
     try {
+      const linkedShipment = assignedShipments.find(
+        (s) =>
+          !isTerminalShipmentStatus(s.status) &&
+          (s.tripId === trip.id || trip.shipmentIds.includes(s.id)),
+      );
+      const hasExplicitConsent = Boolean(
+        linkedShipment && resolveEffectiveDriverConsentStatus(linkedShipment) === 'accepted',
+      );
+
       let lat: number | undefined;
       let lng: number | undefined;
       let speedKmh: number | undefined;
       let accuracyMeters: number | undefined;
-      if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+      // NEVER collect GPS coordinates before explicit driver consent
+      if (hasExplicitConsent && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
         try {
           const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
             navigator.geolocation.getCurrentPosition(resolve, reject, {
@@ -465,29 +481,28 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
             speedKmh = Math.round(pos.coords.speed * 3.6 * 10) / 10;
           }
         } catch {
-          // Proceed with consented trip activation if browser GPS takes too long
+          // Proceed without GPS if browser location is unavailable or denied
         }
       }
 
       await startVehicleTripAtomic({
         trip,
         actorUid,
-        gpsConsentGranted: true,
+        gpsConsentGranted: hasExplicitConsent,
         latitude: lat,
         longitude: lng,
         speedKmh,
         accuracyMeters,
       });
 
-      const linkedShipment = assignedShipments.find(
-        (s) =>
-          !isTerminalShipmentStatus(s.status) &&
-          (s.tripId === trip.id || trip.shipmentIds.includes(s.id)),
-      );
       if (linkedShipment) {
-        setGpsConsentChecked(true);
         setSelectedShipmentId(linkedShipment.id);
-        await gpsTracker.startTracking(linkedShipment, true);
+        if (hasExplicitConsent) {
+          setGpsConsentChecked(true);
+          await gpsTracker.startTracking(linkedShipment, true);
+        } else {
+          setGpsConsentChecked(false);
+        }
       }
 
       setActionSuccess(t('driverPortal.tripStartedToast', { code: trip.tripCode }));
@@ -536,27 +551,67 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     }
   };
 
-  const handleRevokeGpsConsent = async () => {
-    if (!selectedShipment) return;
+  const handleConsentDecision = async (decision: 'accepted' | 'declined' | 'revoked') => {
+    if (!selectedShipment || !actorUid) return;
     setActionError(null);
     setActionSuccess(null);
     setBusy(true);
     try {
-      await gpsTracker.stopTracking({ shipment: selectedShipment, pauseRemote: true });
-      await revokeTrackingAccessApi({
-        businessId: selectedShipment.businessId,
-        shipmentId: selectedShipment.id,
-        trackingCode: selectedShipment.trackingCode,
-        revokeDriverConsent: true,
-        reason: 'driver_revoked_consent',
+      if (decision !== 'accepted') {
+        await gpsTracker.stopTracking({
+          shipment: selectedShipment,
+          pauseRemote: false,
+          revokeConsent: true,
+        });
+      }
+      await respondToDriverGpsConsentAtomic({
+        shipment: selectedShipment,
+        existingEvents: events,
+        decision,
+        actorUid,
+        actorEmail,
+        actorName,
       });
-      setGpsConsentChecked(false);
-      setActionSuccess(t('driverPortal.gpsConsentRevokedToast'));
+      if (decision === 'revoked') {
+        await revokeTrackingAccessApi({
+          businessId: selectedShipment.businessId,
+          shipmentId: selectedShipment.id,
+          trackingCode: selectedShipment.trackingCode,
+          revokeDriverConsent: true,
+          reason: 'driver_revoked_consent',
+        }).catch(() => null);
+      }
+      setGpsConsentChecked(decision === 'accepted');
+      if (decision === 'accepted') {
+        const gpsStart = await gpsTracker.startTracking(
+          {
+            ...selectedShipment,
+            driverConsentStatus: 'accepted',
+            gpsConsentGranted: true,
+          },
+          true,
+        );
+        if (!gpsStart.ok && gpsStart.errorMessage) {
+          setActionError(gpsStart.errorMessage);
+        } else {
+          setActionSuccess(
+            `${selectedShipment.trackingCode}: ${t('driverPortal.statusActive')}`,
+          );
+        }
+      } else if (decision === 'declined') {
+        setActionSuccess(getDriverConsentLocaleCopy(i18n.language).manualModeNotice);
+      } else {
+        setActionSuccess(t('driverPortal.gpsConsentRevokedToast'));
+      }
     } catch (err) {
       setActionError(getFriendlyErrorMessage(err));
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleRevokeGpsConsent = async () => {
+    await handleConsentDecision('revoked');
   };
 
   const handleMilestoneTransition = async (nextStatus: NxShipmentStatus) => {
@@ -1206,48 +1261,153 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                     </div>
                   </div>
 
-                  {!isTerminalShipmentStatus(selectedShipment.status) && (
-                    <>
-                      {/* Explicit Smartphone GPS Consent & Interval */}
-                      <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
-                        <label className="flex items-start gap-2.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={gpsConsentChecked}
-                            onChange={(e) => setGpsConsentChecked(e.target.checked)}
-                            className="mt-0.5 w-4 h-4 rounded border-slate-300 text-teal-600"
-                          />
-                          <span className="text-slate-700 dark:text-slate-300 leading-relaxed">
-                            <ShieldCheck className="w-3.5 h-3.5 inline text-teal-600 me-1" />
-                            {t('driverPortal.gpsConsentCheckbox')}
-                          </span>
-                        </label>
+                  {!isTerminalShipmentStatus(selectedShipment.status) && (() => {
+                    const consentCopy = getDriverConsentLocaleCopy(i18n.language);
+                    const effectiveConsent = resolveEffectiveDriverConsentStatus(selectedShipment);
+                    const langKey = (String(i18n.language || 'sw').toLowerCase().slice(0, 2) === 'en'
+                      ? 'en'
+                      : String(i18n.language || 'sw').toLowerCase().slice(0, 2) === 'fr'
+                        ? 'fr'
+                        : 'sw') as 'sw' | 'en' | 'fr';
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/80 dark:border-slate-800">
-                          <span className="text-[11px] font-medium text-slate-500">
-                            {t('logistics.nx.gpsIntervalLabel')}:
+                    return (
+                    <>
+                      {/* Driver GPS Consent & Privacy Card */}
+                      <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-display font-bold text-sm text-[#101B35] dark:text-white">
+                            <ShieldCheck className="w-4 h-4 text-teal-600 shrink-0" />
+                            <span>{consentCopy.title}</span>
                           </span>
-                          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
-                            {([30, 60, 180] as const).map((sec) => (
-                              <button
-                                key={sec}
-                                type="button"
-                                onClick={() => setGpsIntervalSec(sec)}
-                                className={`px-2.5 py-1 rounded text-[11px] font-mono font-semibold ${
-                                  gpsIntervalSec === sec
-                                    ? trackingTheme.activeTab
-                                    : 'text-slate-600 dark:text-slate-300'
-                                }`}
-                              >
-                                {sec}s
-                              </button>
-                            ))}
+                          <StatusBadge
+                            tone={
+                              effectiveConsent === 'accepted'
+                                ? 'success'
+                                : effectiveConsent === 'pending'
+                                  ? 'warning'
+                                  : 'danger'
+                            }
+                          >
+                            {effectiveConsent.toUpperCase()}
+                          </StatusBadge>
+                        </div>
+
+                        <p className="text-slate-700 dark:text-slate-200 leading-relaxed text-[13px]">
+                          {consentCopy.message}
+                        </p>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                            <p className="font-semibold text-[11px] text-slate-700 dark:text-slate-200">
+                              {consentCopy.whoCanViewTitle}
+                            </p>
+                            <p className="text-[11px] text-slate-500 leading-snug">
+                              {consentCopy.whoCanViewBody}
+                            </p>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                            <p className="font-semibold text-[11px] text-slate-700 dark:text-slate-200">
+                              GPS Permission: <span className="font-mono uppercase">{gpsTracker.browserPermissionState}</span>
+                            </p>
+                            <p className="text-[11px] text-slate-500 leading-snug">
+                              {consentCopy.backgroundLimitNotice}
+                            </p>
+                            <p className="text-[11px] text-slate-500 leading-snug">
+                              {consentCopy.retentionNotice}
+                            </p>
                           </div>
                         </div>
 
-                        <p className="text-[11px] text-slate-500 leading-snug">
-                          {t('driverPortal.browserGpsNotice')}
-                        </p>
+                        {(gpsTracker.browserPermissionState === 'denied' || gpsTracker.state === 'denied') && (
+                          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-300 text-[11px] flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>{t('logistics.gpsDenied')} {consentCopy.manualModeNotice}</span>
+                          </div>
+                        )}
+
+                        {effectiveConsent !== 'accepted' ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleConsentDecision('accepted')}
+                              className="inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs sm:text-sm font-bold tracking-wide disabled:opacity-50"
+                            >
+                              <ShieldCheck className="w-4 h-4 shrink-0" />
+                              <span>{consentCopy.acceptBtn}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleConsentDecision('declined')}
+                              className="inline-flex items-center justify-center gap-2 px-4 min-h-[48px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-bold tracking-wide disabled:opacity-50"
+                            >
+                              <ShieldOff className="w-4 h-4 shrink-0" />
+                              <span>{consentCopy.declineBtn}</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/80 dark:border-slate-800">
+                            <div className="inline-flex items-center gap-2">
+                              <span className="text-[11px] font-medium text-slate-500">
+                                {t('logistics.nx.gpsIntervalLabel')}:
+                              </span>
+                              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
+                                {([30, 60, 180] as const).map((sec) => (
+                                  <button
+                                    key={sec}
+                                    type="button"
+                                    onClick={() => setGpsIntervalSec(sec)}
+                                    className={`px-2.5 py-1 rounded text-[11px] font-mono font-semibold ${
+                                      gpsIntervalSec === sec
+                                        ? trackingTheme.activeTab
+                                        : 'text-slate-600 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {sec}s
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleConsentDecision('revoked')}
+                              className="inline-flex items-center justify-center gap-1.5 px-3 min-h-[38px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-50"
+                            >
+                              <ShieldOff className="w-3.5 h-3.5" />
+                              <span>{consentCopy.stopBtn}</span>
+                            </button>
+                          </div>
+                        )}
+
+                        {effectiveConsent !== 'accepted' && (
+                          <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
+                            <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                              {consentCopy.manualModeNotice}
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {MANUAL_PROGRESS_MILESTONES.map((ms) => (
+                                <button
+                                  key={ms.id}
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    if (ms.requiresPod) {
+                                      setPodShipment(selectedShipment);
+                                    } else {
+                                      setMilestoneNote(ms.descriptions[langKey]);
+                                      void handleMilestoneTransition(ms.status);
+                                    }
+                                  }}
+                                  className="px-3 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-start text-xs font-medium text-slate-800 dark:text-slate-100 disabled:opacity-50"
+                                >
+                                  {ms.labels[langKey]}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Primary Driver Controls (44px+ touch targets) */}
@@ -1372,7 +1532,8 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                         </div>
                       </div>
                     </>
-                  )}
+                    );
+                  })()}
                 </div>
 
                 {/* Live Google Route Map if coordinates exist */}

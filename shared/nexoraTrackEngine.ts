@@ -361,13 +361,22 @@ export function sanitizePublicShipmentRecord(params: {
   const latestLocation =
     (shipment.latestLocation || latestEv?.location || shipment.origin || '').trim().slice(0, 120);
 
+  const consentInactive =
+    shipment.driverConsentStatus === 'pending' ||
+    shipment.driverConsentStatus === 'declined' ||
+    shipment.driverConsentStatus === 'revoked' ||
+    !shipment.gpsConsentGranted;
+
   const isPrivacyLocked =
-    shipment.gpsPrivacyMode === 'authorized_only' || params.allowPublicLiveGps === false;
+    shipment.gpsPrivacyMode !== 'public_with_consent' ||
+    params.allowPublicLiveGps === false ||
+    isTerminalShipmentStatus(normalizedStatus) ||
+    consentInactive;
 
   const hasCoords = typeof shipment.currentLat === 'number' && typeof shipment.currentLng === 'number';
   const gpsEval = evaluateGpsSignal({
-    liveGpsEnabled: shipment.liveGpsEnabled,
-    gpsConsentGranted: shipment.gpsConsentGranted,
+    liveGpsEnabled: consentInactive ? false : shipment.liveGpsEnabled,
+    gpsConsentGranted: consentInactive ? false : shipment.gpsConsentGranted,
     lastGpsUpdateAt: shipment.lastGpsUpdateAt,
     hasCurrentCoords: hasCoords,
     nowMs: params.nowMs,

@@ -972,6 +972,15 @@ export type FleetRbacRole =
   | 'read_only';
 
 export type ShipmentPrivacyMode = 'authorized_only' | 'public_with_consent';
+export type DriverGpsConsentStatus = 'pending' | 'accepted' | 'declined' | 'revoked';
+export type TrackingSessionStatus =
+  | 'idle'
+  | 'pending_consent'
+  | 'active'
+  | 'paused'
+  | 'stopped'
+  | 'completed'
+  | 'cancelled';
 
 export type SatelliteProviderCategory =
   | 'gnss_positioning'
@@ -1104,6 +1113,7 @@ export interface Shipment {
   latestLocation?: string;
   vehicleReg?: string;
   driverName?: string;
+  driverId?: string;
   assignedDriverUid?: string;
   assignedDriverEmail?: string;
   carrierId?: string;
@@ -1117,6 +1127,11 @@ export interface Shipment {
   createdAtIso?: string;
   liveGpsEnabled?: boolean;
   gpsConsentGranted?: boolean;
+  driverConsentStatus?: DriverGpsConsentStatus;
+  consentAt?: string;
+  revokedAt?: string;
+  trackingSessionStatus?: TrackingSessionStatus;
+  gpsRetentionExpiresAtIso?: string;
   lastGpsUpdateAt?: string;
   gpsAccuracyMeters?: number;
   gpsSpeedKmh?: number;
@@ -1806,6 +1821,9 @@ export interface SecurityAuditLogRecord {
     | 'unauthorized_tracking_attempt'
     | 'expired_token_rejected'
     | 'revoked_access_rejected'
+    | 'gps_consent_requested'
+    | 'gps_consent_accepted'
+    | 'gps_consent_declined'
     | 'gps_consent_revoked'
     | 'device_registered'
     | 'device_disconnected'

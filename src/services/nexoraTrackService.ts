@@ -34,11 +34,16 @@ import {
 } from './offlineSyncService';
 import { mapShipmentStatusToWhatsAppMilestone } from '../../shared/whatsappEngine';
 import { notifyShipmentMilestoneWhatsAppApi } from './whatsappService';
+import {
+  canCollectDriverGps,
+  computeGpsRetentionExpiryIso,
+} from '../../shared/driverGpsConsent';
 import type {
   CarrierIntegration,
   CarrierMode,
   DeliveryAssignment,
   DeliveryAssignmentStatus,
+  DriverGpsConsentStatus,
   FcmDeviceToken,
   NotificationPreferences,
   NxShipmentStatus,
@@ -867,8 +872,13 @@ export async function transitionShipmentStatusAtomic(params: {
         if (params.nextStatus === 'delivered') {
           shipmentUpdates.deliveredAt = nowIso;
           shipmentUpdates.liveGpsEnabled = false;
-        } else if (params.nextStatus === 'cancelled' || params.nextStatus === 'returned') {
+          shipmentUpdates.trackingSessionStatus = 'completed';
+        } else if (params.nextStatus === 'cancelled') {
           shipmentUpdates.liveGpsEnabled = false;
+          shipmentUpdates.trackingSessionStatus = 'cancelled';
+        } else if (params.nextStatus === 'returned') {
+          shipmentUpdates.liveGpsEnabled = false;
+          shipmentUpdates.trackingSessionStatus = 'completed';
         }
         if (params.estimatedDeliveryDate && params.estimatedDeliveryDate.trim() && params.actorUid === shipment.ownerId) {
           shipmentUpdates.estimatedDeliveryDate = clampStr(params.estimatedDeliveryDate, 32);
@@ -1015,7 +1025,7 @@ export async function recordConsentedGpsPingAtomic(params: {
   vehicleId?: string;
   tripId?: string;
 }): Promise<void> {
-  if (!params.gpsConsentGranted) {
+  if (!params.gpsConsentGranted || !canCollectDriverGps(params.shipment).allowed) {
     throw new Error('Explicit driver/operator GPS location consent is required before recording live coordinates.');
   }
   if (!isValidLatLng(params.latitude, params.longitude)) {
@@ -1175,6 +1185,7 @@ export async function toggleLiveGpsTracking(params: {
   existingEvents: ShipmentEvent[];
   liveGpsEnabled: boolean;
   gpsConsentGranted: boolean;
+  driverConsentStatus?: DriverGpsConsentStatus;
   actorUid: string;
 }): Promise<void> {
   if (params.liveGpsEnabled && !params.gpsConsentGranted) {
@@ -1184,15 +1195,43 @@ export async function toggleLiveGpsTracking(params: {
     throw new Error('Cannot alter GPS settings on a delivered, cancelled, or returned shipment.');
   }
 
+  const nowIso = new Date().toISOString();
+  const nextConsentStatus: DriverGpsConsentStatus | undefined =
+    params.driverConsentStatus ||
+    (params.liveGpsEnabled && params.gpsConsentGranted
+      ? 'accepted'
+      : !params.gpsConsentGranted
+        ? 'revoked'
+        : params.shipment.driverConsentStatus);
+  const nextSessionStatus =
+    params.liveGpsEnabled && params.gpsConsentGranted
+      ? 'active'
+      : nextConsentStatus === 'revoked' || nextConsentStatus === 'declined'
+        ? 'stopped'
+        : 'paused';
+
   const batch = writeBatch(db);
   const trackingCodeUpper = params.shipment.trackingCode.trim().toUpperCase();
   const logId = generateEntityId('log');
 
-  batch.update(doc(db, 'shipments', params.shipment.id), {
+  const patch: Record<string, unknown> = {
     liveGpsEnabled: params.liveGpsEnabled,
     gpsConsentGranted: params.gpsConsentGranted,
+    trackingSessionStatus: nextSessionStatus,
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (nextConsentStatus) {
+    patch.driverConsentStatus = nextConsentStatus;
+  }
+  if (nextConsentStatus === 'accepted' && params.gpsConsentGranted) {
+    patch.consentAt = params.shipment.consentAt || nowIso;
+    patch.gpsRetentionExpiresAtIso = computeGpsRetentionExpiryIso(nowIso);
+  }
+  if (nextConsentStatus === 'revoked') {
+    patch.revokedAt = nowIso;
+  }
+
+  batch.update(doc(db, 'shipments', params.shipment.id), patch);
 
   const publicSnap = await getDoc(doc(db, 'public_shipments', trackingCodeUpper));
   if (publicSnap.exists()) {
@@ -1200,6 +1239,8 @@ export async function toggleLiveGpsTracking(params: {
       ...params.shipment,
       liveGpsEnabled: params.liveGpsEnabled,
       gpsConsentGranted: params.gpsConsentGranted,
+      ...(nextConsentStatus ? { driverConsentStatus: nextConsentStatus } : {}),
+      trackingSessionStatus: nextSessionStatus,
     };
     const shipmentEvents = params.existingEvents.filter((e) => e.shipmentId === params.shipment.id);
     const publicRec = sanitizePublicShipmentRecord({
@@ -1231,6 +1272,146 @@ export async function toggleLiveGpsTracking(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `shipments/${params.shipment.id}`);
   }
+}
+
+export async function respondToDriverGpsConsentAtomic(params: {
+  shipment: Shipment;
+  existingEvents: ShipmentEvent[];
+  decision: 'accepted' | 'declined' | 'revoked';
+  actorUid: string;
+  actorEmail?: string | null;
+  actorName: string;
+  reason?: string;
+  notifyCtx?: ShipmentNotifyContext;
+}): Promise<{ timestampIso: string }> {
+  const { shipment, decision } = params;
+  if (!isActorAssignedDriver(shipment, params.actorUid, params.actorEmail)) {
+    throw new Error('Only the assigned driver or shipment owner can update GPS consent.');
+  }
+  if (isTerminalShipmentStatus(shipment.status)) {
+    throw new Error('Cannot change GPS consent on a delivered, cancelled, or returned shipment.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const accepted = decision === 'accepted';
+  const trackingCodeUpper = shipment.trackingCode.trim().toUpperCase();
+  const eventId = generateEntityId('ev');
+  const secLogId = generateEntityId('secaudit');
+  const driverScope = getDriverScopeFields(shipment);
+  const trackingSessionStatus = accepted ? 'idle' : 'stopped';
+  const retentionExpiresAtIso = accepted ? computeGpsRetentionExpiryIso(nowIso) : undefined;
+
+  const shipmentPatch: Record<string, unknown> = {
+    driverConsentStatus: decision,
+    gpsConsentGranted: accepted,
+    liveGpsEnabled: false,
+    trackingSessionStatus,
+    driverId: shipment.assignedDriverUid || params.actorUid,
+    updatedAt: serverTimestamp(),
+  };
+  if (accepted) {
+    shipmentPatch.consentAt = nowIso;
+    shipmentPatch.gpsRetentionExpiresAtIso = retentionExpiresAtIso;
+  } else {
+    shipmentPatch.revokedAt = nowIso;
+  }
+
+  const description =
+    decision === 'accepted'
+      ? `Driver ${params.actorName} accepted GPS location sharing for this trip.`
+      : decision === 'declined'
+        ? `Driver ${params.actorName} declined GPS sharing. Tracking will continue via manual shipment updates.`
+        : `Driver ${params.actorName} stopped sharing live GPS location.`;
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'shipments', shipment.id), shipmentPatch);
+
+  const consentEvent: ShipmentEvent = {
+    id: eventId,
+    businessId: shipment.businessId,
+    ownerId: shipment.ownerId,
+    shipmentId: shipment.id,
+    trackingCode: trackingCodeUpper,
+    ...driverScope,
+    status: normalizeShipmentStatus(shipment.status),
+    location: clampStr(shipment.latestLocation || shipment.origin, 140),
+    description: clampStr(params.reason ? `${description} (${params.reason})` : description, 400),
+    source: 'manual',
+    actorUid: params.actorUid,
+    actorName: clampStr(params.actorName || shipment.driverName || 'Driver', 120),
+    timestampIso: nowIso,
+  };
+  batch.set(doc(db, 'shipment_events', eventId), {
+    ...consentEvent,
+    createdAt: serverTimestamp(),
+  });
+
+  // Security audit log (strictly append-only)
+  const auditEventType =
+    decision === 'accepted'
+      ? 'gps_consent_accepted'
+      : decision === 'declined'
+        ? 'gps_consent_declined'
+        : 'gps_consent_revoked';
+  batch.set(doc(db, 'security_audit_logs', secLogId), {
+    id: secLogId,
+    businessId: shipment.businessId,
+    ownerId: shipment.ownerId,
+    actorUid: params.actorUid,
+    eventType: auditEventType,
+    severity: decision === 'accepted' ? 'low' : 'medium',
+    targetId: shipment.id,
+    details: clampStr(description, 400),
+    timestampUtc: nowIso,
+    createdAt: serverTimestamp(),
+  });
+
+  const publicSnap = await getDoc(doc(db, 'public_shipments', trackingCodeUpper));
+  if (publicSnap.exists()) {
+    const merged: Shipment = {
+      ...shipment,
+      driverConsentStatus: decision,
+      gpsConsentGranted: accepted,
+      liveGpsEnabled: false,
+      trackingSessionStatus,
+    };
+    const shipmentEvents = params.existingEvents.filter((e) => e.shipmentId === shipment.id);
+    const publicRec = sanitizePublicShipmentRecord({
+      shipment: merged,
+      events: [...shipmentEvents, consentEvent],
+    });
+    batch.set(doc(db, 'public_shipments', trackingCodeUpper), buildPublicBatchPayload(publicRec));
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `shipments/${shipment.id}`);
+  }
+
+  // Notify shipment owner via existing in-app/push notification infrastructure (NO WhatsApp for GPS consent)
+  const titleSuffix =
+    decision === 'accepted'
+      ? 'GPS Consent Accepted'
+      : decision === 'declined'
+        ? 'GPS Consent Declined'
+        : 'GPS Sharing Stopped';
+  void emitShipmentMilestoneNotification({
+    ownerId: shipment.ownerId,
+    businessId: shipment.businessId,
+    shipmentId: shipment.id,
+    trackingCode: trackingCodeUpper,
+    status: normalizeShipmentStatus(shipment.status),
+    location: shipment.latestLocation || shipment.origin,
+    origin: shipment.origin,
+    destination: shipment.destination,
+    forceMilestone: true,
+    customTitle: `NEXORA TRACK: ${trackingCodeUpper} — ${titleSuffix}`,
+    customMessage: description,
+    ctx: params.notifyCtx,
+  });
+
+  return { timestampIso: nowIso };
 }
 
 export async function completeProofOfDeliveryAtomic(params: {
@@ -1815,8 +1996,16 @@ export async function updateShipmentDriverAssignmentAtomic(params: {
   const cleanVehicle = clampStr(params.vehicleReg, 40);
 
   updates.driverName = cleanName || deleteField();
+  updates.driverId = cleanUid || deleteField();
   updates.assignedDriverEmail = cleanAssignedEmail || deleteField();
   updates.assignedDriverUid = cleanUid || deleteField();
+  if (cleanName) {
+    // New driver assignment always requires fresh explicit GPS consent before any tracking begins
+    updates.driverConsentStatus = 'pending';
+    updates.gpsConsentGranted = false;
+    updates.liveGpsEnabled = false;
+    updates.trackingSessionStatus = 'pending_consent';
+  }
   if (params.vehicleReg !== undefined) {
     updates.vehicleReg = cleanVehicle || deleteField();
   }
@@ -1873,8 +2062,8 @@ export async function updateShipmentDriverAssignmentAtomic(params: {
       origin: params.shipment.origin,
       destination: params.shipment.destination,
       forceMilestone: true,
-      customTitle: `NEXORA TRACK: ${params.shipment.trackingCode} — Driver Assigned`,
-      customMessage: `Driver ${cleanName}${cleanAssignedEmail ? ` (${cleanAssignedEmail})` : ''} assigned to shipment ${params.shipment.trackingCode} (${params.shipment.origin} → ${params.shipment.destination}).`,
+      customTitle: `NEXORA TRACK: ${params.shipment.trackingCode} — GPS Consent Requested`,
+      customMessage: `Driver ${cleanName}${cleanAssignedEmail ? ` (${cleanAssignedEmail})` : ''} assigned to shipment ${params.shipment.trackingCode} (${params.shipment.origin} → ${params.shipment.destination}). Awaiting explicit driver GPS sharing consent.`,
       ctx: params.notifyCtx,
     });
   }
@@ -2459,6 +2648,7 @@ export async function flushOfflineGpsQueue(params: {
     if (!target) continue;
     if (isTerminalShipmentStatus(target.status)) continue;
     if (!item.gpsConsentGranted) continue;
+    if (!canCollectDriverGps(target).allowed) continue;
 
     // Never overwrite a newer live GPS fix with an older cached offline ping
     const pingMs = Date.parse(item.capturedAtIso || '');
