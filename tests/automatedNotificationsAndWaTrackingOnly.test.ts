@@ -79,17 +79,17 @@ async function runTests() {
     console.log(`PASS: ${name}`);
   };
 
-  // 1. Morning (07:00) & Evening (20:00) schedules + duplicate prevention
-  await test('1. Morning (07:00) & Evening (20:00) daily slots respect time and prevent duplicates', () => {
+  // 1. Morning (07:00) & Evening (19:00) schedules + duplicate prevention
+  await test('1. Morning (07:00) & Evening (19:00) daily slots respect time and prevent duplicates', () => {
     assert.equal(DEFAULT_MORNING_TIME, '07:00');
-    assert.equal(DEFAULT_EVENING_TIME, '20:00');
+    assert.equal(DEFAULT_EVENING_TIME, '19:00');
 
     // 2026-12-19 03:59 UTC == 06:59 EAT (Africa/Dar_es_Salaam UTC+3)
     const beforeMorning = new Date('2026-12-19T03:59:00.000Z');
     // 2026-12-19 04:05 UTC == 07:05 EAT
     const afterMorning = new Date('2026-12-19T04:05:00.000Z');
-    // 2026-12-19 17:01 UTC == 20:01 EAT
-    const afterEvening = new Date('2026-12-19T17:01:00.000Z');
+    // 2026-12-19 16:01 UTC == 19:01 EAT
+    const afterEvening = new Date('2026-12-19T16:01:00.000Z');
 
     assert.equal(
       isDailySlotDue({
@@ -136,7 +136,7 @@ async function runTests() {
       false,
     );
 
-    // Evening not due at 07:05 EAT, due at 20:01 EAT
+    // Evening not due at 07:05 EAT, due at 19:01 EAT
     assert.equal(
       isDailySlotDue({
         enabled: true,
@@ -515,6 +515,116 @@ async function runTests() {
         `Expected ${filePath} to gate non-tracking WhatsApp UI behind ENABLE_WHATSAPP_GENERAL_MESSAGING`,
       );
     }
+  });
+
+  // 9. Preference preservation, android_twa rule, and SW/EN greeting + honest netProfit
+  await test('9. Notification preferences preserve morning/evening/quietHours/instantEvents, android_twa is permitted in rules, and evening netProfit requires verified cost data', () => {
+    const svcSrc = fs.readFileSync('src/services/dailyNotificationService.ts', 'utf8');
+    for (const requiredKey of [
+      "'morningEnabled'",
+      "'morningTime'",
+      "'lastMorningSentDate'",
+      "'eveningEnabled'",
+      "'eveningTime'",
+      "'lastEveningSentDate'",
+      "'lastMonthlyExpenseSummaryMonth'",
+      "'quietHours'",
+      "'instantEvents'",
+    ]) {
+      assert.ok(svcSrc.includes(requiredKey), `Missing ${requiredKey} in ALLOWED_NOTIFICATION_PREF_KEYS`);
+    }
+
+    const rulesSrc = fs.readFileSync('firestore.rules', 'utf8');
+    assert.ok(
+      rulesSrc.includes("incoming().platform in ['web', 'mobile_web', 'android_twa']"),
+      'firestore.rules must permit android_twa platform for FCM tokens',
+    );
+
+    const morningSw = buildMorningBriefing({
+      businessId: 'biz_1',
+      businessName: 'Duka Letu',
+      currency: 'TZS',
+      language: 'sw',
+      reportDate: '2026-12-20',
+      previousDate: '2026-12-19',
+      previousDaySalesTotal: 100000,
+      previousDaySalesCount: 3,
+      outstandingDebtTotal: 20000,
+      outstandingDebtCount: 1,
+      approachingDebtsCount: 0,
+      overdueDebtsCount: 0,
+      lowStockCount: 1,
+      outOfStockCount: 0,
+      pendingOrdersCount: 0,
+      activeShipmentsCount: 0,
+      delayedShipmentsCount: 0,
+    });
+    assert.ok(morningSw.message.includes('Habari za asubuhi! Karibu NEXORAMAX.'));
+
+    // Evening omits profit when cost data is missing/unverified
+    const evNoCost = buildEveningSummary({
+      businessId: 'biz_1',
+      businessName: 'Duka Letu',
+      currency: 'TZS',
+      language: 'sw',
+      reportDate: '2026-12-20',
+      salesTotal: 200000,
+      salesCount: 4,
+      expensesTotal: 50000,
+      expensesCount: 2,
+      netProfit: 90000,
+      hasReliableCostData: false,
+      debtPaymentsReceivedToday: 0,
+      debtPaymentsCountToday: 0,
+      outstandingDebtTotal: 0,
+      lowStockCount: 0,
+      stockMovementsToday: 0,
+      ordersTodayCount: 0,
+      shipmentsUpdatedToday: 0,
+    });
+    assert.ok(!evNoCost.message.includes('Faida halisi'), 'Must not report netProfit without verified cost data');
+
+    // Evening includes profit ONLY when cost data is verified
+    const evWithCost = buildEveningSummary({
+      businessId: 'biz_1',
+      businessName: 'Duka Letu',
+      currency: 'TZS',
+      language: 'sw',
+      reportDate: '2026-12-20',
+      salesTotal: 200000,
+      salesCount: 4,
+      expensesTotal: 50000,
+      expensesCount: 2,
+      netProfit: 90000,
+      hasReliableCostData: true,
+      debtPaymentsReceivedToday: 0,
+      debtPaymentsCountToday: 0,
+      outstandingDebtTotal: 0,
+      lowStockCount: 0,
+      stockMovementsToday: 0,
+      ordersTodayCount: 0,
+      shipmentsUpdatedToday: 0,
+    });
+    assert.ok(evWithCost.message.includes('Faida halisi: TZS 90,000'));
+    assert.ok(evWithCost.message.includes('Habari za jioni! Huu hapa muhtasari wa biashara yako leo'));
+  });
+
+  // 10. Server cron endpoint rejects unauthenticated requests without leaking data
+  await test('10. /api/notifications/cron rejects unauthenticated requests with 401', async () => {
+    const app = createApiApp();
+    await withTestServer(app, async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/notifications/cron`);
+      assert.equal(res.status, 401);
+    });
+  });
+
+  // 11. Service worker prevents duplicates and validates same-origin navigation
+  await test('11. firebase-messaging-sw.js guards against duplicates and validates same-origin routes', () => {
+    const swSrc = fs.readFileSync('public/firebase-messaging-sw.js', 'utf8');
+    assert.ok(swSrc.includes('if (payload && payload.notification)'));
+    assert.ok(swSrc.includes('if (hasFocusedClient)'));
+    assert.ok(swSrc.includes('renotify: false'));
+    assert.ok(swSrc.includes('u.origin !== self.location.origin'));
   });
 
   console.log(`\nALL ${passed} TESTS PASSED in automatedNotificationsAndWaTrackingOnly.test.ts`);

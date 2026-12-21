@@ -1,5 +1,5 @@
 /**
- * Shared pure engine for NEXORA MAX Automated Daily Briefings (Morning 07:00 / Evening 20:00),
+ * Shared pure engine for NEXORA MAX Automated Daily Briefings (Morning 07:00 / Evening 19:00),
  * Quiet Hours evaluation, timezone-aware idempotent scheduling, and Instant Event Notifications.
  *
  * ZERO hardcoded or mock financial figures: every figure comes strictly from authentic
@@ -7,7 +7,7 @@
  */
 
 export const DEFAULT_MORNING_TIME = '07:00';
-export const DEFAULT_EVENING_TIME = '20:00';
+export const DEFAULT_EVENING_TIME = '19:00';
 export const DEFAULT_QUIET_START = '22:00';
 export const DEFAULT_QUIET_END = '06:00';
 export const DEFAULT_NOTIFICATION_TIMEZONE = 'Africa/Dar_es_Salaam';
@@ -257,7 +257,7 @@ export function buildMorningBriefing(input: MorningBriefingInput): AutomatedBrie
   if (lang === 'sw') {
     title = `Muhtasari wa Asubuhi · ${biz} (${input.reportDate})`;
     const parts: string[] = [
-      `Habari za asubuhi! NEXORA imekuandalia muhtasari wa ${biz}.`,
+      `Habari za asubuhi! Karibu NEXORAMAX. Huu hapa muhtasari wa biashara yako (${biz}).`,
       `Mauzo ya jana (${input.previousDate}): ${prevSalesStr}.`,
     ];
     if (input.outstandingDebtCount > 0) {
@@ -277,8 +277,8 @@ export function buildMorningBriefing(input: MorningBriefingInput): AutomatedBrie
     message = parts.join(' ');
     pushBody =
       hasWarnings
-        ? `Habari za asubuhi! ${biz}: Mauzo jana ${prevSalesStr}. ${input.outstandingDebtCount > 0 ? `Madeni: ${debtStr}. ` : ''}${input.lowStockCount > 0 ? `Bidhaa chache: ${input.lowStockCount}.` : ''}`.trim()
-        : `Habari za asubuhi! ${biz}: Muhtasari wa ${input.reportDate} uko tayari.`;
+        ? `Habari za asubuhi! Karibu NEXORAMAX. ${biz}: Mauzo jana ${prevSalesStr}. ${input.outstandingDebtCount > 0 ? `Madeni: ${debtStr}. ` : ''}${input.lowStockCount > 0 ? `Bidhaa chache: ${input.lowStockCount}.` : ''}`.trim()
+        : `Habari za asubuhi! Karibu NEXORAMAX. Huu hapa muhtasari wa biashara yako (${biz}).`;
   } else if (lang === 'fr') {
     title = `Briefing du matin · ${biz} (${input.reportDate})`;
     const parts: string[] = [
@@ -356,6 +356,9 @@ export interface EveningSummaryInput {
   salesCount: number;
   expensesTotal: number | null;
   expensesCount: number;
+  /** Only populated when verified cost data exists for today's sales; null prevents fabricated profit figures. */
+  netProfit?: number | null;
+  hasReliableCostData?: boolean;
   debtPaymentsReceivedToday: number;
   debtPaymentsCountToday: number;
   outstandingDebtTotal: number;
@@ -387,10 +390,13 @@ export function buildEveningSummary(input: EveningSummaryInput): AutomatedBriefi
       : `${formatMoneyClean(input.expensesTotal, cur)} (${input.expensesCount})`;
   const collectedStr = formatMoneyClean(input.debtPaymentsReceivedToday, cur);
   const outstandingStr = formatMoneyClean(input.outstandingDebtTotal, cur);
-  const netKnown =
-    typeof input.salesTotal === 'number' && typeof input.expensesTotal === 'number'
-      ? input.salesTotal - input.expensesTotal
+  const verifiedProfit =
+    input.hasReliableCostData === true &&
+    typeof input.netProfit === 'number' &&
+    Number.isFinite(input.netProfit)
+      ? input.netProfit
       : null;
+  const netKnown = verifiedProfit;
 
   let title: string;
   let message: string;
@@ -399,9 +405,12 @@ export function buildEveningSummary(input: EveningSummaryInput): AutomatedBriefi
   if (lang === 'sw') {
     title = `Muhtasari wa Jioni · ${biz} (${input.reportDate})`;
     const parts = [
-      `Habari za jioni! Huu hapa muhtasari wa ${biz} leo (${input.reportDate}).`,
+      `Habari za jioni! Huu hapa muhtasari wa biashara yako leo (${biz}, ${input.reportDate}).`,
       `Mauzo: ${salesStr}. Matumizi: ${expStr}.`,
     ];
+    if (verifiedProfit !== null) {
+      parts.push(`Faida halisi: ${formatMoneyClean(verifiedProfit, cur)}.`);
+    }
     if (input.debtPaymentsCountToday > 0 || input.outstandingDebtTotal > 0) {
       parts.push(`Madeni yaliyolipwa leo: ${collectedStr} (${input.debtPaymentsCountToday}), Salio linalodaiwa: ${outstandingStr}.`);
     }
@@ -412,13 +421,16 @@ export function buildEveningSummary(input: EveningSummaryInput): AutomatedBriefi
       parts.push(`Oda leo: ${input.ordersTodayCount}, Masasisho ya mizigo: ${input.shipmentsUpdatedToday}.`);
     }
     message = parts.join(' ');
-    pushBody = `Habari za jioni! ${biz}: Mauzo ${salesStr}, Matumizi ${expStr}${input.debtPaymentsCountToday > 0 ? `, Madeni yaliyolipwa ${collectedStr}` : ''}.`;
+    pushBody = `Habari za jioni! Huu hapa muhtasari wa biashara yako leo. Mauzo ${salesStr}, Matumizi ${expStr}${verifiedProfit !== null ? `, Faida ${formatMoneyClean(verifiedProfit, cur)}` : ''}${input.debtPaymentsCountToday > 0 ? `, Madeni yaliyolipwa ${collectedStr}` : ''}.`;
   } else if (lang === 'fr') {
     title = `Résumé du soir · ${biz} (${input.reportDate})`;
     const parts = [
       `Bonsoir ! Voici le résumé de ${biz} pour aujourd'hui (${input.reportDate}).`,
       `Ventes : ${salesStr}. Dépenses : ${expStr}.`,
     ];
+    if (verifiedProfit !== null) {
+      parts.push(`Bénéfice net : ${formatMoneyClean(verifiedProfit, cur)}.`);
+    }
     if (input.debtPaymentsCountToday > 0 || input.outstandingDebtTotal > 0) {
       parts.push(`Paiements de dettes reçus : ${collectedStr} (${input.debtPaymentsCountToday}), Solde restant : ${outstandingStr}.`);
     }
@@ -429,13 +441,16 @@ export function buildEveningSummary(input: EveningSummaryInput): AutomatedBriefi
       parts.push(`Commandes : ${input.ordersTodayCount}, Mises à jour d'expéditions : ${input.shipmentsUpdatedToday}.`);
     }
     message = parts.join(' ');
-    pushBody = `Bonsoir ! ${biz} : Ventes ${salesStr}, Dépenses ${expStr}${input.debtPaymentsCountToday > 0 ? `, Recouvrements ${collectedStr}` : ''}.`;
+    pushBody = `Bonsoir ! ${biz} : Ventes ${salesStr}, Dépenses ${expStr}${verifiedProfit !== null ? `, Bénéfice ${formatMoneyClean(verifiedProfit, cur)}` : ''}${input.debtPaymentsCountToday > 0 ? `, Recouvrements ${collectedStr}` : ''}.`;
   } else {
     title = `Evening Summary · ${biz} (${input.reportDate})`;
     const parts = [
       `Good evening! Here is your ${biz} summary for ${input.reportDate}.`,
       `Sales: ${salesStr}. Expenses: ${expStr}.`,
     ];
+    if (verifiedProfit !== null) {
+      parts.push(`Net profit: ${formatMoneyClean(verifiedProfit, cur)}.`);
+    }
     if (input.debtPaymentsCountToday > 0 || input.outstandingDebtTotal > 0) {
       parts.push(`Debt payments received: ${collectedStr} (${input.debtPaymentsCountToday}), Outstanding: ${outstandingStr}.`);
     }
@@ -446,7 +461,7 @@ export function buildEveningSummary(input: EveningSummaryInput): AutomatedBriefi
       parts.push(`Orders today: ${input.ordersTodayCount}, Shipment updates: ${input.shipmentsUpdatedToday}.`);
     }
     message = parts.join(' ');
-    pushBody = `Good evening! ${biz}: Sales ${salesStr}, Expenses ${expStr}${input.debtPaymentsCountToday > 0 ? `, Debts paid ${collectedStr}` : ''}.`;
+    pushBody = `Good evening! ${biz}: Sales ${salesStr}, Expenses ${expStr}${verifiedProfit !== null ? `, Net profit ${formatMoneyClean(verifiedProfit, cur)}` : ''}${input.debtPaymentsCountToday > 0 ? `, Debts paid ${collectedStr}` : ''}.`;
   }
 
   return {

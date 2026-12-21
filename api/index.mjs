@@ -3644,7 +3644,7 @@ function reconcileSmartAlerts(params) {
 
 // shared/automatedNotificationsEngine.ts
 var DEFAULT_MORNING_TIME = "07:00";
-var DEFAULT_EVENING_TIME = "20:00";
+var DEFAULT_EVENING_TIME = "19:00";
 var DEFAULT_QUIET_START = "22:00";
 var DEFAULT_QUIET_END = "06:00";
 var DEFAULT_NOTIFICATION_TIMEZONE = "Africa/Dar_es_Salaam";
@@ -3779,7 +3779,7 @@ function buildMorningBriefing(input) {
   if (lang === "sw") {
     title = `Muhtasari wa Asubuhi \xB7 ${biz} (${input.reportDate})`;
     const parts = [
-      `Habari za asubuhi! NEXORA imekuandalia muhtasari wa ${biz}.`,
+      `Habari za asubuhi! Karibu NEXORAMAX. Huu hapa muhtasari wa biashara yako (${biz}).`,
       `Mauzo ya jana (${input.previousDate}): ${prevSalesStr}.`
     ];
     if (input.outstandingDebtCount > 0) {
@@ -3797,7 +3797,7 @@ function buildMorningBriefing(input) {
       parts.push("Kila kitu kipo shwari leo. Endelea na kazi njema!");
     }
     message = parts.join(" ");
-    pushBody = hasWarnings ? `Habari za asubuhi! ${biz}: Mauzo jana ${prevSalesStr}. ${input.outstandingDebtCount > 0 ? `Madeni: ${debtStr}. ` : ""}${input.lowStockCount > 0 ? `Bidhaa chache: ${input.lowStockCount}.` : ""}`.trim() : `Habari za asubuhi! ${biz}: Muhtasari wa ${input.reportDate} uko tayari.`;
+    pushBody = hasWarnings ? `Habari za asubuhi! Karibu NEXORAMAX. ${biz}: Mauzo jana ${prevSalesStr}. ${input.outstandingDebtCount > 0 ? `Madeni: ${debtStr}. ` : ""}${input.lowStockCount > 0 ? `Bidhaa chache: ${input.lowStockCount}.` : ""}`.trim() : `Habari za asubuhi! Karibu NEXORAMAX. Huu hapa muhtasari wa biashara yako (${biz}).`;
   } else if (lang === "fr") {
     title = `Briefing du matin \xB7 ${biz} (${input.reportDate})`;
     const parts = [
@@ -3865,16 +3865,20 @@ function buildEveningSummary(input) {
   const expStr = input.expensesTotal === null ? lang === "sw" ? "hakuna rekodi" : lang === "fr" ? "aucune donn\xE9e" : "no records" : `${formatMoneyClean(input.expensesTotal, cur)} (${input.expensesCount})`;
   const collectedStr = formatMoneyClean(input.debtPaymentsReceivedToday, cur);
   const outstandingStr = formatMoneyClean(input.outstandingDebtTotal, cur);
-  const netKnown = typeof input.salesTotal === "number" && typeof input.expensesTotal === "number" ? input.salesTotal - input.expensesTotal : null;
+  const verifiedProfit = input.hasReliableCostData === true && typeof input.netProfit === "number" && Number.isFinite(input.netProfit) ? input.netProfit : null;
+  const netKnown = verifiedProfit;
   let title;
   let message;
   let pushBody;
   if (lang === "sw") {
     title = `Muhtasari wa Jioni \xB7 ${biz} (${input.reportDate})`;
     const parts = [
-      `Habari za jioni! Huu hapa muhtasari wa ${biz} leo (${input.reportDate}).`,
+      `Habari za jioni! Huu hapa muhtasari wa biashara yako leo (${biz}, ${input.reportDate}).`,
       `Mauzo: ${salesStr}. Matumizi: ${expStr}.`
     ];
+    if (verifiedProfit !== null) {
+      parts.push(`Faida halisi: ${formatMoneyClean(verifiedProfit, cur)}.`);
+    }
     if (input.debtPaymentsCountToday > 0 || input.outstandingDebtTotal > 0) {
       parts.push(`Madeni yaliyolipwa leo: ${collectedStr} (${input.debtPaymentsCountToday}), Salio linalodaiwa: ${outstandingStr}.`);
     }
@@ -3885,13 +3889,16 @@ function buildEveningSummary(input) {
       parts.push(`Oda leo: ${input.ordersTodayCount}, Masasisho ya mizigo: ${input.shipmentsUpdatedToday}.`);
     }
     message = parts.join(" ");
-    pushBody = `Habari za jioni! ${biz}: Mauzo ${salesStr}, Matumizi ${expStr}${input.debtPaymentsCountToday > 0 ? `, Madeni yaliyolipwa ${collectedStr}` : ""}.`;
+    pushBody = `Habari za jioni! Huu hapa muhtasari wa biashara yako leo. Mauzo ${salesStr}, Matumizi ${expStr}${verifiedProfit !== null ? `, Faida ${formatMoneyClean(verifiedProfit, cur)}` : ""}${input.debtPaymentsCountToday > 0 ? `, Madeni yaliyolipwa ${collectedStr}` : ""}.`;
   } else if (lang === "fr") {
     title = `R\xE9sum\xE9 du soir \xB7 ${biz} (${input.reportDate})`;
     const parts = [
       `Bonsoir ! Voici le r\xE9sum\xE9 de ${biz} pour aujourd'hui (${input.reportDate}).`,
       `Ventes : ${salesStr}. D\xE9penses : ${expStr}.`
     ];
+    if (verifiedProfit !== null) {
+      parts.push(`B\xE9n\xE9fice net : ${formatMoneyClean(verifiedProfit, cur)}.`);
+    }
     if (input.debtPaymentsCountToday > 0 || input.outstandingDebtTotal > 0) {
       parts.push(`Paiements de dettes re\xE7us : ${collectedStr} (${input.debtPaymentsCountToday}), Solde restant : ${outstandingStr}.`);
     }
@@ -3902,13 +3909,16 @@ function buildEveningSummary(input) {
       parts.push(`Commandes : ${input.ordersTodayCount}, Mises \xE0 jour d'exp\xE9ditions : ${input.shipmentsUpdatedToday}.`);
     }
     message = parts.join(" ");
-    pushBody = `Bonsoir ! ${biz} : Ventes ${salesStr}, D\xE9penses ${expStr}${input.debtPaymentsCountToday > 0 ? `, Recouvrements ${collectedStr}` : ""}.`;
+    pushBody = `Bonsoir ! ${biz} : Ventes ${salesStr}, D\xE9penses ${expStr}${verifiedProfit !== null ? `, B\xE9n\xE9fice ${formatMoneyClean(verifiedProfit, cur)}` : ""}${input.debtPaymentsCountToday > 0 ? `, Recouvrements ${collectedStr}` : ""}.`;
   } else {
     title = `Evening Summary \xB7 ${biz} (${input.reportDate})`;
     const parts = [
       `Good evening! Here is your ${biz} summary for ${input.reportDate}.`,
       `Sales: ${salesStr}. Expenses: ${expStr}.`
     ];
+    if (verifiedProfit !== null) {
+      parts.push(`Net profit: ${formatMoneyClean(verifiedProfit, cur)}.`);
+    }
     if (input.debtPaymentsCountToday > 0 || input.outstandingDebtTotal > 0) {
       parts.push(`Debt payments received: ${collectedStr} (${input.debtPaymentsCountToday}), Outstanding: ${outstandingStr}.`);
     }
@@ -3919,7 +3929,7 @@ function buildEveningSummary(input) {
       parts.push(`Orders today: ${input.ordersTodayCount}, Shipment updates: ${input.shipmentsUpdatedToday}.`);
     }
     message = parts.join(" ");
-    pushBody = `Good evening! ${biz}: Sales ${salesStr}, Expenses ${expStr}${input.debtPaymentsCountToday > 0 ? `, Debts paid ${collectedStr}` : ""}.`;
+    pushBody = `Good evening! ${biz}: Sales ${salesStr}, Expenses ${expStr}${verifiedProfit !== null ? `, Net profit ${formatMoneyClean(verifiedProfit, cur)}` : ""}${input.debtPaymentsCountToday > 0 ? `, Debts paid ${collectedStr}` : ""}.`;
   }
   return {
     id: buildBriefingDocId(input.businessId, "evening", input.reportDate),
@@ -21042,16 +21052,24 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           prefMaskPaths.push("lastMorningSentDate");
         }
         if (eveningCheck.due) {
+          const todaySalesTotal = mergedSales.length === 0 ? null : todaySalesItems.reduce((acc, s) => acc + Number(s.totalAmount ?? 0), 0);
+          const todayExpensesTotal = bizExpensesList.length === 0 ? null : todayExpensesItems.reduce((acc, e) => acc + Number(e.amount ?? 0), 0);
+          const hasReliableTodayCost = todaySalesItems.length > 0 && todaySalesItems.every((s) => Number(s.totalCost ?? 0) > 0);
+          const todayCogs = hasReliableTodayCost ? todaySalesItems.reduce((acc, s) => acc + Number(s.totalCost ?? 0), 0) : null;
+          const todayOtherIncome = bizIncomesList.filter((inc) => String(inc.incomeDate || "").slice(0, 10) === localClock.dateKey).reduce((acc, inc) => acc + Number(inc.amount ?? 0), 0);
+          const todayNetProfit = hasReliableTodayCost && todayCogs !== null && todaySalesTotal !== null ? Math.round((todaySalesTotal + todayOtherIncome - todayCogs - (todayExpensesTotal ?? 0)) * 100) / 100 : null;
           const eveningBrief = buildEveningSummary({
             businessId,
             businessName: effectiveBizName,
             currency: effectiveCurrency,
             language: effectiveLang,
             reportDate: localClock.dateKey,
-            salesTotal: mergedSales.length === 0 ? null : todaySalesItems.reduce((acc, s) => acc + Number(s.totalAmount ?? 0), 0),
+            salesTotal: todaySalesTotal,
             salesCount: todaySalesItems.length,
-            expensesTotal: bizExpensesList.length === 0 ? null : todayExpensesItems.reduce((acc, e) => acc + Number(e.amount ?? 0), 0),
+            expensesTotal: todayExpensesTotal,
             expensesCount: todayExpensesItems.length,
+            netProfit: todayNetProfit,
+            hasReliableCostData: hasReliableTodayCost,
             debtPaymentsReceivedToday,
             debtPaymentsCountToday: debtPaymentsToday.length,
             outstandingDebtTotal,
@@ -21380,7 +21398,15 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
                             body: branded.body
                           },
                           data: branded.data,
+                          android: {
+                            priority: "HIGH",
+                            ttl: "86400s"
+                          },
                           webpush: {
+                            headers: {
+                              Urgency: "high",
+                              TTL: "86400"
+                            },
                             notification: {
                               title: branded.title,
                               body: branded.body,
@@ -21723,7 +21749,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
       const jwtClaim = Buffer.from(
         JSON.stringify({
           iss: sa.client_email,
-          scope: "https://www.googleapis.com/auth/firebase.messaging",
+          scope: "https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/datastore",
           aud: sa.token_uri || "https://oauth2.googleapis.com/token",
           iat: nowSec,
           exp: nowSec + 3600
@@ -21754,8 +21780,9 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
       let sentCount = 0;
       let failedCount = 0;
       const invalidTokenIds = [];
+      const resolvedNotifId = notificationId || `push_${Date.now()}`;
       for (const entry of tokens) {
-        const fcmRes = await fetch(
+        const sendOnce = () => fetch(
           `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
           {
             method: "POST",
@@ -21773,7 +21800,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
                   route,
                   businessId,
                   icon: "/pwa-192x192.png",
-                  notificationId: notificationId || `push_${Date.now()}_${entry.id.slice(-6)}`
+                  notificationId: resolvedNotifId
                 },
                 android: {
                   priority: "HIGH",
@@ -21792,15 +21819,64 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
             })
           }
         );
-        if (fcmRes.ok) {
-          sentCount += 1;
-        } else {
-          failedCount += 1;
-          const errText = await fcmRes.text().catch(() => "");
-          if (classifyFcmErrorDisposal(fcmRes.status, errText).disposition === "prune_token") {
-            invalidTokenIds.push(entry.id);
+        let fcmRes = await sendOnce();
+        if (!fcmRes.ok) {
+          const errText1 = await fcmRes.text().catch(() => "");
+          if (classifyFcmErrorDisposal(fcmRes.status, errText1).disposition === "retryable") {
+            await new Promise((r) => setTimeout(r, 500));
+            fcmRes = await sendOnce();
+          }
+          if (!fcmRes.ok) {
+            failedCount += 1;
+            const errText2 = await fcmRes.text().catch(() => errText1);
+            if (classifyFcmErrorDisposal(fcmRes.status, errText2).disposition === "prune_token") {
+              invalidTokenIds.push(entry.id);
+            }
+            continue;
           }
         }
+        sentCount += 1;
+      }
+      try {
+        const logId = `dlog_${resolvedNotifId.slice(0, 58)}_${Date.now()}`;
+        const commitWrites = [
+          ...invalidTokenIds.map((tokId) => ({
+            delete: `${baseDocPath}/fcm_tokens/${tokId}`
+          })),
+          {
+            update: {
+              name: `${baseDocPath}/notification_delivery_logs/${logId}`,
+              fields: toFirestoreValue({
+                id: logId,
+                ownerId: verified.uid,
+                businessId,
+                notificationId: resolvedNotifId,
+                category,
+                title: title.slice(0, 140),
+                body: messageBody.slice(0, 500),
+                route,
+                totalTargets: tokens.length,
+                successCount: sentCount,
+                prunedCount: invalidTokenIds.length,
+                failedCount,
+                status: sentCount > 0 ? failedCount > 0 ? "partial" : "sent" : "failed"
+              }).mapValue.fields
+            },
+            updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }]
+          }
+        ];
+        await fetch(
+          `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(dbId)}/documents:commit`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${tokenData.access_token}`
+            },
+            body: JSON.stringify({ writes: commitWrites })
+          }
+        );
+      } catch {
       }
       res.json({
         ok: sentCount > 0,
@@ -21808,6 +21884,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
         successCount: sentCount,
         failedCount,
         invalidTokenIds,
+        prunedCount: invalidTokenIds.length,
         deliveredAt: (/* @__PURE__ */ new Date()).toISOString()
       });
     } catch (error) {
@@ -22050,7 +22127,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
       let failedCount = 0;
       const prunedIds = [];
       for (const tok of activeTokens.slice(0, 25)) {
-        const fcmRes = await fetch(
+        const sendEventOnce = () => fetch(
           `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
           {
             method: "POST",
@@ -22060,7 +22137,15 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
                 token: tok.token,
                 notification: { title: branded.title, body: branded.body },
                 data: branded.data,
+                android: {
+                  priority: "HIGH",
+                  ttl: "86400s"
+                },
                 webpush: {
+                  headers: {
+                    Urgency: "high",
+                    TTL: "86400"
+                  },
                   notification: { title: branded.title, body: branded.body, icon: branded.icon, tag: branded.tag },
                   fcm_options: { link: branded.route }
                 }
@@ -22068,16 +22153,25 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
             })
           }
         );
-        if (fcmRes.ok) {
-          sentCount += 1;
-        } else {
-          failedCount += 1;
-          const errText = await fcmRes.text().catch(() => "");
-          if (classifyFcmErrorDisposal(fcmRes.status, errText).disposition === "prune_token") {
-            prunedIds.push(tok.id);
+        let fcmRes = await sendEventOnce();
+        if (!fcmRes.ok) {
+          const errText1 = await fcmRes.text().catch(() => "");
+          if (classifyFcmErrorDisposal(fcmRes.status, errText1).disposition === "retryable") {
+            await new Promise((r) => setTimeout(r, 500));
+            fcmRes = await sendEventOnce();
+          }
+          if (!fcmRes.ok) {
+            failedCount += 1;
+            const errText2 = await fcmRes.text().catch(() => errText1);
+            if (classifyFcmErrorDisposal(fcmRes.status, errText2).disposition === "prune_token") {
+              prunedIds.push(tok.id);
+            }
+            continue;
           }
         }
+        sentCount += 1;
       }
+      const evtLogId = `dlog_${built.id.slice(0, 58)}_${Date.now()}`;
       const postWrites = [
         ...sentCount > 0 ? [
           {
@@ -22089,7 +22183,28 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
             updateTransforms: [{ fieldPath: "updatedAt", setToServerValue: "REQUEST_TIME" }]
           }
         ] : [],
-        ...prunedIds.map((tokId) => ({ delete: `${baseDocPath}/fcm_tokens/${tokId}` }))
+        ...prunedIds.map((tokId) => ({ delete: `${baseDocPath}/fcm_tokens/${tokId}` })),
+        {
+          update: {
+            name: `${baseDocPath}/notification_delivery_logs/${evtLogId}`,
+            fields: toFirestoreValue({
+              id: evtLogId,
+              ownerId,
+              businessId,
+              notificationId: built.id,
+              category: built.category,
+              title: branded.title,
+              body: branded.body.slice(0, 500),
+              route: branded.route,
+              totalTargets: Math.min(activeTokens.length, 25),
+              successCount: sentCount,
+              prunedCount: prunedIds.length,
+              failedCount,
+              status: sentCount > 0 ? failedCount > 0 ? "partial" : "sent" : "failed"
+            }).mapValue.fields
+          },
+          updateTransforms: [{ fieldPath: "createdAt", setToServerValue: "REQUEST_TIME" }]
+        }
       ];
       if (postWrites.length > 0) {
         await fetch(

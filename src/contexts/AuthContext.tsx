@@ -1806,7 +1806,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         route: payload.route,
         businessId: payload.businessId,
       });
-      showBrowserNotificationSafe(payload.title, payload.body, payload.route);
+      showBrowserNotificationSafe(payload.title, payload.body, payload.route, payload.notificationId);
     }).then((unsub) => {
       if (active) cleanup = unsub;
       else unsub();
@@ -2102,7 +2102,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             typeof Notification !== 'undefined' &&
             Notification.permission === 'granted'
           ) {
-            showBrowserNotificationSafe(leadNotif.title, leadNotif.message, leadNotif.route);
+            showBrowserNotificationSafe(leadNotif.title, leadNotif.message, leadNotif.route, leadNotif.id);
           }
 
           if (leadNotif) {
@@ -2525,6 +2525,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         pushEnabled: true,
         categories: notificationPreferences?.categories || DEFAULT_NOTIFICATION_CATEGORIES,
         lastSentDate: notificationPreferences?.lastSentDate,
+        morningEnabled: notificationPreferences?.morningEnabled,
+        morningTime: notificationPreferences?.morningTime,
+        eveningEnabled: notificationPreferences?.eveningEnabled,
+        eveningTime: notificationPreferences?.eveningTime,
+        quietHours: notificationPreferences?.quietHours,
+        instantEvents: notificationPreferences?.instantEvents,
       });
     }
     return res;
@@ -2543,6 +2549,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         pushEnabled: false,
         categories: notificationPreferences?.categories || DEFAULT_NOTIFICATION_CATEGORIES,
         lastSentDate: notificationPreferences?.lastSentDate,
+        morningEnabled: notificationPreferences?.morningEnabled,
+        morningTime: notificationPreferences?.morningTime,
+        eveningEnabled: notificationPreferences?.eveningEnabled,
+        eveningTime: notificationPreferences?.eveningTime,
+        quietHours: notificationPreferences?.quietHours,
+        instantEvents: notificationPreferences?.instantEvents,
       });
     }
   };

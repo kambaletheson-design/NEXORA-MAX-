@@ -1101,11 +1101,26 @@ export async function recordSaleAtomic(params: {
           );
 
           // 4. Perform atomic writes (deduct stock + immutable stock movement history + save sale in both scopes + audit log)
+          const lowStockAlerts: Array<{
+            productId: string;
+            productName: string;
+            remainingQty: number;
+            minStockLevel: number;
+          }> = [];
           const safeActorName = clampStr(params.actorName || 'Seller', 120) || 'Seller';
           for (const [prodId, remainingQty] of nextStockByProdId.entries()) {
             const liveProd = liveProductById.get(prodId)!;
             const prevQty = Math.max(0, roundCurrency(Number(liveProd.quantity) || 0));
             const soldQty = qtyByProductId.get(prodId) ?? 0;
+            const minLvl = Math.max(0, roundCurrency(Number(liveProd.minStockLevel) || 0));
+            if (remainingQty <= minLvl && prevQty > minLvl) {
+              lowStockAlerts.push({
+                productId: prodId,
+                productName: clampStr(liveProd.name || 'Product', FIELD_LIMITS.PRODUCT_NAME_MAX) || 'Product',
+                remainingQty,
+                minStockLevel: minLvl,
+              });
+            }
             tx.update(doc(db, 'products', prodId), {
               quantity: remainingQty,
               updatedAt: serverTimestamp(),
@@ -1260,6 +1275,36 @@ export async function recordSaleAtomic(params: {
             ),
             createdAt: serverTimestamp(),
           });
+          return lowStockAlerts;
+        }).then((triggeredLowStock) => {
+          void emitInstantBusinessEvent({
+            ownerId: params.ownerId,
+            businessId: params.businessId,
+            businessName: 'NEXORA MAX',
+            eventType: 'new_order_received',
+            entityId: saleData.saleId,
+            dedupeKey: saleData.saleId,
+            currency: saleData.currency,
+            amount: saleData.totalAmount,
+            customerName: saleData.customerName,
+            orderNumber: saleData.invoiceNumber,
+            route: '/sales',
+          }).catch(() => undefined);
+
+          for (const ls of triggeredLowStock || []) {
+            void emitInstantBusinessEvent({
+              ownerId: params.ownerId,
+              businessId: params.businessId,
+              businessName: 'NEXORA MAX',
+              eventType: 'low_stock_reached',
+              entityId: ls.productId,
+              dedupeKey: `${saleData.saleId}_${ls.remainingQty}`,
+              productName: ls.productName,
+              quantity: ls.remainingQty,
+              minStockLevel: ls.minStockLevel,
+              route: '/inventory',
+            }).catch(() => undefined);
+          }
         });
       },
     });
@@ -1414,7 +1459,7 @@ export async function recordDebtPaymentAtomic(
         void emitInstantBusinessEvent({
           ownerId: sale.ownerId,
           businessId: sale.businessId,
-          businessName: sale.customerName || 'NEXORA',
+          businessName: 'NEXORA MAX',
           eventType: 'debt_payment_received',
           entityId: sale.id,
           dedupeKey: payId,
@@ -3349,6 +3394,17 @@ export async function updateShipmentStatus(
 
   try {
     await batch.commit();
+    void emitInstantBusinessEvent({
+      ownerId: shipment.ownerId,
+      businessId: shipment.businessId,
+      businessName: 'NEXORA MAX',
+      eventType: 'shipment_status_changed',
+      entityId: shipment.id,
+      dedupeKey: status,
+      trackingCode: shipment.trackingCode,
+      statusLabel: status.replace(/_/g, ' '),
+      route: `/logistics?shipment=${encodeURIComponent(shipment.id)}`,
+    }).catch(() => undefined);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `shipments/${shipment.id}`);
   }
@@ -3694,6 +3750,19 @@ export async function createMarketplaceOrder(params: {
           createdAt: serverTimestamp(),
         });
         await batch.commit();
+        void emitInstantBusinessEvent({
+          ownerId: params.ownerId,
+          businessId: params.businessId,
+          businessName: 'NEXORA MAX',
+          eventType: 'new_order_received',
+          entityId: id,
+          dedupeKey: orderNumber,
+          currency: params.listing.currency,
+          amount: Math.max(0, roundCurrency(qty * Number(params.listing.unitPrice || 0))),
+          customerName: params.buyerName,
+          orderNumber,
+          route: '/marketplace?tab=orders',
+        }).catch(() => undefined);
       },
     });
   } catch (error) {

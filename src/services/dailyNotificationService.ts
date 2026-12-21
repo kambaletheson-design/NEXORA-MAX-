@@ -106,7 +106,9 @@ const ALLOWED_NOTIFICATION_PREF_KEYS = new Set([
   'id', 'ownerId', 'businessId', 'businessName', 'timezone', 'language',
   'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories',
   'monthlyExpenseBudget', 'expiryAlertDays', 'paymentReminderDays', 'salesDropThresholdPct',
-  'lastSentDate', 'createdAt', 'updatedAt',
+  'lastSentDate', 'morningEnabled', 'morningTime', 'lastMorningSentDate',
+  'eveningEnabled', 'eveningTime', 'lastEveningSentDate', 'lastMonthlyExpenseSummaryMonth',
+  'quietHours', 'instantEvents', 'createdAt', 'updatedAt',
 ]);
 
 const ALLOWED_FCM_TOKEN_KEYS = new Set([
@@ -306,6 +308,20 @@ export async function upsertNotificationPreferences(params: {
 
   if (params.lastSentDate) {
     basePayload.lastSentDate = params.lastSentDate.slice(0, 16);
+  } else if (typeof existingData?.lastSentDate === 'string' && existingData.lastSentDate) {
+    basePayload.lastSentDate = existingData.lastSentDate.slice(0, 16);
+  }
+  if (typeof existingData?.lastMorningSentDate === 'string' && existingData.lastMorningSentDate) {
+    basePayload.lastMorningSentDate = existingData.lastMorningSentDate.slice(0, 16);
+  }
+  if (typeof existingData?.lastEveningSentDate === 'string' && existingData.lastEveningSentDate) {
+    basePayload.lastEveningSentDate = existingData.lastEveningSentDate.slice(0, 16);
+  }
+  if (
+    typeof existingData?.lastMonthlyExpenseSummaryMonth === 'string' &&
+    existingData.lastMonthlyExpenseSummaryMonth
+  ) {
+    basePayload.lastMonthlyExpenseSummaryMonth = existingData.lastMonthlyExpenseSummaryMonth.slice(0, 10);
   }
   const sanitizeTime = (val: unknown, fallback: string) =>
     typeof val === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(val.trim()) ? val.trim() : fallback;
@@ -326,9 +342,9 @@ export async function upsertNotificationPreferences(params: {
     basePayload.eveningEnabled = existingData.eveningEnabled;
   }
   if (params.eveningTime !== undefined) {
-    basePayload.eveningTime = sanitizeTime(params.eveningTime, '20:00');
+    basePayload.eveningTime = sanitizeTime(params.eveningTime, '19:00');
   } else if (typeof existingData?.eveningTime === 'string') {
-    basePayload.eveningTime = sanitizeTime(existingData.eveningTime, '20:00');
+    basePayload.eveningTime = sanitizeTime(existingData.eveningTime, '19:00');
   }
   if (params.quietHours && typeof params.quietHours === 'object') {
     basePayload.quietHours = {
@@ -380,10 +396,11 @@ export async function upsertNotificationPreferences(params: {
   if ('salesDropThresholdPct' in basePayload) {
     updatePayload.salesDropThresholdPct = basePayload.salesDropThresholdPct;
   }
-  if (params.lastSentDate) {
-    updatePayload.lastSentDate = params.lastSentDate.slice(0, 16);
-  }
   for (const key of [
+    'lastSentDate',
+    'lastMorningSentDate',
+    'lastEveningSentDate',
+    'lastMonthlyExpenseSummaryMonth',
     'morningEnabled',
     'morningTime',
     'eveningEnabled',
@@ -759,6 +776,12 @@ export async function generateAndPersistDailyReport(params: {
     pushEnabled: params.preferences?.pushEnabled ?? false,
     categories: activeCategories,
     lastSentDate: metrics.reportDate,
+    morningEnabled: params.preferences?.morningEnabled,
+    morningTime: params.preferences?.morningTime,
+    eveningEnabled: params.preferences?.eveningEnabled,
+    eveningTime: params.preferences?.eveningTime,
+    quietHours: params.preferences?.quietHours,
+    instantEvents: params.preferences?.instantEvents,
   });
 
   return {
@@ -1540,13 +1563,22 @@ export async function subscribeForegroundPushMessages(
   }
 }
 
-export function showBrowserNotificationSafe(title: string, body: string, route = '/notifications') {
+export function showBrowserNotificationSafe(
+  title: string,
+  body: string,
+  route = '/notifications',
+  notificationId?: string,
+) {
   if (typeof window === 'undefined' || typeof Notification === 'undefined') return;
   if (Notification.permission !== 'granted') return;
+  const tag = notificationId ? `nexora_${notificationId}`.slice(0, 120) : `nexora-${route}`.slice(0, 120);
+  const icon = '/pwa-192x192.png';
   try {
     const notif = new Notification(title, {
       body,
-      tag: `nexora-${route}`,
+      icon,
+      badge: icon,
+      tag,
     });
     notif.onclick = () => {
       window.focus();
@@ -1561,7 +1593,13 @@ export function showBrowserNotificationSafe(title: string, body: string, route =
     if ('serviceWorker' in navigator) {
       void navigator.serviceWorker.getRegistration().then((reg) => {
         if (reg) {
-          void reg.showNotification(title, { body, data: { route } });
+          void reg.showNotification(title, {
+            body,
+            icon,
+            badge: icon,
+            tag,
+            data: { route, notificationId: notificationId || '' },
+          });
         }
       });
     }

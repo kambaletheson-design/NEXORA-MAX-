@@ -39,6 +39,18 @@ interface PrefDoc {
   pushEnabled: boolean;
   categories: NotificationCategories;
   lastSentDate?: string;
+  morningEnabled?: boolean;
+  morningTime?: string;
+  lastMorningSentDate?: string;
+  eveningEnabled?: boolean;
+  eveningTime?: string;
+  lastEveningSentDate?: string;
+  quietHours?: {
+    enabled?: boolean;
+    start?: string;
+    end?: string;
+  };
+  instantEvents?: Record<string, boolean>;
 }
 
 function round2(n: number): number {
@@ -121,6 +133,46 @@ function getMondayWeekStartIso(isoDate: string): string {
 }
 
 const DEFAULT_DAILY_NOTIFICATION_TIME = '07:00';
+const DEFAULT_EVENING_NOTIFICATION_TIME = '19:00';
+
+function parseHHMMMinutes(val: unknown, fallback: string): number {
+  const clean = typeof val === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(val.trim())
+    ? val.trim()
+    : fallback;
+  const [h, m] = clean.split(':').map(Number);
+  return h * 60 + m;
+}
+
+function isQuietHoursActiveFn(
+  now: Date,
+  timezone: string,
+  quietHours?: { enabled?: boolean; start?: string; end?: string } | null,
+): boolean {
+  if (!quietHours || !quietHours.enabled) return false;
+  const startMin = parseHHMMMinutes(quietHours.start, '22:00');
+  const endMin = parseHHMMMinutes(quietHours.end, '06:00');
+  if (startMin === endMin) return false;
+  const { hour, minute } = getDateAndTimeInTz(timezone, now);
+  const mins = hour * 60 + minute;
+  return startMin < endMin ? mins >= startMin && mins < endMin : mins >= startMin || mins < endMin;
+}
+
+function isSlotDueNow(params: {
+  enabled?: boolean;
+  targetTime?: string;
+  defaultTime: string;
+  timezone?: string;
+  lastSentDate?: string;
+  now: Date;
+}): { due: boolean; dateKey: string } {
+  const { isoDate, hour, minute } = getDateAndTimeInTz(params.timezone || DEFAULT_TIMEZONE, params.now);
+  if (params.enabled === false) return { due: false, dateKey: isoDate };
+  if (params.lastSentDate && params.lastSentDate.slice(0, 10) >= isoDate) {
+    return { due: false, dateKey: isoDate };
+  }
+  const targetMin = parseHHMMMinutes(params.targetTime, params.defaultTime);
+  return { due: hour * 60 + minute >= targetMin, dateKey: isoDate };
+}
 
 function diffDaysIso(earlierIso: string, laterIso: string): number {
   const a = new Date(`${earlierIso.slice(0, 10)}T12:00:00Z`).getTime();
@@ -376,7 +428,15 @@ async function sendPushToOwner(params: {
       category: params.category,
       icon: '/pwa-192x192.png',
     },
+    android: {
+      priority: 'high',
+      ttl: 86400 * 1000,
+    },
     webpush: {
+      headers: {
+        Urgency: 'high',
+        TTL: '86400',
+      },
       notification: {
         title: BRANDED_PUSH_TITLE,
         body,
@@ -424,7 +484,15 @@ async function sendPushToOwner(params: {
         category: params.category,
         icon: '/pwa-192x192.png',
       },
+      android: {
+        priority: 'high',
+        ttl: 86400 * 1000,
+      },
       webpush: {
+        headers: {
+          Urgency: 'high',
+          TTL: '86400',
+        },
         notification: {
           title: BRANDED_PUSH_TITLE,
           body,
@@ -501,7 +569,23 @@ export const scheduledDailyBusinessNotifications = onSchedule(
       }
 
       const scheduleState = isDueNow(pref, now);
-      if (!scheduleState.due) continue;
+      const morningSlot = isSlotDueNow({
+        enabled: pref.morningEnabled !== false,
+        targetTime: pref.morningTime,
+        defaultTime: DEFAULT_DAILY_NOTIFICATION_TIME,
+        timezone: pref.timezone || DEFAULT_TIMEZONE,
+        lastSentDate: pref.lastMorningSentDate,
+        now,
+      });
+      const eveningSlot = isSlotDueNow({
+        enabled: pref.eveningEnabled !== false,
+        targetTime: pref.eveningTime,
+        defaultTime: DEFAULT_EVENING_NOTIFICATION_TIME,
+        timezone: pref.timezone || DEFAULT_TIMEZONE,
+        lastSentDate: pref.lastEveningSentDate,
+        now,
+      });
+      if (!scheduleState.due && !morningSlot.due && !eveningSlot.due) continue;
 
       const bizSnap = await db.collection('businesses').doc(pref.businessId).get();
       if (!bizSnap.exists || bizSnap.data()?.ownerId !== pref.ownerId) {
@@ -511,15 +595,19 @@ export const scheduledDailyBusinessNotifications = onSchedule(
       const currency = String(bizData.currency || pref.currency || 'TZS');
       const timezone = String(bizData.timezone || pref.timezone || DEFAULT_TIMEZONE);
       const language = normalizeLang(bizData.language || pref.language);
-      const reportDate = scheduleState.reportDate;
+      const reportDate = morningSlot.dateKey || scheduleState.reportDate;
       const previousDayDate = addDaysIso(reportDate, -1);
       const reportPeriod = `${reportDate} (vs ${previousDayDate})`;
+      const quietNow = isQuietHoursActiveFn(now, timezone, pref.quietHours);
 
-      // Prevent duplicate report/notification generation on same local date
+      // Prevent duplicate report generation on same local date while still running due morning/evening slots
       const dateCompact = reportDate.replace(/-/g, '');
       const reportId = `rep_${pref.businessId}_${dateCompact}`;
       const existingReportSnap = await db.collection('daily_business_reports').doc(reportId).get();
-      if (existingReportSnap.exists && pref.lastSentDate && pref.lastSentDate.slice(0, 10) === reportDate) {
+      const skipDailyReportBuild =
+        !scheduleState.due ||
+        (existingReportSnap.exists && Boolean(pref.lastSentDate && pref.lastSentDate.slice(0, 10) === reportDate));
+      if (skipDailyReportBuild && !(morningSlot.due && !quietNow) && !(eveningSlot.due && !quietNow)) {
         continue;
       }
 
@@ -1579,10 +1667,118 @@ export const scheduledDailyBusinessNotifications = onSchedule(
         }
       }
 
-      await prefDoc.ref.update({
-        lastSentDate: reportDate,
+      const slotUpdates: Record<string, unknown> = {
         updatedAt: FieldValue.serverTimestamp(),
-      });
+      };
+      if (!skipDailyReportBuild) {
+        slotUpdates.lastSentDate = reportDate;
+      }
+
+      const bizDisplayName = metricsSummary.businessName;
+      // Separate Morning (07:00 local) Briefing — authentic Firestore totals only
+      if (morningSlot.due && !quietNow && cats.dailySummary !== false) {
+        const morningId = `notif_${pref.businessId}_morning_${dateCompact}`;
+        const mRef = db.collection('business_notifications').doc(morningId);
+        if (!(await mRef.get()).exists) {
+          const prevSalesStrM =
+            sales.length === 0
+              ? language === 'sw' ? 'hakuna rekodi bado' : language === 'fr' ? 'aucune donnée' : 'no records yet'
+              : `${formatMoneySimple(prevTotalSales, currency)} (${prevSales.length})`;
+          const mMsg =
+            language === 'sw'
+              ? `Habari za asubuhi! Karibu NEXORAMAX. Huu hapa muhtasari wa biashara yako (${bizDisplayName}). Mauzo ya jana (${previousDayDate}): ${prevSalesStrM}. Madeni: ${formatMoneySimple(outstandingDebts, currency)}. Bidhaa chache: ${lowStockProducts.length}.`
+              : language === 'fr'
+                ? `Bonjour ! Voici le briefing de ${bizDisplayName}. Ventes d'hier (${previousDayDate}) : ${prevSalesStrM}. Créances : ${formatMoneySimple(outstandingDebts, currency)}. Stock faible : ${lowStockProducts.length}.`
+                : `Good morning! Here is your ${bizDisplayName} briefing. Yesterday's sales (${previousDayDate}): ${prevSalesStrM}. Outstanding debts: ${formatMoneySimple(outstandingDebts, currency)}. Low stock: ${lowStockProducts.length}.`;
+          await mRef.set({
+            id: morningId,
+            ownerId: pref.ownerId,
+            businessId: pref.businessId,
+            businessName: bizDisplayName,
+            reportId,
+            reportDate,
+            reportPeriod: `morning:${reportDate}`,
+            category: 'daily_summary',
+            severity: overdueCount > 0 || outOfStockCount > 0 ? 'warning' : 'info',
+            priority: overdueCount > 0 || outOfStockCount > 0 ? 'high' : 'low',
+            status: 'active',
+            title:
+              language === 'sw'
+                ? `Muhtasari wa Asubuhi · ${bizDisplayName} (${reportDate})`
+                : language === 'fr'
+                  ? `Briefing du matin · ${bizDisplayName} (${reportDate})`
+                  : `Morning Briefing · ${bizDisplayName} (${reportDate})`,
+            message: mMsg.slice(0, 600),
+            route: appendBusinessContextToRoute(`/notifications?slot=morning&date=${encodeURIComponent(reportDate)}`, pref.businessId),
+            fingerprint: `morning:${pref.businessId}:${reportDate}`,
+            isRead: false,
+            pushDelivered: false,
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        slotUpdates.lastMorningSentDate = reportDate;
+      }
+
+      // Separate Evening (19:00 local) Summary — profit ONLY when verified cost data exists
+      if (eveningSlot.due && !quietNow && cats.dailySummary !== false) {
+        const eveningId = `notif_${pref.businessId}_evening_${dateCompact}`;
+        const eRef = db.collection('business_notifications').doc(eveningId);
+        if (!(await eRef.get()).exists) {
+          const eSalesStr = sales.length === 0 ? (language === 'sw' ? 'hakuna rekodi' : 'no records') : `${salesStr} (${dailySales.length})`;
+          const eExpStr = expenses.length === 0 ? (language === 'sw' ? 'hakuna rekodi' : 'no records') : `${expStr} (${dailyExpenses.length})`;
+          const eProfitBit =
+            hasReliableDailyCostData && dailyProfitOrLoss !== null
+              ? language === 'sw'
+                ? ` Faida halisi: ${formatMoneySimple(dailyProfitOrLoss, currency)}.`
+                : language === 'fr'
+                  ? ` Bénéfice net : ${formatMoneySimple(dailyProfitOrLoss, currency)}.`
+                  : ` Net profit: ${formatMoneySimple(dailyProfitOrLoss, currency)}.`
+              : '';
+          const eDebtPaidToday = round2(
+            debtPayments
+              .filter((p) => String(p.paymentDate || '').slice(0, 10) === reportDate && p.debtType === 'customer')
+              .reduce((a, p) => a + Number(p.amountPaid || 0), 0),
+          );
+          const eMsg =
+            language === 'sw'
+              ? `Habari za jioni! Huu hapa muhtasari wa biashara yako leo (${bizDisplayName}, ${reportDate}). Mauzo: ${eSalesStr}. Matumizi: ${eExpStr}.${eProfitBit}${eDebtPaidToday > 0 ? ` Madeni yaliyolipwa: ${formatMoneySimple(eDebtPaidToday, currency)}.` : ''} Bidhaa chache: ${lowStockProducts.length}.`
+              : language === 'fr'
+                ? `Bonsoir ! Voici le résumé de ${bizDisplayName} aujourd'hui (${reportDate}). Ventes : ${eSalesStr}. Dépenses : ${eExpStr}.${eProfitBit}${eDebtPaidToday > 0 ? ` Recouvrements : ${formatMoneySimple(eDebtPaidToday, currency)}.` : ''} Stock faible : ${lowStockProducts.length}.`
+                : `Good evening! Here is your ${bizDisplayName} summary for ${reportDate}. Sales: ${eSalesStr}. Expenses: ${eExpStr}.${eProfitBit}${eDebtPaidToday > 0 ? ` Debt payments received: ${formatMoneySimple(eDebtPaidToday, currency)}.` : ''} Low stock: ${lowStockProducts.length}.`;
+          await eRef.set({
+            id: eveningId,
+            ownerId: pref.ownerId,
+            businessId: pref.businessId,
+            businessName: bizDisplayName,
+            reportId,
+            reportDate,
+            reportPeriod: `evening:${reportDate}`,
+            category: 'daily_summary',
+            severity: hasReliableDailyCostData && dailyProfitOrLoss !== null && dailyProfitOrLoss < 0 ? 'warning' : 'info',
+            priority: hasReliableDailyCostData && dailyProfitOrLoss !== null && dailyProfitOrLoss < 0 ? 'medium' : 'low',
+            status: 'active',
+            title:
+              language === 'sw'
+                ? `Muhtasari wa Jioni · ${bizDisplayName} (${reportDate})`
+                : language === 'fr'
+                  ? `Résumé du soir · ${bizDisplayName} (${reportDate})`
+                  : `Evening Summary · ${bizDisplayName} (${reportDate})`,
+            message: eMsg.slice(0, 600),
+            route: appendBusinessContextToRoute(`/reports?date=${encodeURIComponent(reportDate)}`, pref.businessId),
+            fingerprint: `evening:${pref.businessId}:${reportDate}`,
+            isRead: false,
+            pushDelivered: false,
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+        slotUpdates.lastEveningSentDate = reportDate;
+      }
+
+      if (Object.keys(slotUpdates).length > 1) {
+        await prefDoc.ref.update(slotUpdates);
+      }
     }
   },
 );
@@ -1609,6 +1805,27 @@ async function dispatchNotificationPushFromSnapshot(
     return;
   }
   if (prefData?.categories && !isCategoryEnabledFn(category, prefData.categories)) {
+    return;
+  }
+  const effectiveTz = String(prefData?.timezone || DEFAULT_TIMEZONE);
+  if (isQuietHoursActiveFn(new Date(), effectiveTz, prefData?.quietHours)) {
+    const qLogId = `dlog_${String(data.id || notificationId).slice(0, 58)}_quiet_${Date.now()}`;
+    await db.collection('notification_delivery_logs').doc(qLogId).set({
+      id: qLogId,
+      ownerId,
+      businessId,
+      notificationId: String(data.id || notificationId),
+      category,
+      title: String(data.title || BRANDED_PUSH_TITLE).slice(0, 140),
+      body: String(data.message || '').slice(0, 500),
+      route: String(data.route || '/notifications'),
+      totalTargets: 0,
+      successCount: 0,
+      prunedCount: 0,
+      failedCount: 0,
+      status: 'skipped_quiet_hours',
+      createdAt: FieldValue.serverTimestamp(),
+    });
     return;
   }
 
@@ -1750,7 +1967,15 @@ async function sendMessagingMulticastPush(params: {
       notificationId: params.notificationId,
       icon: '/pwa-192x192.png',
     },
+    android: {
+      priority: 'high',
+      ttl: 86400 * 1000,
+    },
     webpush: {
+      headers: {
+        Urgency: 'high',
+        TTL: '86400',
+      },
       notification: {
         title: BRANDED_PUSH_TITLE,
         body: params.body.slice(0, 260),

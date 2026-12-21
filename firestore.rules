@@ -1297,13 +1297,15 @@ service cloud.firestore {
         && incoming().keys().hasOnly(['id', 'ownerId', 'businessId', 'token', 'platform', 'userAgent', 'enabled', 'createdAt', 'updatedAt'])
         && incoming().id == tokenId && isValidCompositeId(tokenId) && incoming().ownerId == request.auth.uid
         && incoming().token is string && incoming().token.size() >= 10 && incoming().token.size() <= 1024
-        && incoming().platform in ['web', 'mobile_web'] && incoming().enabled is bool
+        && incoming().platform in ['web', 'mobile_web', 'android_twa'] && incoming().enabled is bool
         && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId) || isOwnTransporterWorkspace(incoming().businessId))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           existing().ownerId == request.auth.uid && incoming().id == existing().id && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().token is string && incoming().token.size() >= 10 && incoming().token.size() <= 1024
+          && incoming().platform in ['web', 'mobile_web', 'android_twa'] && incoming().enabled is bool
           && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId) || isOwnTransporterWorkspace(incoming().businessId))
           && diffOnly(['businessId', 'token', 'platform', 'userAgent', 'enabled', 'updatedAt'])
         )

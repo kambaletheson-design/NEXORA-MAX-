@@ -77,6 +77,7 @@ messaging.onBackgroundMessage(function (payload) {
         icon,
         badge: icon,
         tag,
+        renotify: false,
         data: {
           route: targetRoute,
           businessId,

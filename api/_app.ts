@@ -4957,22 +4957,39 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         }
 
         if (eveningCheck.due) {
+          const todaySalesTotal =
+            mergedSales.length === 0
+              ? null
+              : todaySalesItems.reduce((acc, s) => acc + Number(s.totalAmount ?? 0), 0);
+          const todayExpensesTotal =
+            bizExpensesList.length === 0
+              ? null
+              : todayExpensesItems.reduce((acc, e) => acc + Number(e.amount ?? 0), 0);
+          const hasReliableTodayCost =
+            todaySalesItems.length > 0 &&
+            todaySalesItems.every((s) => Number(s.totalCost ?? 0) > 0);
+          const todayCogs = hasReliableTodayCost
+            ? todaySalesItems.reduce((acc, s) => acc + Number(s.totalCost ?? 0), 0)
+            : null;
+          const todayOtherIncome = bizIncomesList
+            .filter((inc) => String(inc.incomeDate || '').slice(0, 10) === localClock.dateKey)
+            .reduce((acc, inc) => acc + Number(inc.amount ?? 0), 0);
+          const todayNetProfit =
+            hasReliableTodayCost && todayCogs !== null && todaySalesTotal !== null
+              ? Math.round((todaySalesTotal + todayOtherIncome - todayCogs - (todayExpensesTotal ?? 0)) * 100) / 100
+              : null;
           const eveningBrief = buildEveningSummary({
             businessId,
             businessName: effectiveBizName,
             currency: effectiveCurrency,
             language: effectiveLang,
             reportDate: localClock.dateKey,
-            salesTotal:
-              mergedSales.length === 0
-                ? null
-                : todaySalesItems.reduce((acc, s) => acc + Number(s.totalAmount ?? 0), 0),
+            salesTotal: todaySalesTotal,
             salesCount: todaySalesItems.length,
-            expensesTotal:
-              bizExpensesList.length === 0
-                ? null
-                : todayExpensesItems.reduce((acc, e) => acc + Number(e.amount ?? 0), 0),
+            expensesTotal: todayExpensesTotal,
             expensesCount: todayExpensesItems.length,
+            netProfit: todayNetProfit,
+            hasReliableCostData: hasReliableTodayCost,
             debtPaymentsReceivedToday,
             debtPaymentsCountToday: debtPaymentsToday.length,
             outstandingDebtTotal,
@@ -5343,7 +5360,15 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                               body: branded.body,
                             },
                             data: branded.data,
+                            android: {
+                              priority: 'HIGH',
+                              ttl: '86400s',
+                            },
                             webpush: {
+                              headers: {
+                                Urgency: 'high',
+                                TTL: '86400',
+                              },
                               notification: {
                                 title: branded.title,
                                 body: branded.body,
@@ -5772,7 +5797,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       const jwtClaim = Buffer.from(
         JSON.stringify({
           iss: sa.client_email,
-          scope: 'https://www.googleapis.com/auth/firebase.messaging',
+          scope: 'https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/datastore',
           aud: sa.token_uri || 'https://oauth2.googleapis.com/token',
           iat: nowSec,
           exp: nowSec + 3600,
@@ -5805,55 +5830,111 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       let sentCount = 0;
       let failedCount = 0;
       const invalidTokenIds: string[] = [];
+      const resolvedNotifId = notificationId || `push_${Date.now()}`;
 
       for (const entry of tokens) {
-        const fcmRes = await fetch(
-          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+        const sendOnce = () =>
+          fetch(
+            `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${tokenData.access_token}`,
+              },
+              body: JSON.stringify({
+                message: {
+                  token: entry.token,
+                  data: {
+                    title,
+                    body: messageBody,
+                    category,
+                    route,
+                    businessId,
+                    icon: '/pwa-192x192.png',
+                    notificationId: resolvedNotifId,
+                  },
+                  android: {
+                    priority: 'HIGH',
+                    ttl: '86400s',
+                  },
+                  webpush: {
+                    headers: {
+                      Urgency: 'high',
+                      TTL: '86400',
+                    },
+                    fcm_options: {
+                      link: route,
+                    },
+                  },
+                },
+              }),
+            },
+          );
+
+        let fcmRes = await sendOnce();
+        if (!fcmRes.ok) {
+          const errText1 = await fcmRes.text().catch(() => '');
+          if (classifyFcmErrorDisposal(fcmRes.status, errText1).disposition === 'retryable') {
+            await new Promise((r) => setTimeout(r, 500));
+            fcmRes = await sendOnce();
+          }
+          if (!fcmRes.ok) {
+            failedCount += 1;
+            const errText2 = await fcmRes.text().catch(() => errText1);
+            if (classifyFcmErrorDisposal(fcmRes.status, errText2).disposition === 'prune_token') {
+              invalidTokenIds.push(entry.id);
+            }
+            continue;
+          }
+        }
+        sentCount += 1;
+      }
+
+      // Server-side invalid token pruning + delivery audit log
+      try {
+        const logId = `dlog_${resolvedNotifId.slice(0, 58)}_${Date.now()}`;
+        const commitWrites: Array<Record<string, unknown>> = [
+          ...invalidTokenIds.map((tokId) => ({
+            delete: `${baseDocPath}/fcm_tokens/${tokId}`,
+          })),
+          {
+            update: {
+              name: `${baseDocPath}/notification_delivery_logs/${logId}`,
+              fields: (
+                toFirestoreValue({
+                  id: logId,
+                  ownerId: verified.uid,
+                  businessId,
+                  notificationId: resolvedNotifId,
+                  category,
+                  title: title.slice(0, 140),
+                  body: messageBody.slice(0, 500),
+                  route,
+                  totalTargets: tokens.length,
+                  successCount: sentCount,
+                  prunedCount: invalidTokenIds.length,
+                  failedCount,
+                  status: sentCount > 0 ? (failedCount > 0 ? 'partial' : 'sent') : 'failed',
+                }).mapValue as { fields: Record<string, unknown> }
+              ).fields,
+            },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ];
+        await fetch(
+          `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(dbId)}/documents:commit`,
           {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${tokenData.access_token}`,
             },
-            body: JSON.stringify({
-              message: {
-                token: entry.token,
-                data: {
-                  title,
-                  body: messageBody,
-                  category,
-                  route,
-                  businessId,
-                  icon: '/pwa-192x192.png',
-                  notificationId: notificationId || `push_${Date.now()}_${entry.id.slice(-6)}`,
-                },
-                android: {
-                  priority: 'HIGH',
-                  ttl: '86400s',
-                },
-                webpush: {
-                  headers: {
-                    Urgency: 'high',
-                    TTL: '86400',
-                  },
-                  fcm_options: {
-                    link: route,
-                  },
-                },
-              },
-            }),
+            body: JSON.stringify({ writes: commitWrites }),
           },
         );
-
-        if (fcmRes.ok) {
-          sentCount += 1;
-        } else {
-          failedCount += 1;
-          const errText = await fcmRes.text().catch(() => '');
-          if (classifyFcmErrorDisposal(fcmRes.status, errText).disposition === 'prune_token') {
-            invalidTokenIds.push(entry.id);
-          }
-        }
+      } catch {
+        // Non-fatal: push response still reflects actual FCM send outcome
       }
 
       res.json({
@@ -5862,6 +5943,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         successCount: sentCount,
         failedCount,
         invalidTokenIds,
+        prunedCount: invalidTokenIds.length,
         deliveredAt: new Date().toISOString(),
       });
     } catch (error) {
@@ -6150,35 +6232,53 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
       const prunedIds: string[] = [];
 
       for (const tok of activeTokens.slice(0, 25)) {
-        const fcmRes = await fetch(
-          `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
-            body: JSON.stringify({
-              message: {
-                token: tok.token,
-                notification: { title: branded.title, body: branded.body },
-                data: branded.data,
-                webpush: {
-                  notification: { title: branded.title, body: branded.body, icon: branded.icon, tag: branded.tag },
-                  fcm_options: { link: branded.route },
+        const sendEventOnce = () =>
+          fetch(
+            `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/messages:send`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+              body: JSON.stringify({
+                message: {
+                  token: tok.token,
+                  notification: { title: branded.title, body: branded.body },
+                  data: branded.data,
+                  android: {
+                    priority: 'HIGH',
+                    ttl: '86400s',
+                  },
+                  webpush: {
+                    headers: {
+                      Urgency: 'high',
+                      TTL: '86400',
+                    },
+                    notification: { title: branded.title, body: branded.body, icon: branded.icon, tag: branded.tag },
+                    fcm_options: { link: branded.route },
+                  },
                 },
-              },
-            }),
-          },
-        );
-        if (fcmRes.ok) {
-          sentCount += 1;
-        } else {
-          failedCount += 1;
-          const errText = await fcmRes.text().catch(() => '');
-          if (classifyFcmErrorDisposal(fcmRes.status, errText).disposition === 'prune_token') {
-            prunedIds.push(tok.id);
+              }),
+            },
+          );
+        let fcmRes = await sendEventOnce();
+        if (!fcmRes.ok) {
+          const errText1 = await fcmRes.text().catch(() => '');
+          if (classifyFcmErrorDisposal(fcmRes.status, errText1).disposition === 'retryable') {
+            await new Promise((r) => setTimeout(r, 500));
+            fcmRes = await sendEventOnce();
+          }
+          if (!fcmRes.ok) {
+            failedCount += 1;
+            const errText2 = await fcmRes.text().catch(() => errText1);
+            if (classifyFcmErrorDisposal(fcmRes.status, errText2).disposition === 'prune_token') {
+              prunedIds.push(tok.id);
+            }
+            continue;
           }
         }
+        sentCount += 1;
       }
 
+      const evtLogId = `dlog_${built.id.slice(0, 58)}_${Date.now()}`;
       const postWrites: Array<Record<string, unknown>> = [
         ...(sentCount > 0
           ? [
@@ -6193,6 +6293,29 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             ]
           : []),
         ...prunedIds.map((tokId) => ({ delete: `${baseDocPath}/fcm_tokens/${tokId}` })),
+        {
+          update: {
+            name: `${baseDocPath}/notification_delivery_logs/${evtLogId}`,
+            fields: (
+              toFirestoreValue({
+                id: evtLogId,
+                ownerId,
+                businessId,
+                notificationId: built.id,
+                category: built.category,
+                title: branded.title,
+                body: branded.body.slice(0, 500),
+                route: branded.route,
+                totalTargets: Math.min(activeTokens.length, 25),
+                successCount: sentCount,
+                prunedCount: prunedIds.length,
+                failedCount,
+                status: sentCount > 0 ? (failedCount > 0 ? 'partial' : 'sent') : 'failed',
+              }).mapValue as { fields: Record<string, unknown> }
+            ).fields,
+          },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+        },
       ];
       if (postWrites.length > 0) {
         await fetch(

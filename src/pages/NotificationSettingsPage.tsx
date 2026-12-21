@@ -8,6 +8,7 @@ import {
   BellRing,
   Bot,
   CheckCircle2,
+  Download,
   FileBarChart,
   Megaphone,
   Package,
@@ -19,6 +20,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ChromeSiteSettingsButton } from '../components/notifications/ChromeSiteSettingsButton';
 import {
   getPushEnvironmentDiagnostics,
@@ -172,6 +174,7 @@ export function NotificationSettingsPage() {
     disablePushNotifications,
     fmtDateTime,
   } = useAuth();
+  const { canInstall, isInstalled, promptInstall } = usePWAInstall();
 
   const [draftCats, setDraftCats] = useState<NotificationCategoriesConfig>(() => ({
     ...DEFAULT_NOTIFICATION_CATEGORIES,
@@ -677,7 +680,53 @@ export function NotificationSettingsPage() {
         </div>
       </div>
 
-      {/* Automated Morning (07:00) & Evening (20:00) Briefings, Quiet Hours, Timezone & Language */}
+      {/* PWA Installation Guidance for reliable Android / iOS / Desktop push notifications */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 text-sm font-display font-semibold text-slate-900 dark:text-slate-100">
+            <Download className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+            <span>
+              {isInstalled
+                ? t('offline.pwaInstalled', { defaultValue: 'Installed as App' })
+                : language === 'sw'
+                  ? 'Sakinisha Programu ya NEXORAMAX (PWA)'
+                  : language === 'fr'
+                    ? 'Installer l’application NEXORAMAX (PWA)'
+                    : 'Install NEXORAMAX App (PWA)'}
+            </span>
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-2xl">
+            {isInstalled
+              ? language === 'sw'
+                ? 'Programu imesakinishwa kwenye kifaa hiki kwa ajili ya arifa bora za Android, PWA na kompyuta.'
+                : language === 'fr'
+                  ? 'Application installée sur cet appareil pour recevoir les notifications push de manière optimale.'
+                  : 'App is installed on this device for optimal Android, PWA, and desktop notification delivery.'
+              : language === 'sw'
+                ? 'Kwa arifa za uhakika hata programu ikiwa imefungwa: Android Chrome (Menyu ⋮ → Sakinisha programu / Add to Home screen). iPhone Safari (Shiriki → Add to Home Screen, iOS 16.4+).'
+                : language === 'fr'
+                  ? 'Pour des notifications fiables même lorsque l’app est fermée : Android Chrome (Menu ⋮ → Installer l’application). iPhone Safari (Partager → Sur l’écran d’accueil, iOS 16.4+).'
+                  : 'For reliable notifications even when the app is closed: Android Chrome (Menu ⋮ → Install app / Add to Home screen). iPhone Safari (Share → Add to Home Screen, iOS 16.4+).'}
+          </p>
+        </div>
+        {isInstalled ? (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300 shrink-0 self-start sm:self-center">
+            <CheckCircle2 className="w-4 h-4" />
+            <span>{t('offline.pwaInstalled', { defaultValue: 'Installed' })}</span>
+          </span>
+        ) : canInstall ? (
+          <button
+            type="button"
+            onClick={() => void promptInstall()}
+            className="inline-flex items-center gap-2 px-4 min-h-[42px] rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold transition-colors shrink-0 self-start sm:self-center"
+          >
+            <Download className="w-4 h-4" />
+            <span>{t('offline.installAppBtn', { defaultValue: 'Install App' })}</span>
+          </button>
+        ) : null}
+      </div>
+
+      {/* Automated Morning (07:00) & Evening (19:00) Briefings, Quiet Hours, Timezone & Language */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="border-b border-slate-200 dark:border-slate-800 pb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
