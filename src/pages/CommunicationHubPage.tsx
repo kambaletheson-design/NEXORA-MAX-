@@ -357,14 +357,6 @@ export function CommunicationHubPage() {
         })}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/messages?tab=whatsapp"
-              className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
-              <span>{t('communications.hub.openInboxBtn', { defaultValue: 'WA Inbox' })}</span>
-              <ExternalLink className="w-3 h-3 opacity-60" />
-            </Link>
             <button
               type="button"
               onClick={() => void loadAll()}

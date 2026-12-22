@@ -468,12 +468,13 @@ async function runTests() {
     }
   });
 
-  // 8. UI Hiding: WhatsApp tab, Business Hub & raw API errors hidden; NEXORA TRACK preserved
-  await test('8. WhatsApp tab, Business Hub, and raw credential/API errors are hidden while NEXORA TRACK sharing stays preserved', () => {
+  // 8. UI Removal: WhatsApp completely removed from NEXORA CONNECT; Business Hub & raw API errors hidden; NEXORA TRACK preserved
+  await test('8. WhatsApp is completely removed from NEXORA CONNECT, Business Hub and raw errors stay hidden, and NEXORA TRACK sharing stays preserved', () => {
     const messagesSrc = fs.readFileSync('src/pages/MessagesPage.tsx', 'utf8');
-    assert.ok(messagesSrc.includes("FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING ? 'grid-cols-5' : 'grid-cols-4'"));
-    assert.ok(messagesSrc.includes("if (tabParam === 'whatsapp' && !FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING)"));
-    assert.ok(messagesSrc.includes('if (!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) {\n      setWaConversations([]);'));
+    assert.ok(messagesSrc.includes('grid grid-cols-4 gap-1'));
+    assert.ok(!/whatsapp/i.test(messagesSrc), 'Expected zero WhatsApp references in MessagesPage.tsx');
+    assert.ok(!messagesSrc.includes('sendConnectWhatsAppMessageApi'));
+    assert.ok(!messagesSrc.includes('fetchWhatsAppConversationsApi'));
 
     const moreSrc = fs.readFileSync('src/pages/MorePage.tsx', 'utf8');
     assert.ok(!moreSrc.includes("to: '/communications'"));
@@ -486,8 +487,12 @@ async function runTests() {
 
     const modalSrc = fs.readFileSync('src/components/whatsapp/WhatsAppDispatchModal.tsx', 'utf8');
     assert.ok(modalSrc.includes('if (isBlockedByTrackingOnly) return null;'));
+    assert.ok(!modalSrc.includes('tab=whatsapp'));
     assert.ok(!modalSrc.includes("'Meta Cloud API · Tracking Only'"));
     assert.ok(!modalSrc.includes("'WhatsApp Cloud API'"));
+
+    const hubSrc = fs.readFileSync('src/pages/CommunicationHubPage.tsx', 'utf8');
+    assert.ok(!hubSrc.includes('tab=whatsapp'));
 
     const wizardSrc = fs.readFileSync('src/components/logistics/SajiliMzigoWizard.tsx', 'utf8');
     assert.ok(wizardSrc.includes('sendTrackingLinkWhatsAppApi'));

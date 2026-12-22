@@ -15,14 +15,10 @@ import {
   Film,
   Flag,
   Handshake,
-  Image as ImageIcon,
   Info,
   Loader2,
-  MessageCircle,
   Moon,
   Package,
-  Paperclip,
-  Phone,
   Plus,
   RefreshCw,
   Reply,
@@ -114,17 +110,6 @@ import {
   fetchSocialFollowingForUser,
   toggleSocialFollow,
 } from '../services/nexoraSocialService';
-import {
-  fetchWhatsAppConversationMessagesApi,
-  fetchWhatsAppConversationsApi,
-  retryWhatsAppMessageApi,
-  sendConnectWhatsAppMessageApi,
-} from '../services/whatsappService';
-import { uploadBlobToCloudinarySigned } from '../services/cloudinaryMediaService';
-import {
-  isWithinCustomerServiceWindow,
-  normalizeWhatsAppPhone,
-} from '../../shared/whatsappEngine';
 import type {
   BusinessGroup,
   BusinessGroupMember,
@@ -137,16 +122,13 @@ import type {
   DirectConversationParticipantSnapshot,
   GroupInvite,
   MessagingProfile,
-  WhatsAppConversationRecord,
-  WhatsAppMessageRecord,
 } from '../types/domain';
 
-type SidebarTab = 'chats' | 'groups' | 'invites' | 'contacts' | 'whatsapp';
+type SidebarTab = 'chats' | 'groups' | 'invites' | 'contacts';
 
 type ActiveThread =
   | { kind: 'direct'; conversationId: string; peerUid: string }
   | { kind: 'group'; groupId: string }
-  | { kind: 'whatsapp'; conversationId: string }
   | null;
 
 function AvatarBox({
@@ -263,54 +245,15 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   // Tab & Thread state
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(() => {
     const tParam = searchParams.get('tab');
-    if (
-      tParam === 'groups' ||
-      tParam === 'invites' ||
-      tParam === 'contacts' ||
-      (FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && tParam === 'whatsapp')
-    ) {
+    if (tParam === 'groups' || tParam === 'invites' || tParam === 'contacts') {
       return tParam;
     }
-    if (FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && searchParams.get('wa')) return 'whatsapp';
     if (searchParams.get('group')) return 'groups';
     return 'chats';
   });
   const [activeThread, setActiveThread] = useState<ActiveThread>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showBlockedList, setShowBlockedList] = useState(false);
-
-  // Business WhatsApp Inbox state
-  const [waConversations, setWaConversations] = useState<WhatsAppConversationRecord[]>([]);
-  const [waLoadingConversations, setWaLoadingConversations] = useState(false);
-  const [waActiveConv, setWaActiveConv] = useState<WhatsAppConversationRecord | null>(null);
-  const [waMessages, setWaMessages] = useState<WhatsAppMessageRecord[]>([]);
-  const [waWithinWindow, setWaWithinWindow] = useState(false);
-  const [waLoadingMessages, setWaLoadingMessages] = useState(false);
-  const [waDraftText, setWaDraftText] = useState('');
-  const [waMediaUrl, setWaMediaUrl] = useState('');
-  const [waMediaType, setWaMediaType] = useState<'document' | 'image'>('document');
-  const [waShowMediaInput, setWaShowMediaInput] = useState(false);
-  const [waSending, setWaSending] = useState(false);
-  const [waRetryingId, setWaRetryingId] = useState<string | null>(null);
-  const [waNewOpen, setWaNewOpen] = useState(false);
-  const [waNewPhone, setWaNewPhone] = useState('');
-  const [waNewName, setWaNewName] = useState('');
-  const [waNewConsent, setWaNewConsent] = useState(true);
-  const [waNewMessage, setWaNewMessage] = useState('');
-  const [waNewAttachment, setWaNewAttachment] = useState<{
-    file: File;
-    kind: 'image' | 'document';
-    mimeType: string;
-    previewUrl?: string;
-  } | null>(null);
-  const [waNewUploading, setWaNewUploading] = useState(false);
-  const [waNewUploadPct, setWaNewUploadPct] = useState<number | null>(null);
-  const [waNewError, setWaNewError] = useState<string | null>(null);
-  const [waNewSuccess, setWaNewSuccess] = useState<string | null>(null);
-  const waNewImageInputRef = useRef<HTMLInputElement | null>(null);
-  const waNewDocInputRef = useRef<HTMLInputElement | null>(null);
-  const waNewSubmittingRef = useRef(false);
-  const waNewIdempotencyKeyRef = useRef('');
 
   // Thread real-time data
   const [serverMessages, setServerMessages] = useState<ChatMessage[]>([]);
@@ -424,25 +367,15 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     if (!myUid) return;
     const chatParam = searchParams.get('chat');
     const groupParam = searchParams.get('group');
-    const waParam = searchParams.get('wa');
     const tabParam = searchParams.get('tab');
 
-    if (
-      tabParam === 'chats' ||
-      tabParam === 'groups' ||
-      tabParam === 'invites' ||
-      tabParam === 'contacts' ||
-      (FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && tabParam === 'whatsapp')
-    ) {
+    if (tabParam === 'chats' || tabParam === 'groups' || tabParam === 'invites' || tabParam === 'contacts') {
       setSidebarTab(tabParam);
-    } else if (tabParam === 'whatsapp' && !FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) {
+    } else if (tabParam) {
       setSidebarTab('chats');
     }
 
-    if (waParam && FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) {
-      setSidebarTab('whatsapp');
-      setActiveThread({ kind: 'whatsapp', conversationId: waParam });
-    } else if (groupParam) {
+    if (groupParam) {
       setSidebarTab('groups');
       setActiveThread({ kind: 'group', groupId: groupParam });
     } else if (chatParam) {
@@ -466,62 +399,6 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     }
   }, [myUid, searchParams, directConversations]);
 
-  // Fetch WhatsApp conversations scoped strictly to activeBusiness
-  const loadWaConversations = useCallback(async () => {
-    if (!activeBusiness?.id) {
-      setWaConversations([]);
-      return;
-    }
-    setWaLoadingConversations(true);
-    try {
-      const list = await fetchWhatsAppConversationsApi(activeBusiness.id);
-      setWaConversations(list);
-    } finally {
-      setWaLoadingConversations(false);
-    }
-  }, [activeBusiness?.id]);
-
-  useEffect(() => {
-    if (!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) {
-      setWaConversations([]);
-      return;
-    }
-    void loadWaConversations();
-  }, [loadWaConversations]);
-
-  useEffect(() => {
-    if (!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) return;
-    if (!activeBusiness?.id) return;
-    if (sidebarTab !== 'whatsapp' && activeThread?.kind !== 'whatsapp') return;
-    const timer = window.setInterval(() => {
-      void loadWaConversations();
-    }, 20000);
-    return () => window.clearInterval(timer);
-  }, [activeBusiness?.id, sidebarTab, activeThread, loadWaConversations]);
-
-  const loadActiveWaThread = useCallback(
-    async (conversationId: string, showSpinner = false) => {
-      if (!activeBusiness?.id) return;
-      if (showSpinner) setWaLoadingMessages(true);
-      try {
-        const res = await fetchWhatsAppConversationMessagesApi({
-          businessId: activeBusiness.id,
-          conversationId,
-          markRead: true,
-        });
-        setWaActiveConv(res.conversation);
-        setWaWithinWindow(res.withinServiceWindow);
-        setWaMessages(res.messages);
-        setWaConversations((prev) =>
-          prev.map((c) => (c.id === conversationId ? { ...c, unreadCount: 0 } : c)),
-        );
-      } finally {
-        if (showSpinner) setWaLoadingMessages(false);
-      }
-    },
-    [activeBusiness?.id],
-  );
-
   // Subscribe to active thread messages
   useEffect(() => {
     setServerMessages([]);
@@ -529,12 +406,6 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     setActiveGroupDoc(null);
     setActiveGroupMembers([]);
     setActiveGroupInvites([]);
-    setWaActiveConv(null);
-    setWaMessages([]);
-    setWaWithinWindow(false);
-    setWaDraftText('');
-    setWaMediaUrl('');
-    setWaShowMediaInput(false);
     setReplyTo(null);
     setVoiceMode(false);
     setDirectInfoOpen(false);
@@ -543,14 +414,6 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     isNearBottomRef.current = true;
 
     if (!activeThread || !myUid) return;
-
-    if (activeThread.kind === 'whatsapp') {
-      void loadActiveWaThread(activeThread.conversationId, true);
-      const timer = window.setInterval(() => {
-        void loadActiveWaThread(activeThread.conversationId, false);
-      }, 12000);
-      return () => window.clearInterval(timer);
-    }
 
     if (activeThread.kind === 'direct') {
       const unsubMsgs = subscribeConversationMessages(activeThread.conversationId, setServerMessages);
@@ -567,7 +430,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
       unsubMsgs();
       unsubInvites();
     };
-  }, [activeThread, myUid, loadActiveWaThread]);
+  }, [activeThread, myUid]);
 
   // Load IndexedDB outbox items across all conversations & pending messages for active thread
   const revokePendingObjectUrls = useCallback((urls: string[]) => {
@@ -594,7 +457,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     const allOutbox = await listMessagingOutboxForUser(myUid);
     setUserOutboxItems(allOutbox);
 
-    if (!activeThread || activeThread.kind === 'whatsapp') {
+    if (!activeThread) {
       revokePendingObjectUrls(pendingObjectUrlsRef.current);
       pendingObjectUrlsRef.current = [];
       setPendingMessages([]);
@@ -684,12 +547,10 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     const threadKey = activeThread
       ? activeThread.kind === 'direct'
         ? `d:${activeThread.conversationId}`
-        : activeThread.kind === 'group'
-          ? `g:${activeThread.groupId}`
-          : `w:${activeThread.conversationId}`
+        : `g:${activeThread.groupId}`
       : '';
 
-    const activeCount = activeThread?.kind === 'whatsapp' ? waMessages.length : mergedMessages.length;
+    const activeCount = mergedMessages.length;
     const threadChanged = prevThreadKeyRef.current !== threadKey;
     const prevCount = prevMessageCountRef.current;
     prevThreadKeyRef.current = threadKey;
@@ -703,24 +564,18 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     }
 
     if (activeCount > prevCount) {
-      if (activeThread.kind === 'whatsapp') {
-        if (isNearBottomRef.current) {
-          window.requestAnimationFrame(() => scrollMessagesToBottom('smooth'));
-        }
+      const latest = mergedMessages[mergedMessages.length - 1];
+      if (isNearBottomRef.current || latest?.senderUid === myUid) {
+        window.requestAnimationFrame(() => scrollMessagesToBottom('smooth'));
       } else {
-        const latest = mergedMessages[mergedMessages.length - 1];
-        if (isNearBottomRef.current || latest?.senderUid === myUid) {
-          window.requestAnimationFrame(() => scrollMessagesToBottom('smooth'));
-        } else {
-          setNewMessagesBelowCount((c) => c + (mergedMessages.length - prevCount));
-        }
+        setNewMessagesBelowCount((c) => c + (mergedMessages.length - prevCount));
       }
     }
-  }, [mergedMessages, waMessages, activeThread, myUid, scrollMessagesToBottom]);
+  }, [mergedMessages, activeThread, myUid, scrollMessagesToBottom]);
 
   // Mark messages delivered & read when viewing active thread
   useEffect(() => {
-    if (!myUid || !activeThread || activeThread.kind === 'whatsapp' || serverMessages.length === 0) return;
+    if (!myUid || !activeThread || serverMessages.length === 0) return;
 
     if (activeThread.kind === 'direct') {
       const conv = directConversations.find((c) => c.id === activeThread.conversationId);
@@ -834,30 +689,14 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     [messagingBlocks, myUid],
   );
 
-  const filteredWaConversations = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return waConversations;
-    return waConversations.filter((c) =>
-      `${c.customerName || ''} ${c.customerPhoneE164} ${c.lastMessagePreview || ''}`
-        .toLowerCase()
-        .includes(q),
-    );
-  }, [waConversations, searchQuery]);
-
-  const waUnreadTotal = useMemo(
-    () => waConversations.reduce((acc, c) => acc + Math.max(0, Number(c.unreadCount) || 0), 0),
-    [waConversations],
-  );
-
   // Handlers
   const syncThreadParams = useCallback(
-    (next: { chat?: string; group?: string; wa?: string; tab?: SidebarTab }) => {
+    (next: { chat?: string; group?: string; tab?: SidebarTab }) => {
       const params = new URLSearchParams();
       if (fromSource) params.set('from', fromSource);
       if (next.tab) params.set('tab', next.tab);
       if (next.chat) params.set('chat', next.chat);
       if (next.group) params.set('group', next.group);
-      if (next.wa) params.set('wa', next.wa);
       setSearchParams(params);
     },
     [fromSource, setSearchParams],
@@ -990,262 +829,6 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   const openGroupChat = (groupId: string) => {
     setActiveThread({ kind: 'group', groupId });
     syncThreadParams({ group: groupId });
-  };
-
-  const openWhatsAppThread = (conv: WhatsAppConversationRecord) => {
-    if (!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING) return;
-    setSidebarTab('whatsapp');
-    setActiveThread({ kind: 'whatsapp', conversationId: conv.id });
-    syncThreadParams({ tab: 'whatsapp', wa: conv.id });
-  };
-
-  const handleSendWhatsAppMessage = async (modeOverride?: 'template' | 'auto' | 'text') => {
-    if (
-      !activeBusiness?.id ||
-      activeThread?.kind !== 'whatsapp' ||
-      !waActiveConv ||
-      waSending
-    ) {
-      return;
-    }
-    const mode = modeOverride || (waWithinWindow ? 'text' : 'template');
-    const cleanText = waDraftText.trim();
-    const cleanMedia = waMediaUrl.trim();
-    if (mode === 'text' && !cleanText && !cleanMedia) return;
-
-    setWaSending(true);
-    try {
-      const res = await sendConnectWhatsAppMessageApi({
-        businessId: activeBusiness.id,
-        businessName: activeBusiness.name,
-        conversationId: waActiveConv.id,
-        customerPhone: waActiveConv.customerPhoneE164,
-        customerName: waActiveConv.customerName,
-        text: cleanText || undefined,
-        mediaUrl: cleanMedia || undefined,
-        mediaType: cleanMedia ? waMediaType : undefined,
-        messageMode: mode,
-        consentGranted: true,
-        language,
-        idempotencyKey: `inbox_${waActiveConv.id}_${Date.now()}`,
-      });
-      if (res.sent) {
-        setWaDraftText('');
-        setWaMediaUrl('');
-        setWaShowMediaInput(false);
-        showToast(t('whatsappBiz.status.sentSuccess'));
-        await Promise.all([
-          loadActiveWaThread(waActiveConv.id, false),
-          loadWaConversations(),
-        ]);
-      } else {
-        showToast(res.error || t('whatsappBiz.status.failed'), 'error');
-        await loadActiveWaThread(waActiveConv.id, false);
-      }
-    } finally {
-      setWaSending(false);
-    }
-  };
-
-  const clearWaNewAttachment = useCallback(() => {
-    setWaNewAttachment((prev) => {
-      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-      return null;
-    });
-    waNewIdempotencyKeyRef.current = '';
-  }, []);
-
-  const resetWaNewChatForm = useCallback(() => {
-    clearWaNewAttachment();
-    setWaNewPhone('');
-    setWaNewName('');
-    setWaNewMessage('');
-    setWaNewError(null);
-    setWaNewSuccess(null);
-    setWaNewUploadPct(null);
-    waNewIdempotencyKeyRef.current = '';
-  }, [clearWaNewAttachment]);
-
-  useEffect(() => {
-    return () => {
-      if (waNewAttachment?.previewUrl) URL.revokeObjectURL(waNewAttachment.previewUrl);
-    };
-  }, [waNewAttachment]);
-
-  const handleSelectWaNewAttachment = (
-    e: React.ChangeEvent<HTMLInputElement>,
-    kind: 'image' | 'document',
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setWaNewError(null);
-    setWaNewSuccess(null);
-
-    if (kind === 'image') {
-      const mime = (file.type || '').trim().toLowerCase();
-      const validImageMime = mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png';
-      if (!validImageMime || file.size <= 0 || file.size > 5 * 1024 * 1024) {
-        setWaNewError(t('whatsappBiz.inbox.unsupportedAttachmentError'));
-        return;
-      }
-      const previewUrl = URL.createObjectURL(file);
-      setWaNewAttachment((prev) => {
-        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-        return {
-          file,
-          kind: 'image',
-          mimeType: mime === 'image/jpg' ? 'image/jpeg' : mime,
-          previewUrl,
-        };
-      });
-      waNewIdempotencyKeyRef.current = '';
-      return;
-    }
-
-    const check = validateChatAttachmentFile(file, 'document', { language });
-    if (!check.valid) {
-      setWaNewError(check.message || t('whatsappBiz.inbox.unsupportedAttachmentError'));
-      return;
-    }
-    setWaNewAttachment((prev) => {
-      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-      return {
-        file,
-        kind: 'document',
-        mimeType: check.normalizedMime || file.type || 'application/pdf',
-      };
-    });
-    waNewIdempotencyKeyRef.current = '';
-  };
-
-  const handleStartNewWhatsAppChat = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeBusiness?.id || waSending || waNewUploading || waNewSubmittingRef.current) return;
-    setWaNewError(null);
-    setWaNewSuccess(null);
-
-    const countryLower = String(activeBusiness.country || '').trim().toLowerCase();
-    const dialCode =
-      countryLower.includes('kenya') || countryLower === 'ke'
-        ? '+254'
-        : countryLower.includes('uganda') || countryLower === 'ug'
-          ? '+256'
-          : '+255';
-    const phoneClean = waNewPhone.trim();
-    const normalizedPhone = normalizeWhatsAppPhone(
-      phoneClean,
-      phoneClean.startsWith('+') ? undefined : dialCode,
-    );
-    if (!normalizedPhone) {
-      setWaNewError(t('whatsappBiz.inbox.invalidPhoneError'));
-      return;
-    }
-    if (!waNewConsent) {
-      setWaNewError(t('whatsappBiz.inbox.consentRequiredError'));
-      return;
-    }
-    const cleanText = waNewMessage.trim();
-    if (!cleanText && !waNewAttachment) {
-      setWaNewError(t('whatsappBiz.inbox.emptyMessageError'));
-      return;
-    }
-
-    waNewSubmittingRef.current = true;
-    setWaSending(true);
-    try {
-      let uploadedMediaUrl: string | undefined;
-      let uploadedMediaType: 'image' | 'document' | undefined;
-      let uploadedFilename: string | undefined;
-
-      if (waNewAttachment) {
-        setWaNewUploading(true);
-        setWaNewUploadPct(0);
-        try {
-          const uploaded = await uploadBlobToCloudinarySigned({
-            scope: 'chat_media',
-            blob: waNewAttachment.file,
-            mimeType: waNewAttachment.mimeType,
-            fileName: waNewAttachment.file.name,
-            businessId: activeBusiness.id,
-            onProgress: (prog) => setWaNewUploadPct(prog.pct),
-          });
-          uploadedMediaUrl = uploaded.url;
-          uploadedMediaType = waNewAttachment.kind;
-          uploadedFilename = waNewAttachment.file.name;
-        } catch (uploadErr) {
-          const msg =
-            uploadErr instanceof Error && uploadErr.message
-              ? uploadErr.message
-              : t('whatsappBiz.inbox.attachmentUploadFailed');
-          setWaNewError(msg);
-          showToast(msg, 'error');
-          return;
-        } finally {
-          setWaNewUploading(false);
-          setWaNewUploadPct(null);
-        }
-      }
-
-      if (!waNewIdempotencyKeyRef.current) {
-        waNewIdempotencyKeyRef.current = `new_inbox_${activeBusiness.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      }
-
-      const res = await sendConnectWhatsAppMessageApi({
-        businessId: activeBusiness.id,
-        businessName: activeBusiness.name,
-        customerPhone: normalizedPhone,
-        customerName: waNewName.trim() || undefined,
-        text: cleanText || undefined,
-        ...(uploadedMediaUrl
-          ? {
-              mediaUrl: uploadedMediaUrl,
-              mediaType: uploadedMediaType,
-              filename: uploadedFilename,
-            }
-          : {}),
-        messageMode: 'auto',
-        consentGranted: waNewConsent,
-        language,
-        idempotencyKey: waNewIdempotencyKeyRef.current,
-      });
-      if (res.sent && res.conversationId) {
-        const successLabel = t('whatsappBiz.status.sentSuccess');
-        setWaNewSuccess(successLabel);
-        showToast(successLabel);
-        resetWaNewChatForm();
-        setWaNewOpen(false);
-        await loadWaConversations();
-        setActiveThread({ kind: 'whatsapp', conversationId: res.conversationId });
-        syncThreadParams({ tab: 'whatsapp', wa: res.conversationId });
-      } else {
-        const errMsg = res.error || t('whatsappBiz.status.failed');
-        setWaNewError(errMsg);
-        showToast(errMsg, 'error');
-      }
-    } finally {
-      waNewSubmittingRef.current = false;
-      setWaSending(false);
-    }
-  };
-
-  const handleRetryWaMessage = async (msgId: string) => {
-    if (!activeBusiness?.id || activeThread?.kind !== 'whatsapp' || waRetryingId) return;
-    setWaRetryingId(msgId);
-    try {
-      const res = await retryWhatsAppMessageApi({
-        messageId: msgId,
-        businessId: activeBusiness.id,
-      });
-      if (res.sent) {
-        showToast(t('whatsappBiz.status.sentSuccess'));
-      } else {
-        showToast(res.error || t('whatsappBiz.status.failed'), 'error');
-      }
-      await loadActiveWaThread(activeThread.conversationId, false);
-    } finally {
-      setWaRetryingId(null);
-    }
   };
 
   const handleSelectAttachment = (
@@ -1392,7 +975,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   };
 
   const handleDeleteMessage = async (msg: ChatMessage) => {
-    if (!activeThread || activeThread.kind === 'whatsapp' || msg.pendingOffline || msg.isDeleted) return;
+    if (!activeThread || msg.pendingOffline || msg.isDeleted) return;
     try {
       await softDeleteChatMessage({
         scope: activeThread.kind,
@@ -1706,10 +1289,8 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
               />
             </div>
 
-            {/* Navigation Tabs (Chats, Groups, Invites, Directory; Business WhatsApp hidden when general WA UI is disabled) */}
-            <div
-              className={`grid ${FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING ? 'grid-cols-5' : 'grid-cols-4'} gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800`}
-            >
+            {/* Navigation Tabs (Chats, Groups, Invites, Directory) */}
+            <div className="grid grid-cols-4 gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
               {(
                 [
                   {
@@ -1722,15 +1303,6 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                     label: t('messages.tabs.groups'),
                     count: messagingUnreadSummary.unreadGroupCount,
                   },
-                  ...(FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING
-                    ? [
-                        {
-                          id: 'whatsapp' as const,
-                          label: t('messages.tabs.whatsapp'),
-                          count: waUnreadTotal,
-                        },
-                      ]
-                    : []),
                   {
                     id: 'invites' as const,
                     label: t('messages.tabs.invites'),
@@ -1750,10 +1322,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => {
-                      setSidebarTab(tab.id);
-                      if (tab.id === 'whatsapp') void loadWaConversations();
-                    }}
+                    onClick={() => setSidebarTab(tab.id)}
                     className={`min-h-[34px] px-1 rounded-lg text-[10px] sm:text-[11px] font-semibold flex items-center justify-center gap-0.5 transition-colors ${
                       active
                         ? 'bg-[#101B35] text-white dark:bg-[#079B87]'
@@ -2213,320 +1782,6 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                 )}
               </div>
             )}
-
-            {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && sidebarTab === 'whatsapp' && (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                <div className="p-3 bg-emerald-50/50 dark:bg-emerald-950/20 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-[#101B35] dark:text-white truncate flex items-center gap-1.5">
-                      <MessageCircle className="w-3.5 h-3.5 text-[#079B87]" />
-                      <span>{t('whatsappBiz.inbox.title')}</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {activeBusiness?.name || t('whatsappBiz.inbox.noBusinessSelected')}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => void loadWaConversations()}
-                      title={t('common.refresh', { defaultValue: 'Refresh' })}
-                      className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-[#079B87]"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${waLoadingConversations ? 'animate-spin' : ''}`} />
-                    </button>
-                    {activeBusiness && FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
-                      <button
-                        type="button"
-                        onClick={() => setWaNewOpen((v) => !v)}
-                        className="inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg bg-[#079B87] hover:bg-[#068271] text-white text-[11px] font-semibold"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>{t('whatsappBiz.inbox.newChatBtn')}</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {!FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
-                  <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200">
-                    {t('whatsappTrackingOnly.bannerShort', {
-                      defaultValue:
-                        'WhatsApp is currently used exclusively for NEXORA TRACK shipment tracking links. General chats are paused; business alerts use NEXORA in-app and push notifications.',
-                    })}
-                  </div>
-                )}
-
-                {waNewOpen && activeBusiness && FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && (
-                  <form
-                    onSubmit={handleStartNewWhatsAppChat}
-                    noValidate
-                    className="p-3 bg-slate-50 dark:bg-slate-900/70 space-y-2.5 border-b border-slate-200 dark:border-slate-800"
-                  >
-                    <input
-                      type="tel"
-                      value={waNewPhone}
-                      onChange={(e) => {
-                        setWaNewPhone(e.target.value);
-                        if (waNewError) setWaNewError(null);
-                        waNewIdempotencyKeyRef.current = '';
-                      }}
-                      placeholder={`${t('whatsappBiz.inbox.phoneLabel')} (+255 712 345 678)`}
-                      aria-label={t('whatsappBiz.inbox.phoneLabel')}
-                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono-tabular focus:outline-none focus:ring-2 focus:ring-[#079B87]"
-                    />
-                    <input
-                      type="text"
-                      value={waNewName}
-                      onChange={(e) => {
-                        setWaNewName(e.target.value);
-                        waNewIdempotencyKeyRef.current = '';
-                      }}
-                      placeholder={`${t('whatsappBiz.modal.recipientNameLabel')} (${t('common.optional')})`}
-                      aria-label={t('whatsappBiz.modal.recipientNameLabel')}
-                      className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-[#079B87]"
-                    />
-
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <label
-                          htmlFor="wa-new-message-composer"
-                          className="text-[11px] font-semibold text-slate-700 dark:text-slate-200"
-                        >
-                          {t('whatsappBiz.inbox.messageLabel')}
-                        </label>
-                        <span className="text-[10px] font-mono-tabular text-slate-400">
-                          {waNewMessage.length}/4096
-                        </span>
-                      </div>
-                      <textarea
-                        id="wa-new-message-composer"
-                        rows={3}
-                        maxLength={4096}
-                        value={waNewMessage}
-                        onChange={(e) => {
-                          setWaNewMessage(e.target.value);
-                          if (waNewError) setWaNewError(null);
-                          if (waNewSuccess) setWaNewSuccess(null);
-                          waNewIdempotencyKeyRef.current = '';
-                        }}
-                        placeholder={t('whatsappBiz.inbox.messagePlaceholder')}
-                        className="w-full min-h-[82px] px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-[#079B87]"
-                      />
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <input
-                        ref={waNewImageInputRef}
-                        type="file"
-                        accept="image/jpeg,image/jpg,image/png"
-                        onChange={(e) => handleSelectWaNewAttachment(e, 'image')}
-                        className="hidden"
-                      />
-                      <input
-                        ref={waNewDocInputRef}
-                        type="file"
-                        accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain"
-                        onChange={(e) => handleSelectWaNewAttachment(e, 'document')}
-                        className="hidden"
-                      />
-                      <button
-                        type="button"
-                        disabled={waSending || waNewUploading}
-                        onClick={() => waNewImageInputRef.current?.click()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#079B87] hover:text-[#079B87] disabled:opacity-50"
-                      >
-                        <ImageIcon className="w-3.5 h-3.5" />
-                        <span>{t('whatsappBiz.inbox.attachImageBtn')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={waSending || waNewUploading}
-                        onClick={() => waNewDocInputRef.current?.click()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#079B87] hover:text-[#079B87] disabled:opacity-50"
-                      >
-                        <Paperclip className="w-3.5 h-3.5" />
-                        <span>{t('whatsappBiz.inbox.attachDocBtn')}</span>
-                      </button>
-                    </div>
-
-                    {waNewAttachment && (
-                      <div className="flex items-center justify-between gap-2 p-2 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30">
-                        <div className="flex items-center gap-2 min-w-0">
-                          {waNewAttachment.kind === 'image' && waNewAttachment.previewUrl ? (
-                            <img
-                              src={waNewAttachment.previewUrl}
-                              alt={waNewAttachment.file.name}
-                              className="w-10 h-10 rounded-md object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                            />
-                          ) : (
-                            <div className="w-10 h-10 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-                              <FileText className="w-4 h-4 text-[#079B87]" />
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-semibold text-[#101B35] dark:text-white truncate">
-                              {waNewAttachment.file.name}
-                            </p>
-                            <p className="text-[10px] font-mono-tabular text-slate-500 dark:text-slate-400">
-                              {waNewAttachment.kind === 'image' ? 'Image' : 'Document'} ·{' '}
-                              {(waNewAttachment.file.size / 1024).toFixed(0)} KB
-                            </p>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={waSending || waNewUploading}
-                          onClick={clearWaNewAttachment}
-                          title={t('whatsappBiz.inbox.removeAttachment')}
-                          aria-label={t('whatsappBiz.inbox.removeAttachment')}
-                          className="p-1.5 rounded-md hover:bg-rose-100 dark:hover:bg-rose-950/50 text-slate-500 hover:text-rose-600 shrink-0 disabled:opacity-50"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-
-                    <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
-                      {waNewAttachment
-                        ? t('whatsappBiz.inbox.templateAttachmentNote')
-                        : t('whatsappBiz.inbox.newChatTemplateNote')}
-                    </p>
-
-                    <label className="flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={waNewConsent}
-                        onChange={(e) => {
-                          setWaNewConsent(e.target.checked);
-                          if (waNewError) setWaNewError(null);
-                        }}
-                        className="mt-0.5 w-3.5 h-3.5 accent-[#079B87]"
-                      />
-                      <span>{t('whatsappBiz.modal.consentLabel')}</span>
-                    </label>
-
-                    {waNewError && (
-                      <div
-                        role="alert"
-                        className="flex items-start gap-1.5 p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300"
-                      >
-                        <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                        <span className="break-words">{waNewError}</span>
-                      </div>
-                    )}
-
-                    {waNewSuccess && (
-                      <div className="flex items-start gap-1.5 p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-700 dark:text-emerald-300">
-                        <Check className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                        <span>{waNewSuccess}</span>
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                      <button
-                        type="button"
-                        disabled={waSending || waNewUploading}
-                        onClick={() => {
-                          resetWaNewChatForm();
-                          setWaNewOpen(false);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold disabled:opacity-50"
-                      >
-                        {t('common.cancel')}
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={waSending || waNewUploading}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#079B87] hover:bg-[#068271] text-white text-[11px] font-semibold disabled:opacity-60"
-                      >
-                        {waNewUploading || waSending ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Send className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {waNewUploading
-                            ? `${t('whatsappBiz.inbox.uploadingAttachment')}${waNewUploadPct !== null ? ` ${waNewUploadPct}%` : ''}`
-                            : waSending
-                              ? t('common.sending', { defaultValue: 'Sending...' })
-                              : t('whatsappBiz.inbox.sendWhatsAppBtn')}
-                        </span>
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {!activeBusiness ? (
-                  <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                    {t('whatsappBiz.inbox.noBusinessSelected')}
-                  </div>
-                ) : waLoadingConversations && waConversations.length === 0 ? (
-                  <div className="p-6 flex items-center justify-center gap-2 text-xs text-slate-500">
-                    <Loader2 className="w-4 h-4 animate-spin text-[#079B87]" />
-                    <span>{t('common.loading')}</span>
-                  </div>
-                ) : filteredWaConversations.length === 0 ? (
-                  <div className="p-6 text-center space-y-2 text-xs text-slate-500 dark:text-slate-400">
-                    <p>{t('whatsappBiz.inbox.emptyList')}</p>
-                  </div>
-                ) : (
-                  filteredWaConversations.map((conv) => {
-                    const selected =
-                      activeThread?.kind === 'whatsapp' && activeThread.conversationId === conv.id;
-                    const cswActive =
-                      !conv.optedOut && isWithinCustomerServiceWindow(conv.lastInboundAtIso);
-                    return (
-                      <button
-                        key={conv.id}
-                        type="button"
-                        onClick={() => openWhatsAppThread(conv)}
-                        className={`w-full p-3.5 flex items-center gap-3 text-start transition-colors ${
-                          selected
-                            ? 'bg-emerald-50/80 dark:bg-emerald-950/30'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                        }`}
-                      >
-                        <AvatarBox
-                          name={conv.customerName || conv.customerPhoneE164}
-                          online={Boolean(cswActive)}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-sm font-semibold text-[#101B35] dark:text-white truncate">
-                              {conv.customerName || conv.customerPhoneE164}
-                            </span>
-                            {conv.lastMessageAtIso && (
-                              <span className="text-[10px] font-mono-tabular text-slate-400 shrink-0">
-                                {fmtDateTime(conv.lastMessageAtIso)}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between gap-2 mt-0.5">
-                            <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {conv.lastDirection === 'outbound' ? 'You: ' : ''}
-                              {conv.lastMessagePreview || conv.customerPhoneE164}
-                            </span>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {conv.optedOut && (
-                                <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[9px] font-bold">
-                                  STOP
-                                </span>
-                              )}
-                              {conv.unreadCount > 0 && (
-                                <span className="px-1.5 py-0.5 rounded-md bg-[#079B87] text-white text-[10px] font-mono-tabular font-bold">
-                                  {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            )}
           </div>
         </aside>
 
@@ -2583,29 +1838,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                     <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
                   </button>
 
-                  {activeThread.kind === 'whatsapp' ? (
-                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-                      <AvatarBox
-                        name={waActiveConv?.customerName || waActiveConv?.customerPhoneE164 || 'WA'}
-                        online={waWithinWindow && !waActiveConv?.optedOut}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <h2 className="text-sm font-display font-bold text-[#101B35] dark:text-white truncate">
-                          {waActiveConv?.customerName ||
-                            waActiveConv?.customerPhoneE164 ||
-                            'WhatsApp Customer'}
-                        </h2>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono-tabular">
-                          {waActiveConv?.customerPhoneE164 || ''}
-                          {waActiveConv?.optedOut
-                            ? ` · ${t('whatsappBiz.inbox.optedOutTag')}`
-                            : waWithinWindow
-                              ? ` · ${t('whatsappBiz.inbox.windowActiveTag')}`
-                              : ` · ${t('whatsappBiz.inbox.templateOnlyTag')}`}
-                        </p>
-                      </div>
-                    </div>
-                  ) : activeThread.kind === 'direct' && activeDirectPeer ? (
+                  {activeThread.kind === 'direct' && activeDirectPeer ? (
                     <button
                       type="button"
                       onClick={() => setDirectInfoOpen(true)}
@@ -2657,16 +1890,6 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
 
                 {/* Thread Actions */}
                 <div className="flex items-center gap-1 shrink-0">
-                  {activeThread.kind === 'whatsapp' && (
-                    <button
-                      type="button"
-                      onClick={() => void loadActiveWaThread(activeThread.conversationId, true)}
-                      title={t('common.refresh', { defaultValue: 'Refresh' })}
-                      className="w-10 h-10 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200"
-                    >
-                      <RefreshCw className={`w-4 h-4 ${waLoadingMessages ? 'animate-spin' : ''}`} />
-                    </button>
-                  )}
 
                   {activeThread.kind === 'direct' && activeDirectPeer && (
                     <>
@@ -2755,215 +1978,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                 </div>
               )}
 
-              {activeThread.kind === 'whatsapp' ? (
-                <>
-                  <div className="relative flex-1 min-h-0 flex flex-col">
-                    <div
-                      ref={messagesScrollRef}
-                      onScroll={handleMessagesScroll}
-                      className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-4 py-3.5 space-y-2.5 bg-[#EDF2F7]/75 dark:bg-slate-950/80"
-                    >
-                      {waLoadingMessages && waMessages.length === 0 ? (
-                        <div className="h-full flex items-center justify-center gap-2 text-xs text-slate-500">
-                          <Loader2 className="w-4 h-4 animate-spin text-[#079B87]" />
-                          <span>{t('common.loading')}</span>
-                        </div>
-                      ) : waMessages.length === 0 ? (
-                        <div className="h-full flex items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400 px-4">
-                          {t('whatsappBiz.inbox.emptyMessages')}
-                        </div>
-                      ) : (
-                        waMessages.map((wm, idx) => {
-                          const isOut = wm.direction !== 'inbound';
-                          const tsIso = wm.createdAtIso || wm.deliveredAtIso || wm.updatedAtIso;
-                          const msgDateKey = formatChatDateKey(tsIso);
-                          const prevDateKey =
-                            idx > 0
-                              ? formatChatDateKey(
-                                  waMessages[idx - 1].createdAtIso ||
-                                    waMessages[idx - 1].deliveredAtIso ||
-                                    waMessages[idx - 1].updatedAtIso,
-                                )
-                              : '';
-                          const showDateDivider = Boolean(msgDateKey && msgDateKey !== prevDateKey);
-                          const dateDividerLabel = showDateDivider
-                            ? formatChatDateDivider(tsIso, language)
-                            : '';
-                          const displayBody =
-                            wm.bodyText ||
-                            (wm.templateName ? `[${wm.templateName}]` : wm.messageType);
-
-                          return (
-                            <div key={wm.id} className="space-y-2.5">
-                              {showDateDivider && dateDividerLabel && (
-                                <div className="flex justify-center py-1">
-                                  <span className="px-3 py-1 rounded-full bg-white/90 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shadow-2xs">
-                                    {dateDividerLabel}
-                                  </span>
-                                </div>
-                              )}
-                              <div className={`flex ${isOut ? 'justify-end' : 'justify-start'}`}>
-                                <div
-                                  className={`max-w-[88%] sm:max-w-[74%] rounded-2xl px-3.5 py-2.5 border shadow-[0_1px_1px_rgba(16,27,53,0.06)] space-y-1.5 ${
-                                    isOut
-                                      ? 'rounded-ee-sm bg-[#101B35] text-white border-[#101B35] dark:bg-teal-900/90 dark:border-teal-700'
-                                      : 'rounded-es-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border-slate-200/80 dark:border-slate-800'
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase opacity-75">
-                                    <Phone className="w-2.5 h-2.5" />
-                                    <span>
-                                      {wm.relatedEntityType || wm.messageType || 'whatsapp'}
-                                    </span>
-                                  </div>
-                                  {wm.mediaUrl && (
-                                    <a
-                                      href={wm.mediaUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="flex items-center gap-2 p-2 rounded-xl bg-black/15 text-xs underline"
-                                    >
-                                      <FileText className="w-4 h-4 shrink-0" />
-                                      <span className="truncate">
-                                        {wm.filename || 'Media attachment'}
-                                      </span>
-                                    </a>
-                                  )}
-                                  <p className="text-[14px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                                    {displayBody}
-                                  </p>
-                                  {wm.status === 'failed' && wm.errorMessage && (
-                                    <div className="pt-1 text-[11px] text-rose-200 flex items-center justify-between gap-2">
-                                      <span className="truncate">{wm.errorMessage}</span>
-                                      <button
-                                        type="button"
-                                        disabled={waRetryingId === wm.id}
-                                        onClick={() => void handleRetryWaMessage(wm.id)}
-                                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-600 text-white text-[10px] font-semibold shrink-0"
-                                      >
-                                        <RotateCcw className="w-3 h-3" />
-                                        {t('whatsappBiz.actions.retryBtn')}
-                                      </button>
-                                    </div>
-                                  )}
-                                  <div className="flex items-center justify-end gap-1 text-[10px] font-mono-tabular opacity-85">
-                                    <span>{formatMessageTime(tsIso)}</span>
-                                    {isOut && (
-                                      wm.status === 'failed' ? (
-                                        <AlertCircle className="w-3.5 h-3.5 text-rose-400" />
-                                      ) : wm.status === 'read' ? (
-                                        <CheckCheck className="w-3.5 h-3.5 text-teal-400" />
-                                      ) : wm.status === 'delivered' ? (
-                                        <CheckCheck className="w-3.5 h-3.5 text-slate-300" />
-                                      ) : (
-                                        <Check className="w-3.5 h-3.5 text-slate-300" />
-                                      )
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })
-                      )}
-                      <div ref={messagesEndRef} />
-                    </div>
-                  </div>
-
-                  {/* Business WhatsApp Composer (Respects 24h CSW & Opt-Out) */}
-                  <div className="shrink-0 p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                    {waActiveConv?.optedOut ? (
-                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
-                        {t('whatsappBiz.status.optedOut')}
-                      </div>
-                    ) : !waWithinWindow ? (
-                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="text-slate-600 dark:text-slate-300">
-                          {t('whatsappBiz.inbox.outsideWindowHint')}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={waSending}
-                          onClick={() => void handleSendWhatsAppMessage('template')}
-                          className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold disabled:opacity-50"
-                        >
-                          {waSending ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Send className="w-3.5 h-3.5" />
-                          )}
-                          <span>{t('whatsappBiz.inbox.sendTemplateBtn')}</span>
-                        </button>
-                      </div>
-                    ) : (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void handleSendWhatsAppMessage('text');
-                        }}
-                        className="space-y-2"
-                      >
-                        {waShowMediaInput && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <select
-                              value={waMediaType}
-                              onChange={(e) =>
-                                setWaMediaType(e.target.value === 'image' ? 'image' : 'document')
-                              }
-                              className="min-h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-                            >
-                              <option value="document">PDF / Document URL</option>
-                              <option value="image">Image URL</option>
-                            </select>
-                            <input
-                              type="url"
-                              value={waMediaUrl}
-                              onChange={(e) => setWaMediaUrl(e.target.value)}
-                              placeholder="https://..."
-                              className="flex-1 min-w-[180px] min-h-[38px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-                            />
-                          </div>
-                        )}
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setWaShowMediaInput((v) => !v)}
-                            title="Attach public HTTPS media URL"
-                            className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
-                              waShowMediaInput
-                                ? 'border-[#079B87] bg-[#079B87]/10 text-[#079B87]'
-                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            <FileText className="w-4 h-4" />
-                          </button>
-                          <input
-                            type="text"
-                            value={waDraftText}
-                            onChange={(e) => setWaDraftText(e.target.value)}
-                            placeholder={t('whatsappBiz.inbox.replyPlaceholder')}
-                            className="flex-1 min-h-[42px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-[#079B87]"
-                          />
-                          <button
-                            type="submit"
-                            disabled={waSending || (!waDraftText.trim() && !waMediaUrl.trim())}
-                            className="inline-flex items-center gap-1.5 px-4 min-h-[42px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs font-semibold disabled:opacity-50 shrink-0"
-                          >
-                            {waSending ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
-                            ) : (
-                              <Send className="w-4 h-4" />
-                            )}
-                            <span className="hidden sm:inline">{t('whatsappBiz.actions.sendNowBtn')}</span>
-                          </button>
-                        </div>
-                      </form>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <>
-                  {/* Message Feed */}
+              {/* Message Feed */}
               <div className="relative flex-1 min-h-0 flex flex-col">
                 <div
                   ref={messagesScrollRef}
@@ -3347,7 +2362,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                 )}
               </div>
 
-              {/* Clean WhatsApp-Style Composer */}
+              {/* Message Composer */}
               <MessageComposer
                 draftText={draftText}
                 onDraftChange={setDraftText}
@@ -3378,8 +2393,6 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                     : undefined
                 }
               />
-                </>
-              )}
             </>
           )}
         </section>

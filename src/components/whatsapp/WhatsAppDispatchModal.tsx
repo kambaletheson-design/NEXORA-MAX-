@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   CheckCheck,
-  ExternalLink,
   FileText,
   Layers,
   Loader2,
@@ -964,16 +963,6 @@ export function WhatsAppDispatchModal({
                           <span>{t('whatsappBiz.actions.retryBtn')}</span>
                         </button>
                       )}
-                      {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && row.conversationId && (
-                        <Link
-                          to={`/messages?tab=whatsapp&wa=${encodeURIComponent(row.conversationId)}`}
-                          onClick={onClose}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[#101B35] dark:text-slate-100 text-[11px] font-semibold"
-                        >
-                          <ExternalLink className="w-3 h-3" />
-                          <span>{t('whatsappBiz.actions.openInConnect')}</span>
-                        </Link>
-                      )}
                     </div>
                   </div>
                 );
@@ -1035,16 +1024,6 @@ export function WhatsAppDispatchModal({
                     {retrying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
                     <span>{t('whatsappBiz.actions.retryBtn')}</span>
                   </button>
-                )}
-                {FEATURE_FLAGS.ENABLE_WHATSAPP_GENERAL_MESSAGING && result.conversationId && (
-                  <Link
-                    to={`/messages?tab=whatsapp&wa=${encodeURIComponent(result.conversationId)}`}
-                    onClick={onClose}
-                    className="inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg bg-white/80 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[#101B35] dark:text-slate-100 text-[11px] font-semibold hover:bg-white"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    <span>{t('whatsappBiz.actions.openInConnect')}</span>
-                  </Link>
                 )}
               </div>
             </div>
