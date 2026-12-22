@@ -208,6 +208,9 @@ export function LeafletRouteCanvas({
   const mapRef = useRef<L.Map | null>(null);
   const baseLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const overlayLayerRef = useRef<L.LayerGroup | null>(null);
+  const vehicleLayerRef = useRef<L.LayerGroup | null>(null);
+  const vehicleMarkersRef = useRef<Map<string, { marker: L.Marker; pos: LatLngPoint; rafId?: number }>>(new Map());
+  const lastFitKeyRef = useRef<string>('');
   const onSelectRef = useRef(onSelectRoute);
   onSelectRef.current = onSelectRoute;
 
@@ -230,9 +233,11 @@ export function LeafletRouteCanvas({
 
     const baseGroup = L.layerGroup().addTo(map);
     const group = L.layerGroup().addTo(map);
+    const vehicleGroup = L.layerGroup().addTo(map);
     mapRef.current = map;
     baseLayerGroupRef.current = baseGroup;
     overlayLayerRef.current = group;
+    vehicleLayerRef.current = vehicleGroup;
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined'
@@ -244,12 +249,18 @@ export function LeafletRouteCanvas({
 
     return () => {
       resizeObserver?.disconnect();
+      for (const entry of vehicleMarkersRef.current.values()) {
+        if (entry.rafId) cancelAnimationFrame(entry.rafId);
+      }
+      vehicleMarkersRef.current.clear();
       baseGroup.clearLayers();
       group.clearLayers();
+      vehicleGroup.clearLayers();
       map.remove();
       mapRef.current = null;
       baseLayerGroupRef.current = null;
       overlayLayerRef.current = null;
+      vehicleLayerRef.current = null;
     };
   }, []);
 
@@ -295,11 +306,12 @@ export function LeafletRouteCanvas({
     }
   }, [mapTypeId, showNasaOverlay, nasaDateIso]);
 
-  // Sync markers, geofences, breadcrumb history, polylines, and viewport bounds safely
+  // Sync static overlays, persistent animated vehicle markers, and non-disruptive viewport bounds
   useEffect(() => {
     const map = mapRef.current;
     const layer = overlayLayerRef.current;
-    if (!map || !layer) return;
+    const vehicleLayer = vehicleLayerRef.current;
+    if (!map || !layer || !vehicleLayer) return;
 
     layer.clearLayers();
 
@@ -348,6 +360,7 @@ export function LeafletRouteCanvas({
     const fitPoints: L.LatLngExpression[] = [];
     const selectedRoutes = selectedId ? routes.filter((r) => r.id === selectedId) : [];
     const boundsSource = selectedRoutes.length > 0 ? selectedRoutes : routes;
+    const activeVehicleIds = new Set<string>();
 
     for (const route of routes) {
       const size = route.isSelected ? 30 : 24;
@@ -391,44 +404,99 @@ export function LeafletRouteCanvas({
       }
 
       if (route.current) {
-        const marker = L.marker([route.current.lat, route.current.lng], {
-          icon: createTruckIcon(route.isSelected ? '#059669' : '#d97706', route.isSelected ? 34 : 28),
-          zIndexOffset: route.isSelected ? 500 : 250,
-          title: `${route.trackingCode} · ${route.gpsBadgeText || 'GPS Checkpoint'}`,
-        });
-        marker.bindPopup(() =>
-          buildSafePopupElement(
-            route,
-            route.gpsBadgeText || 'Recorded GPS Checkpoint',
-            route.current!,
-          ),
-        );
-        if (onSelectRef.current) {
-          marker.on('click', () => onSelectRef.current?.(route.id));
+        activeVehicleIds.add(route.id);
+        const target = route.current;
+        const existing = vehicleMarkersRef.current.get(route.id);
+        const truckIcon = createTruckIcon(route.isSelected ? '#059669' : '#d97706', route.isSelected ? 34 : 28);
+        if (existing) {
+          existing.marker.setIcon(truckIcon);
+          existing.marker.setZIndexOffset(route.isSelected ? 500 : 250);
+          existing.marker.bindPopup(() =>
+            buildSafePopupElement(route, route.gpsBadgeText || 'Recorded GPS Checkpoint', target),
+          );
+          const from = existing.pos;
+          const moved =
+            Math.abs(from.lat - target.lat) > 0.00001 || Math.abs(from.lng - target.lng) > 0.00001;
+          if (moved) {
+            if (existing.rafId) cancelAnimationFrame(existing.rafId);
+            const startMs = performance.now();
+            const durationMs = 900;
+            const animate = (now: number) => {
+              const rawT = (now - startMs) / durationMs;
+              const eased = 1 - Math.pow(1 - Math.max(0, Math.min(1, rawT)), 3);
+              const nextLat = from.lat + (target.lat - from.lat) * eased;
+              const nextLng = from.lng + (target.lng - from.lng) * eased;
+              existing.pos = { lat: nextLat, lng: nextLng };
+              existing.marker.setLatLng([nextLat, nextLng]);
+              if (rawT < 1) {
+                existing.rafId = requestAnimationFrame(animate);
+              } else {
+                existing.rafId = undefined;
+              }
+            };
+            existing.rafId = requestAnimationFrame(animate);
+          }
+        } else {
+          const marker = L.marker([target.lat, target.lng], {
+            icon: truckIcon,
+            zIndexOffset: route.isSelected ? 500 : 250,
+            title: `${route.trackingCode} · ${route.gpsBadgeText || 'GPS Checkpoint'}`,
+          });
+          marker.bindPopup(() =>
+            buildSafePopupElement(route, route.gpsBadgeText || 'Recorded GPS Checkpoint', target),
+          );
+          if (onSelectRef.current) {
+            marker.on('click', () => onSelectRef.current?.(route.id));
+          }
+          marker.addTo(vehicleLayer);
+          vehicleMarkersRef.current.set(route.id, { marker, pos: target });
         }
-        marker.addTo(layer);
       }
     }
 
-    for (const r of boundsSource) {
-      if (r.origin) fitPoints.push([r.origin.lat, r.origin.lng]);
-      if (r.destination) fitPoints.push([r.destination.lat, r.destination.lng]);
-      if (r.current) fitPoints.push([r.current.lat, r.current.lng]);
-      if (r.roadGeometry && r.roadGeometry.length >= 2) {
-        fitPoints.push([r.roadGeometry[0].lat, r.roadGeometry[0].lng]);
-        fitPoints.push([
-          r.roadGeometry[r.roadGeometry.length - 1].lat,
-          r.roadGeometry[r.roadGeometry.length - 1].lng,
-        ]);
+    // Remove stale vehicle markers for routes no longer shown
+    for (const [id, entry] of vehicleMarkersRef.current.entries()) {
+      if (!activeVehicleIds.has(id)) {
+        if (entry.rafId) cancelAnimationFrame(entry.rafId);
+        vehicleLayer.removeLayer(entry.marker);
+        vehicleMarkersRef.current.delete(id);
       }
     }
 
-    if (fitPoints.length === 1) {
-      map.setView(fitPoints[0], 11, { animate: false });
-    } else if (fitPoints.length >= 2) {
-      const bounds = L.latLngBounds(fitPoints);
-      if (bounds.isValid()) {
-        map.fitBounds(bounds, { padding: [36, 36], maxZoom: 13, animate: false });
+    const fitKey = [
+      selectedId || 'all',
+      ...boundsSource.map((r) =>
+        [
+          r.id,
+          r.origin ? `${r.origin.lat.toFixed(3)},${r.origin.lng.toFixed(3)}` : '',
+          r.destination ? `${r.destination.lat.toFixed(3)},${r.destination.lng.toFixed(3)}` : '',
+          !r.origin && !r.destination && r.current ? 'cur_only' : '',
+        ].join('|'),
+      ),
+    ].join(';');
+
+    if (lastFitKeyRef.current !== fitKey) {
+      for (const r of boundsSource) {
+        if (r.origin) fitPoints.push([r.origin.lat, r.origin.lng]);
+        if (r.destination) fitPoints.push([r.destination.lat, r.destination.lng]);
+        if (r.current) fitPoints.push([r.current.lat, r.current.lng]);
+        if (r.roadGeometry && r.roadGeometry.length >= 2) {
+          fitPoints.push([r.roadGeometry[0].lat, r.roadGeometry[0].lng]);
+          fitPoints.push([
+            r.roadGeometry[r.roadGeometry.length - 1].lat,
+            r.roadGeometry[r.roadGeometry.length - 1].lng,
+          ]);
+        }
+      }
+      if (fitPoints.length === 1) {
+        lastFitKeyRef.current = fitKey;
+        map.setView(fitPoints[0], 12, { animate: false });
+      } else if (fitPoints.length >= 2) {
+        const bounds = L.latLngBounds(fitPoints);
+        if (bounds.isValid()) {
+          lastFitKeyRef.current = fitKey;
+          map.fitBounds(bounds, { padding: [36, 36], maxZoom: 13, animate: false });
+        }
       }
     }
   }, [routes, selectedId, geofences, routeHistory]);

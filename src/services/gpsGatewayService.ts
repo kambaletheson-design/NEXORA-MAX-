@@ -805,3 +805,75 @@ export async function requestLogisticsAiIntelligenceApi(params: {
   return data as LogisticsAiAnalysisResult;
 }
 
+export async function notifyDriverConsentRequestApi(params: {
+  businessId: string;
+  shipmentId: string;
+  trackingCode?: string;
+  ownerBusinessName?: string;
+  language?: string;
+  reason?: string;
+}): Promise<{
+  ok: boolean;
+  inAppSaved: boolean;
+  pushSentCount: number;
+  pushFailedCount: number;
+  driverTokenCount: number;
+  pushConfigured: boolean;
+  notificationId?: string;
+  error?: string;
+}> {
+  const token = await getCallerToken();
+  const res = await fetch('/api/track/notify-driver-consent', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    inAppSaved?: boolean;
+    pushSentCount?: number;
+    pushFailedCount?: number;
+    driverTokenCount?: number;
+    pushConfigured?: boolean;
+    notificationId?: string;
+    error?: string;
+  };
+  return {
+    ok: Boolean(res.ok && data.ok),
+    inAppSaved: Boolean(data.inAppSaved),
+    pushSentCount: Number(data.pushSentCount || 0),
+    pushFailedCount: Number(data.pushFailedCount || 0),
+    driverTokenCount: Number(data.driverTokenCount || 0),
+    pushConfigured: Boolean(data.pushConfigured),
+    notificationId: data.notificationId,
+    error: !res.ok ? data.error || 'Unable to notify driver.' : undefined,
+  };
+}
+
+export async function notifyOwnerConsentDecisionApi(params: {
+  shipmentId: string;
+  decision: 'accepted' | 'declined' | 'revoked';
+  driverName?: string;
+  language?: string;
+}): Promise<{
+  ok: boolean;
+  pushSentCount: number;
+  pushConfigured: boolean;
+}> {
+  const token = await getCallerToken();
+  const res = await fetch('/api/track/notify-owner-consent', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify(params),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    pushSentCount?: number;
+    pushConfigured?: boolean;
+  };
+  return {
+    ok: Boolean(res.ok && data.ok),
+    pushSentCount: Number(data.pushSentCount || 0),
+    pushConfigured: Boolean(data.pushConfigured),
+  };
+}

@@ -40,6 +40,10 @@ import {
 } from '../../services/whatsappService';
 import { getFriendlyErrorMessage } from '../../lib/friendlyError';
 import {
+  resolveEffectiveDriverConsentStatus,
+} from '../../../shared/driverGpsConsent';
+import { notifyDriverConsentRequestApi } from '../../services/gpsGatewayService';
+import {
   canTransitionShipmentStatus,
   computeReliableEtaEstimate,
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
@@ -160,6 +164,8 @@ export function ShipmentDetailDrawer({
   const [waLogs, setWaLogs] = useState<WhatsAppMessageRecord[]>([]);
   const [waBusy, setWaBusy] = useState(false);
   const [waNotice, setWaNotice] = useState<string | null>(null);
+  const [consentNotifyBusy, setConsentNotifyBusy] = useState(false);
+  const [consentNotifyMsg, setConsentNotifyMsg] = useState<string | null>(null);
   const intervalRef = useRef<number | null>(null);
 
   const handleCopyCode = async () => {
@@ -192,6 +198,7 @@ export function ShipmentDetailDrawer({
     setCancelConfirmOpen(false);
     setCancelReasonInput('');
     setWaNotice(null);
+    setConsentNotifyMsg(null);
   }, [shipment]);
 
   useEffect(() => {
@@ -243,9 +250,67 @@ export function ShipmentDetailDrawer({
     return () => {
       if (intervalRef.current !== null) {
         window.clearInterval(intervalRef.current);
+        intervalRef.current = null;
       }
     };
   }, []);
+
+  const effectiveDriverConsent = resolveEffectiveDriverConsentStatus(shipment);
+  const hasExternalDriverAssigned = Boolean(
+    (shipment.assignedDriverUid && shipment.assignedDriverUid !== user?.uid) ||
+      (shipment.assignedDriverEmail &&
+        shipment.assignedDriverEmail.trim().toLowerCase() !== (user?.email || '').trim().toLowerCase()),
+  );
+
+  // Stop local GPS polling immediately if shipment changes, reaches terminal state, or consent is revoked/declined
+  useEffect(() => {
+    if (
+      intervalRef.current !== null &&
+      (terminal || effectiveDriverConsent === 'declined' || effectiveDriverConsent === 'revoked')
+    ) {
+      window.clearInterval(intervalRef.current);
+      intervalRef.current = null;
+      setAutoSharing(false);
+    }
+  }, [terminal, effectiveDriverConsent]);
+
+  useEffect(() => {
+    return () => {
+      if (intervalRef.current !== null) {
+        window.clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+      setAutoSharing(false);
+    };
+  }, [shipment.id]);
+
+  const handleSendDriverConsentRequest = async () => {
+    if (!shipment.id || !shipment.businessId) return;
+    setConsentNotifyBusy(true);
+    setConsentNotifyMsg(null);
+    try {
+      const res = await notifyDriverConsentRequestApi({
+        businessId: shipment.businessId,
+        shipmentId: shipment.id,
+        trackingCode: shipment.trackingCode,
+        ownerBusinessName: activeBusiness?.name,
+        language: i18n.language || activeBusiness?.language || 'sw',
+      });
+      if (!res.ok) {
+        setConsentNotifyMsg(res.error || t('common.errorOccurred'));
+      } else if (res.pushSentCount > 0) {
+        setConsentNotifyMsg(`Request sent (${res.pushSentCount} push + in-app notification).`);
+      } else if (!res.pushConfigured) {
+        setConsentNotifyMsg('In-app request saved. Push server key not configured yet.');
+      } else {
+        setConsentNotifyMsg('In-app request saved. Driver has no active push token yet.');
+      }
+    } catch (err) {
+      setConsentNotifyMsg(getFriendlyErrorMessage(err));
+    } finally {
+      setConsentNotifyBusy(false);
+    }
+  };
 
   const gpsEval = evaluateGpsSignal({
     liveGpsEnabled: shipment.liveGpsEnabled,
@@ -301,6 +366,10 @@ export function ShipmentDetailDrawer({
 
   const captureBrowserGpsAndSend = async () => {
     setGpsError(null);
+    if (hasExternalDriverAssigned && effectiveDriverConsent !== 'accepted') {
+      setGpsError(t('logistics.nx.gpsConsentRequired'));
+      return;
+    }
     if (!consentChecked) {
       setGpsError(t('logistics.nx.gpsConsentRequired'));
       return;
@@ -348,6 +417,11 @@ export function ShipmentDetailDrawer({
         liveGpsEnabled: false,
         gpsConsentGranted: consentChecked,
       });
+      return;
+    }
+
+    if (hasExternalDriverAssigned && effectiveDriverConsent !== 'accepted') {
+      setGpsError(t('logistics.nx.gpsConsentRequired'));
       return;
     }
 
@@ -782,6 +856,23 @@ export function ShipmentDetailDrawer({
                 {driverSaveMsg && (
                   <p className="text-[11px] text-emerald-600 font-medium">{driverSaveMsg}</p>
                 )}
+                {(shipment.assignedDriverUid || shipment.assignedDriverEmail) &&
+                  effectiveDriverConsent === 'pending' && (
+                    <div className="pt-1.5 space-y-1">
+                      <button
+                        type="button"
+                        disabled={consentNotifyBusy || busy}
+                        onClick={() => void handleSendDriverConsentRequest()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        <Send className="w-3 h-3" />
+                        <span>{consentNotifyBusy ? '...' : 'Send GPS Consent Request'}</span>
+                      </button>
+                      {consentNotifyMsg && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300">{consentNotifyMsg}</p>
+                      )}
+                    </div>
+                  )}
               </div>
             )}
           </div>

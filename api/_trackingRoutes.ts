@@ -2092,30 +2092,113 @@ export function registerGlobalTrackingRoutes(
           },
         }),
       });
-      if (!qRes.ok) {
-        res.status(502).json({ error: 'Unable to load route telemetry history.' });
-        return;
-      }
-      const rows = (await qRes.json().catch(() => [])) as Array<{
-        document?: { name?: string; fields?: Record<string, Record<string, unknown>> };
-      }>;
-      const points = rows
-        .filter((r) => r.document?.fields)
-        .map((r) => {
-          const decoded = ctx.decodeFirestoreFields(r.document!.fields);
-          return {
+      const pointsMap = new Map<
+        string,
+        {
+          lat: number;
+          lng: number;
+          speedKmh?: number;
+          headingDeg?: number;
+          accuracyMeters?: number;
+          gnssConstellation?: string;
+          satellitesCount?: number;
+          sourceType: string;
+          timestampUtc: string;
+        }
+      >();
+
+      const pushPoint = (p: {
+        lat: number;
+        lng: number;
+        speedKmh?: number;
+        headingDeg?: number;
+        accuracyMeters?: number;
+        gnssConstellation?: string;
+        satellitesCount?: number;
+        sourceType: string;
+        timestampUtc: string;
+      }) => {
+        if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng) || !p.timestampUtc) return;
+        if (Math.abs(p.lat) < 0.0001 && Math.abs(p.lng) < 0.0001) return;
+        const key = `${p.timestampUtc}|${p.lat.toFixed(5)}|${p.lng.toFixed(5)}`;
+        if (!pointsMap.has(key)) {
+          pointsMap.set(key, p);
+        }
+      };
+
+      if (qRes.ok) {
+        const rows = (await qRes.json().catch(() => [])) as Array<{
+          document?: { name?: string; fields?: Record<string, Record<string, unknown>> };
+        }>;
+        for (const r of rows) {
+          if (!r.document?.fields) continue;
+          const decoded = ctx.decodeFirestoreFields(r.document.fields);
+          pushPoint({
             lat: Number(decoded.lat),
             lng: Number(decoded.lng),
             speedKmh: decoded.speedKmh !== undefined ? Number(decoded.speedKmh) : undefined,
             headingDeg: decoded.headingDeg !== undefined ? Number(decoded.headingDeg) : undefined,
+            accuracyMeters: decoded.accuracyMeters !== undefined ? Number(decoded.accuracyMeters) : undefined,
             gnssConstellation: decoded.gnssConstellation ? String(decoded.gnssConstellation) : undefined,
             satellitesCount: decoded.satellitesCount !== undefined ? Number(decoded.satellitesCount) : undefined,
             sourceType: String(decoded.sourceType || 'gps_hardware'),
             timestampUtc: String(decoded.timestampUtc || ''),
-          };
-        })
-        .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Boolean(p.timestampUtc))
-        .sort((a, b) => a.timestampUtc.localeCompare(b.timestampUtc));
+          });
+        }
+      }
+
+      // Also include consented smartphone GPS pings recorded in delivery_tracking_logs
+      const logRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${caller.token}`,
+        },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'delivery_tracking_logs' }],
+            where: {
+              compositeFilter: {
+                op: 'AND',
+                filters: [
+                  { fieldFilter: { field: { fieldPath: 'shipmentId' }, op: 'EQUAL', value: { stringValue: entityId } } },
+                  { fieldFilter: { field: { fieldPath: 'businessId' }, op: 'EQUAL', value: { stringValue: businessId } } },
+                  { fieldFilter: { field: { fieldPath: 'consentGranted' }, op: 'EQUAL', value: { booleanValue: true } } },
+                ],
+              },
+            },
+            limit: limitNum,
+          },
+        }),
+      }).catch(() => null);
+
+      if (logRes?.ok) {
+        const logRows = (await logRes.json().catch(() => [])) as Array<{
+          document?: { name?: string; fields?: Record<string, Record<string, unknown>> };
+        }>;
+        for (const r of logRows) {
+          if (!r.document?.fields) continue;
+          const decoded = ctx.decodeFirestoreFields(r.document.fields);
+          if (decoded.consentGranted !== true) continue;
+          const ts = String(decoded.consentTimestamp || '');
+          pushPoint({
+            lat: Number(decoded.latitude),
+            lng: Number(decoded.longitude),
+            accuracyMeters: decoded.accuracyMeters !== undefined ? Number(decoded.accuracyMeters) : undefined,
+            sourceType: 'smartphone',
+            timestampUtc: ts,
+          });
+        }
+      }
+
+      if (!qRes.ok && !logRes?.ok) {
+        res.status(502).json({ error: 'Unable to load route telemetry history.' });
+        return;
+      }
+
+      const points = Array.from(pointsMap.values())
+        .sort((a, b) => a.timestampUtc.localeCompare(b.timestampUtc))
+        .slice(-limitNum);
 
       res.json({ entityId, points });
     } catch (err) {
@@ -2123,6 +2206,493 @@ export function registerGlobalTrackingRoutes(
       res.status(500).json({ error: 'Unable to fetch route telemetry history.' });
     }
   });
+
+  // -------------------------------------------------------------------------
+  // 10b. Server-Side Driver GPS Consent Request & Owner Decision Push Delivery
+  // -------------------------------------------------------------------------
+  const sendFcmV1PushBatch = async (params: {
+    adminToken: string;
+    tokens: Array<{ id: string; token: string }>;
+    title: string;
+    body: string;
+    route: string;
+    businessId: string;
+    shipmentId: string;
+    category: string;
+    notificationId: string;
+  }): Promise<{ sentCount: number; failedCount: number; invalidTokenIds: string[] }> => {
+    let sentCount = 0;
+    let failedCount = 0;
+    const invalidTokenIds: string[] = [];
+
+    for (const entry of params.tokens.slice(0, 20)) {
+      const fcmRes = await fetchImpl(
+        `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(ctx.projectId)}/messages:send`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${params.adminToken}`,
+          },
+          body: JSON.stringify({
+            message: {
+              token: entry.token,
+              data: {
+                title: params.title,
+                body: params.body,
+                category: params.category,
+                route: params.route,
+                businessId: params.businessId,
+                shipmentId: params.shipmentId,
+                icon: '/pwa-192x192.png',
+                notificationId: params.notificationId,
+              },
+              android: {
+                priority: 'HIGH',
+                ttl: '86400s',
+              },
+              webpush: {
+                headers: {
+                  Urgency: 'high',
+                  TTL: '86400',
+                },
+                fcm_options: {
+                  link: params.route,
+                },
+              },
+            },
+          }),
+        },
+      ).catch(() => null);
+
+      if (fcmRes && fcmRes.ok) {
+        sentCount += 1;
+      } else {
+        failedCount += 1;
+        const errText = fcmRes ? await fcmRes.text().catch(() => '') : '';
+        if (
+          fcmRes &&
+          (fcmRes.status === 404 ||
+            errText.includes('UNREGISTERED') ||
+            errText.includes('INVALID_ARGUMENT') ||
+            errText.includes('SenderId'))
+        ) {
+          invalidTokenIds.push(entry.id);
+        }
+      }
+    }
+
+    if (invalidTokenIds.length > 0) {
+      for (const tokId of invalidTokenIds) {
+        await fetchImpl(
+          `${ctx.firestoreBase}/documents/fcm_tokens/${encodeURIComponent(tokId)}`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${params.adminToken}` },
+          },
+        ).catch(() => undefined);
+      }
+    }
+
+    return { sentCount, failedCount, invalidTokenIds };
+  };
+
+  app.post(
+    '/api/track/notify-driver-consent',
+    trackingSensitiveLimiter.middleware(),
+    async (req, res) => {
+      try {
+        const caller = await requireVerifiedCaller(req, res);
+        if (!caller) return;
+
+        const businessId = String(req.body?.businessId || '').trim();
+        const shipmentId = String(req.body?.shipmentId || '').trim();
+        const ownerBusinessName = String(req.body?.ownerBusinessName || '').trim().slice(0, 120);
+        const langRaw = String(req.body?.language || 'sw').toLowerCase().slice(0, 2);
+        const reason = String(req.body?.reason || '').trim().slice(0, 300);
+
+        if (!businessId || !shipmentId) {
+          res.status(400).json({ ok: false, error: 'businessId and shipmentId are required.' });
+          return;
+        }
+
+        const accessCheck = ctx.deps?.verifyBusinessAccess
+          ? await ctx.deps.verifyBusinessAccess(
+              ctx.firestoreBase,
+              caller.token,
+              caller.account.uid,
+              businessId,
+              'logistics',
+            )
+          : await ctx.verifyBusinessMemberPermission(
+              ctx.firestoreBase,
+              caller.token,
+              caller.account.uid,
+              businessId,
+              'logistics',
+              fetchImpl,
+            );
+        if (accessCheck.ok === false) {
+          res.status(accessCheck.status).json({ ok: false, error: accessCheck.error });
+          return;
+        }
+
+        const shpRes = await fetchImpl(
+          `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(shipmentId)}`,
+          {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${caller.token}` },
+          },
+        );
+        if (!shpRes.ok) {
+          res.status(404).json({ ok: false, error: 'Shipment not found or inaccessible.' });
+          return;
+        }
+        const shpJson = (await shpRes.json().catch(() => ({}))) as {
+          fields?: Record<string, Record<string, unknown>>;
+        };
+        const shp = ctx.decodeFirestoreFields(shpJson.fields) as unknown as Shipment;
+        if (!shp || shp.businessId !== businessId) {
+          res.status(403).json({ ok: false, error: 'Shipment does not belong to this workspace.' });
+          return;
+        }
+        if (shp.status === 'delivered' || shp.status === 'cancelled' || shp.status === 'returned') {
+          res.status(409).json({ ok: false, error: 'Cannot send tracking request for a closed shipment.' });
+          return;
+        }
+
+        let targetDriverUid = String(shp.assignedDriverUid || '').trim();
+        const targetDriverEmail = String(shp.assignedDriverEmail || '').trim().toLowerCase();
+        if (!targetDriverUid && !targetDriverEmail) {
+          res.status(400).json({
+            ok: false,
+            error: 'Assign a driver account email or UID before requesting GPS consent.',
+          });
+          return;
+        }
+
+        const adminToken = ctx.deps?.getServiceAccessToken
+          ? await ctx.deps.getServiceAccessToken()
+          : await ctx.mintAdminAccessToken();
+
+        // Resolve driver UID from verified email via admin credentials when shipment only stores email
+        if (!targetDriverUid && targetDriverEmail && adminToken) {
+          const userQ = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'users' }],
+                where: {
+                  fieldFilter: {
+                    field: { fieldPath: 'email' },
+                    op: 'EQUAL',
+                    value: { stringValue: targetDriverEmail },
+                  },
+                },
+                limit: 1,
+              },
+            }),
+          }).catch(() => null);
+          if (userQ?.ok) {
+            const rows = (await userQ.json().catch(() => [])) as Array<{
+              document?: { name?: string; fields?: Record<string, Record<string, unknown>> };
+            }>;
+            const hit = rows.find((r) => r.document?.name);
+            if (hit?.document?.name) {
+              targetDriverUid = hit.document.name.split('/').pop() || '';
+            }
+          }
+        }
+
+        const trackingCode = String(shp.trackingCode || req.body?.trackingCode || '').trim().toUpperCase();
+        const route = `/driver?shipment=${encodeURIComponent(shipmentId)}&consent=1`;
+        const notifId = `dntf_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+        const nowIso = new Date(nowFn()).toISOString();
+        const expiresAtIso = new Date(nowFn() + 48 * 60 * 60 * 1000).toISOString();
+
+        const title =
+          langRaw === 'en'
+            ? `NEXORA TRACK: GPS Consent Request (${trackingCode})`
+            : langRaw === 'fr'
+              ? `NEXORA TRACK : Demande GPS (${trackingCode})`
+              : `NEXORA TRACK: Ombi la GPS (${trackingCode})`;
+        const body =
+          langRaw === 'en'
+            ? `${ownerBusinessName || 'Shipment owner'} assigned you to ${shp.origin} → ${shp.destination}. Tap to accept or decline live GPS tracking.`
+            : langRaw === 'fr'
+              ? `${ownerBusinessName || 'Le propriétaire'} vous a assigné ${shp.origin} → ${shp.destination}. Touchez pour accepter ou refuser le suivi GPS.`
+              : `${ownerBusinessName || 'Mmiliki wa mzigo'} amekupa mzigo ${shp.origin} → ${shp.destination}. Gusa kukubali au kukataa ufuatiliaji wa GPS.`;
+
+        let pushSentCount = 0;
+        let pushFailedCount = 0;
+        let driverTokenCount = 0;
+        const pushConfigured = Boolean(adminToken);
+
+        if (adminToken && targetDriverUid) {
+          const tokRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+            body: JSON.stringify({
+              structuredQuery: {
+                from: [{ collectionId: 'fcm_tokens' }],
+                where: {
+                  compositeFilter: {
+                    op: 'AND',
+                    filters: [
+                      { fieldFilter: { field: { fieldPath: 'ownerId' }, op: 'EQUAL', value: { stringValue: targetDriverUid } } },
+                      { fieldFilter: { field: { fieldPath: 'enabled' }, op: 'EQUAL', value: { booleanValue: true } } },
+                    ],
+                  },
+                },
+                limit: 20,
+              },
+            }),
+          }).catch(() => null);
+
+          if (tokRes?.ok) {
+            const rows = (await tokRes.json().catch(() => [])) as Array<{
+              document?: { name?: string; fields?: { token?: { stringValue?: string } } };
+            }>;
+            const driverTokens = rows
+              .map((row) => ({
+                id: String(row.document?.name || '').split('/').pop() || '',
+                token: String(row.document?.fields?.token?.stringValue || '').trim(),
+              }))
+              .filter((t) => t.id && t.token.length >= 10);
+            driverTokenCount = driverTokens.length;
+            if (driverTokens.length > 0) {
+              const pushOutcome = await sendFcmV1PushBatch({
+                adminToken,
+                tokens: driverTokens,
+                title,
+                body,
+                route,
+                businessId,
+                shipmentId,
+                category: 'driver_gps_consent_request',
+                notificationId: notifId,
+              });
+              pushSentCount = pushOutcome.sentCount;
+              pushFailedCount = pushOutcome.failedCount;
+            }
+          }
+        }
+
+        // Always persist in-app driver_notifications record so drivers see the request in real time
+        const docPayload: Record<string, unknown> = {
+          id: notifId,
+          ownerId: shp.ownerId,
+          businessId,
+          shipmentId,
+          trackingCode,
+          ...(targetDriverUid ? { assignedDriverUid: targetDriverUid } : {}),
+          ...(targetDriverEmail ? { assignedDriverEmail: targetDriverEmail } : {}),
+          ...(shp.driverName ? { driverName: String(shp.driverName).slice(0, 120) } : {}),
+          ...(ownerBusinessName ? { ownerBusinessName } : {}),
+          category: 'driver_gps_consent_request',
+          title,
+          message: body,
+          route,
+          ...(reason ? { reason } : {}),
+          expectedDuration: shp.estimatedDeliveryDate
+            ? `Until ${shp.estimatedDeliveryDate}`
+            : 'Until delivery or revocation',
+          expiresAtIso,
+          isRead: false,
+          pushDelivered: pushSentCount > 0,
+        };
+
+        const commitPath = `projects/${ctx.projectId}/databases/${ctx.databaseId}/documents/driver_notifications/${encodeURIComponent(notifId)}`;
+        const saveRes = await fetchImpl(`${ctx.firestoreBase}/documents:commit`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken || caller.token}`,
+          },
+          body: JSON.stringify({
+            writes: [
+              {
+                update: {
+                  name: commitPath,
+                  fields: encodeFsFields(docPayload),
+                },
+                updateTransforms: [
+                  { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                  { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+                ],
+              },
+            ],
+          }),
+        }).catch(() => null);
+
+        res.json({
+          ok: Boolean(saveRes?.ok || pushSentCount > 0),
+          notificationId: notifId,
+          inAppSaved: Boolean(saveRes?.ok),
+          pushConfigured,
+          driverTokenCount,
+          pushSentCount,
+          pushFailedCount,
+          route,
+          sentAtIso: nowIso,
+        });
+      } catch (err) {
+        console.error('Notify driver consent error:', err);
+        res.status(500).json({ ok: false, error: 'Unable to send driver consent notification.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/track/notify-owner-consent',
+    trackingSensitiveLimiter.middleware(),
+    async (req, res) => {
+      try {
+        const caller = await requireVerifiedCaller(req, res);
+        if (!caller) return;
+
+        const shipmentId = String(req.body?.shipmentId || '').trim();
+        const decision = String(req.body?.decision || '').trim();
+        const driverName = String(req.body?.driverName || caller.account.email || 'Driver').trim().slice(0, 120);
+        const langRaw = String(req.body?.language || 'sw').toLowerCase().slice(0, 2);
+
+        if (!shipmentId || !['accepted', 'declined', 'revoked'].includes(decision)) {
+          res.status(400).json({ ok: false, error: 'Valid shipmentId and decision required.' });
+          return;
+        }
+
+        const shpRes = await fetchImpl(
+          `${ctx.firestoreBase}/documents/shipments/${encodeURIComponent(shipmentId)}`,
+          {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${caller.token}` },
+          },
+        );
+        if (!shpRes.ok) {
+          res.status(404).json({ ok: false, error: 'Shipment not found or unauthorized.' });
+          return;
+        }
+        const shpJson = (await shpRes.json().catch(() => ({}))) as {
+          fields?: Record<string, Record<string, unknown>>;
+        };
+        const shp = ctx.decodeFirestoreFields(shpJson.fields) as unknown as Shipment;
+        const callerEmail = (caller.account.email || '').toLowerCase();
+        const isAssigned =
+          shp.assignedDriverUid === caller.account.uid ||
+          Boolean(callerEmail && shp.assignedDriverEmail?.toLowerCase() === callerEmail);
+        if (!isAssigned && shp.ownerId !== caller.account.uid) {
+          res.status(403).json({ ok: false, error: 'Only the assigned driver can send consent decision alerts.' });
+          return;
+        }
+
+        const adminToken = ctx.deps?.getServiceAccessToken
+          ? await ctx.deps.getServiceAccessToken()
+          : await ctx.mintAdminAccessToken();
+        if (!adminToken || !shp.ownerId) {
+          res.json({ ok: true, pushConfigured: false, pushSentCount: 0 });
+          return;
+        }
+
+        const tokRes = await fetchImpl(`${ctx.firestoreBase}/documents:runQuery`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: 'fcm_tokens' }],
+              where: {
+                compositeFilter: {
+                  op: 'AND',
+                  filters: [
+                    { fieldFilter: { field: { fieldPath: 'ownerId' }, op: 'EQUAL', value: { stringValue: shp.ownerId } } },
+                    { fieldFilter: { field: { fieldPath: 'enabled' }, op: 'EQUAL', value: { booleanValue: true } } },
+                  ],
+                },
+              },
+              limit: 20,
+            },
+          }),
+        }).catch(() => null);
+
+        if (!tokRes?.ok) {
+          res.json({ ok: true, pushConfigured: true, pushSentCount: 0 });
+          return;
+        }
+        const rows = (await tokRes.json().catch(() => [])) as Array<{
+          document?: { name?: string; fields?: { token?: { stringValue?: string } } };
+        }>;
+        const ownerTokens = rows
+          .map((row) => ({
+            id: String(row.document?.name || '').split('/').pop() || '',
+            token: String(row.document?.fields?.token?.stringValue || '').trim(),
+          }))
+          .filter((t) => t.id && t.token.length >= 10);
+
+        if (ownerTokens.length === 0) {
+          res.json({ ok: true, pushConfigured: true, pushSentCount: 0 });
+          return;
+        }
+
+        const code = String(shp.trackingCode || '').toUpperCase();
+        const title =
+          decision === 'accepted'
+            ? langRaw === 'en'
+              ? `NEXORA TRACK: ${code} — Driver Accepted GPS`
+              : langRaw === 'fr'
+                ? `NEXORA TRACK : ${code} — GPS accepté`
+                : `NEXORA TRACK: ${code} — Dereva Amekubali GPS`
+            : decision === 'declined'
+              ? langRaw === 'en'
+                ? `NEXORA TRACK: ${code} — Driver Declined GPS`
+                : langRaw === 'fr'
+                  ? `NEXORA TRACK : ${code} — GPS refusé`
+                  : `NEXORA TRACK: ${code} — Dereva Amekataa GPS`
+              : langRaw === 'en'
+                ? `NEXORA TRACK: ${code} — GPS Sharing Stopped`
+                : langRaw === 'fr'
+                  ? `NEXORA TRACK : ${code} — Partage GPS arrêté`
+                  : `NEXORA TRACK: ${code} — GPS Imesitishwa`;
+        const body = `${driverName} (${code}): ${
+          decision === 'accepted'
+            ? 'Accepted live GPS sharing.'
+            : decision === 'declined'
+              ? 'Declined GPS sharing. Manual milestone updates remain active.'
+              : 'Stopped sharing live GPS location.'
+        }`;
+        const route = `/logistics?tab=shipments&track=${encodeURIComponent(code)}`;
+        const pushOutcome = await sendFcmV1PushBatch({
+          adminToken,
+          tokens: ownerTokens,
+          title,
+          body,
+          route,
+          businessId: shp.businessId,
+          shipmentId,
+          category: 'shipment_update',
+          notificationId: `oconsent_${shipmentId}_${Date.now().toString(36)}`,
+        });
+
+        res.json({
+          ok: true,
+          pushConfigured: true,
+          pushSentCount: pushOutcome.sentCount,
+          pushFailedCount: pushOutcome.failedCount,
+        });
+      } catch (err) {
+        console.error('Notify owner consent error:', err);
+        res.status(500).json({ ok: false, error: 'Unable to send owner consent push notification.' });
+      }
+    },
+  );
 
   // -------------------------------------------------------------------------
   // 11. Geofencing & Route Corridor Zones CRUD

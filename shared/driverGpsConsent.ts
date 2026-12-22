@@ -253,6 +253,215 @@ export const MANUAL_PROGRESS_MILESTONES: readonly ManualProgressMilestone[] = [
   },
 ] as const;
 
+export const DRIVER_CONSENT_REQUEST_TTL_HOURS = 48;
+
+export function isDriverConsentRequestExpired(
+  requestedAtIso?: string | null,
+  nowMs: number = Date.now(),
+  ttlHours: number = DRIVER_CONSENT_REQUEST_TTL_HOURS,
+): boolean {
+  if (!requestedAtIso) return false;
+  const parsed = Date.parse(requestedAtIso);
+  if (Number.isNaN(parsed)) return false;
+  return nowMs - parsed > ttlHours * 60 * 60 * 1000;
+}
+
+export type DriverLiveTrackingDisplayStatus =
+  | 'waiting_consent'
+  | 'request_sent'
+  | 'accepted'
+  | 'declined'
+  | 'waiting_gps_permission'
+  | 'live_active'
+  | 'gps_unavailable'
+  | 'update_delayed'
+  | 'paused'
+  | 'revoked'
+  | 'delivered'
+  | 'stopped';
+
+export interface TrackingDisplayStatusInput {
+  shipmentStatus?: string | null;
+  driverConsentStatus?: DriverGpsConsentStatus | null;
+  gpsConsentGranted?: boolean | null;
+  liveGpsEnabled?: boolean | null;
+  trackingSessionStatus?: TrackingSessionStatus | null;
+  hasAssignedDriver?: boolean;
+  consentRequestSent?: boolean;
+  consentRequestExpired?: boolean;
+  browserPermissionState?: 'granted' | 'prompt' | 'denied' | 'unavailable';
+  localTrackerState?: 'idle' | 'requesting' | 'active' | 'paused' | 'unavailable' | 'denied' | 'offline_queued';
+  isGpsSignalFresh?: boolean;
+  hasCurrentCoords?: boolean;
+  lastGpsUpdateAt?: string | null;
+}
+
+/**
+ * Maps real shipment, consent, session, permission, and GPS freshness inputs
+ * to one of the 12 explicit NEXORA TRACK statuses.
+ * NEVER reports `live_active` unless fresh coordinates are actively arriving.
+ */
+export function deriveTrackingDisplayStatus(
+  input: TrackingDisplayStatusInput,
+): DriverLiveTrackingDisplayStatus {
+  const norm = String(input.shipmentStatus || '').trim().toLowerCase();
+  if (norm === 'delivered') return 'delivered';
+  if (norm === 'cancelled' || norm === 'returned') return 'stopped';
+
+  const consent = resolveEffectiveDriverConsentStatus({
+    driverConsentStatus: input.driverConsentStatus || undefined,
+    gpsConsentGranted: Boolean(input.gpsConsentGranted),
+  });
+
+  if (consent === 'revoked') return 'revoked';
+  if (consent === 'declined') return 'declined';
+
+  if (consent === 'pending') {
+    if (input.consentRequestExpired) return 'stopped';
+    if (input.consentRequestSent || input.trackingSessionStatus === 'pending_consent') {
+      return 'request_sent';
+    }
+    return 'waiting_consent';
+  }
+
+  // Driver explicitly accepted consent
+  if (input.localTrackerState === 'denied' || input.browserPermissionState === 'denied') {
+    return 'gps_unavailable';
+  }
+  if (input.localTrackerState === 'unavailable' || input.browserPermissionState === 'unavailable') {
+    return 'gps_unavailable';
+  }
+  if (input.localTrackerState === 'requesting') {
+    return 'waiting_gps_permission';
+  }
+  if (input.localTrackerState === 'paused' || input.trackingSessionStatus === 'paused') {
+    return 'paused';
+  }
+  if (input.trackingSessionStatus === 'stopped') {
+    return 'stopped';
+  }
+
+  if (input.isGpsSignalFresh && input.hasCurrentCoords) {
+    return 'live_active';
+  }
+  if (input.localTrackerState === 'offline_queued' && input.hasCurrentCoords) {
+    return 'update_delayed';
+  }
+  if (input.liveGpsEnabled && input.lastGpsUpdateAt && input.hasCurrentCoords) {
+    return 'update_delayed';
+  }
+  if (input.liveGpsEnabled && !input.hasCurrentCoords) {
+    return 'waiting_gps_permission';
+  }
+  if (input.lastGpsUpdateAt && input.hasCurrentCoords && !input.liveGpsEnabled) {
+    return 'paused';
+  }
+  return 'accepted';
+}
+
+export function getTrackingDisplayStatusLabel(
+  status: DriverLiveTrackingDisplayStatus,
+  language?: SupportedLanguage | string,
+): { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' | 'info' } {
+  const norm = String(language || 'sw').toLowerCase().slice(0, 2);
+  const table: Record<
+    DriverLiveTrackingDisplayStatus,
+    { sw: string; en: string; fr: string; tone: 'success' | 'warning' | 'danger' | 'neutral' | 'info' }
+  > = {
+    waiting_consent: {
+      sw: 'Inasubiri ruhusa ya dereva',
+      en: 'Waiting for driver consent',
+      fr: 'En attente du consentement du chauffeur',
+      tone: 'warning',
+    },
+    request_sent: {
+      sw: 'Ombi la ufuatiliaji limetumwa',
+      en: 'Tracking request sent',
+      fr: 'Demande de suivi envoyée',
+      tone: 'info',
+    },
+    accepted: {
+      sw: 'Dereva amekubali',
+      en: 'Driver accepted',
+      fr: 'Chauffeur a accepté',
+      tone: 'info',
+    },
+    declined: {
+      sw: 'Dereva amekataa',
+      en: 'Driver declined',
+      fr: 'Chauffeur a refusé',
+      tone: 'danger',
+    },
+    waiting_gps_permission: {
+      sw: 'Inasubiri ruhusa ya GPS ya simu',
+      en: 'Waiting for GPS permission',
+      fr: 'En attente de l’autorisation GPS',
+      tone: 'warning',
+    },
+    live_active: {
+      sw: 'Ufuatiliaji wa moja kwa moja unaendelea',
+      en: 'Live tracking active',
+      fr: 'Suivi en direct actif',
+      tone: 'success',
+    },
+    gps_unavailable: {
+      sw: 'Ishara ya GPS haipatikani',
+      en: 'GPS signal unavailable',
+      fr: 'Signal GPS indisponible',
+      tone: 'danger',
+    },
+    update_delayed: {
+      sw: 'Taarifa za eneo zimechelewa',
+      en: 'Location update delayed',
+      fr: 'Mise à jour de position retardée',
+      tone: 'warning',
+    },
+    paused: {
+      sw: 'Ufuatiliaji umesitishwa kwa muda',
+      en: 'Tracking paused',
+      fr: 'Suivi en pause',
+      tone: 'neutral',
+    },
+    revoked: {
+      sw: 'Ruhusa ya ufuatiliaji imeondolewa',
+      en: 'Tracking revoked',
+      fr: 'Suivi révoqué',
+      tone: 'danger',
+    },
+    delivered: {
+      sw: 'Mzigo umefika',
+      en: 'Shipment delivered',
+      fr: 'Expédition livrée',
+      tone: 'success',
+    },
+    stopped: {
+      sw: 'Ufuatiliaji umesimama',
+      en: 'Tracking stopped',
+      fr: 'Suivi arrêté',
+      tone: 'neutral',
+    },
+  };
+  const row = table[status];
+  const label = norm === 'en' ? row.en : norm === 'fr' ? row.fr : row.sw;
+  return { label, tone: row.tone };
+}
+
+/**
+ * Pure visual easing helper used solely to animate a marker between two genuine
+ * GPS coordinates received from Firestore. Never persists synthetic waypoints.
+ */
+export function interpolateLatLng(
+  from: { lat: number; lng: number },
+  to: { lat: number; lng: number },
+  rawProgress: number,
+): { lat: number; lng: number } {
+  const t = Math.max(0, Math.min(1, Number.isFinite(rawProgress) ? rawProgress : 1));
+  return {
+    lat: from.lat + (to.lat - from.lat) * t,
+    lng: from.lng + (to.lng - from.lng) * t,
+  };
+}
+
 export function getDriverConsentLocaleCopy(language?: SupportedLanguage | string) {
   const norm = String(language || 'sw').toLowerCase().slice(0, 2);
   if (norm === 'en') {
@@ -260,9 +469,19 @@ export function getDriverConsentLocaleCopy(language?: SupportedLanguage | string
       title: 'GPS Location Sharing Request',
       message:
         'Welcome to NEXORA TRACK. The shipment owner requests permission to use your GPS location to track this trip. Your location will only be visible to authorized people while this trip is active. You can stop sharing your location at any time. If you decline, the trip will continue to be tracked through shipment milestone updates without GPS.',
-      acceptBtn: 'I AGREE TO SHARE GPS',
+      acceptBtn: 'ACCEPT TRACKING',
       declineBtn: 'DECLINE',
       stopBtn: 'Stop Sharing Location',
+      ownerLabel: 'Shipment Owner / Business',
+      reasonLabel: 'Tracking Purpose',
+      reasonBody: 'Real-time route visibility, safety monitoring, and accurate delivery ETA for this assigned shipment only.',
+      durationLabel: 'Expected Tracking Duration',
+      durationUntilDelivery: 'Active until this shipment is delivered, cancelled, or you revoke consent.',
+      requestSentLabel: 'Tracking request received',
+      requestExpiredNotice:
+        'This tracking request has expired. Contact the shipment owner to send a new request if live GPS is still needed.',
+      permissionRecoveryNotice:
+        'Open your browser or phone Settings → Site permissions / App permissions → Location → Allow for NEXORA MAX, then tap Start Delivery again.',
       whoCanViewTitle: 'Who can see your location & why',
       whoCanViewBody:
         'Only the shipment owner, authorized dispatchers, and you can view precise coordinates during this active trip for delivery safety and ETA. Public tracking links do not show your precise GPS coordinates by default.',
@@ -278,9 +497,19 @@ export function getDriverConsentLocaleCopy(language?: SupportedLanguage | string
       title: 'Demande de partage de position GPS',
       message:
         "Bienvenue sur NEXORA TRACK. Le propriétaire de l'expédition demande l'autorisation d'utiliser votre position GPS pour suivre ce trajet. Votre position sera visible uniquement par les personnes autorisées pendant le trajet actif. Vous pouvez arrêter le partage à tout moment. Si vous refusez, le trajet continuera d'être suivi via les étapes de livraison sans GPS.",
-      acceptBtn: 'J’ACCEPTE DE PARTAGER LE GPS',
+      acceptBtn: 'ACCEPTER LE SUIVI',
       declineBtn: 'REFUSER',
       stopBtn: 'Arrêter le partage de position',
+      ownerLabel: 'Propriétaire / Entreprise',
+      reasonLabel: 'Motif du suivi',
+      reasonBody: 'Visibilité du trajet en temps réel, sécurité et estimation d’arrivée (ETA) pour cette expédition uniquement.',
+      durationLabel: 'Durée prévue du suivi',
+      durationUntilDelivery: 'Actif jusqu’à la livraison, l’annulation ou le retrait de votre consentement.',
+      requestSentLabel: 'Demande de suivi reçue',
+      requestExpiredNotice:
+        'Cette demande de suivi a expiré. Contactez le propriétaire de l’expédition pour une nouvelle demande.',
+      permissionRecoveryNotice:
+        'Ouvrez les Paramètres du navigateur / téléphone → Autorisations → Localisation → Autoriser NEXORA MAX, puis relancez.',
       whoCanViewTitle: 'Qui peut voir votre position et pourquoi',
       whoCanViewBody:
         "Seuls le propriétaire de l'expédition, les répartiteurs autorisés et vous-même pouvez voir les coordonnées précises pendant ce trajet actif. Les liens de suivi publics n'affichent pas vos coordonnées GPS précises par défaut.",
@@ -296,9 +525,19 @@ export function getDriverConsentLocaleCopy(language?: SupportedLanguage | string
     title: 'Ombi la Ruhusa ya GPS',
     message:
       'Karibu NEXORA TRACK. Mmiliki wa mzigo anaomba ruhusa ya kutumia eneo lako la GPS kufuatilia safari hii. Eneo lako litaonekana kwa watu walioidhinishwa pekee wakati safari hii inaendelea. Unaweza kusitisha kushiriki eneo wakati wowote. Ukikataa, safari itaendelea kufuatiliwa kupitia taarifa za hatua za mzigo bila GPS.',
-    acceptBtn: 'NAKUBALI KUSHIRIKI GPS',
-    declineBtn: 'NAKATA',
+    acceptBtn: 'KUBALI UFUATILIAJI',
+    declineBtn: 'KATAA',
     stopBtn: 'Sitisha Kushiriki Eneo (Stop Sharing Location)',
+    ownerLabel: 'Mmiliki wa Mzigo / Biashara',
+    reasonLabel: 'Sababu ya Ufuatiliaji',
+    reasonBody: 'Kuona mwenendo wa safari moja kwa moja, usalama wa mzigo, na makadirio sahihi ya muda wa kufika (ETA) kwa mzigo huu pekee.',
+    durationLabel: 'Muda Unaotarajiwa wa Ufuatiliaji',
+    durationUntilDelivery: 'Utadumu hadi mzigo ukabidhiwe, ughairiwe, au utakapositisha ruhusa yako.',
+    requestSentLabel: 'Ombi la ufuatiliaji limepokelewa',
+    requestExpiredNotice:
+      'Muda wa ombi hili la ufuatiliaji umeisha. Wasiliana na mmiliki wa mzigo atume ombi jipya iwapo GPS bado inahitajika.',
+    permissionRecoveryNotice:
+      'Fungua Mipangilio (Settings) ya kivinjari au simu → Ruhusa (Permissions) → Eneo (Location) → Ruhusu NEXORA MAX, kisha bonyeza Anza Safari tena.',
     whoCanViewTitle: 'Nani anaweza kuona eneo lako na kwa nini',
     whoCanViewBody:
       'Mmiliki wa mzigo, mratibu aliyeidhinishwa na wewe pekee mnaweza kuona eneo sahihi wakati safari inaendelea kwa usalama na makadirio ya kufika (ETA). Link ya ufuatiliaji ya umma haionyeshi eneo lako sahihi la GPS kwa chaguomsingi.',

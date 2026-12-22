@@ -32,6 +32,10 @@ function buildRouteWithBusiness(rawRoute, businessId) {
   try {
     const u = new URL(safeBase, self.location.origin);
     if (u.origin !== self.location.origin) return '/notifications';
+    // Driver consent deep-links use /driver?shipment=...&consent=1 directly without workspace switching
+    if (u.pathname === '/driver') {
+      return u.pathname + u.search + u.hash;
+    }
     if (!u.searchParams.get('businessId')) {
       u.searchParams.set('businessId', businessId);
     }
@@ -49,27 +53,31 @@ messaging.onBackgroundMessage(function (payload) {
   }
 
   const data = (payload && payload.data) || {};
+  const isDriverConsentReq = data.category === 'driver_gps_consent_request';
   const title = data.title || 'NEXORA MAX';
   const body = data.body || 'You have a new update in your NEXORA MAX workspace.';
   const businessId = data.businessId || '';
   const rawRoute = data.route || (payload && payload.fcmOptions && payload.fcmOptions.link) || '/notifications';
   const targetRoute = buildRouteWithBusiness(rawRoute, businessId);
   const tag =
-    data.notificationId
-      ? 'nexora_' + data.notificationId
-      : data.category
-        ? 'nexora_' + data.category
-        : 'nexora-push-update';
+    isDriverConsentReq && data.shipmentId
+      ? 'nexora_consent_' + data.shipmentId
+      : data.notificationId
+        ? 'nexora_' + data.notificationId
+        : data.category
+          ? 'nexora_' + data.category
+          : 'nexora-push-update';
   const icon = data.icon || '/pwa-192x192.png';
 
   return clients
     .matchAll({ type: 'window', includeUncontrolled: true })
     .then(function (clientList) {
       const hasFocusedClient = clientList.some(function (client) {
-        return client.focused === true || client.visibilityState === 'visible';
+        return client.focused === true && client.visibilityState === 'visible';
       });
       // Avoid duplicate notification if the app is actively focused in foreground
-      if (hasFocusedClient) {
+      // (Always surface driver GPS consent requests if window isn't focused)
+      if (hasFocusedClient && !isDriverConsentReq) {
         return undefined;
       }
       return self.registration.showNotification(title, {
@@ -77,14 +85,15 @@ messaging.onBackgroundMessage(function (payload) {
         icon,
         badge: icon,
         tag,
-        renotify: false,
+        renotify: isDriverConsentReq,
         data: {
           route: targetRoute,
           businessId,
+          shipmentId: data.shipmentId || '',
           notificationId: data.notificationId || '',
           category: data.category || 'business',
         },
-        requireInteraction: false,
+        requireInteraction: isDriverConsentReq,
       });
     });
 });

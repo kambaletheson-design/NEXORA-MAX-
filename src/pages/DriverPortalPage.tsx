@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  Bell,
   CheckCircle2,
   Clock,
   Copy,
@@ -26,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { db } from '../lib/firebase';
 import { useOffline } from '../contexts/OfflineContext';
 import { ConnectionStatusBadge } from '../components/offline/ConnectionStatusBadge';
 import { OfflineSyncDrawer } from '../components/offline/OfflineSyncDrawer';
@@ -36,15 +39,21 @@ import {
   acceptAssignedShipmentAtomic,
   completeProofOfDeliveryAtomic,
   createTrackedShipmentAtomic,
+  type DriverConsentNotification,
+  markDriverNotificationResponded,
   respondToDriverGpsConsentAtomic,
   startAssignedDeliveryAtomic,
   subscribeDriverAssignedShipments,
   subscribeDriverAssignments,
+  subscribeDriverConsentNotifications,
   subscribeDriverShipmentEvents,
   transitionShipmentStatusAtomic,
 } from '../services/nexoraTrackService';
 import {
+  deriveTrackingDisplayStatus,
   getDriverConsentLocaleCopy,
+  getTrackingDisplayStatusLabel,
+  isDriverConsentRequestExpired,
   MANUAL_PROGRESS_MILESTONES,
   resolveEffectiveDriverConsentStatus,
 } from '../../shared/driverGpsConsent';
@@ -113,11 +122,18 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
   } = useAuth();
   const { setDrawerOpen } = useOffline();
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  const consentCardRef = useRef<HTMLDivElement | null>(null);
   const [assignedShipments, setAssignedShipments] = useState<Shipment[]>([]);
   const [assignments, setAssignments] = useState<DeliveryAssignment[]>([]);
+  const [driverNotifications, setDriverNotifications] = useState<DriverConsentNotification[]>([]);
   const [driverTrips, setDriverTrips] = useState<VehicleTrip[]>([]);
   const [events, setEvents] = useState<ShipmentEvent[]>([]);
+  const [driverRouteHistory, setDriverRouteHistory] = useState<
+    Array<{ lat: number; lng: number; timestampUtc?: string }>
+  >([]);
   const [loading, setLoading] = useState(true);
+  const [highlightConsentCard, setHighlightConsentCard] = useState(false);
 
   const [viewFilter, setViewFilter] = useState<'active' | 'completed'>('active');
   const [searchQuery, setSearchQuery] = useState('');
@@ -175,6 +191,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     const u2 = subscribeDriverAssignments(actorUid, actorEmail, setAssignments);
     const u3 = subscribeDriverShipmentEvents(actorUid, actorEmail, setEvents);
     const u4 = subscribeDriverTrips(actorUid, actorEmail, setDriverTrips);
+    const u5 = subscribeDriverConsentNotifications(actorUid, actorEmail, setDriverNotifications);
 
     const timeout = window.setTimeout(() => setLoading(false), 1200);
     return () => {
@@ -183,8 +200,34 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
       u2();
       u3();
       u4();
+      u5();
     };
   }, [actorUid, actorEmail]);
+
+  // Deep-link handler: tapping a driver push/in-app notification opens the exact shipment consent screen
+  const deepLinkShipmentParam = searchParams.get('shipment') || '';
+  const deepLinkTrackParam = searchParams.get('track') || '';
+  const deepLinkConsentParam = searchParams.get('consent') === '1';
+
+  useEffect(() => {
+    if ((!deepLinkShipmentParam && !deepLinkTrackParam) || assignedShipments.length === 0) return;
+    const target = assignedShipments.find(
+      (s) =>
+        (deepLinkShipmentParam && s.id === deepLinkShipmentParam) ||
+        (deepLinkTrackParam &&
+          s.trackingCode.trim().toUpperCase() === deepLinkTrackParam.trim().toUpperCase()),
+    );
+    if (!target) return;
+    setSelectedShipmentId(target.id);
+    setViewFilter(isTerminalShipmentStatus(target.status) ? 'completed' : 'active');
+    if (deepLinkConsentParam) {
+      setHighlightConsentCard(true);
+      window.setTimeout(() => {
+        consentCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 180);
+      window.setTimeout(() => setHighlightConsentCard(false), 4500);
+    }
+  }, [deepLinkShipmentParam, deepLinkTrackParam, deepLinkConsentParam, assignedShipments]);
 
   const gpsTracker = useDriverLiveGps({
     actorUid,
@@ -224,6 +267,79 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     setActionError(null);
     setActionSuccess(null);
   }, [selectedShipment?.id]);
+
+  // Real-time travelled route trail for the driver's selected shipment (only when consented)
+  useEffect(() => {
+    const sh = selectedShipment;
+    if (!actorUid || !sh?.id || !sh.businessId || !sh.gpsConsentGranted) {
+      setDriverRouteHistory([]);
+      return;
+    }
+    const emailLower = actorEmail.toLowerCase();
+    const isOwner = sh.ownerId === actorUid;
+    const isDriverByUid = sh.assignedDriverUid === actorUid;
+    const isDriverByEmail = Boolean(emailLower && sh.assignedDriverEmail?.toLowerCase() === emailLower);
+    if (!isOwner && !isDriverByUid && !isDriverByEmail) {
+      setDriverRouteHistory([]);
+      return;
+    }
+
+    const constraints = [
+      where('businessId', '==', sh.businessId),
+      where('shipmentId', '==', sh.id),
+    ];
+    if (isOwner) {
+      constraints.push(where('ownerId', '==', actorUid));
+    } else if (isDriverByUid) {
+      constraints.push(where('assignedDriverUid', '==', actorUid));
+    } else {
+      constraints.push(where('assignedDriverEmail', '==', emailLower));
+    }
+
+    const q = query(collection(db, 'delivery_tracking_logs'), ...constraints, limit(150));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const pts: Array<{ lat: number; lng: number; timestampUtc?: string }> = [];
+        snap.docs.forEach((d) => {
+          const log = d.data() as {
+            consentGranted?: boolean;
+            latitude?: number;
+            longitude?: number;
+            consentTimestamp?: string;
+          };
+          if (
+            log.consentGranted === true &&
+            typeof log.latitude === 'number' &&
+            typeof log.longitude === 'number' &&
+            Number.isFinite(log.latitude) &&
+            Number.isFinite(log.longitude) &&
+            !(Math.abs(log.latitude) < 0.0001 && Math.abs(log.longitude) < 0.0001)
+          ) {
+            pts.push({
+              lat: log.latitude,
+              lng: log.longitude,
+              timestampUtc: log.consentTimestamp || '',
+            });
+          }
+        });
+        pts.sort((a, b) => (a.timestampUtc || '').localeCompare(b.timestampUtc || ''));
+        setDriverRouteHistory(pts);
+      },
+      () => {
+        setDriverRouteHistory([]);
+      },
+    );
+  }, [
+    actorUid,
+    actorEmail,
+    selectedShipment?.id,
+    selectedShipment?.businessId,
+    selectedShipment?.ownerId,
+    selectedShipment?.assignedDriverUid,
+    selectedShipment?.assignedDriverEmail,
+    selectedShipment?.gpsConsentGranted,
+  ]);
 
   // Forward verified heartbeat ping to backend gateway during active consented driver watch
   useEffect(() => {
@@ -572,6 +688,12 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
         actorEmail,
         actorName,
       });
+      const matchingNotifs = driverNotifications.filter(
+        (n) => n.shipmentId === selectedShipment.id && (!n.respondedStatus || decision === 'revoked'),
+      );
+      await Promise.all(
+        matchingNotifs.map((n) => markDriverNotificationResponded(n.id, decision)),
+      );
       if (decision === 'revoked') {
         await revokeTrackingAccessApi({
           businessId: selectedShipment.businessId,
@@ -738,69 +860,87 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
     }
   };
 
-  const gpsStateBadge = () => {
-    const activeForThis =
-      selectedShipment && gpsTracker.activeShipmentId === selectedShipment.id;
-    const state = activeForThis ? gpsTracker.state : 'idle';
+  const selectedConsentNotification = useMemo(() => {
+    if (!selectedShipment) return null;
+    return (
+      driverNotifications.find(
+        (n) => n.shipmentId === selectedShipment.id && n.category === 'driver_gps_consent_request',
+      ) || null
+    );
+  }, [driverNotifications, selectedShipment]);
 
-    if (gpsTracker.queuedCount > 0 && !isOnline) {
+  const pendingDriverNotifications = useMemo(() => {
+    return driverNotifications.filter((n) => {
+      if (n.respondedStatus) return false;
+      const sh = assignedShipments.find((s) => s.id === n.shipmentId);
+      if (!sh || isTerminalShipmentStatus(sh.status)) return false;
+      return resolveEffectiveDriverConsentStatus(sh) === 'pending';
+    });
+  }, [driverNotifications, assignedShipments]);
+
+  const selectedConsentExpired = useMemo(() => {
+    if (!selectedShipment) return false;
+    if (resolveEffectiveDriverConsentStatus(selectedShipment) !== 'pending') return false;
+    if (selectedConsentNotification?.expiresAtIso) {
+      const expMs = Date.parse(selectedConsentNotification.expiresAtIso);
+      if (!Number.isNaN(expMs) && Date.now() > expMs) return true;
+    }
+    const rawRequestedAt =
+      typeof selectedShipment.updatedAt === 'string'
+        ? selectedShipment.updatedAt
+        : typeof selectedShipment.createdAtIso === 'string'
+          ? selectedShipment.createdAtIso
+          : typeof selectedShipment.createdAt === 'string'
+            ? selectedShipment.createdAt
+            : null;
+    return isDriverConsentRequestExpired(rawRequestedAt);
+  }, [selectedShipment, selectedConsentNotification]);
+
+  const gpsStateBadge = () => {
+    if (!selectedShipment) {
+      return {
+        label: t('driverPortal.statusIdle'),
+        cls: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700',
+      };
+    }
+    const activeForThis = gpsTracker.activeShipmentId === selectedShipment.id;
+    if (gpsTracker.queuedCount > 0 && !isOnline && activeForThis) {
       return {
         label: t('driverPortal.statusOffline', { count: gpsTracker.queuedCount }),
         cls: 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
       };
     }
-    if (
-      Boolean(selectedShipment?.liveGpsEnabled) &&
-      !isTerminalShipmentStatus(selectedShipment?.status || 'pending') &&
-      ((!gpsSignal.isLive && (gpsSignal.reason === 'stale' || gpsSignal.reason === 'missing')) ||
-        (typeof selectedShipment?.gpsAccuracyMeters === 'number' &&
-          selectedShipment.gpsAccuracyMeters > 250))
-    ) {
-      return {
-        label: t('logistics.nx.gpsSignalLostBadge'),
-        cls: 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800',
-      };
-    }
-    if (state === 'active') {
-      return {
-        label: t('driverPortal.statusActive'),
-        cls: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
-      };
-    }
-    if (!activeForThis && selectedShipment?.liveGpsEnabled && !isTerminalShipmentStatus(selectedShipment.status)) {
-      return {
-        label: t('driverPortal.statusRemoteResume'),
-        cls: 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800',
-      };
-    }
-    if (state === 'requesting') {
-      return {
-        label: t('driverPortal.statusRequesting'),
-        cls: 'bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 border-teal-200 dark:border-teal-800',
-      };
-    }
-    if (state === 'denied') {
-      return {
-        label: t('driverPortal.statusDenied'),
-        cls: 'bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800',
-      };
-    }
-    if (state === 'unavailable') {
-      return {
-        label: t('driverPortal.statusUnavailable'),
-        cls: 'bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800',
-      };
-    }
-    if (state === 'paused') {
-      return {
-        label: t('driverPortal.statusPaused'),
-        cls: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700',
-      };
-    }
-    return {
-      label: t('driverPortal.statusIdle'),
-      cls: 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700',
-    };
+    const hasCoords =
+      (typeof selectedShipment.currentLat === 'number' &&
+        typeof selectedShipment.currentLng === 'number') ||
+      (activeForThis && gpsTracker.lastCoords !== null);
+    const derived = deriveTrackingDisplayStatus({
+      shipmentStatus: selectedShipment.status,
+      driverConsentStatus: selectedShipment.driverConsentStatus,
+      gpsConsentGranted: selectedShipment.gpsConsentGranted,
+      liveGpsEnabled: selectedShipment.liveGpsEnabled || activeForThis,
+      trackingSessionStatus: selectedShipment.trackingSessionStatus,
+      hasAssignedDriver: Boolean(selectedShipment.assignedDriverUid || selectedShipment.assignedDriverEmail),
+      consentRequestSent: Boolean(selectedConsentNotification),
+      consentRequestExpired: selectedConsentExpired,
+      browserPermissionState: gpsTracker.browserPermissionState,
+      localTrackerState: activeForThis ? gpsTracker.state : 'idle',
+      isGpsSignalFresh: gpsSignal.isLive,
+      hasCurrentCoords: hasCoords,
+      lastGpsUpdateAt: gpsTracker.lastSentAtIso || selectedShipment.lastGpsUpdateAt,
+    });
+    const info = getTrackingDisplayStatusLabel(derived, i18n.language);
+    const toneCls =
+      info.tone === 'success'
+        ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+        : info.tone === 'warning'
+          ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+          : info.tone === 'danger'
+            ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+            : info.tone === 'info'
+              ? 'bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 border-teal-200 dark:border-teal-800'
+              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+    return { label: info.label, cls: toneCls };
   };
 
   const badge = gpsStateBadge();
@@ -974,6 +1114,39 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
           </div>
         )}
 
+        {/* Pending Driver GPS Consent Requests Banner */}
+        {pendingDriverNotifications.length > 0 && (
+          <div className="bg-teal-50 dark:bg-teal-950/40 border border-teal-300 dark:border-teal-800 rounded-xl p-3.5 space-y-2 text-xs">
+            <div className="flex items-center gap-2 font-bold text-teal-900 dark:text-teal-200">
+              <Bell className="w-4 h-4 text-teal-600 shrink-0" />
+              <span>
+                {getDriverConsentLocaleCopy(i18n.language).requestSentLabel} ({pendingDriverNotifications.length})
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {pendingDriverNotifications.slice(0, 4).map((n) => (
+                <button
+                  key={n.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedShipmentId(n.shipmentId);
+                    setViewFilter('active');
+                    setSearchParams({ shipment: n.shipmentId, consent: '1' }, { replace: true });
+                    setHighlightConsentCard(true);
+                    window.setTimeout(() => {
+                      consentCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }, 120);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg bg-white dark:bg-slate-900 border border-teal-300 dark:border-teal-700 font-medium text-teal-900 dark:text-teal-100 hover:bg-teal-100/60 dark:hover:bg-teal-900/40"
+                >
+                  <span className="font-mono font-bold">{n.trackingCode}</span>
+                  <span className="text-slate-500">· {n.ownerBusinessName || n.route}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Assigned Vehicle Trips Strip */}
         {driverTrips.length > 0 && (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
@@ -1104,7 +1277,18 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                 const stMeta = getStatusMeta(s.status);
                 const stLabel = getLocalizedStatusLabel(stMeta, i18n.language);
                 const isSelected = selectedShipment?.id === s.id;
-                const isLive = gpsTracker.activeShipmentId === s.id || s.liveGpsEnabled;
+                const rowGps = evaluateGpsSignal({
+                  liveGpsEnabled: s.liveGpsEnabled || gpsTracker.activeShipmentId === s.id,
+                  gpsConsentGranted: s.gpsConsentGranted || gpsTracker.activeShipmentId === s.id,
+                  lastGpsUpdateAt:
+                    gpsTracker.activeShipmentId === s.id && gpsTracker.lastSentAtIso
+                      ? gpsTracker.lastSentAtIso
+                      : s.lastGpsUpdateAt,
+                  hasCurrentCoords:
+                    (typeof s.currentLat === 'number' && typeof s.currentLng === 'number') ||
+                    (gpsTracker.activeShipmentId === s.id && gpsTracker.lastCoords !== null),
+                  staleThresholdSec: DEFAULT_GPS_STALE_THRESHOLD_SEC,
+                });
                 return (
                   <button
                     key={s.id}
@@ -1129,7 +1313,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                     </p>
                     <div className="flex items-center justify-between gap-2 mt-1.5 text-[11px] text-slate-500">
                       <span className="truncate">{s.cargoDescription}</span>
-                      {isLive && !isTerminalShipmentStatus(s.status) && (
+                      {rowGps.isLive && !isTerminalShipmentStatus(s.status) && (
                         <span className="inline-flex items-center gap-1 font-mono text-emerald-700 dark:text-emerald-400 font-semibold shrink-0">
                           <Radio className="w-3 h-3" />
                           LIVE
@@ -1273,7 +1457,14 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                     return (
                     <>
                       {/* Driver GPS Consent & Privacy Card */}
-                      <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+                      <div
+                        ref={consentCardRef}
+                        className={`p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border space-y-3 text-xs transition-all ${
+                          highlightConsentCard
+                            ? 'border-teal-500 ring-2 ring-teal-500/40'
+                            : 'border-slate-200 dark:border-slate-800'
+                        }`}
+                      >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 font-display font-bold text-sm text-[#101B35] dark:text-white">
                             <ShieldCheck className="w-4 h-4 text-teal-600 shrink-0" />
@@ -1295,6 +1486,36 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                         <p className="text-slate-700 dark:text-slate-200 leading-relaxed text-[13px]">
                           {consentCopy.message}
                         </p>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-0.5">
+                            <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">
+                              {consentCopy.ownerLabel}
+                            </p>
+                            <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100 truncate">
+                              {selectedConsentNotification?.ownerBusinessName ||
+                                selectedShipment.senderName ||
+                                activeBusiness?.name ||
+                                selectedShipment.trackingCode}
+                            </p>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-0.5">
+                            <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">
+                              {consentCopy.reasonLabel}
+                            </p>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                              {selectedConsentNotification?.reason || consentCopy.reasonBody}
+                            </p>
+                          </div>
+                          <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-0.5">
+                            <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">
+                              {consentCopy.durationLabel}
+                            </p>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                              {selectedConsentNotification?.expectedDuration || consentCopy.durationUntilDelivery}
+                            </p>
+                          </div>
+                        </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-1">
@@ -1318,10 +1539,19 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                           </div>
                         </div>
 
+                        {selectedConsentExpired && (
+                          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-300 text-[11px] flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                            <span>{consentCopy.requestExpiredNotice}</span>
+                          </div>
+                        )}
+
                         {(gpsTracker.browserPermissionState === 'denied' || gpsTracker.state === 'denied') && (
                           <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-300 text-[11px] flex items-start gap-2">
                             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                            <span>{t('logistics.gpsDenied')} {consentCopy.manualModeNotice}</span>
+                            <span>
+                              {t('logistics.gpsDenied')} {consentCopy.permissionRecoveryNotice} {consentCopy.manualModeNotice}
+                            </span>
                           </div>
                         )}
 
@@ -1564,6 +1794,7 @@ export function DriverPortalPage({ standalone = false }: DriverPortalPageProps) 
                         }
                         defaultZoom={7}
                         language={i18n.language}
+                        routeHistory={driverRouteHistory}
                         onRouteComputed={setGoogleRouteInfo}
                         className="w-full h-full"
                       />

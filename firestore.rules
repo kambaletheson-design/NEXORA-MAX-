@@ -158,6 +158,18 @@ service cloud.firestore {
       return isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
     }
 
+    function canDelUser() {
+      return isVerifiedUser() && (existing().userId == request.auth.uid || isAdminCore());
+    }
+
+    function tsNow() {
+      return incoming().createdAt == request.time && incoming().updatedAt == request.time;
+    }
+
+    function tsKeep() {
+      return incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+    }
+
     function isNum(v) {
       return (v is int || v is float) && v >= 0 && v <= 1000000000000;
     }
@@ -365,7 +377,7 @@ service cloud.firestore {
         && isValidUserPublic(incoming(), userId)
         && incoming().get('accountStatus', 'active') == 'active'
         && (!('lastLoginAt' in incoming()) || incoming().lastLoginAt == request.time)
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && isValidUserPublic(incoming(), userId)
         && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -405,7 +417,7 @@ service cloud.firestore {
         && incoming().eventType in ['login', 'session_resumed', 'mfa_verified', 'logout']
         && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
+      allow delete: if canBizDelete();
     }
 
     match /businesses/{businessId} {
@@ -415,13 +427,13 @@ service cloud.firestore {
         && incoming().ownerId == request.auth.uid
         && incoming().subscriptionPlan == 'free'
         && incoming().subscriptionStatus == 'active'
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasMemberPerm(businessId, 'settings'))
           && incoming().id == existing().id && incoming().ownerId == existing().ownerId
           && incoming().subscriptionPlan == existing().subscriptionPlan && incoming().subscriptionStatus == existing().subscriptionStatus
-          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && tsKeep()
           && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 120
           && isSupportedCurrency(incoming().currency)
           && incoming().get('status', 'active') in ['active', 'inactive', 'archived']
@@ -468,14 +480,14 @@ service cloud.firestore {
         && incoming().status in ['active', 'suspended']
         && isValidMemberPermissions(incoming().permissions)
         && matchesBusinessOwner(incoming())
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && tsNow()
         && (incoming().ownerId == request.auth.uid || isAdminCore() || canJoinViaInvite(incoming()));
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
           && incoming().id == existing().id && incoming().businessId == existing().businessId
           && incoming().ownerId == existing().ownerId && incoming().memberUid == existing().memberUid
-          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && tsKeep()
           && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
           && incoming().status in ['active', 'suspended'] && isValidMemberPermissions(incoming().permissions)
           && diffOnly(['memberName', 'role', 'permissions', 'status', 'businessName', 'updatedAt'])
@@ -493,13 +505,13 @@ service cloud.firestore {
         && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
         && isValidMemberPermissions(incoming().permissions)
         && matchesBusinessOwner(incoming()) && incoming().invitedBy == request.auth.uid && incoming().status == 'pending'
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && tsNow()
         && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'settings') || isAdminCore());
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
           && incoming().id == existing().id && incoming().businessId == existing().businessId
-          && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().ownerId == existing().ownerId && tsKeep()
           && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
           && incoming().status in ['pending', 'accepted', 'revoked'] && isValidMemberPermissions(incoming().permissions)
           && diffOnly(['status', 'role', 'permissions', 'memberName', 'updatedAt'])
@@ -510,7 +522,7 @@ service cloud.firestore {
           && incoming().acceptedUid == request.auth.uid
           && incoming().id == existing().id && incoming().businessId == existing().businessId
           && incoming().ownerId == existing().ownerId && incoming().role == existing().role
-          && incoming().permissions == existing().permissions && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().permissions == existing().permissions && tsKeep()
           && diffOnly(['status', 'acceptedUid', 'acceptedAt', 'updatedAt'])
         )
       );
@@ -581,7 +593,7 @@ service cloud.firestore {
         && isNum(incoming().remainingBalance) && incoming().remainingBalance <= incoming().originalAmount
         && incoming().status in ['new', 'pending', 'due_soon', 'overdue', 'partial', 'paid']
         && matchesBusinessOwner(incoming()) && incoming().createdBy == request.auth.uid
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && tsNow()
         && (incoming().ownerId == request.auth.uid || hasDebtMemberPerm(incoming().businessId, false));
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
@@ -964,7 +976,7 @@ service cloud.firestore {
         && incoming().reviewerName is string && incoming().reviewerName.size() >= 1 && incoming().reviewerName.size() <= 120
         && incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5
         && incoming().comment is string && incoming().comment.size() <= 1000
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && isNotSuspended()
         && existing().reviewerUid == request.auth.uid
         && diffOnly(['rating', 'comment', 'updatedAt'])
@@ -1024,7 +1036,7 @@ service cloud.firestore {
         && incoming().lastMessagePreview is string && incoming().lastMessagePreview.size() <= 200
         && incoming().lastMessageAtIso is string && incoming().lastMessageAtIso.size() <= 40
         && (!('businessId' in incoming()) || isValidId(incoming().businessId))
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser()
         && existing().ownerId == request.auth.uid
         && incoming().ownerId == existing().ownerId
@@ -1035,7 +1047,7 @@ service cloud.firestore {
         && incoming().lastMessagePreview is string && incoming().lastMessagePreview.size() <= 200
         && incoming().messageCount is int && incoming().messageCount >= 0 && incoming().messageCount <= 5000
         && diffOnly(['title', 'language', 'messageCount', 'lastMessagePreview', 'lastMessageAtIso', 'updatedAt']);
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
+      allow delete: if canBizDelete();
 
       match /messages/{messageId} {
         allow read: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdminCore());
@@ -1052,7 +1064,7 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && getAfter(/databases/$(database)/documents/ai_conversations/$(conversationId)).data.ownerId == request.auth.uid;
         allow update: if false;
-        allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
+        allow delete: if canBizDelete();
       }
     }
 
@@ -1074,7 +1086,7 @@ service cloud.firestore {
         && incoming().userId == userId && incoming().ownerId == userId
         && (!('businessId' in incoming()) || isValidId(incoming().businessId))
         && isValidAiChatMsgs(incoming())
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && isOwner(userId)
         && existing().ownerId == userId && incoming().userId == userId
         && incoming().ownerId == userId && incoming().createdAt == existing().createdAt
@@ -1105,14 +1117,14 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /community_profiles/{userId} {
       allow read: if isSignedIn();
-      allow create: if isVerifiedUser() && isOwner(userId) && incoming().uid == userId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isVerifiedUser() && isOwner(userId) && incoming().uid == userId && tsNow();
       allow update: if isVerifiedUser() && (isAdminCore() || (isOwner(userId) && incoming().uid == existing().uid && incoming().updatedAt == request.time));
       allow delete: if isVerifiedUser() && (isOwner(userId) || isAdminCore());
     }
 
     match /community_posts/{postId} {
       allow get, list: if isSignedIn();
-      allow create: if isVerifiedUser() && isNotSuspended() && incoming().id == postId && incoming().authorUid == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isVerifiedUser() && isNotSuspended() && incoming().id == postId && incoming().authorUid == request.auth.uid && tsNow();
       allow update: if isVerifiedUser() && (isAdminCore() || (incoming().authorUid == existing().authorUid && (existing().authorUid == request.auth.uid || isCounterStep('likesCount', true) || isCounterStep('commentsCount', true) || isCounterStep('sharesCount', false))));
       allow delete: if isVerifiedUser() && (existing().authorUid == request.auth.uid || isAdminCore());
     }
@@ -1126,14 +1138,14 @@ service cloud.firestore {
 
     match /community_comments/{commentId} {
       allow get, list: if isSignedIn();
-      allow create: if isVerifiedUser() && isNotSuspended() && incoming().id == commentId && incoming().authorUid == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isVerifiedUser() && isNotSuspended() && incoming().id == commentId && incoming().authorUid == request.auth.uid && tsNow();
       allow update: if isVerifiedUser() && (isAdminCore() || (existing().authorUid == request.auth.uid && incoming().updatedAt == request.time));
       allow delete: if isVerifiedUser() && (existing().authorUid == request.auth.uid || isAdminCore());
     }
 
     match /community_groups/{groupId} {
       allow get, list: if isSignedIn();
-      allow create: if isVerifiedUser() && isNotSuspended() && incoming().id == groupId && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isVerifiedUser() && isNotSuspended() && incoming().id == groupId && incoming().createdBy == request.auth.uid && tsNow();
       allow update: if isVerifiedUser() && (isAdminCore() || (existing().createdBy == request.auth.uid && incoming().updatedAt == request.time) || isCounterStep('membersCount', true));
       allow delete: if isVerifiedUser() && (existing().createdBy == request.auth.uid || isAdminCore());
     }
@@ -1147,7 +1159,7 @@ service cloud.firestore {
 
     match /community_conversations/{conversationId} {
       allow read: if isSignedIn() && (request.auth.uid in resource.data.participants || isAdminCore());
-      allow create: if isVerifiedUser() && incoming().id == conversationId && incoming().participants is list && request.auth.uid in incoming().participants && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isVerifiedUser() && incoming().id == conversationId && incoming().participants is list && request.auth.uid in incoming().participants && tsNow();
       allow update: if isVerifiedUser() && (isAdminCore() || (request.auth.uid in existing().participants && incoming().participants == existing().participants && incoming().updatedAt == request.time));
       allow delete: if isAdmin();
     }
@@ -1196,8 +1208,8 @@ service cloud.firestore {
         && incoming().keys().hasOnly(['id', 'reporterUid', 'reporterName', 'targetType', 'targetId', 'targetAuthorUid', 'targetPreview', 'reason', 'details', 'status', 'moderatorNotes', 'createdAt', 'updatedAt'])
         && incoming().id == reportId && isValidId(reportId) && incoming().reporterUid == request.auth.uid && incoming().status == 'open'
         && incoming().targetType in ['post', 'comment', 'user'] && incoming().reason in ['spam', 'harassment', 'fraud', 'inappropriate', 'misinformation']
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && existing().status != 'resolved' && incoming().id == existing().id && incoming().reporterUid == existing().reporterUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+        && tsNow();
+      allow update: if isAdmin() && existing().status != 'resolved' && incoming().id == existing().id && incoming().reporterUid == existing().reporterUid && tsKeep();
       allow delete: if isAdmin();
     }
 
@@ -1213,16 +1225,16 @@ service cloud.firestore {
         && incoming().id == prefId && prefId == (incoming().ownerId + '_' + incoming().businessId) && isValidCompositeId(prefId)
         && isSupportedCurrency(incoming().currency) && incoming().enabled is bool && incoming().pushEnabled is bool
         && matchesBusinessOwner(incoming()) && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'reports'))
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'reports'))
-          && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId && tsKeep()
           && incoming().enabled is bool
           && diffOnly(notifPrefMutableKeys())
         )
       );
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
+      allow delete: if canBizDelete();
     }
 
     match /weekly_business_reports/{reportId} {
@@ -1233,7 +1245,7 @@ service cloud.firestore {
         && incoming().weekEndDate is string && incoming().weekEndDate.size() == 10
         && incoming().status in ['open', 'closed']
         && ((incoming().ownerId == request.auth.uid && isBusinessOwner(incoming().businessId)) || hasMemberPerm(incoming().businessId, 'reports'))
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser()
         && (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'reports') || isAdminCore())
         && incoming().id == existing().id && incoming().ownerId == existing().ownerId
@@ -1253,16 +1265,16 @@ service cloud.firestore {
         && isSupportedCurrency(incoming().currency)
         && incoming().generationSource in ['manual', 'auto_catchup', 'scheduled_cloud_function', 'scheduled_cron']
         && matchesBusinessOwner(incoming()) && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'reports'))
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'reports'))
           && incoming().id == existing().id && incoming().ownerId == existing().ownerId
           && incoming().businessId == existing().businessId && incoming().reportDate == existing().reportDate
-          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().keys().size() <= 40
+          && tsKeep() && incoming().keys().size() <= 40
         )
       );
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
+      allow delete: if canBizDelete();
     }
 
     function isDriverShipmentNotif(inc) {
@@ -1280,7 +1292,7 @@ service cloud.firestore {
         && incoming().category in ['daily_summary', 'sales_report', 'low_stock', 'stock_forecast', 'expense_alert', 'payment_alert', 'debt_alert', 'shipment_update', 'customer_debt', 'payable_debt', 'expiring_stock', 'sales_performance', 'expense_budget', 'upcoming_payment', 'business_report', 'key_activity', 'ai_insight', 'system_announcement']
         && incoming().severity in ['critical', 'warning', 'upcoming', 'info', 'success']
         && incoming().isRead is bool && incoming().pushDelivered is bool
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && tsNow()
         && (
           (matchesBusinessOwner(incoming()) && (incoming().ownerId == request.auth.uid || hasOpsMemberPerm(incoming().businessId)))
           || (isOwnTransporterWorkspace(incoming().businessId) && incoming().ownerId == request.auth.uid && incoming().category == 'shipment_update')
@@ -1290,11 +1302,48 @@ service cloud.firestore {
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasOpsMemberPerm(existing().businessId))
           && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId
-          && incoming().reportId == existing().reportId && incoming().reportDate == existing().reportDate && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().reportId == existing().reportId && incoming().reportDate == existing().reportDate && tsKeep()
           && diffOnly(['isRead', 'pushDelivered', 'status', 'resolvedAtIso', 'resolvedBy', 'title', 'message', 'severity', 'priority', 'reportPeriod', 'route', 'recommendedAction', 'aiExplanation', 'fingerprint', 'metricValue', 'currency', 'dueDate', 'businessName', 'relatedEntityType', 'relatedEntityId', 'updatedAt'])
         )
       );
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
+      allow delete: if canBizDelete();
+    }
+
+    function isValidDriverNotifShipment(inc) {
+      let s = get(/databases/$(database)/documents/shipments/$(inc.shipmentId)).data;
+      return exists(/databases/$(database)/documents/shipments/$(inc.shipmentId))
+        && !isTerminalStatus(s.status)
+        && inc.ownerId == s.ownerId
+        && inc.businessId == s.businessId
+        && (inc.ownerId == request.auth.uid || hasMemberPerm(inc.businessId, 'logistics') || isAdminCore());
+    }
+
+    match /driver_notifications/{notificationId} {
+      allow read: if isVerifiedUser() && (
+        isAdminCore()
+        || resource.data.ownerId == request.auth.uid
+        || hasMemberPerm(resource.data.businessId, 'logistics')
+        || matchesDriverIdentity(resource.data)
+      );
+      allow create: if isVerifiedUser()
+        && incoming().keys().hasAll(['id', 'ownerId', 'businessId', 'shipmentId', 'trackingCode', 'category', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'businessId', 'shipmentId', 'trackingCode', 'assignedDriverUid', 'assignedDriverEmail', 'driverName', 'ownerBusinessName', 'category', 'title', 'message', 'route', 'reason', 'expectedDuration', 'expiresAtIso', 'isRead', 'respondedStatus', 'respondedAtIso', 'pushDelivered', 'createdAt', 'updatedAt'])
+        && incoming().id == notificationId && isValidCompositeId(notificationId)
+        && incoming().category in ['driver_gps_consent_request', 'driver_shipment_assigned']
+        && incoming().isRead is bool && incoming().pushDelivered is bool
+        && ('assignedDriverUid' in incoming() || 'assignedDriverEmail' in incoming())
+        && tsNow()
+        && isValidDriverNotifShipment(incoming());
+      allow update: if isVerifiedUser() && (
+        isAdminCore() || (
+          (matchesDriverIdentity(existing()) || existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'logistics'))
+          && incoming().id == existing().id && incoming().ownerId == existing().ownerId
+          && incoming().businessId == existing().businessId && incoming().shipmentId == existing().shipmentId
+          && tsKeep()
+          && diffOnly(['isRead', 'respondedStatus', 'respondedAtIso', 'pushDelivered', 'updatedAt'])
+        )
+      );
+      allow delete: if canBizDelete();
     }
 
     match /fcm_tokens/{tokenId} {
@@ -1306,18 +1355,18 @@ service cloud.firestore {
         && incoming().token is string && incoming().token.size() >= 10 && incoming().token.size() <= 1024
         && incoming().platform in ['web', 'mobile_web', 'android_twa'] && incoming().enabled is bool
         && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId) || isOwnTransporterWorkspace(incoming().businessId))
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           existing().ownerId == request.auth.uid && incoming().id == existing().id && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && tsKeep()
           && incoming().token is string && incoming().token.size() >= 10 && incoming().token.size() <= 1024
           && incoming().platform in ['web', 'mobile_web', 'android_twa'] && incoming().enabled is bool
           && (isBusinessOwner(incoming().businessId) || isActiveBusinessMember(incoming().businessId) || isOwnTransporterWorkspace(incoming().businessId))
           && diffOnly(['businessId', 'token', 'platform', 'userAgent', 'enabled', 'updatedAt'])
         )
       );
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
+      allow delete: if canBizDelete();
     }
 
     match /notification_delivery_logs/{logId} {
@@ -1368,11 +1417,11 @@ service cloud.firestore {
         && incoming().relatedEntityType in ['product', 'sale', 'expense', 'transaction', 'stock_movement', 'employee']
         && incoming().status == 'open'
         && matchesBusinessOwner(incoming()) && (incoming().ownerId == request.auth.uid || hasAnyMemberPerm2(incoming().businessId, 'reports', 'settings'))
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
-          && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId && incoming().fingerprint == existing().fingerprint && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId && incoming().fingerprint == existing().fingerprint && tsKeep()
           && incoming().status in ['open', 'investigating', 'resolved', 'dismissed']
           && diffOnly(['status', 'resolutionNotes', 'resolvedBy', 'resolvedAt', 'updatedAt'])
         )
@@ -1390,11 +1439,11 @@ service cloud.firestore {
         && incoming().permissions is map && incoming().permissions.keys().size() == 8
         && incoming().requireApprovalForHighRisk is bool && incoming().status in ['active', 'suspended']
         && matchesBusinessOwner(incoming()) && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'settings'))
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasMemberPerm(existing().businessId, 'settings'))
-          && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().id == existing().id && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId && tsKeep()
           && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'driver', 'auditor']
           && incoming().status in ['active', 'suspended']
         )
@@ -1511,12 +1560,12 @@ service cloud.firestore {
         && incoming().selectedPlan in ['FREE', 'PRO', 'BUSINESS', 'ENTERPRISE']
         && incoming().defaultGpsIntervalSec in [30, 60, 180]
         && matchesBusinessOwner(incoming()) && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics'))
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           (existing().ownerId == request.auth.uid || hasMemberPerm(businessId, 'logistics'))
           && incoming().id == existing().id && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && tsKeep()
           && incoming().selectedPlan in ['FREE', 'PRO', 'BUSINESS', 'ENTERPRISE']
           && diffOnly(['selectedPlan', 'defaultGpsIntervalSec', 'gpsStaleThresholdSec', 'notifyOnMilestones', 'autoPublishPublicTracking', 'defaultOriginHub', 'activeBranchId', 'additionalVehiclesPaid', 'enforceVehicleQuota', 'updatedAt'])
         )
@@ -1548,12 +1597,12 @@ service cloud.firestore {
         && incoming().id == businessId && incoming().businessId == businessId
         && incoming().ownerId == request.auth.uid && isBusinessOwner(businessId)
         && incoming().verified == false && incoming().followerCount == 0 && incoming().postCount == 0 && incoming().videoCount == 0
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           existing().ownerId == request.auth.uid
           && incoming().verified == existing().verified && incoming().followerCount == existing().followerCount
-          && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().ownerId == existing().ownerId && tsKeep()
           && diffOnly(['businessName', 'logoUrl', 'coverUrl', 'bio', 'category', 'location', 'country', 'currency', 'contactPhone', 'contactWhatsApp', 'contactEmail', 'showContactPublicly', 'inquiryEnabled', 'postCount', 'videoCount', 'updatedAt'])
           && isOptStr('coverUrl', 1500) && isOptStr('contactPhone', 40) && isOptStr('contactWhatsApp', 40) && isOptStr('contactEmail', 160)
           && (!('showContactPublicly' in incoming()) || incoming().showContactPublicly is bool)
@@ -1564,7 +1613,7 @@ service cloud.firestore {
           )
         )
       );
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
+      allow delete: if canBizDelete();
     }
 
     match /social_posts/{postId} {
@@ -1584,11 +1633,11 @@ service cloud.firestore {
         && incoming().likesCount == 0 && incoming().commentsCount == 0 && incoming().savesCount == 0 && incoming().sharesCount == 0 && incoming().viewsCount == 0
         && incoming().visibility in ['public', 'followers'] && incoming().moderationStatus == 'active'
         && (incoming().businessVerified == false || get(/databases/$(database)/documents/social_business_profiles/$(incoming().businessId)).data.verified == true)
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           existing().ownerId == request.auth.uid && incoming().businessVerified == existing().businessVerified && incoming().ownerId == existing().ownerId
-          && incoming().authorUid == existing().authorUid && incoming().businessId == existing().businessId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().authorUid == existing().authorUid && incoming().businessId == existing().businessId && tsKeep()
           && incoming().visibility in ['public', 'followers'] && incoming().moderationStatus in ['active', 'removed']
           && diffOnly(['caption', 'description', 'category', 'location', 'country', 'products', 'visibility', 'moderationStatus', 'updatedAt'])
         ) || (
@@ -1601,7 +1650,7 @@ service cloud.firestore {
           )
         )
       );
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
+      allow delete: if canBizDelete();
     }
 
     match /social_statuses/{statusId} {
@@ -1613,10 +1662,10 @@ service cloud.firestore {
         && incoming().privacy in ['public', 'followers']
         && incoming().ownerId == request.auth.uid && incoming().authorUid == request.auth.uid && isBusinessOwner(incoming().businessId)
         && incoming().viewsCount == 0 && incoming().moderationStatus == 'active'
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
-          existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          existing().ownerId == request.auth.uid && incoming().ownerId == existing().ownerId && tsKeep()
           && incoming().privacy in ['public', 'followers'] && incoming().moderationStatus in ['active', 'removed']
           && diffOnly(['caption', 'privacy', 'moderationStatus', 'updatedAt'])
         ) || (
@@ -1624,7 +1673,7 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/social_status_views/$(statusId + '_' + request.auth.uid))
         )
       );
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdminCore());
+      allow delete: if canBizDelete();
     }
 
     match /social_likes/{likeId} {
@@ -1674,7 +1723,7 @@ service cloud.firestore {
         && incoming().keys().hasOnly(['id', 'postId', 'parentCommentId', 'authorUid', 'authorName', 'authorBusinessName', 'content', 'moderationStatus', 'createdAt', 'updatedAt'])
         && incoming().id == commentId && incoming().authorUid == request.auth.uid && incoming().moderationStatus == 'active'
         && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 1500
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (isAdminCore() || (
         existing().authorUid == request.auth.uid && incoming().updatedAt == request.time
         && diffOnly(['content', 'moderationStatus', 'updatedAt'])
@@ -1690,7 +1739,7 @@ service cloud.firestore {
         && incoming().id == inquiryId && incoming().senderUid == request.auth.uid && incoming().status == 'pending'
         && incoming().requestedQty is int && incoming().requestedQty >= 1
         && get(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerId == incoming().recipientOwnerId
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (isAdminCore() || (
         existing().recipientOwnerId == request.auth.uid && incoming().updatedAt == request.time
         && incoming().status in ['pending', 'replied', 'closed']
@@ -1705,7 +1754,7 @@ service cloud.firestore {
         && incoming().keys().hasAll(['id', 'reporterUid', 'reporterName', 'targetType', 'targetId', 'targetPreview', 'reason', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'reporterUid', 'reporterName', 'targetType', 'targetId', 'targetOwnerId', 'targetPreview', 'reason', 'details', 'status', 'moderatorNotes', 'createdAt', 'updatedAt'])
         && incoming().id == reportId && incoming().reporterUid == request.auth.uid && incoming().status == 'open'
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isAdmin() && existing().status != 'resolved' && incoming().updatedAt == request.time;
       allow delete: if isAdmin();
     }
@@ -1771,7 +1820,7 @@ service cloud.firestore {
         && incoming().uid == userId
         && incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 120
         && (!('followerCount' in incoming()) || (incoming().followerCount is int && incoming().followerCount == 0))
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         (
           isOwner(userId) && incoming().uid == existing().uid && incoming().updatedAt == request.time
@@ -1929,7 +1978,7 @@ service cloud.firestore {
         && incoming().role in ['sender', 'recipient', 'driver', 'dispatcher']
         && incoming().status in ['invited', 'accepted', 'declined', 'revoked']
         && incoming().canViewLiveGps is bool && incoming().canConfirmDelivery is bool
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && tsNow()
         && (
           incoming().ownerId == request.auth.uid
           || hasMemberPerm(incoming().businessId, 'logistics')
@@ -1965,7 +2014,7 @@ service cloud.firestore {
         && incoming().keys().hasOnly(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'inviterUid', 'inviterName', 'origin', 'destination', 'recipientName', 'recipientEmail', 'recipientPhone', 'recipientUid', 'tokenHash', 'expiresAtIso', 'status', 'respondedAtIso', 'respondedByUid', 'createdAt', 'updatedAt'])
         && incoming().inviterUid == request.auth.uid && incoming().status == 'pending'
         && incoming().tokenHash is string && incoming().tokenHash.size() >= 32
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && tsNow()
         && (incoming().ownerId == request.auth.uid || hasMemberPerm(incoming().businessId, 'logistics') || isOwnTransporterWorkspace(incoming().businessId));
       allow update: if isVerifiedUser() && incoming().id == existing().id && incoming().shipmentId == existing().shipmentId && incoming().tokenHash == existing().tokenHash && incoming().updatedAt == request.time
         && (
@@ -1992,7 +2041,7 @@ service cloud.firestore {
         && incoming().subjectType in ['driver', 'vehicle', 'recipient', 'share_link']
         && incoming().consentGranted is bool && incoming().active is bool
         && incoming().updatedByUid == request.auth.uid
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && tsNow()
         && canTrackingOwnerOrPerm(incoming());
       allow update: if isVerifiedUser() && incoming().id == existing().id && incoming().shipmentId == existing().shipmentId && incoming().updatedByUid == request.auth.uid && incoming().updatedAt == request.time
         && (
@@ -2053,7 +2102,7 @@ service cloud.firestore {
         && incoming().sourceType in ['smartphone', 'gps_hardware', 'fleet_webhook']
         && incoming().status in ['active', 'paused', 'ended', 'revoked']
         && incoming().consentGranted is bool
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && tsNow()
         && (canTrackingOwnerOrPerm(incoming()) || ('driverUid' in incoming() && incoming().driverUid == request.auth.uid));
       allow update: if isVerifiedUser() && incoming().id == existing().id && incoming().businessId == existing().businessId && incoming().updatedAt == request.time
         && (
@@ -2104,11 +2153,11 @@ service cloud.firestore {
         && isLat(incoming().centerLat) && isLng(incoming().centerLng)
         && isNum(incoming().radiusMeters) && incoming().radiusMeters >= 50 && incoming().radiusMeters <= 100000
         && incoming().alertOnEntry is bool && incoming().alertOnExit is bool && incoming().active is bool
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time
+        && tsNow()
         && canTrackingOwnerOrPerm(incoming());
       allow update: if isVerifiedUser()
         && incoming().id == existing().id && incoming().businessId == existing().businessId && incoming().ownerId == existing().ownerId
-        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && tsKeep()
         && diffOnly(['name', 'centerLat', 'centerLng', 'radiusMeters', 'alertOnEntry', 'alertOnExit', 'active', 'corridorOriginLat', 'corridorOriginLng', 'corridorDestLat', 'corridorDestLng', 'maxRouteDeviationMeters', 'updatedAt'])
         && (isAdminCore() || canTrackingOwnerOrPerm(existing()));
       allow delete: if canBizDelete();
@@ -2169,12 +2218,12 @@ service cloud.firestore {
         && isValidReferral(incoming(), referralId)
         && incoming().referredUid == request.auth.uid
         && incoming().status == 'signed_up' && incoming().businessCreated == false
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser()
         && isValidReferral(incoming(), referralId)
         && existing().referredUid == request.auth.uid
         && incoming().referrerUid == existing().referrerUid && incoming().referredUid == existing().referredUid
-        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && tsKeep()
         && incoming().status == 'business_created' && incoming().businessCreated == true
         && diffOnly(['status', 'businessCreated', 'businessId', 'updatedAt']);
       allow delete: if isAdmin();
@@ -2205,7 +2254,7 @@ service cloud.firestore {
         && incoming().sizeBytes is int && incoming().sizeBytes >= 0 && incoming().sizeBytes <= 62914560
         && incoming().refCount is int && incoming().refCount >= 0 && incoming().refCount <= 25
         && incoming().references is list && incoming().references.size() <= 25
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           existing().ownerId == request.auth.uid
@@ -2229,7 +2278,7 @@ service cloud.firestore {
         && incoming().participantUids is list && incoming().participantUids.size() == 2
         && request.auth.uid in incoming().participantUids && incoming().recipientUid in incoming().participantUids
         && incoming().status == 'pending'
-        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+        && tsNow();
       allow update: if isVerifiedUser() && (
         isAdminCore() || (
           existing().status == 'pending' && existing().recipientUid == request.auth.uid
@@ -2242,7 +2291,7 @@ service cloud.firestore {
           && incoming().recipientUid in existing().participantUids && incoming().recipientUid != request.auth.uid
           && incoming().participantUids == existing().participantUids
           && diffOnly(['requesterUid', 'requesterName', 'requesterPhotoUrl', 'requesterBusinessName', 'recipientUid', 'recipientName', 'recipientPhotoUrl', 'recipientBusinessName', 'status', 'note', 'createdAt', 'updatedAt'])
-          && incoming().createdAt == request.time && incoming().updatedAt == request.time
+          && tsNow()
         )
       );
       allow delete: if isVerifiedUser() && (request.auth.uid in existing().participantUids || isAdminCore());

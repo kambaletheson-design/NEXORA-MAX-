@@ -9,6 +9,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
@@ -34,6 +35,10 @@ import {
 } from './offlineSyncService';
 import { mapShipmentStatusToWhatsAppMilestone } from '../../shared/whatsappEngine';
 import { notifyShipmentMilestoneWhatsAppApi } from './whatsappService';
+import {
+  notifyDriverConsentRequestApi,
+  notifyOwnerConsentDecisionApi,
+} from './gpsGatewayService';
 import {
   canCollectDriverGps,
   computeGpsRetentionExpiryIso,
@@ -594,7 +599,14 @@ export async function createTrackedShipmentAtomic(
           : '';
         const batch = writeBatch(db);
 
-        const gpsConsentGranted = Boolean(params.gpsConsentGranted);
+        const hasAssignedExternalDriver = Boolean(
+          (params.assignedDriverUid && params.assignedDriverUid !== params.actorUid) ||
+            params.assignedDriverEmail ||
+            (params.driverName && params.assignedDriverUid !== params.actorUid),
+        );
+        const gpsConsentGranted = hasAssignedExternalDriver
+          ? false
+          : Boolean(params.gpsConsentGranted);
         const liveGpsEnabled = Boolean(params.liveGpsEnabled && gpsConsentGranted);
         const hasCurrentCoords = isValidLatLng(params.currentLat, params.currentLng);
         const driverScope = getDriverScopeFields({
@@ -619,6 +631,12 @@ export async function createTrackedShipmentAtomic(
           createdAtIso: nowIso,
           gpsConsentGranted,
           liveGpsEnabled,
+          ...(hasAssignedExternalDriver
+            ? {
+                driverConsentStatus: 'pending' as DriverGpsConsentStatus,
+                trackingSessionStatus: 'pending_consent',
+              }
+            : {}),
           shipmentType: params.shipmentType || 'business',
           gpsPrivacyMode: params.gpsPrivacyMode || 'authorized_only',
           ...driverScope,
@@ -794,6 +812,19 @@ export async function createTrackedShipmentAtomic(
       destination: params.destination,
       ctx: params.notifyCtx,
     });
+    const assignedOtherDriver = Boolean(
+      (params.assignedDriverUid && params.assignedDriverUid !== params.actorUid) ||
+        params.assignedDriverEmail,
+    );
+    if (assignedOtherDriver) {
+      void notifyDriverConsentRequestApi({
+        businessId: params.businessId,
+        shipmentId: result.shipmentId,
+        trackingCode: result.trackingCode,
+        ownerBusinessName: params.notifyCtx?.businessName,
+        language: params.notifyCtx?.language,
+      }).catch(() => undefined);
+    }
   }
 
   return { shipmentId: result.shipmentId, trackingCode: result.trackingCode };
@@ -1040,10 +1071,13 @@ export async function recordConsentedGpsPingAtomic(params: {
       ? params.capturedAtIso.slice(0, 40)
       : new Date().toISOString();
 
-  // Enforce strict timestamp monotonicity so stale/out-of-order pings never overwrite newer GPS fixes
+  // Enforce strict timestamp monotonicity and reject Null Island (0,0) or duplicate fixes
+  if (Math.abs(params.latitude) < 0.0001 && Math.abs(params.longitude) < 0.0001) {
+    return;
+  }
   const incomingMs = Date.parse(pingIso);
   const existingLatestMs = Date.parse(params.shipment.lastGpsUpdateAt || '');
-  if (Number.isFinite(incomingMs) && Number.isFinite(existingLatestMs) && incomingMs < existingLatestMs) {
+  if (Number.isFinite(incomingMs) && Number.isFinite(existingLatestMs) && incomingMs <= existingLatestMs) {
     return;
   }
 
@@ -1082,6 +1116,7 @@ export async function recordConsentedGpsPingAtomic(params: {
     latestLocation: cleanNote,
     liveGpsEnabled: true,
     gpsConsentGranted: true,
+    trackingSessionStatus: 'active',
     lastGpsUpdateAt: pingIso,
     updatedAt: serverTimestamp(),
   };
@@ -1410,6 +1445,14 @@ export async function respondToDriverGpsConsentAtomic(params: {
     customMessage: description,
     ctx: params.notifyCtx,
   });
+
+  // Also send server-side FCM push alert to the shipment owner's registered devices
+  void notifyOwnerConsentDecisionApi({
+    shipmentId: shipment.id,
+    decision,
+    driverName: params.actorName || shipment.driverName || 'Driver',
+    language: params.notifyCtx?.language,
+  }).catch(() => undefined);
 
   return { timestampIso: nowIso };
 }
@@ -2066,6 +2109,15 @@ export async function updateShipmentDriverAssignmentAtomic(params: {
       customMessage: `Driver ${cleanName}${cleanAssignedEmail ? ` (${cleanAssignedEmail})` : ''} assigned to shipment ${params.shipment.trackingCode} (${params.shipment.origin} → ${params.shipment.destination}). Awaiting explicit driver GPS sharing consent.`,
       ctx: params.notifyCtx,
     });
+    if (cleanUid || cleanAssignedEmail) {
+      void notifyDriverConsentRequestApi({
+        businessId: params.shipment.businessId,
+        shipmentId: params.shipment.id,
+        trackingCode: params.shipment.trackingCode.trim().toUpperCase(),
+        ownerBusinessName: params.notifyCtx?.businessName,
+        language: params.notifyCtx?.language,
+      }).catch(() => undefined);
+    }
   }
 }
 
@@ -2944,3 +2996,104 @@ export function subscribeDriverShipmentEvents(
     unsubs.forEach((u) => u());
   };
 }
+
+export interface DriverConsentNotification {
+  id: string;
+  ownerId: string;
+  businessId: string;
+  shipmentId: string;
+  trackingCode: string;
+  assignedDriverUid?: string;
+  assignedDriverEmail?: string;
+  driverName?: string;
+  ownerBusinessName?: string;
+  category: 'driver_gps_consent_request' | 'driver_shipment_assigned';
+  title: string;
+  message: string;
+  route: string;
+  reason?: string;
+  expectedDuration?: string;
+  expiresAtIso?: string;
+  isRead: boolean;
+  respondedStatus?: 'accepted' | 'declined' | 'revoked';
+  respondedAtIso?: string;
+  pushDelivered: boolean;
+}
+
+export function subscribeDriverConsentNotifications(
+  uid: string,
+  email: string | null | undefined,
+  onData: (items: DriverConsentNotification[]) => void,
+): Unsubscribe {
+  const byUidMap = new Map<string, DriverConsentNotification>();
+  const byEmailMap = new Map<string, DriverConsentNotification>();
+  const normalizedEmail = cleanEmail(email);
+
+  const emitMerged = () => {
+    const merged = new Map<string, DriverConsentNotification>();
+    for (const [id, item] of byUidMap) merged.set(id, item);
+    for (const [id, item] of byEmailMap) merged.set(id, item);
+    const list = Array.from(merged.values()).sort((a, b) =>
+      (b.expiresAtIso || '').localeCompare(a.expiresAtIso || ''),
+    );
+    onData(list);
+  };
+
+  const unsubs: Unsubscribe[] = [];
+  if (uid) {
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'driver_notifications'),
+          where('assignedDriverUid', '==', uid),
+          limit(50),
+        ),
+        (snap) => {
+          byUidMap.clear();
+          snap.docs.forEach((d) => byUidMap.set(d.id, d.data() as DriverConsentNotification));
+          emitMerged();
+        },
+        (err) => console.warn('driver_notifications (uid) warning:', err),
+      ),
+    );
+  }
+  if (normalizedEmail) {
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'driver_notifications'),
+          where('assignedDriverEmail', '==', normalizedEmail),
+          limit(50),
+        ),
+        (snap) => {
+          byEmailMap.clear();
+          snap.docs.forEach((d) => byEmailMap.set(d.id, d.data() as DriverConsentNotification));
+          emitMerged();
+        },
+        (err) => console.warn('driver_notifications (email) warning:', err),
+      ),
+    );
+  }
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
+
+export async function markDriverNotificationResponded(
+  notificationId: string,
+  decision: 'accepted' | 'declined' | 'revoked',
+): Promise<void> {
+  if (!notificationId) return;
+  try {
+    await updateDoc(doc(db, 'driver_notifications', notificationId), {
+      isRead: true,
+      respondedStatus: decision,
+      respondedAtIso: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal if already deleted or offline
+  }
+}
+

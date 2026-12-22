@@ -2,12 +2,17 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createApiApp } from '../api/_app.js';
+import { readFileSync } from 'node:fs';
 import {
   canCollectDriverGps,
   computeGpsRetentionExpiryIso,
+  deriveTrackingDisplayStatus,
   deriveTrackingSessionStatus,
   getDriverConsentLocaleCopy,
+  getTrackingDisplayStatusLabel,
   GPS_HISTORY_RETENTION_DAYS,
+  interpolateLatLng,
+  isDriverConsentRequestExpired,
   isGpsRecordExpired,
   MANUAL_PROGRESS_MILESTONES,
   resolveEffectiveDriverConsentStatus,
@@ -379,16 +384,20 @@ async function runDriverGpsConsentTests() {
       sw.message,
       'Karibu NEXORA TRACK. Mmiliki wa mzigo anaomba ruhusa ya kutumia eneo lako la GPS kufuatilia safari hii. Eneo lako litaonekana kwa watu walioidhinishwa pekee wakati safari hii inaendelea. Unaweza kusitisha kushiriki eneo wakati wowote. Ukikataa, safari itaendelea kufuatiliwa kupitia taarifa za hatua za mzigo bila GPS.',
     );
-    assert.equal(sw.acceptBtn, 'NAKUBALI KUSHIRIKI GPS');
-    assert.equal(sw.declineBtn, 'NAKATA');
+    assert.equal(sw.acceptBtn, 'KUBALI UFUATILIAJI');
+    assert.equal(sw.declineBtn, 'KATAA');
     assert.match(sw.backgroundLimitNotice, /background GPS|nyuma ya pazia/i);
     assert.match(sw.retentionNotice, /30/);
 
     const en = getDriverConsentLocaleCopy('en');
+    assert.equal(en.acceptBtn, 'ACCEPT TRACKING');
+    assert.equal(en.declineBtn, 'DECLINE');
     assert.match(en.backgroundLimitNotice, /background GPS/i);
     assert.match(en.retentionNotice, /30 days/i);
 
     const fr = getDriverConsentLocaleCopy('fr');
+    assert.equal(fr.acceptBtn, 'ACCEPTER LE SUIVI');
+    assert.equal(fr.declineBtn, 'REFUSER');
     assert.match(fr.backgroundLimitNotice, /arrière-plan/i);
     assert.match(fr.retentionNotice, /30 jours/i);
   });
@@ -507,7 +516,63 @@ async function runDriverGpsConsentTests() {
     );
   });
 
-  console.log(`\nDriver GPS Consent & Privacy tests passed: ${passed}/9`);
+  // Scenario 10: All 12 explicit tracking display statuses & never LIVE without fresh coords
+  await test('Scenario 10: deriveTrackingDisplayStatus covers all 12 states and blocks fake LIVE', () => {
+    const cases: Array<[Parameters<typeof deriveTrackingDisplayStatus>[0], ReturnType<typeof deriveTrackingDisplayStatus>]> = [
+      [{ shipmentStatus: 'in_transit', driverConsentStatus: 'pending' }, 'waiting_consent'],
+      [{ shipmentStatus: 'in_transit', driverConsentStatus: 'pending', consentRequestSent: true }, 'request_sent'],
+      [{ shipmentStatus: 'in_transit', driverConsentStatus: 'accepted', gpsConsentGranted: true }, 'accepted'],
+      [{ shipmentStatus: 'in_transit', driverConsentStatus: 'declined' }, 'declined'],
+      [{ shipmentStatus: 'in_transit', driverConsentStatus: 'accepted', gpsConsentGranted: true, localTrackerState: 'requesting' }, 'waiting_gps_permission'],
+      [{ shipmentStatus: 'in_transit', driverConsentStatus: 'accepted', gpsConsentGranted: true, liveGpsEnabled: true, isGpsSignalFresh: true, hasCurrentCoords: true }, 'live_active'],
+      [{ shipmentStatus: 'in_transit', driverConsentStatus: 'accepted', gpsConsentGranted: true, browserPermissionState: 'denied' }, 'gps_unavailable'],
+      [{ shipmentStatus: 'in_transit', driverConsentStatus: 'accepted', gpsConsentGranted: true, liveGpsEnabled: true, isGpsSignalFresh: false, hasCurrentCoords: true, lastGpsUpdateAt: '2026-12-20T08:00:00Z' }, 'update_delayed'],
+      [{ shipmentStatus: 'in_transit', driverConsentStatus: 'accepted', gpsConsentGranted: true, localTrackerState: 'paused' }, 'paused'],
+      [{ shipmentStatus: 'in_transit', driverConsentStatus: 'revoked' }, 'revoked'],
+      [{ shipmentStatus: 'delivered', driverConsentStatus: 'accepted', gpsConsentGranted: true }, 'delivered'],
+      [{ shipmentStatus: 'cancelled', driverConsentStatus: 'accepted', gpsConsentGranted: true }, 'stopped'],
+    ];
+    for (const [input, expected] of cases) {
+      assert.equal(deriveTrackingDisplayStatus(input), expected);
+      const swLbl = getTrackingDisplayStatusLabel(expected, 'sw');
+      const enLbl = getTrackingDisplayStatusLabel(expected, 'en');
+      const frLbl = getTrackingDisplayStatusLabel(expected, 'fr');
+      assert.ok(swLbl.label.length > 3 && enLbl.label.length > 3 && frLbl.label.length > 3);
+    }
+    // Stale or missing coords must NEVER resolve to live_active
+    assert.notEqual(
+      deriveTrackingDisplayStatus({
+        shipmentStatus: 'in_transit',
+        driverConsentStatus: 'accepted',
+        gpsConsentGranted: true,
+        liveGpsEnabled: true,
+        isGpsSignalFresh: true,
+        hasCurrentCoords: false,
+      }),
+      'live_active',
+    );
+  });
+
+  // Scenario 11: Consent request expiry, visual interpolation, and firestore.rules invariants
+  await test('Scenario 11: consent expiry, marker interpolation, and driver_notifications rules invariants', () => {
+    const now = Date.parse('2026-12-20T12:00:00.000Z');
+    assert.equal(isDriverConsentRequestExpired('2026-12-18T11:00:00.000Z', now, 48), true);
+    assert.equal(isDriverConsentRequestExpired('2026-12-19T12:00:00.000Z', now, 48), false);
+
+    const mid = interpolateLatLng({ lat: -6.0, lng: 39.0 }, { lat: -5.0, lng: 38.0 }, 0.5);
+    assert.equal(mid.lat, -5.5);
+    assert.equal(mid.lng, 38.5);
+    const clamped = interpolateLatLng({ lat: -6.0, lng: 39.0 }, { lat: -5.0, lng: 38.0 }, 2.0);
+    assert.equal(clamped.lat, -5.0);
+    assert.equal(clamped.lng, 38.0);
+
+    const rulesText = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
+    assert.match(rulesText, /match \/driver_notifications\/\{notificationId\}/);
+    assert.doesNotMatch(rulesText, /allow\s+read\s*,\s*write\s*:\s*if\s+true/);
+    assert.match(rulesText, /matchesDriverIdentity\(resource\.data\)/);
+  });
+
+  console.log(`\nDriver GPS Consent & Privacy tests passed: ${passed}/11`);
 }
 
 runDriverGpsConsentTests().catch((err) => {

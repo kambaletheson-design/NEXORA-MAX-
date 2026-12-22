@@ -16,6 +16,8 @@ import {
   formatSpeedWithUnit,
   formatUtcToLocalTimestamp,
 } from '../../../shared/personalTrackingEngine';
+import { interpolateLatLng } from '../../../shared/driverGpsConsent';
+import { computeHaversineKm } from '../../lib/shipmentGeo';
 import type { GeofenceZone, GpsDistanceUnit, VehicleOperationalStatus } from '../../types/domain';
 import { LeafletRouteCanvas, type CorridorMapRouteItem } from './LeafletRouteCanvas';
 
@@ -101,6 +103,7 @@ function GoogleRouteOverlay({
   const routesLib = useMapsLibrary('routes');
   const polylinesRef = useRef<google.maps.Polyline[]>([]);
   const lastFetchedKeyRef = useRef<string | null>(null);
+  const lastFittedRouteKeyRef = useRef<string | null>(null);
   const inFlightRef = useRef<{ key: string; promise: ComputeRoutesPromise } | null>(null);
   const callbackRef = useRef(onRouteComputed);
 
@@ -179,7 +182,8 @@ function GoogleRouteOverlay({
         });
         polylinesRef.current = newPolylines;
 
-        if (route.viewport) {
+        if (route.viewport && lastFittedRouteKeyRef.current !== requestKey) {
+          lastFittedRouteKeyRef.current = requestKey;
           map.fitBounds(route.viewport, 48);
         }
 
@@ -222,37 +226,52 @@ function GoogleRouteOverlay({
   return null;
 }
 
-function MapBoundsFitter({ items }: { items: LiveMapItem[] }) {
+function MapBoundsFitter({
+  items,
+  selectedId,
+}: {
+  items: LiveMapItem[];
+  selectedId?: string | null;
+}) {
   const map = useMap();
-  const pointsKey = items
-    .map((item) =>
+  const hasFittedRef = useRef<string>('');
+  const endpointsKey = [
+    selectedId || 'all',
+    ...items.map((item) =>
       [
-        item.origin ? `${item.origin.lat.toFixed(4)},${item.origin.lng.toFixed(4)}` : '',
-        item.current ? `${item.current.lat.toFixed(4)},${item.current.lng.toFixed(4)}` : '',
+        item.id,
+        item.origin ? `${item.origin.lat.toFixed(3)},${item.origin.lng.toFixed(3)}` : '',
         item.destination
-          ? `${item.destination.lat.toFixed(4)},${item.destination.lng.toFixed(4)}`
+          ? `${item.destination.lat.toFixed(3)},${item.destination.lng.toFixed(3)}`
           : '',
+        !item.origin && !item.destination && item.current ? 'cur_only' : '',
       ]
         .filter(Boolean)
         .join('|'),
-    )
-    .filter(Boolean)
-    .join(';');
+    ),
+  ].join(';');
 
   useEffect(() => {
-    if (!map || !pointsKey || typeof google === 'undefined' || !google.maps?.LatLngBounds) {
+    if (!map || !endpointsKey || typeof google === 'undefined' || !google.maps?.LatLngBounds) {
       return;
     }
+    // Only auto-fit when selection or route endpoints change — respect user pan/zoom during live GPS pings
+    if (hasFittedRef.current === endpointsKey) {
+      return;
+    }
+    const targetItems = selectedId ? items.filter((i) => i.id === selectedId) : items;
+    const activeItems = targetItems.length > 0 ? targetItems : items;
     const pts: LiveMapRoutePoint[] = [];
-    for (const item of items) {
+    for (const item of activeItems) {
       if (item.origin) pts.push(item.origin);
       if (item.current) pts.push(item.current);
       if (item.destination) pts.push(item.destination);
     }
     if (pts.length === 0) return;
+    hasFittedRef.current = endpointsKey;
     if (pts.length === 1) {
       map.setCenter(pts[0]);
-      map.setZoom(12);
+      map.setZoom(13);
       return;
     }
     const bounds = new google.maps.LatLngBounds();
@@ -260,7 +279,7 @@ function MapBoundsFitter({ items }: { items: LiveMapItem[] }) {
       bounds.extend(p);
     }
     map.fitBounds(bounds, 48);
-  }, [map, pointsKey]);
+  }, [map, endpointsKey, selectedId, items]);
 
   return null;
 }
@@ -364,15 +383,56 @@ function VehicleMarkerWithInfo({
 }) {
   const [markerRef, marker] = useAdvancedMarkerRef();
   const [infoOpen, setInfoOpen] = useState(false);
+  const [displayPos, setDisplayPos] = useState<LiveMapRoutePoint | undefined>(item.current);
+  const displayPosRef = useRef<LiveMapRoutePoint | undefined>(item.current);
+  displayPosRef.current = displayPos;
 
-  if (!item.current) return null;
+  useEffect(() => {
+    const next = item.current;
+    if (!next) {
+      setDisplayPos(undefined);
+      return;
+    }
+    const prev = displayPosRef.current;
+    if (
+      !prev ||
+      (Math.abs(prev.lat - next.lat) < 0.00001 && Math.abs(prev.lng - next.lng) < 0.00001)
+    ) {
+      setDisplayPos(next);
+      return;
+    }
+    // Snap immediately on huge jumps (>20 km) or when user prefers reduced motion
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced || computeHaversineKm(prev, next) > 20) {
+      setDisplayPos(next);
+      return;
+    }
+    const startMs = performance.now();
+    const durationMs = 900;
+    let rafId = 0;
+    const step = (now: number) => {
+      const rawT = (now - startMs) / durationMs;
+      const eased = 1 - Math.pow(1 - Math.max(0, Math.min(1, rawT)), 3);
+      setDisplayPos(interpolateLatLng(prev, next, eased));
+      if (rawT < 1) {
+        rafId = requestAnimationFrame(step);
+      }
+    };
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [item.current?.lat, item.current?.lng]);
+
+  if (!displayPos) return null;
   const pinStyle = getOperationalPinColors(item.operationalStatus);
 
   return (
     <>
       <AdvancedMarker
         ref={markerRef}
-        position={item.current}
+        position={displayPos}
         title={`${item.trackingCode} — ${item.statusLabel}`}
         onClick={() => {
           setInfoOpen(true);
@@ -610,7 +670,7 @@ export function GoogleLiveTrackMap({
           gestureHandling="greedy"
           className="w-full h-full min-h-[300px]"
         >
-          <MapBoundsFitter items={items} />
+          <MapBoundsFitter items={items} selectedId={selectedId} />
           <GeofenceCircleOverlays geofences={geofences} />
           <RouteHistoryPolylineOverlay points={routeHistory} />
           <GoogleRouteOverlay

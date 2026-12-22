@@ -11,6 +11,10 @@ import {
   type ResolvedShipmentCoordinates,
 } from '../../lib/shipmentGeo';
 import {
+  deriveTrackingDisplayStatus,
+  getTrackingDisplayStatusLabel,
+} from '../../../shared/driverGpsConsent';
+import {
   DEFAULT_GPS_STALE_THRESHOLD_SEC,
   deriveVehicleOperationalStatus,
   evaluateGpsSignal,
@@ -94,7 +98,7 @@ export function TransitRouteMap({
   const [showNasaOverlay, setShowNasaOverlay] = useState(false);
   const nasaDateIso = useMemo(() => getDefaultNasaGibsDateIso(), []);
   const [showGeofences, setShowGeofences] = useState(true);
-  const [showHistory, setShowHistory] = useState(false);
+  const [showHistory, setShowHistory] = useState(true);
   const [routeHistory, setRouteHistory] = useState<RouteHistoryPoint[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [googleRouteInfo, setGoogleRouteInfo] = useState<ComputedGoogleRouteInfo | null>(null);
@@ -167,11 +171,37 @@ export function TransitRouteMap({
   }, [displayedEntries, focusedEntry, vehicles]);
 
   useEffect(() => {
-    if (!showHistory || !businessId || !focusedHistoryEntityId) {
+    if (!showHistory || !focusedHistoryEntityId) {
       setRouteHistory([]);
       return;
     }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const focusedTrackingCode = focusedEntry?.shipment.trackingCode?.trim().toUpperCase() || '';
+    const localPts: RouteHistoryPoint[] = trackingLogs
+      .filter(
+        (log) =>
+          log.consentGranted === true &&
+          (log.shipmentId === focusedHistoryEntityId ||
+            log.vehicleId === focusedHistoryEntityId ||
+            Boolean(focusedTrackingCode && log.trackingCode?.trim().toUpperCase() === focusedTrackingCode)) &&
+          typeof log.latitude === 'number' &&
+          typeof log.longitude === 'number' &&
+          Number.isFinite(log.latitude) &&
+          Number.isFinite(log.longitude) &&
+          !(Math.abs(log.latitude) < 0.0001 && Math.abs(log.longitude) < 0.0001) &&
+          Boolean(log.consentTimestamp),
+      )
+      .map((log) => ({
+        lat: log.latitude as number,
+        lng: log.longitude as number,
+        accuracyMeters: log.accuracyMeters,
+        sourceType: 'smartphone',
+        timestampUtc: log.consentTimestamp || '',
+      }))
+      .sort((a, b) => a.timestampUtc.localeCompare(b.timestampUtc));
+
+    setRouteHistory(localPts);
+
+    if (!businessId || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
       return;
     }
     let active = true;
@@ -182,10 +212,19 @@ export function TransitRouteMap({
       limit: 150,
     })
       .then((pts) => {
-        if (active) setRouteHistory(pts);
+        if (!active) return;
+        const merged = new Map<string, RouteHistoryPoint>();
+        for (const p of [...localPts, ...pts]) {
+          if (!p.timestampUtc) continue;
+          const key = `${p.timestampUtc}|${p.lat.toFixed(5)}|${p.lng.toFixed(5)}`;
+          if (!merged.has(key)) merged.set(key, p);
+        }
+        setRouteHistory(
+          Array.from(merged.values()).sort((a, b) => a.timestampUtc.localeCompare(b.timestampUtc)),
+        );
       })
       .catch(() => {
-        if (active) setRouteHistory([]);
+        // Keep real-time Firestore trackingLogs breadcrumbs if server history endpoint fails
       })
       .finally(() => {
         if (active) setHistoryLoading(false);
@@ -193,7 +232,7 @@ export function TransitRouteMap({
     return () => {
       active = false;
     };
-  }, [showHistory, businessId, focusedHistoryEntityId]);
+  }, [showHistory, businessId, focusedHistoryEntityId, trackingLogs]);
 
   const mapItems = useMemo<LiveMapItem[]>(() => {
     const items: LiveMapItem[] = displayedEntries.map((entry) => {
@@ -517,22 +556,36 @@ export function TransitRouteMap({
                     )}
                   </div>
                   <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px]">
-                    <span
-                      className={`inline-flex items-center gap-1 font-medium ${
-                        gpsEval.isLive
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : operationalStatus === 'gps_signal_lost'
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-slate-500'
-                      }`}
-                    >
-                      <Radio className="w-3 h-3" />
-                      {gpsEval.isLive
-                        ? t('logistics.nx.liveGpsActive')
-                        : operationalStatus === 'gps_signal_lost'
-                          ? t('logistics.nx.gpsSignalLostBadge')
-                          : t('logistics.nx.gpsCheckpointMode')}
-                    </span>
+                    {(() => {
+                      const dStatus = deriveTrackingDisplayStatus({
+                        shipmentStatus: shipment.status,
+                        driverConsentStatus: shipment.driverConsentStatus,
+                        gpsConsentGranted: shipment.gpsConsentGranted,
+                        liveGpsEnabled: shipment.liveGpsEnabled,
+                        trackingSessionStatus: shipment.trackingSessionStatus,
+                        hasAssignedDriver: Boolean(shipment.assignedDriverUid || shipment.assignedDriverEmail),
+                        isGpsSignalFresh: gpsEval.isLive,
+                        hasCurrentCoords: coords.currentSource === 'shipment' || coords.currentSource === 'tracking_log',
+                        lastGpsUpdateAt: shipment.lastGpsUpdateAt,
+                      });
+                      const info = getTrackingDisplayStatusLabel(dStatus, i18n.language);
+                      return (
+                        <span
+                          className={`inline-flex items-center gap-1 font-medium ${
+                            info.tone === 'success'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : info.tone === 'warning'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : info.tone === 'danger'
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-slate-500'
+                          }`}
+                        >
+                          <Radio className="w-3 h-3" />
+                          <span>{info.label}</span>
+                        </span>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={(e) => {

@@ -137,6 +137,7 @@ export function useDriverLiveGps(params: {
     lat: null,
     lng: null,
   });
+  const acceptedConsentOverrideRef = useRef<Record<string, boolean>>({});
   const latestShipmentsRef = useRef<Shipment[]>(shipments);
   const latestEventsRef = useRef<ShipmentEvent[]>(existingEvents);
   const latestTripsRef = useRef<VehicleTrip[]>(trips);
@@ -193,6 +194,11 @@ export function useDriverLiveGps(params: {
 
   const stopTracking = useCallback(
     async (opts?: { shipment?: Shipment; pauseRemote?: boolean; revokeConsent?: boolean }) => {
+      if (opts?.shipment?.id) {
+        delete acceptedConsentOverrideRef.current[opts.shipment.id];
+      } else {
+        acceptedConsentOverrideRef.current = {};
+      }
       clearGpsWatch();
       setActiveShipmentId(null);
       setState(opts?.revokeConsent ? 'idle' : 'paused');
@@ -216,11 +222,33 @@ export function useDriverLiveGps(params: {
   );
 
   // Automatically halt GPS sharing if the tracked shipment transitions to Delivered/Cancelled/Returned
-  // OR if driver consent is declined/revoked/pending
+  // OR if driver consent is declined/revoked (respecting brief in-flight accept override only while status is pending)
   useEffect(() => {
     if (!activeShipmentId) return;
     const current = shipments.find((s) => s.id === activeShipmentId);
-    if (shouldStopTrackingForShipment(current)) {
+    if (!current) {
+      delete acceptedConsentOverrideRef.current[activeShipmentId];
+      clearGpsWatch();
+      setActiveShipmentId(null);
+      setState('idle');
+      return;
+    }
+    if (
+      isTerminalShipmentStatus(current.status) ||
+      current.driverConsentStatus === 'declined' ||
+      current.driverConsentStatus === 'revoked'
+    ) {
+      delete acceptedConsentOverrideRef.current[activeShipmentId];
+      clearGpsWatch();
+      setActiveShipmentId(null);
+      setState('idle');
+      return;
+    }
+    if (current.driverConsentStatus === 'accepted' && current.gpsConsentGranted) {
+      delete acceptedConsentOverrideRef.current[activeShipmentId];
+      return;
+    }
+    if (!acceptedConsentOverrideRef.current[activeShipmentId] && shouldStopTrackingForShipment(current)) {
       clearGpsWatch();
       setActiveShipmentId(null);
       setState('idle');
@@ -230,6 +258,7 @@ export function useDriverLiveGps(params: {
   // Clean up watcher unconditionally on unmount
   useEffect(() => {
     return () => {
+      acceptedConsentOverrideRef.current = {};
       clearGpsWatch();
     };
   }, [clearGpsWatch]);
@@ -241,29 +270,71 @@ export function useDriverLiveGps(params: {
       lng: number,
       accuracy: number | undefined,
       speedKmh: number | undefined,
+      capturedAtIso?: string,
+      optimisticShipment?: Shipment,
     ) => {
-      const targetShipment = latestShipmentsRef.current.find((s) => s.id === targetShipmentId);
-      const authCheck = isDriverAssignedToActiveShipment(targetShipment, {
+      // Reject Null Island (0, 0) coordinates
+      if (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001) {
+        return false;
+      }
+
+      const liveShipment = latestShipmentsRef.current.find((s) => s.id === targetShipmentId);
+      const rawShipment = liveShipment || optimisticShipment;
+      if (!rawShipment) {
+        clearGpsWatch();
+        setActiveShipmentId(null);
+        setState('idle');
+        return false;
+      }
+
+      // If Firestore snapshot explicitly revoked, declined, or terminated, ALWAYS stop immediately
+      if (
+        isTerminalShipmentStatus(rawShipment.status) ||
+        rawShipment.driverConsentStatus === 'declined' ||
+        rawShipment.driverConsentStatus === 'revoked'
+      ) {
+        delete acceptedConsentOverrideRef.current[targetShipmentId];
+        clearGpsWatch();
+        setActiveShipmentId(null);
+        setState('idle');
+        return false;
+      }
+
+      // Handle brief pre-snapshot window immediately after driver taps ACCEPT TRACKING
+      const effectiveShipment: Shipment =
+        acceptedConsentOverrideRef.current[targetShipmentId] &&
+        rawShipment.driverConsentStatus !== 'accepted'
+          ? {
+              ...rawShipment,
+              driverConsentStatus: 'accepted',
+              gpsConsentGranted: true,
+            }
+          : rawShipment;
+
+      const authCheck = isDriverAssignedToActiveShipment(effectiveShipment, {
         uid: actorUid,
         email: auth.currentUser?.email,
         emailVerified: auth.currentUser?.emailVerified ?? false,
         isAnonymous: auth.currentUser?.isAnonymous,
       });
-      if (!targetShipment || !authCheck.authorized || !canCollectDriverGps(targetShipment).allowed) {
+      if (!authCheck.authorized || !canCollectDriverGps(effectiveShipment).allowed) {
         clearGpsWatch();
         setActiveShipmentId(null);
         setState('idle');
         if (authCheck.reason) setErrorMessage(authCheck.reason);
-        return;
+        return false;
       }
 
-      const nowIso = new Date().toISOString();
+      const nowIso =
+        capturedAtIso && !Number.isNaN(Date.parse(capturedAtIso))
+          ? capturedAtIso
+          : new Date().toISOString();
       const pingId = createUniqueDriverPingId();
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         const nextQueue = queueOfflineGpsPing(actorUid, {
           id: pingId,
-          shipmentId: targetShipment.id,
-          trackingCode: targetShipment.trackingCode,
+          shipmentId: effectiveShipment.id,
+          trackingCode: effectiveShipment.trackingCode,
           latitude: lat,
           longitude: lng,
           accuracyMeters: accuracy,
@@ -273,19 +344,19 @@ export function useDriverLiveGps(params: {
         });
         setQueuedCount(nextQueue.length);
         setState('offline_queued');
-        return;
+        return true;
       }
 
       const matchedTrip = latestTripsRef.current.find(
         (tr) =>
           tr.status === 'active' &&
-          (tr.id === targetShipment.tripId || tr.shipmentIds.includes(targetShipment.id)),
+          (tr.id === effectiveShipment.tripId || tr.shipmentIds.includes(effectiveShipment.id)),
       );
 
       try {
         await recordConsentedGpsPingAtomic({
           pingId,
-          shipment: targetShipment,
+          shipment: effectiveShipment,
           existingEvents: latestEventsRef.current,
           latitude: lat,
           longitude: lng,
@@ -295,18 +366,19 @@ export function useDriverLiveGps(params: {
           actorUid,
           actorName,
           gpsConsentGranted: true,
-          tripId: matchedTrip?.id || targetShipment.tripId,
+          tripId: matchedTrip?.id || effectiveShipment.tripId,
           vehicleId: matchedTrip?.vehicleId,
         });
         setLastSentAtIso(nowIso);
         setLastGpsSyncAtIso(actorUid, nowIso);
         setState('active');
         setErrorMessage(null);
+        return true;
       } catch {
         const nextQueue = queueOfflineGpsPing(actorUid, {
           id: pingId,
-          shipmentId: targetShipment.id,
-          trackingCode: targetShipment.trackingCode,
+          shipmentId: effectiveShipment.id,
+          trackingCode: effectiveShipment.trackingCode,
           latitude: lat,
           longitude: lng,
           accuracyMeters: accuracy,
@@ -316,6 +388,7 @@ export function useDriverLiveGps(params: {
         });
         setQueuedCount(nextQueue.length);
         setState('offline_queued');
+        return false;
       }
     },
     [actorName, actorUid, clearGpsWatch],
@@ -370,19 +443,30 @@ export function useDriverLiveGps(params: {
       }
 
       clearGpsWatch();
+      acceptedConsentOverrideRef.current[shipment.id] = true;
       setState('requesting');
       setErrorMessage(null);
       setActiveShipmentId(shipment.id);
       lastDispatchRef.current = { atMs: null, lat: null, lng: null };
+
+      const acceptedShipmentSnapshot: Shipment = {
+        ...shipment,
+        driverConsentStatus: 'accepted',
+        gpsConsentGranted: true,
+      };
 
       return new Promise<StartTrackingResult>((resolve) => {
         let settled = false;
 
         const watchId = navigator.geolocation.watchPosition(
           (pos) => {
-            const nowMs = Date.now();
+            const rawTs = typeof pos.timestamp === 'number' && Number.isFinite(pos.timestamp) ? pos.timestamp : Date.now();
+            const nowMs = Math.abs(Date.now() - rawTs) <= 5 * 60_000 ? rawTs : Date.now();
             const lat = Number(pos.coords.latitude.toFixed(6));
             const lng = Number(pos.coords.longitude.toFixed(6));
+            if (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001) {
+              return;
+            }
             const accuracy = Number.isFinite(pos.coords.accuracy)
               ? Math.round(pos.coords.accuracy)
               : undefined;
@@ -395,6 +479,7 @@ export function useDriverLiveGps(params: {
               nextLng: lng,
               nowMs,
             });
+            const capturedAtIso = new Date(nowMs).toISOString();
 
             setLastCoords({ lat, lng });
             if (accuracy !== undefined) setLastAccuracyMeters(accuracy);
@@ -403,8 +488,16 @@ export function useDriverLiveGps(params: {
             if (!settled) {
               settled = true;
               lastDispatchRef.current = { atMs: nowMs, lat, lng };
-              setLastSentAtIso(new Date(nowMs).toISOString());
-              setState(typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline_queued' : 'active');
+              // Immediately persist or queue the very first real GPS fix so markers move immediately
+              void dispatchOrQueuePing(
+                shipment.id,
+                lat,
+                lng,
+                accuracy,
+                speedKmh,
+                capturedAtIso,
+                acceptedShipmentSnapshot,
+              );
               resolve({ ok: true, lat, lng, accuracyMeters: accuracy, speedKmh });
               return;
             }
@@ -421,7 +514,15 @@ export function useDriverLiveGps(params: {
               })
             ) {
               lastDispatchRef.current = { atMs: nowMs, lat, lng };
-              void dispatchOrQueuePing(shipment.id, lat, lng, accuracy, speedKmh);
+              void dispatchOrQueuePing(
+                shipment.id,
+                lat,
+                lng,
+                accuracy,
+                speedKmh,
+                capturedAtIso,
+                acceptedShipmentSnapshot,
+              );
             }
           },
           (err) => {
@@ -432,6 +533,7 @@ export function useDriverLiveGps(params: {
 
             if (!settled) {
               settled = true;
+              delete acceptedConsentOverrideRef.current[shipment.id];
               clearGpsWatch();
               setActiveShipmentId(null);
               setState(isDenied ? 'denied' : 'unavailable');
@@ -457,7 +559,7 @@ export function useDriverLiveGps(params: {
         watchIdRef.current = watchId;
       });
     },
-    [clearGpsWatch, dispatchOrQueuePing],
+    [actorUid, clearGpsWatch, dispatchOrQueuePing],
   );
 
   return {
