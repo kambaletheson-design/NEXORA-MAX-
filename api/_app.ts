@@ -12,11 +12,20 @@ import {
   shouldIncludeOpeningGreeting,
 } from '../shared/aiTimeGreeting.js';
 import {
+  detectVisualIntent,
   extractAndStripVisualQuery,
+  extractFallbackVisualQuery,
   normalizeRichMarkdownForChat,
   sanitizeStreamingVisualMarker,
+  type AiVisualAttachment,
+  type AiVisualStatus,
 } from '../shared/aiVisualTypes.js';
-import { searchVerifiedVisuals } from './_aiVisuals.js';
+import {
+  getVisualStatusNotice,
+  searchVerifiedVisualsDetailed,
+  tryGenerateAiImageWithGemini,
+  type VerifiedVisualSearchResult,
+} from './_aiVisuals.js';
 import {
   buildFallbackDailyAiInsights,
   buildGroundedDailySummaryBrief,
@@ -1512,6 +1521,15 @@ export interface CreateApiAppOptions {
       userMessage?: string;
       prefetchedBizDoc?: Record<string, unknown> | null;
     }) => Promise<Record<string, unknown>>;
+    searchVisuals?: (
+      query: string,
+      language?: string,
+      maxItems?: number,
+    ) => Promise<VerifiedVisualSearchResult>;
+    generateImage?: (prompt: string) => Promise<
+      | { ok: true; visual: AiVisualAttachment }
+      | { ok: false; status: 'generation_not_configured' | 'unavailable' }
+    >;
   };
   trackingGatewayDeps?: TrackingGatewayDeps;
   whatsappGatewayDeps?: WhatsAppGatewayDeps;
@@ -6768,7 +6786,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           '   - Code/formulas/templates: fenced code block when genuinely useful.',
           '3. NATURAL MARKDOWN: Use clean Markdown (headings, **bold**, *italic*, bullet lists, numbered steps, tables, blockquotes) whenever it makes the reply easier to scan — never dump a wall of text, and never add gratuitous formatting to a one-sentence answer.',
           '4. SMART EMOJI USAGE: Use relevant emojis naturally and sparingly in greetings, friendly explanations, tips, and highlights to feel warm and modern. Avoid excessive emojis in financial reports, debt ledgers, and formal documents (at most 1 subtle emoji on a section heading, never cluttering numeric cells).',
-          '5. OPTIONAL REAL VISUAL AID (`[[VISUAL_QUERY: ...]]`): ONLY when a real photograph or educational illustration genuinely helps explain the user’s question (e.g., product explanations, agriculture/livestock education, crops, pests, technology/hardware, science concepts, tools, visual guides, machinery, geographic locations), append ONE single line at the very end in the exact form: `[[VISUAL_QUERY: concise English subject]]`. Do NOT emit `[[VISUAL_QUERY: ...]]` for greetings, financial reports, sales/profit/expense totals, debt balances, simple yes/no questions, or internal private business data. Never fabricate image URLs or claim an external photo depicts the user’s private shop/inventory.',
+          '5. OPTIONAL REAL VISUAL AID (`[[VISUAL_QUERY: ...]]`): ONLY when a real photograph or educational illustration genuinely helps explain the user’s question (e.g., product explanations, agriculture/livestock education, crops, pests, technology/hardware, science concepts, tools, visual guides, machinery, geographic locations, logistics), append ONE single line at the very end in the exact form: `[[VISUAL_QUERY: concise English subject]]`. Do NOT emit `[[VISUAL_QUERY: ...]]` for greetings, financial reports, sales/profit/expense totals, debt balances, simple yes/no questions, or internal private business data. Never fabricate image URLs, never claim an external photo depicts the user’s private shop/inventory, and NEVER pretend you generated a custom AI image yourself — the server will attach verified photos (or generated imagery when enabled) below your text.',
           '6. MULTIMODAL IMAGE UNDERSTANDING: When the user attaches an image (receipt, product, crop, invoice, shelf, device, document), inspect it carefully, describe exact visible details, extract readable figures accurately (noting any unclear/blurry text), and NEVER execute or claim to save a financial record without explicit user confirmation.',
           '7. NO ROBOTIC FILLER OR REPETITION: Never use robotic filler ("Sure!", "Great question!", "As an AI...") and never repeat points or greetings already used in earlier turns. Follow the TIME-BASED GREETING RULES below naturally.',
           '8. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request or currency is ambiguous instead of guessing.',
@@ -6854,6 +6872,89 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           : undefined;
 
         return { contextMs, systemInstruction, turns, isEstimateNote };
+      };
+
+      const resolveChatVisuals = async (
+        modelVisualQuery: string | null,
+      ): Promise<{
+        visuals: AiVisualAttachment[];
+        visualStatus?: AiVisualStatus;
+        visualNotice?: string;
+      }> => {
+        if (!includeVisuals || userImage) return { visuals: [] };
+        const hasInjectedAiStub = Boolean(
+          options?.aiDeps?.generateContent || options?.aiDeps?.generateContentStream,
+        );
+        const visualIntent = detectVisualIntent(message);
+        const effectiveQuery =
+          modelVisualQuery ||
+          (visualIntent.requestsVisual ? extractFallbackVisualQuery(message) : null);
+
+        // If user explicitly asked to generate a brand-new AI image
+        if (visualIntent.requestsGeneratedImage) {
+          const genFn =
+            options?.aiDeps?.generateImage ??
+            (hasInjectedAiStub ? undefined : tryGenerateAiImageWithGemini);
+          if (genFn) {
+            const genRes = await genFn(effectiveQuery || message);
+            if (genRes.ok) {
+              return { visuals: [genRes.visual], visualStatus: 'ok' };
+            }
+            // Fall back to real reference photo with honest disclosure when generation isn't configured/available
+            let refVisuals: AiVisualAttachment[] = [];
+            const searchFn =
+              options?.aiDeps?.searchVisuals ??
+              (hasInjectedAiStub ? undefined : searchVerifiedVisualsDetailed);
+            if (searchFn && effectiveQuery) {
+              try {
+                const searchRes = await searchFn(effectiveQuery, langCode, 1);
+                refVisuals = searchRes.visuals;
+              } catch {
+                refVisuals = [];
+              }
+            }
+            return {
+              visuals: refVisuals,
+              visualStatus: genRes.status,
+              visualNotice: getVisualStatusNotice(genRes.status, langCode, refVisuals.length > 0),
+            };
+          }
+          return {
+            visuals: [],
+            visualStatus: 'generation_not_configured',
+            visualNotice: getVisualStatusNotice('generation_not_configured', langCode, false),
+          };
+        }
+
+        if (!effectiveQuery) return { visuals: [] };
+        const searchFn =
+          options?.aiDeps?.searchVisuals ??
+          (hasInjectedAiStub ? undefined : searchVerifiedVisualsDetailed);
+        if (!searchFn) return { visuals: [] };
+
+        try {
+          const searchRes = await searchFn(effectiveQuery, langCode, 2);
+          if (searchRes.visuals.length > 0) {
+            return { visuals: searchRes.visuals, visualStatus: 'ok' };
+          }
+          if (searchRes.status === 'unavailable' && visualIntent.requestsVisual) {
+            return {
+              visuals: [],
+              visualStatus: 'unavailable',
+              visualNotice: getVisualStatusNotice('unavailable', langCode, false),
+            };
+          }
+          return { visuals: [], visualStatus: searchRes.status };
+        } catch {
+          if (visualIntent.requestsVisual) {
+            return {
+              visuals: [],
+              visualStatus: 'unavailable',
+              visualNotice: getVisualStatusNotice('unavailable', langCode, false),
+            };
+          }
+          return { visuals: [], visualStatus: 'unavailable' };
+        }
       };
 
       // SSE Streaming path for instant first-token feedback on web and Android PWA
@@ -6950,23 +7051,18 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             return;
           }
 
-          let visuals: Awaited<ReturnType<typeof searchVerifiedVisuals>> = [];
-          if (includeVisuals && visualQuery && !userImage && !options?.aiDeps?.generateContent) {
-            try {
-              visuals = await searchVerifiedVisuals(visualQuery, langCode, 2);
-            } catch {
-              visuals = [];
-            }
-          }
+          const { visuals, visualStatus, visualNotice } = await resolveChatVisuals(visualQuery);
 
           console.info(
-            `[NEXORA AI Chat] stream_ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} image=${Boolean(userImage)} visuals=${visuals.length} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
+            `[NEXORA AI Chat] stream_ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} image=${Boolean(userImage)} visuals=${visuals.length} visualStatus=${visualStatus || 'none'} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
           );
           writeSse('done', {
             reply: streamedReply,
             model: usedModel,
             language: langCode,
             ...(visuals.length > 0 ? { visuals } : {}),
+            ...(visualStatus ? { visualStatus } : {}),
+            ...(visualNotice ? { visualNotice } : {}),
             ...(requestedBusinessId ? { businessId: requestedBusinessId } : {}),
             ...(isEstimateNote ? { isEstimateNote } : {}),
           });
@@ -7047,17 +7143,10 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             };
           }
 
-          let visuals: Awaited<ReturnType<typeof searchVerifiedVisuals>> = [];
-          if (includeVisuals && visualQuery && !userImage && !options?.aiDeps?.generateContent) {
-            try {
-              visuals = await searchVerifiedVisuals(visualQuery, langCode, 2);
-            } catch {
-              visuals = [];
-            }
-          }
+          const { visuals, visualStatus, visualNotice } = await resolveChatVisuals(visualQuery);
 
           console.info(
-            `[NEXORA AI Chat] ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} image=${Boolean(userImage)} visuals=${visuals.length} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
+            `[NEXORA AI Chat] ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} image=${Boolean(userImage)} visuals=${visuals.length} visualStatus=${visualStatus || 'none'} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
           );
 
           return {
@@ -7067,6 +7156,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               model: usedModel,
               language: langCode,
               ...(visuals.length > 0 ? { visuals } : {}),
+              ...(visualStatus ? { visualStatus } : {}),
+              ...(visualNotice ? { visualNotice } : {}),
               businessId: requestedBusinessId || undefined,
               ...(isEstimateNote ? { isEstimateNote } : {}),
             },

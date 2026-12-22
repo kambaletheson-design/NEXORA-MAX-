@@ -25,7 +25,7 @@ import type {
 import { AiConversationHistoryPanel } from './AiConversationHistoryPanel';
 import { AiChatComposer } from './AiChatComposer';
 import { AiFormattedMessage } from './AiFormattedMessage';
-import { AiImageLightbox, AiVisualGallery } from './AiVisualGallery';
+import { AiImageLightbox, AiVisualGallery, AiVisualNotice } from './AiVisualGallery';
 import { formatChatTimestamp } from '../../services/aiChatHistoryService';
 import {
   VoiceReadAloudToggle,
@@ -46,6 +46,7 @@ export interface AiChatMessageItem {
   isError?: boolean;
   retryPrompt?: string;
   visuals?: AiVisualAttachment[];
+  visualNotice?: string;
   userImagePreviewUrl?: string;
   userImageName?: string;
   isStreaming?: boolean;
@@ -575,6 +576,10 @@ export function AiChatWorkspace({
 
                     {msg.visuals && msg.visuals.length > 0 && (
                       <AiVisualGallery visuals={msg.visuals} language={language} />
+                    )}
+
+                    {msg.visualNotice && (
+                      <AiVisualNotice notice={msg.visualNotice} />
                     )}
 
                     {msg.note && (

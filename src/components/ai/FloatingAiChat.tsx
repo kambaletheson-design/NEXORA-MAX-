@@ -46,7 +46,7 @@ import {
   type AiChatHistoryMessage,
 } from '../../services/aiChatHistoryService';
 import { AiFormattedMessage } from './AiFormattedMessage';
-import { AiImageLightbox, AiVisualGallery } from './AiVisualGallery';
+import { AiImageLightbox, AiVisualGallery, AiVisualNotice } from './AiVisualGallery';
 import {
   VoiceMicButton,
   VoiceReadAloudToggle,
@@ -64,6 +64,7 @@ interface FloatingMessage {
   isError?: boolean;
   retryPrompt?: string;
   visuals?: AiVisualAttachment[];
+  visualNotice?: string;
   userImagePreviewUrl?: string;
   userImageName?: string;
   isStreaming?: boolean;
@@ -558,6 +559,7 @@ export function FloatingAiChat() {
                     ...m,
                     text: result.reply,
                     visuals: result.visuals,
+                    visualNotice: result.visualNotice,
                     timestamp: aiTimestamp,
                     isStreaming: false,
                   }
@@ -573,6 +575,7 @@ export function FloatingAiChat() {
               role: 'assistant',
               text: result.reply,
               visuals: result.visuals,
+              visualNotice: result.visualNotice,
               timestamp: aiTimestamp,
               isStreaming: false,
             },
@@ -969,6 +972,10 @@ export function FloatingAiChat() {
 
                             {msg.visuals && msg.visuals.length > 0 && (
                               <AiVisualGallery visuals={msg.visuals} language={language || 'sw'} />
+                            )}
+
+                            {msg.visualNotice && (
+                              <AiVisualNotice notice={msg.visualNotice} />
                             )}
 
                             <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-700/70">

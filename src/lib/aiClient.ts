@@ -4,6 +4,7 @@ import type {
   AiMessageFeedback,
   AiUserImageAttachment,
   AiVisualAttachment,
+  AiVisualStatus,
 } from '../../shared/aiVisualTypes';
 import { logDevError, logDevWarn } from './friendlyError';
 
@@ -65,6 +66,8 @@ export type AiChatResponseResult =
       reply: string;
       model: string;
       visuals?: AiVisualAttachment[];
+      visualStatus?: AiVisualStatus;
+      visualNotice?: string;
       isEstimateNote?: string;
     }
   | {
@@ -337,6 +340,8 @@ async function consumeSseChatStream(params: {
   let finalReply = '';
   let finalModel = 'gemini-4-hydrogen';
   let finalVisuals: AiVisualAttachment[] | undefined;
+  let finalVisualStatus: AiVisualStatus | undefined;
+  let finalVisualNotice: string | undefined;
   let finalEstimateNote: string | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -384,6 +389,12 @@ async function consumeSseChatStream(params: {
           if (Array.isArray(parsed.visuals)) {
             finalVisuals = parsed.visuals as AiVisualAttachment[];
           }
+          if (typeof parsed.visualStatus === 'string') {
+            finalVisualStatus = parsed.visualStatus as AiVisualStatus;
+          }
+          if (typeof parsed.visualNotice === 'string') {
+            finalVisualNotice = parsed.visualNotice;
+          }
           if (typeof parsed.isEstimateNote === 'string') finalEstimateNote = parsed.isEstimateNote;
         } else if (eventName === 'error') {
           const status = typeof parsed.status === 'number' ? parsed.status : 500;
@@ -427,6 +438,8 @@ async function consumeSseChatStream(params: {
       reply,
       model: finalModel,
       ...(finalVisuals && finalVisuals.length > 0 ? { visuals: finalVisuals } : {}),
+      ...(finalVisualStatus ? { visualStatus: finalVisualStatus } : {}),
+      ...(finalVisualNotice ? { visualNotice: finalVisualNotice } : {}),
       isEstimateNote: finalEstimateNote,
     };
   } finally {
@@ -566,6 +579,8 @@ export async function requestNexoraAiChat(params: {
         reply?: string;
         model?: string;
         visuals?: AiVisualAttachment[];
+        visualStatus?: AiVisualStatus;
+        visualNotice?: string;
         isEstimateNote?: string;
         error?: string;
         errorCode?: string;
@@ -577,6 +592,8 @@ export async function requestNexoraAiChat(params: {
             reply?: string;
             model?: string;
             visuals?: AiVisualAttachment[];
+            visualStatus?: AiVisualStatus;
+            visualNotice?: string;
             isEstimateNote?: string;
             error?: string;
             errorCode?: string;
@@ -623,6 +640,8 @@ export async function requestNexoraAiChat(params: {
         ...(Array.isArray(payload.visuals) && payload.visuals.length > 0
           ? { visuals: payload.visuals }
           : {}),
+        ...(payload.visualStatus ? { visualStatus: payload.visualStatus } : {}),
+        ...(payload.visualNotice ? { visualNotice: payload.visualNotice } : {}),
         isEstimateNote: payload.isEstimateNote,
       };
     } finally {

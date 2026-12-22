@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ExternalLink, ImageOff, Maximize2, X } from 'lucide-react';
+import { ExternalLink, ImageOff, Info, Maximize2, Sparkles, X } from 'lucide-react';
 import type { AiVisualAttachment } from '../../../shared/aiVisualTypes';
 
 interface AiVisualGalleryProps {
@@ -16,6 +16,9 @@ function getVisualLabels(language?: string) {
       close: 'Funga picha',
       openSource: 'Fungua chanzo',
       unavailable: 'Picha haikupatikana',
+      realPhoto: 'Picha halisi',
+      aiGenerated: 'Imetengenezwa na AI',
+      loading: 'Inapakia picha...',
     };
   }
   if (base === 'fr') {
@@ -25,6 +28,9 @@ function getVisualLabels(language?: string) {
       close: 'Fermer',
       openSource: 'Voir la source',
       unavailable: 'Image indisponible',
+      realPhoto: 'Photo réelle',
+      aiGenerated: 'Générée par IA',
+      loading: 'Chargement...',
     };
   }
   return {
@@ -33,6 +39,9 @@ function getVisualLabels(language?: string) {
     close: 'Close preview',
     openSource: 'Open source',
     unavailable: 'Image unavailable',
+    realPhoto: 'Real photo',
+    aiGenerated: 'AI-generated',
+    loading: 'Loading image...',
   };
 }
 
@@ -46,6 +55,28 @@ function isSafeHttpUrl(raw?: string): boolean {
   }
 }
 
+function isSafeDisplayImageUrl(raw: string | undefined, isAiGenerated: boolean): boolean {
+  if (!raw) return false;
+  if (isSafeHttpUrl(raw)) return true;
+  if (
+    isAiGenerated &&
+    /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=\r\n]+$/.test(raw)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function AiVisualNotice({ notice }: { notice?: string }) {
+  if (!notice) return null;
+  return (
+    <div className="flex items-start gap-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-800/60 px-3 py-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+      <Info className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
+      <span>{notice}</span>
+    </div>
+  );
+}
+
 export function AiImageLightbox({
   src,
   alt,
@@ -53,6 +84,7 @@ export function AiImageLightbox({
   attribution,
   sourceUrl,
   sourceLabel,
+  isAiGenerated = false,
   language,
   onClose,
 }: {
@@ -62,10 +94,12 @@ export function AiImageLightbox({
   attribution?: string;
   sourceUrl?: string;
   sourceLabel?: string;
+  isAiGenerated?: boolean;
   language?: string;
   onClose: () => void;
 }) {
   const labels = getVisualLabels(language);
+  const safeSrc = isSafeDisplayImageUrl(src, isAiGenerated);
 
   return (
     <div
@@ -84,13 +118,11 @@ export function AiImageLightbox({
             <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
               {title || alt}
             </p>
-            {(attribution || sourceLabel) && (
-              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {sourceLabel ? `${sourceLabel}` : ''}
-                {sourceLabel && attribution ? ' · ' : ''}
-                {attribution || ''}
-              </p>
-            )}
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {isAiGenerated ? labels.aiGenerated : labels.realPhoto}
+              {sourceLabel ? ` · ${sourceLabel}` : ''}
+              {attribution ? ` · ${attribution}` : ''}
+            </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {sourceUrl && isSafeHttpUrl(sourceUrl) && (
@@ -116,12 +148,19 @@ export function AiImageLightbox({
         </div>
 
         <div className="flex-1 min-h-0 bg-slate-950 flex items-center justify-center p-2 sm:p-4 overflow-auto">
-          <img
-            src={src}
-            alt={alt}
-            referrerPolicy="no-referrer"
-            className="max-w-full max-h-[75dvh] object-contain rounded-lg"
-          />
+          {safeSrc ? (
+            <img
+              src={src}
+              alt={alt}
+              referrerPolicy="no-referrer"
+              className="max-w-full max-h-[75dvh] object-contain rounded-lg"
+            />
+          ) : (
+            <div className="flex flex-col items-center gap-2 text-slate-400 py-12">
+              <ImageOff className="w-6 h-6" />
+              <span className="text-xs">{labels.unavailable}</span>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -131,6 +170,7 @@ export function AiImageLightbox({
 export function AiVisualGallery({ visuals, language }: AiVisualGalleryProps) {
   const labels = getVisualLabels(language);
   const [failedIds, setFailedIds] = useState<Set<string>>(() => new Set());
+  const [loadedIds, setLoadedIds] = useState<Set<string>>(() => new Set());
   const [activeVisual, setActiveVisual] = useState<AiVisualAttachment | null>(null);
 
   if (!visuals || visuals.length === 0) return null;
@@ -143,7 +183,9 @@ export function AiVisualGallery({ visuals, language }: AiVisualGalleryProps) {
         }`}
       >
         {visuals.map((item) => {
-          const failed = failedIds.has(item.id) || !isSafeHttpUrl(item.thumbnailUrl);
+          const validThumb = isSafeDisplayImageUrl(item.thumbnailUrl, item.isAiGenerated);
+          const failed = failedIds.has(item.id) || !validThumb;
+          const loaded = loadedIds.has(item.id);
           const safeSource = isSafeHttpUrl(item.sourceUrl) ? item.sourceUrl : null;
 
           return (
@@ -164,11 +206,28 @@ export function AiVisualGallery({ visuals, language }: AiVisualGalleryProps) {
                   aria-label={`${labels.preview}: ${item.title}`}
                   className="group relative block w-full aspect-[16/10] bg-slate-100 dark:bg-slate-900 overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]"
                 >
+                  {!loaded && (
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 flex items-center justify-center bg-slate-200/70 dark:bg-slate-800/70 animate-pulse motion-reduce:animate-none"
+                    >
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        {labels.loading}
+                      </span>
+                    </div>
+                  )}
                   <img
                     src={item.thumbnailUrl}
                     alt={item.alt || item.title}
                     loading="lazy"
                     referrerPolicy="no-referrer"
+                    onLoad={() =>
+                      setLoadedIds((prev) => {
+                        const next = new Set(prev);
+                        next.add(item.id);
+                        return next;
+                      })
+                    }
                     onError={() =>
                       setFailedIds((prev) => {
                         const next = new Set(prev);
@@ -176,7 +235,9 @@ export function AiVisualGallery({ visuals, language }: AiVisualGalleryProps) {
                         return next;
                       })
                     }
-                    className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                    className={`w-full h-full object-cover transition-all duration-200 group-hover:scale-[1.03] ${
+                      loaded ? 'opacity-100' : 'opacity-0'
+                    }`}
                   />
                   <span
                     aria-hidden="true"
@@ -187,14 +248,21 @@ export function AiVisualGallery({ visuals, language }: AiVisualGalleryProps) {
                 </button>
               )}
 
-              <figcaption className="px-3 py-2 space-y-0.5 text-[11px] leading-snug">
+              <figcaption className="px-3 py-2 space-y-1 text-[11px] leading-snug">
                 <p className="font-medium text-slate-800 dark:text-slate-100 truncate">
                   {item.title}
                 </p>
                 <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-                  <span className="truncate">
-                    {labels.source}: {item.sourceLabel}
-                    {item.license ? ` · ${item.license}` : ''}
+                  <span className="inline-flex items-center gap-1 truncate">
+                    {item.isAiGenerated && (
+                      <Sparkles className="w-3 h-3 text-[#079B87] dark:text-teal-400 shrink-0" aria-hidden="true" />
+                    )}
+                    <span className="truncate">
+                      {item.isAiGenerated ? labels.aiGenerated : labels.realPhoto}
+                      {' · '}
+                      {item.sourceLabel}
+                      {item.license ? ` (${item.license})` : ''}
+                    </span>
                   </span>
                   {safeSource && (
                     <a
@@ -217,7 +285,7 @@ export function AiVisualGallery({ visuals, language }: AiVisualGalleryProps) {
       {activeVisual && (
         <AiImageLightbox
           src={
-            isSafeHttpUrl(activeVisual.imageUrl)
+            isSafeDisplayImageUrl(activeVisual.imageUrl, activeVisual.isAiGenerated)
               ? activeVisual.imageUrl
               : activeVisual.thumbnailUrl
           }
@@ -226,6 +294,7 @@ export function AiVisualGallery({ visuals, language }: AiVisualGalleryProps) {
           attribution={activeVisual.attribution}
           sourceUrl={activeVisual.sourceUrl}
           sourceLabel={activeVisual.sourceLabel}
+          isAiGenerated={activeVisual.isAiGenerated}
           language={language}
           onClose={() => setActiveVisual(null)}
         />

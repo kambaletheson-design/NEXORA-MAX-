@@ -91,6 +91,7 @@ interface ChatMessage {
   isError?: boolean;
   retryPrompt?: string;
   visuals?: AiVisualAttachment[];
+  visualNotice?: string;
   userImagePreviewUrl?: string;
   userImageName?: string;
   isStreaming?: boolean;
@@ -552,6 +553,7 @@ export function AiAssistantPage() {
                     text: result.reply,
                     note: result.isEstimateNote,
                     visuals: result.visuals,
+                    visualNotice: result.visualNotice,
                     timestamp: aiTimestamp,
                     isStreaming: false,
                   }
@@ -567,6 +569,7 @@ export function AiAssistantPage() {
               text: result.reply,
               note: result.isEstimateNote,
               visuals: result.visuals,
+              visualNotice: result.visualNotice,
               timestamp: aiTimestamp,
               isStreaming: false,
             },
