@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -28,10 +28,18 @@ import {
 } from '../components/ui/ModuleChrome';
 import { markAiUnavailable, useAiAvailability } from '../lib/aiConfig';
 import {
+  getDefaultImagePrompt,
+  loadAiMessageFeedbackMap,
   normalizeAiLanguage,
   requestNexoraAiAnalyze,
   requestNexoraAiChat,
+  saveAiMessageFeedback,
 } from '../lib/aiClient';
+import type {
+  AiMessageFeedback,
+  AiUserImageAttachment,
+  AiVisualAttachment,
+} from '../../shared/aiVisualTypes';
 import { buildBusinessAiSnapshot, computeBusinessAnalytics } from '../lib/analytics';
 import { computeBusinessIntelligence } from '../../shared/businessIntelligence';
 import { deleteAiReport, saveAiReport } from '../services/firestoreService';
@@ -82,6 +90,10 @@ interface ChatMessage {
   timestamp?: string;
   isError?: boolean;
   retryPrompt?: string;
+  visuals?: AiVisualAttachment[];
+  userImagePreviewUrl?: string;
+  userImageName?: string;
+  isStreaming?: boolean;
 }
 
 export function AiAssistantPage() {
@@ -159,6 +171,10 @@ export function AiAssistantPage() {
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [localSessionId, setLocalSessionId] = useState<string>(() => createChatSessionId());
   const [storedAiChats, setStoredAiChats] = useState<AiChatHistoryMessage[]>([]);
+  const [attachedImage, setAttachedImage] = useState<AiUserImageAttachment | null>(null);
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, AiMessageFeedback>>({});
+  const [streamActive, setStreamActive] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const chatDraftKey = activeBusiness
     ? `nexora_ai_draft_${activeBusiness.id}`
@@ -222,8 +238,13 @@ export function AiAssistantPage() {
   }, [user?.uid]);
 
   useEffect(() => {
+    setFeedbackMap(loadAiMessageFeedbackMap(user?.uid));
+  }, [user?.uid]);
+
+  useEffect(() => {
     setActiveConversationId(null);
     setChatMessages([]);
+    setAttachedImage(null);
     setChatSavingState('idle');
     setChatSaveError(null);
   }, [activeBusiness?.id]);
@@ -238,6 +259,7 @@ export function AiAssistantPage() {
 
   useEffect(() => {
     return () => {
+      abortControllerRef.current?.abort();
       stopSpeakingBusinessText();
     };
   }, []);
@@ -379,8 +401,29 @@ export function AiAssistantPage() {
     setActiveConversationId(null);
     setLocalSessionId(createChatSessionId());
     setChatMessages([]);
+    setAttachedImage(null);
     setChatSavingState('idle');
     setChatSaveError(null);
+  };
+
+  const handleStopChat = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setStreamActive(false);
+    setChatLoading(false);
+    setChatMessages((prev) =>
+      prev.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
+    );
+  };
+
+  const handleFeedback = (messageId: string, feedback: AiMessageFeedback) => {
+    setFeedbackMap((prev) => {
+      const next = { ...prev };
+      if (feedback === null) delete next[messageId];
+      else next[messageId] = feedback;
+      return next;
+    });
+    saveAiMessageFeedback(user.uid, messageId, feedback);
   };
 
   const handleRenameConversation = async (conversationId: string, newTitle: string) => {
@@ -407,7 +450,9 @@ export function AiAssistantPage() {
   };
 
   const handleSendChat = async (promptText?: string, isRetry = false) => {
-    const text = (promptText ?? chatInput).trim();
+    const pendingImage = promptText ? null : attachedImage;
+    const rawText = (promptText ?? chatInput).trim();
+    const text = rawText || (pendingImage ? getDefaultImagePrompt(aiLang) : '');
     if (!text || chatLoading) return;
 
     const cleanHistory = chatMessages.filter((m) => !m.isError);
@@ -420,6 +465,8 @@ export function AiAssistantPage() {
         role: 'user',
         text,
         timestamp: userTimestamp,
+        userImagePreviewUrl: pendingImage?.previewUrl,
+        userImageName: pendingImage?.name,
       };
       nextHistory = [...cleanHistory, userMsg];
       setChatMessages(nextHistory);
@@ -429,8 +476,13 @@ export function AiAssistantPage() {
 
     if (!promptText) {
       setChatInput('');
+      setAttachedImage(null);
     }
     setChatLoading(true);
+    setStreamActive(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     const streamMsgId = `a-${Date.now()}`;
     let streamStarted = false;
     const handleStreamDelta = (partialText: string) => {
@@ -439,11 +491,19 @@ export function AiAssistantPage() {
         streamStarted = true;
         setChatMessages((prev) => [
           ...prev,
-          { id: streamMsgId, role: 'assistant', text: partialText, timestamp: new Date().toISOString() },
+          {
+            id: streamMsgId,
+            role: 'assistant',
+            text: partialText,
+            timestamp: new Date().toISOString(),
+            isStreaming: true,
+          },
         ]);
       } else {
         setChatMessages((prev) =>
-          prev.map((m) => (m.id === streamMsgId ? { ...m, text: partialText } : m)),
+          prev.map((m) =>
+            m.id === streamMsgId ? { ...m, text: partialText, isStreaming: true } : m,
+          ),
         );
       }
     };
@@ -457,6 +517,9 @@ export function AiAssistantPage() {
             language: aiLang,
             fallbackTimezone: activeBusiness.timezone,
             history: nextHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+            image: pendingImage,
+            includeVisuals: !pendingImage,
+            signal: controller.signal,
             onStreamDelta: handleStreamDelta,
             businessContext: {
               ...buildGroundedSnapshot(),
@@ -472,6 +535,9 @@ export function AiAssistantPage() {
             message: text,
             language: aiLang,
             history: nextHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+            image: pendingImage,
+            includeVisuals: !pendingImage,
+            signal: controller.signal,
             onStreamDelta: handleStreamDelta,
           });
 
@@ -481,7 +547,14 @@ export function AiAssistantPage() {
           setChatMessages((prev) =>
             prev.map((m) =>
               m.id === streamMsgId
-                ? { ...m, text: result.reply, note: result.isEstimateNote, timestamp: aiTimestamp }
+                ? {
+                    ...m,
+                    text: result.reply,
+                    note: result.isEstimateNote,
+                    visuals: result.visuals,
+                    timestamp: aiTimestamp,
+                    isStreaming: false,
+                  }
                 : m,
             ),
           );
@@ -493,7 +566,9 @@ export function AiAssistantPage() {
               role: 'assistant',
               text: result.reply,
               note: result.isEstimateNote,
+              visuals: result.visuals,
               timestamp: aiTimestamp,
+              isStreaming: false,
             },
           ]);
         }
@@ -551,6 +626,10 @@ export function AiAssistantPage() {
           setChatSavingState('error');
           setChatSaveError(t('aiHistory.saveFailed'));
         }
+      } else if (result.aborted) {
+        setChatMessages((prev) =>
+          prev.map((m) => (m.id === streamMsgId ? { ...m, isStreaming: false } : m)),
+        );
       } else {
         if (result.errorCode === 'AI_NOT_CONFIGURED') {
           markAiUnavailable();
@@ -571,6 +650,10 @@ export function AiAssistantPage() {
         }
       }
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setStreamActive(false);
       setChatLoading(false);
     }
   };
@@ -634,6 +717,7 @@ export function AiAssistantPage() {
           input={chatInput}
           onInputChange={setChatInput}
           loading={chatLoading}
+          isStreaming={streamActive}
           thinkingLabel={t('nexoraBi.chatThinking')}
           placeholder={t('nexoraBi.chatPlaceholder')}
           sendLabel={t('nexoraBi.chatSend')}
@@ -649,6 +733,11 @@ export function AiAssistantPage() {
           voiceNotice={voiceNotice}
           onDismissVoiceNotice={() => setVoiceNotice(null)}
           onVoiceError={(msg) => setVoiceNotice(msg)}
+          attachedImage={attachedImage}
+          onAttachImage={setAttachedImage}
+          feedbackMap={feedbackMap}
+          onFeedback={handleFeedback}
+          onStop={handleStopChat}
           conversations={conversations}
           activeConversationId={activeConversationId}
           loadingConversations={loadingConversations}
@@ -944,6 +1033,7 @@ export function AiAssistantPage() {
           input={chatInput}
           onInputChange={setChatInput}
           loading={chatLoading}
+          isStreaming={streamActive}
           thinkingLabel={t('nexoraBi.chatThinking')}
           placeholder={t('nexoraBi.chatPlaceholder')}
           sendLabel={t('nexoraBi.chatSend')}
@@ -960,6 +1050,11 @@ export function AiAssistantPage() {
           voiceNotice={voiceNotice}
           onDismissVoiceNotice={() => setVoiceNotice(null)}
           onVoiceError={(msg) => setVoiceNotice(msg)}
+          attachedImage={attachedImage}
+          onAttachImage={setAttachedImage}
+          feedbackMap={feedbackMap}
+          onFeedback={handleFeedback}
+          onStop={handleStopChat}
           conversations={conversations}
           activeConversationId={activeConversationId}
           loadingConversations={loadingConversations}

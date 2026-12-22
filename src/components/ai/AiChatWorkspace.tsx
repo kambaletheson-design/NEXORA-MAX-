@@ -11,13 +11,21 @@ import {
   RotateCcw,
   Share2,
   Square,
+  ThumbsDown,
+  ThumbsUp,
   Volume2,
   X,
 } from 'lucide-react';
 import type { AiConversation } from '../../types/domain';
+import type {
+  AiMessageFeedback,
+  AiUserImageAttachment,
+  AiVisualAttachment,
+} from '../../../shared/aiVisualTypes';
 import { AiConversationHistoryPanel } from './AiConversationHistoryPanel';
 import { AiChatComposer } from './AiChatComposer';
 import { AiFormattedMessage } from './AiFormattedMessage';
+import { AiImageLightbox, AiVisualGallery } from './AiVisualGallery';
 import { formatChatTimestamp } from '../../services/aiChatHistoryService';
 import {
   VoiceReadAloudToggle,
@@ -37,6 +45,10 @@ export interface AiChatMessageItem {
   timestamp?: string;
   isError?: boolean;
   retryPrompt?: string;
+  visuals?: AiVisualAttachment[];
+  userImagePreviewUrl?: string;
+  userImageName?: string;
+  isStreaming?: boolean;
 }
 
 interface AiChatWorkspaceProps {
@@ -51,6 +63,7 @@ interface AiChatWorkspaceProps {
   input: string;
   onInputChange: (next: string) => void;
   loading: boolean;
+  isStreaming?: boolean;
   thinkingLabel: string;
   placeholder: string;
   sendLabel: string;
@@ -62,6 +75,11 @@ interface AiChatWorkspaceProps {
   voiceNotice: string | null;
   onDismissVoiceNotice: () => void;
   onVoiceError: (msg: string) => void;
+  attachedImage?: AiUserImageAttachment | null;
+  onAttachImage?: (image: AiUserImageAttachment | null) => void;
+  feedbackMap?: Record<string, AiMessageFeedback>;
+  onFeedback?: (messageId: string, feedback: AiMessageFeedback) => void;
+  onStop?: () => void;
   conversations: AiConversation[];
   activeConversationId: string | null;
   loadingConversations: boolean;
@@ -87,9 +105,12 @@ function getActionLabels(language: string) {
       regenerate: 'Tengeneza upya',
       share: 'Shiriki',
       shared: 'Imeshirikiwa',
+      helpful: 'Jibu zuri',
+      notHelpful: 'Boresha jibu',
       history: 'Historia',
       close: 'Funga',
       jumpLatest: 'Shuka chini',
+      uploadedImage: 'Picha iliyoambatanishwa',
     };
   }
   if (base === 'fr') {
@@ -102,23 +123,29 @@ function getActionLabels(language: string) {
       regenerate: 'Régénérer',
       share: 'Partager',
       shared: 'Partagé',
+      helpful: 'Utile',
+      notHelpful: 'Pas utile',
       history: 'Historique',
       close: 'Fermer',
       jumpLatest: 'Dernier message',
+      uploadedImage: 'Image jointe',
     };
   }
   return {
     listen: 'Listen',
-    readAloud: 'Soma kwa sauti',
+    readAloud: 'Read aloud',
     stop: 'Stop',
     copy: 'Copy',
     copied: 'Copied',
     regenerate: 'Regenerate',
     share: 'Share',
     shared: 'Shared',
+    helpful: 'Helpful',
+    notHelpful: 'Not helpful',
     history: 'History',
     close: 'Close',
     jumpLatest: 'Jump to latest',
+    uploadedImage: 'Attached image',
   };
 }
 
@@ -134,6 +161,7 @@ export function AiChatWorkspace({
   input,
   onInputChange,
   loading,
+  isStreaming = false,
   thinkingLabel,
   placeholder,
   sendLabel,
@@ -145,6 +173,11 @@ export function AiChatWorkspace({
   voiceNotice,
   onDismissVoiceNotice,
   onVoiceError,
+  attachedImage = null,
+  onAttachImage,
+  feedbackMap = {},
+  onFeedback,
+  onStop,
   conversations,
   activeConversationId,
   loadingConversations,
@@ -166,6 +199,9 @@ export function AiChatWorkspace({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [sharedMsgId, setSharedMsgId] = useState<string | null>(null);
   const [showJumpButton, setShowJumpButton] = useState(false);
+  const [previewUserImage, setPreviewUserImage] = useState<{ src: string; title: string } | null>(
+    null,
+  );
   const [timePeriod, setTimePeriod] = useState(() => detectClientLocalTime(timezone).period);
 
   useEffect(() => {
@@ -196,7 +232,6 @@ export function AiChatWorkspace({
     }
   }, []);
 
-  // Auto-scroll smoothly when messages update or AI starts thinking
   const lastMsgText = messages[messages.length - 1]?.text || '';
   useEffect(() => {
     if (messages.length === 0 && !loading) return;
@@ -207,7 +242,7 @@ export function AiChatWorkspace({
     }
     const distanceFromBottom =
       container.scrollHeight - container.scrollTop - container.clientHeight;
-    if (distanceFromBottom < 220 || loading) {
+    if (distanceFromBottom < 260 || loading) {
       scrollToLatest(loading ? 'auto' : 'smooth');
     }
   }, [messages.length, lastMsgText, loading, scrollToLatest]);
@@ -265,7 +300,6 @@ export function AiChatWorkspace({
         setTimeout(() => setSharedMsgId((prev) => (prev === msg.id ? null : prev)), 2000);
         return;
       } catch (err) {
-        // Ignore user cancel; fall back to copy only on non-abort errors
         if (err instanceof Error && err.name === 'AbortError') return;
       }
     }
@@ -282,6 +316,9 @@ export function AiChatWorkspace({
     }
     return null;
   };
+
+  const showTypingIndicator =
+    loading && !messages.some((m) => m.role === 'assistant' && m.isStreaming);
 
   return (
     <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl overflow-hidden max-w-full flex flex-col lg:flex-row lg:h-[calc(100dvh-13rem)] lg:min-h-[580px] lg:max-h-[820px]">
@@ -400,7 +437,7 @@ export function AiChatWorkspace({
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
-          className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain bg-slate-50/50 dark:bg-slate-950/35 px-3.5 sm:px-6 pt-4 sm:pt-6 pb-28 lg:pb-6"
+          className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain bg-slate-50/50 dark:bg-slate-950/35 px-3.5 sm:px-6 pt-4 sm:pt-6 pb-32 lg:pb-6"
         >
           <div className="max-w-3xl mx-auto space-y-5">
             {messages.length === 0 ? (
@@ -446,16 +483,35 @@ export function AiChatWorkspace({
                 const isSpeaking = speakingMsgId === msg.id;
                 const isCopied = copiedMsgId === msg.id;
                 const isShared = sharedMsgId === msg.id;
+                const currentFeedback = feedbackMap[msg.id] ?? null;
 
                 if (isUser) {
                   const userTime = formatChatTimestamp(msg.timestamp);
                   return (
-                    <div key={msg.id} className="flex flex-col items-end gap-1">
-                      <div className="max-w-[86%] sm:max-w-[74%] px-4 py-3 rounded-2xl rounded-br-md bg-[#101B35] dark:bg-[#079B87] text-white shadow-xs">
+                    <div key={msg.id} className="flex flex-col items-end gap-1.5">
+                      <div className="max-w-[86%] sm:max-w-[74%] px-4 py-3 rounded-2xl rounded-br-md bg-[#101B35] dark:bg-[#079B87] text-white shadow-xs space-y-2.5">
+                        {msg.userImagePreviewUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewUserImage({
+                                src: msg.userImagePreviewUrl as string,
+                                title: msg.userImageName || labels.uploadedImage,
+                              })
+                            }
+                            className="block rounded-xl overflow-hidden border border-white/20 max-w-[240px] focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                          >
+                            <img
+                              src={msg.userImagePreviewUrl}
+                              alt={msg.userImageName || labels.uploadedImage}
+                              className="w-full max-h-52 object-cover"
+                            />
+                          </button>
+                        )}
                         <AiFormattedMessage text={msg.text} isUser />
                       </div>
                       {userTime && (
-                        <span className="text-[10px] font-mono-tabular text-slate-400 px-1">
+                        <span className="text-[11px] font-mono tabular-nums text-slate-400 px-1">
                           {userTime}
                         </span>
                       )}
@@ -499,21 +555,27 @@ export function AiChatWorkspace({
                     key={msg.id}
                     className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3"
                   >
-                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#101B35] dark:text-slate-200">
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="w-6 h-6 rounded-lg bg-[#079B87]/12 text-[#079B87] dark:text-teal-400 inline-flex items-center justify-center shrink-0">
                           <Brain className="w-3.5 h-3.5" />
                         </span>
-                        <span className="truncate">{title}</span>
+                        <span className="font-semibold text-[#101B35] dark:text-slate-100 truncate">
+                          {title}
+                        </span>
                       </div>
                       {aiTime && (
-                        <span className="text-[11px] font-mono-tabular font-normal text-slate-400 shrink-0">
+                        <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
                           {aiTime}
                         </span>
                       )}
                     </div>
 
-                    <AiFormattedMessage text={msg.text} />
+                    <AiFormattedMessage text={msg.text} isStreaming={msg.isStreaming} />
+
+                    {msg.visuals && msg.visuals.length > 0 && (
+                      <AiVisualGallery visuals={msg.visuals} language={language} />
+                    )}
 
                     {msg.note && (
                       <p className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800 leading-relaxed">
@@ -521,75 +583,116 @@ export function AiChatWorkspace({
                       </p>
                     )}
 
-                    {/* Aligned Response Action Toolbar */}
-                    <div className="flex flex-wrap items-center gap-1 pt-2 border-t border-slate-100 dark:border-slate-800/80">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleSpeak(msg)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 min-h-[40px] sm:min-h-[36px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${
-                          isSpeaking
-                            ? 'bg-[#079B87]/12 text-[#079B87] dark:text-teal-300'
-                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        {isSpeaking ? (
-                          <Square className="w-3.5 h-3.5 fill-current" />
-                        ) : (
-                          <Volume2 className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {isSpeaking
-                            ? labels.stop
-                            : isLongAnswer
-                              ? labels.readAloud
-                              : labels.listen}
-                        </span>
-                      </button>
+                    {/* Response Action Toolbar */}
+                    {!msg.isStreaming && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSpeak(msg)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 min-h-[40px] sm:min-h-[36px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${
+                              isSpeaking
+                                ? 'bg-[#079B87]/12 text-[#079B87] dark:text-teal-300'
+                                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            {isSpeaking ? (
+                              <Square className="w-3.5 h-3.5 fill-current" />
+                            ) : (
+                              <Volume2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {isSpeaking
+                                ? labels.stop
+                                : isLongAnswer
+                                  ? labels.readAloud
+                                  : labels.listen}
+                            </span>
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => void handleCopy(msg)}
-                        className="inline-flex items-center gap-1.5 px-2.5 min-h-[40px] sm:min-h-[36px] rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40"
-                      >
-                        {isCopied ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>{isCopied ? labels.copied : labels.copy}</span>
-                      </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(msg)}
+                            className="inline-flex items-center gap-1.5 px-2.5 min-h-[40px] sm:min-h-[36px] rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40"
+                          >
+                            {isCopied ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            <span>{isCopied ? labels.copied : labels.copy}</span>
+                          </button>
 
-                      {regenPrompt && (
-                        <button
-                          type="button"
-                          disabled={loading}
-                          onClick={() => onSend(regenPrompt, true)}
-                          className="inline-flex items-center gap-1.5 px-2.5 min-h-[40px] sm:min-h-[36px] rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-45 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>{labels.regenerate}</span>
-                        </button>
-                      )}
+                          {regenPrompt && (
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() => onSend(regenPrompt, true)}
+                              className="inline-flex items-center gap-1.5 px-2.5 min-h-[40px] sm:min-h-[36px] rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-45 whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>{labels.regenerate}</span>
+                            </button>
+                          )}
 
-                      <button
-                        type="button"
-                        onClick={() => void handleShare(msg)}
-                        className="inline-flex items-center gap-1.5 px-2.5 min-h-[40px] sm:min-h-[36px] rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40"
-                      >
-                        {isShared ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                        ) : (
-                          <Share2 className="w-3.5 h-3.5" />
+                          <button
+                            type="button"
+                            onClick={() => void handleShare(msg)}
+                            className="inline-flex items-center gap-1.5 px-2.5 min-h-[40px] sm:min-h-[36px] rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40"
+                          >
+                            {isShared ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                              <Share2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>{isShared ? labels.shared : labels.share}</span>
+                          </button>
+                        </div>
+
+                        {onFeedback && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={labels.helpful}
+                              aria-pressed={currentFeedback === 'up'}
+                              title={labels.helpful}
+                              onClick={() =>
+                                onFeedback(msg.id, currentFeedback === 'up' ? null : 'up')
+                              }
+                              className={`w-9 h-9 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${
+                                currentFeedback === 'up'
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400'
+                                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <ThumbsUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={labels.notHelpful}
+                              aria-pressed={currentFeedback === 'down'}
+                              title={labels.notHelpful}
+                              onClick={() =>
+                                onFeedback(msg.id, currentFeedback === 'down' ? null : 'down')
+                              }
+                              className={`w-9 h-9 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${
+                                currentFeedback === 'down'
+                                  ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-400'
+                                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <ThumbsDown className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         )}
-                        <span>{isShared ? labels.shared : labels.share}</span>
-                      </button>
-                    </div>
+                      </div>
+                    )}
                   </article>
                 );
               })
             )}
 
-            {loading && (
+            {showTypingIndicator && (
               <div
                 role="status"
                 aria-live="polite"
@@ -606,7 +709,7 @@ export function AiChatWorkspace({
               </div>
             )}
 
-            <div ref={endRef} className="h-2 scroll-mb-28 lg:scroll-mb-6" />
+            <div ref={endRef} className="h-2 scroll-mb-32 lg:scroll-mb-6" />
           </div>
         </div>
 
@@ -623,15 +726,19 @@ export function AiChatWorkspace({
           </button>
         )}
 
-        {/* Modern Fixed-Bottom Composer */}
+        {/* Multimodal Composer */}
         <AiChatComposer
           value={input}
           onChange={onInputChange}
           onSend={() => onSend()}
+          onStop={onStop}
           language={language}
           placeholder={placeholder}
           sendLabel={sendLabel}
           disabled={loading}
+          isStreaming={isStreaming}
+          attachedImage={attachedImage}
+          onAttachImage={onAttachImage}
           voiceNotice={voiceNotice}
           onDismissVoiceNotice={onDismissVoiceNotice}
           onVoiceError={onVoiceError}
@@ -639,6 +746,16 @@ export function AiChatWorkspace({
           onVoiceFinalSend={(spokenText) => onSend(spokenText)}
         />
       </div>
+
+      {previewUserImage && (
+        <AiImageLightbox
+          src={previewUserImage.src}
+          alt={previewUserImage.title}
+          title={previewUserImage.title}
+          language={language}
+          onClose={() => setPreviewUserImage(null)}
+        />
+      )}
     </div>
   );
 }

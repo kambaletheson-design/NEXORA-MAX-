@@ -245,6 +245,18 @@ export const aiChatRequestSchema = z.object({
   message: z.string().trim().min(1).max(2000),
   language: z.string().max(16).optional(),
   stream: z.boolean().optional(),
+  includeVisuals: z.boolean().optional(),
+  image: z
+    .object({
+      data: z
+        .string()
+        .min(16)
+        .max(5_500_000)
+        .regex(/^[A-Za-z0-9+/=\r\n]+$/, 'Invalid base64 image data'),
+      mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'image/gif']),
+      name: z.string().max(140).optional(),
+    })
+    .optional(),
   history: z
     .array(
       z.object({

@@ -1,5 +1,10 @@
 import type { User } from 'firebase/auth';
 import { detectClientLocalTime } from '../../shared/aiTimeGreeting';
+import type {
+  AiMessageFeedback,
+  AiUserImageAttachment,
+  AiVisualAttachment,
+} from '../../shared/aiVisualTypes';
 import { logDevError, logDevWarn } from './friendlyError';
 
 export type AiSupportedLanguage =
@@ -59,6 +64,7 @@ export type AiChatResponseResult =
       ok: true;
       reply: string;
       model: string;
+      visuals?: AiVisualAttachment[];
       isEstimateNote?: string;
     }
   | {
@@ -67,6 +73,7 @@ export type AiChatResponseResult =
       errorCode: string;
       errorMessage: string;
       retryable: boolean;
+      aborted?: boolean;
     };
 
 export function formatAiErrorForUser(params: {
@@ -329,6 +336,7 @@ async function consumeSseChatStream(params: {
   let accumulated = '';
   let finalReply = '';
   let finalModel = 'gemini-4-hydrogen';
+  let finalVisuals: AiVisualAttachment[] | undefined;
   let finalEstimateNote: string | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -373,6 +381,9 @@ async function consumeSseChatStream(params: {
         } else if (eventName === 'done') {
           if (typeof parsed.reply === 'string') finalReply = parsed.reply;
           if (typeof parsed.model === 'string') finalModel = parsed.model;
+          if (Array.isArray(parsed.visuals)) {
+            finalVisuals = parsed.visuals as AiVisualAttachment[];
+          }
           if (typeof parsed.isEstimateNote === 'string') finalEstimateNote = parsed.isEstimateNote;
         } else if (eventName === 'error') {
           const status = typeof parsed.status === 'number' ? parsed.status : 500;
@@ -415,6 +426,7 @@ async function consumeSseChatStream(params: {
       ok: true,
       reply,
       model: finalModel,
+      ...(finalVisuals && finalVisuals.length > 0 ? { visuals: finalVisuals } : {}),
       isEstimateNote: finalEstimateNote,
     };
   } finally {
@@ -431,6 +443,9 @@ export async function requestNexoraAiChat(params: {
   history: AiChatHistoryItem[];
   businessContext?: Record<string, unknown>;
   fallbackTimezone?: string | null;
+  image?: AiUserImageAttachment | null;
+  includeVisuals?: boolean;
+  signal?: AbortSignal;
   onStreamDelta?: (partialText: string) => void;
 }): Promise<AiChatResponseResult> {
   const lang = normalizeAiLanguage(params.language);
@@ -456,7 +471,7 @@ export async function requestNexoraAiChat(params: {
   const normalizedBusinessId = (params.businessId || '').trim();
   const trimmedMessage = params.message.trim().slice(0, 1800);
   const useStream = typeof params.onStreamDelta === 'function';
-  const dedupKey = `${params.user.uid}:${normalizedBusinessId || 'global'}:${lang}:${useStream ? 's' : 'j'}:${trimmedMessage}:${outboundHistory.length}`;
+  const dedupKey = `${params.user.uid}:${normalizedBusinessId || 'global'}:${lang}:${useStream ? 's' : 'j'}:${trimmedMessage}:${outboundHistory.length}:${params.image ? params.image.data.slice(0, 24) : ''}`;
   if (!useStream) {
     const existingFlight = inFlightChatRequests.get(dedupKey);
     if (existingFlight) {
@@ -472,8 +487,16 @@ export async function requestNexoraAiChat(params: {
     clientTimezone: localClock.timezone,
     clientHour: localClock.hour,
     clientLocalTime: localClock.localTime,
+    includeVisuals: params.includeVisuals !== false,
     ...(useStream ? { stream: true } : {}),
   };
+  if (params.image?.data) {
+    requestPayload.image = {
+      data: params.image.data,
+      mimeType: params.image.mimeType,
+      ...(params.image.name ? { name: params.image.name.slice(0, 140) } : {}),
+    };
+  }
   if (normalizedBusinessId) {
     requestPayload.businessId = normalizedBusinessId;
     if (params.businessContext) {
@@ -514,6 +537,14 @@ export async function requestNexoraAiChat(params: {
       },
       CLIENT_AI_TOTAL_TIMEOUT_MS,
     );
+    const onExternalAbort = () => controller.abort();
+    if (params.signal) {
+      if (params.signal.aborted) {
+        controller.abort();
+      } else {
+        params.signal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
 
     try {
       if (res.status === 401 && !forceRefreshToken) {
@@ -534,6 +565,7 @@ export async function requestNexoraAiChat(params: {
       let payload: {
         reply?: string;
         model?: string;
+        visuals?: AiVisualAttachment[];
         isEstimateNote?: string;
         error?: string;
         errorCode?: string;
@@ -544,6 +576,7 @@ export async function requestNexoraAiChat(params: {
           payload = JSON.parse(rawText) as {
             reply?: string;
             model?: string;
+            visuals?: AiVisualAttachment[];
             isEstimateNote?: string;
             error?: string;
             errorCode?: string;
@@ -587,9 +620,15 @@ export async function requestNexoraAiChat(params: {
         ok: true,
         reply: payload.reply,
         model: payload.model || 'gemini-4-hydrogen',
+        ...(Array.isArray(payload.visuals) && payload.visuals.length > 0
+          ? { visuals: payload.visuals }
+          : {}),
         isEstimateNote: payload.isEstimateNote,
       };
     } finally {
+      if (params.signal) {
+        params.signal.removeEventListener('abort', onExternalAbort);
+      }
       clear();
     }
   };
@@ -612,25 +651,33 @@ export async function requestNexoraAiChat(params: {
       }
       return first;
     } catch (err) {
-      const isTimeout = err instanceof Error && err.name === 'AbortError';
-      const offline = !isTimeout && isDeviceOffline();
-      const errorCode = isTimeout
-        ? 'AI_TIMEOUT'
-        : offline
-          ? 'NETWORK_OFFLINE'
-          : 'SERVER_UNREACHABLE';
-      logDevError('NEXORA AI Chat request exception', { errorCode, err });
+      const userAborted = Boolean(params.signal?.aborted);
+      const isTimeout = !userAborted && err instanceof Error && err.name === 'AbortError';
+      const offline = !userAborted && !isTimeout && isDeviceOffline();
+      const errorCode = userAborted
+        ? 'ABORTED'
+        : isTimeout
+          ? 'AI_TIMEOUT'
+          : offline
+            ? 'NETWORK_OFFLINE'
+            : 'SERVER_UNREACHABLE';
+      if (!userAborted) {
+        logDevError('NEXORA AI Chat request exception', { errorCode, err });
+      }
       return {
         ok: false,
-        status: isTimeout ? 504 : 0,
+        status: userAborted ? 499 : isTimeout ? 504 : 0,
         errorCode,
-        errorMessage: formatAiErrorForUser({
-          isTimeout,
-          isNetworkOffline: offline,
-          errorCode,
-          language: lang,
-        }),
-        retryable: true,
+        errorMessage: userAborted
+          ? ''
+          : formatAiErrorForUser({
+              isTimeout,
+              isNetworkOffline: offline,
+              errorCode,
+              language: lang,
+            }),
+        retryable: !userAborted,
+        aborted: userAborted,
       };
     } finally {
       if (!useStream) {
@@ -808,3 +855,115 @@ export async function requestNexoraAiAnalyze(params: {
     };
   }
 }
+
+/**
+ * Compresses an uploaded image client-side so mobile photos stay fast and well
+ * within the server multimodal payload budget.
+ */
+export async function compressAiChatImage(file: File): Promise<AiUserImageAttachment> {
+  const allowed = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+  const sourceMime = allowed.has(file.type) ? file.type : 'image/jpeg';
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.readAsDataURL(file);
+  });
+
+  // Skip canvas re-encoding for animated GIFs or already-small PNG/WebP
+  if (sourceMime === 'image/gif' || (file.size <= 350_000 && allowed.has(sourceMime))) {
+    const commaIdx = dataUrl.indexOf(',');
+    const rawBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+    return {
+      data: rawBase64,
+      mimeType: sourceMime as AiUserImageAttachment['mimeType'],
+      name: file.name.slice(0, 140),
+      previewUrl: dataUrl,
+    };
+  }
+
+  return await new Promise<AiUserImageAttachment>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxSide = 1280;
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+        if (width > maxSide || height > maxSide) {
+          const ratio = Math.min(maxSide / width, maxSide / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas unavailable for image compression.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
+        const commaIdx = compressedUrl.indexOf(',');
+        resolve({
+          data: commaIdx >= 0 ? compressedUrl.slice(commaIdx + 1) : '',
+          mimeType: 'image/jpeg',
+          name: file.name.slice(0, 140),
+          previewUrl: compressedUrl,
+        });
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('Image compression failed.'));
+      }
+    };
+    img.onerror = () => reject(new Error('Could not decode selected image.'));
+    img.src = dataUrl;
+  });
+}
+
+const FEEDBACK_STORAGE_PREFIX = 'nexora_ai_feedback_';
+
+export function loadAiMessageFeedbackMap(userId?: string | null): Record<string, AiMessageFeedback> {
+  if (!userId || typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(`${FEEDBACK_STORAGE_PREFIX}${userId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, AiMessageFeedback>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveAiMessageFeedback(
+  userId: string | null | undefined,
+  messageId: string,
+  feedback: AiMessageFeedback,
+): void {
+  if (!userId || !messageId || typeof window === 'undefined') return;
+  try {
+    const map = loadAiMessageFeedbackMap(userId);
+    if (feedback === null) delete map[messageId];
+    else map[messageId] = feedback;
+    // Keep map compact (last 300 entries)
+    const keys = Object.keys(map);
+    if (keys.length > 300) {
+      for (const oldKey of keys.slice(0, keys.length - 300)) {
+        delete map[oldKey];
+      }
+    }
+    window.localStorage.setItem(`${FEEDBACK_STORAGE_PREFIX}${userId}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getDefaultImagePrompt(language?: string | null): string {
+  const base = normalizeAiLanguage(language);
+  if (base === 'sw') return 'Chambua picha hii na unieleze maelezo muhimu unayoona.';
+  if (base === 'fr') return 'Analysez cette image et expliquez les détails importants que vous observez.';
+  return 'Analyze this image and explain the key details you see.';
+}
+

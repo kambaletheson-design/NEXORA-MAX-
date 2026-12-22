@@ -12,6 +12,12 @@ import {
   shouldIncludeOpeningGreeting,
 } from '../shared/aiTimeGreeting.js';
 import {
+  extractAndStripVisualQuery,
+  normalizeRichMarkdownForChat,
+  sanitizeStreamingVisualMarker,
+} from '../shared/aiVisualTypes.js';
+import { searchVerifiedVisuals } from './_aiVisuals.js';
+import {
   buildFallbackDailyAiInsights,
   buildGroundedDailySummaryBrief,
   buildNotificationPayloadsFromReport,
@@ -1527,8 +1533,9 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(securityHeadersMiddleware);
-  // Allow larger payloads strictly on the multimodal Smart Scanner route (client compresses images first)
+  // Allow larger payloads strictly on multimodal AI routes (client compresses images first)
   app.use('/api/ai/scan-inventory', express.json({ limit: '5mb' }));
+  app.use('/api/ai/chat', express.json({ limit: '6mb' }));
   app.use(
     express.json({
       limit: '2mb',
@@ -6544,10 +6551,12 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         body.stream === true ||
         String(req.headers.accept || '').toLowerCase().includes('text/event-stream');
       const message = String(body.message || '').trim().slice(0, 1800);
-      if (!message) {
+      const userImage = body.image;
+      const includeVisuals = body.includeVisuals !== false;
+      if (!message && !userImage) {
         res.status(400).json({
           errorCode: 'AI_INVALID_REQUEST',
-          error: 'Message is required.',
+          error: 'Message or image is required.',
           stage,
         });
         return;
@@ -6748,14 +6757,23 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         });
 
         const conversationalRules = [
-          'RESPONSE STYLE (CRITICAL — FOLLOW EVERY RULE):',
+          'RESPONSE STYLE & INTELLIGENT FORMATTING (CRITICAL — FOLLOW EVERY RULE):',
           `1. SYSTEM LANGUAGE LOCK: Always write your ENTIRE response strictly in natural, professional ${targetLanguage} (${langCode}), which is the user's selected system language. You MUST understand questions written in ANY language (Swahili, English, French, Arabic, Spanish, Chinese, or any other language), yet ALWAYS respond, explain insights, generate reports, and give recommendations in ${targetLanguage}. Maintain ${targetLanguage} consistently across the entire conversation. Do NOT translate product names, customer names, company names (NEXORA MAX, NEXORA HQ), SKU codes, or user-entered business records.`,
-          '2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.',
-          '3. PLAIN TEXT ONLY — NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.',
-          '4. NO ROBOTIC FILLER OR REPETITION: Never use robotic filler ("Sure!", "Great question!", "As an AI...") and never repeat points or greetings already used in earlier turns. Follow the TIME-BASED GREETING RULES below naturally.',
-          '5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request or currency is ambiguous instead of guessing.',
-          '6. HONESTY: Never invent facts, exchange rates, or transactions, or pretend to have carried out actions you did not actually execute.',
-          '7. MULTI-CURRENCY ACCURACY: Always state the exact ISO 4217 currency code with every monetary amount. Never silently mix or sum different currencies without explicit verified conversion using the FX snapshot below. When converting currencies, mention the rate and update timestamp (and warn if stale). When the user wants to record or save an important financial transaction, always ask for explicit confirmation first before proceeding.',
+          '2. ADAPTIVE FORMAT (CHOOSE THE BEST STRUCTURE AUTOMATICALLY):',
+          '   - Simple questions: short, direct, clear answer (1 to 3 sentences). Do not pad.',
+          '   - Tutorials / how-to / troubleshooting: concise numbered steps (1., 2., 3.).',
+          '   - Business analysis / comparisons / inventory / multi-metric summaries: clean headings (##), bullet lists (-), and compact Markdown tables (| Metric | Value |) so numbers align cleanly.',
+          '   - Financial summaries & formal reports: structured table + brief takeaway with exact figures and ISO 4217 currency codes.',
+          '   - Greetings: warm, concise natural greeting based on the user’s local time.',
+          '   - Code/formulas/templates: fenced code block when genuinely useful.',
+          '3. NATURAL MARKDOWN: Use clean Markdown (headings, **bold**, *italic*, bullet lists, numbered steps, tables, blockquotes) whenever it makes the reply easier to scan — never dump a wall of text, and never add gratuitous formatting to a one-sentence answer.',
+          '4. SMART EMOJI USAGE: Use relevant emojis naturally and sparingly in greetings, friendly explanations, tips, and highlights to feel warm and modern. Avoid excessive emojis in financial reports, debt ledgers, and formal documents (at most 1 subtle emoji on a section heading, never cluttering numeric cells).',
+          '5. OPTIONAL REAL VISUAL AID (`[[VISUAL_QUERY: ...]]`): ONLY when a real photograph or educational illustration genuinely helps explain the user’s question (e.g., product explanations, agriculture/livestock education, crops, pests, technology/hardware, science concepts, tools, visual guides, machinery, geographic locations), append ONE single line at the very end in the exact form: `[[VISUAL_QUERY: concise English subject]]`. Do NOT emit `[[VISUAL_QUERY: ...]]` for greetings, financial reports, sales/profit/expense totals, debt balances, simple yes/no questions, or internal private business data. Never fabricate image URLs or claim an external photo depicts the user’s private shop/inventory.',
+          '6. MULTIMODAL IMAGE UNDERSTANDING: When the user attaches an image (receipt, product, crop, invoice, shelf, device, document), inspect it carefully, describe exact visible details, extract readable figures accurately (noting any unclear/blurry text), and NEVER execute or claim to save a financial record without explicit user confirmation.',
+          '7. NO ROBOTIC FILLER OR REPETITION: Never use robotic filler ("Sure!", "Great question!", "As an AI...") and never repeat points or greetings already used in earlier turns. Follow the TIME-BASED GREETING RULES below naturally.',
+          '8. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request or currency is ambiguous instead of guessing.',
+          '9. HONESTY: Never invent facts, exchange rates, or transactions, or pretend to have carried out actions you did not actually execute.',
+          '10. MULTI-CURRENCY ACCURACY: Always state the exact ISO 4217 currency code with every monetary amount. Never silently mix or sum different currencies without explicit verified conversion using the FX snapshot below. When converting currencies, mention the rate and update timestamp (and warn if stale). When the user wants to record or save an important financial transaction, always ask for explicit confirmation first before proceeding.',
           timeGreetingInstruction,
           fxContextLine,
         ];
@@ -6785,26 +6803,45 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               'If a user asks for their personal business sales, profit, stock, or debts when no business workspace is selected yet, explain briefly in ' + targetLanguage + ' that no business workspace is linked to this chat yet and offer general guidance or invite them to open or create their business workspace.',
             ].join('\n');
 
+        type ChatTurnPart =
+          | { text: string }
+          | { inlineData: { mimeType: string; data: string } };
         const rawHistory = Array.isArray(body.history) ? body.history.slice(-10) : [];
-        const turns: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+        const turns: Array<{ role: 'user' | 'model'; parts: ChatTurnPart[] }> = [];
         for (const item of rawHistory) {
           const cleanText = String(item.text || '').trim().slice(0, 3000);
           if (!cleanText) continue;
           const role: 'user' | 'model' = item.role === 'assistant' ? 'model' : 'user';
           if (turns.length === 0 && role !== 'user') continue;
           const prev = turns[turns.length - 1];
-          if (prev && prev.role === role) {
+          if (prev && prev.role === role && prev.parts[0] && 'text' in prev.parts[0]) {
             prev.parts[0].text = `${prev.parts[0].text}\n\n${cleanText}`;
           } else {
             turns.push({ role, parts: [{ text: cleanText }] });
           }
         }
+        const finalParts: ChatTurnPart[] = [];
+        if (userImage?.data) {
+          finalParts.push({
+            inlineData: {
+              mimeType: userImage.mimeType,
+              data: userImage.data.replace(/\s+/g, ''),
+            },
+          });
+        }
+        if (message) {
+          finalParts.push({ text: message });
+        }
         const lastTurn = turns[turns.length - 1];
-        if (!lastTurn || lastTurn.role !== 'user' || lastTurn.parts[0].text !== message) {
+        const lastFirstText =
+          lastTurn && lastTurn.parts[0] && 'text' in lastTurn.parts[0]
+            ? lastTurn.parts[0].text
+            : '';
+        if (!lastTurn || lastTurn.role !== 'user' || lastFirstText !== message || Boolean(userImage)) {
           if (lastTurn && lastTurn.role === 'user') {
-            lastTurn.parts[0].text = message;
+            lastTurn.parts = finalParts;
           } else {
-            turns.push({ role: 'user', parts: [{ text: message }] });
+            turns.push({ role: 'user', parts: finalParts });
           }
         }
 
@@ -6850,6 +6887,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           writeSse('status', { stage: 'generating' });
           const aiStart = Date.now();
           let streamedReply = '';
+          let rawAccumulated = '';
           let usedModel = 'gemini-4-hydrogen';
 
           if (options?.aiDeps?.generateContent && !options?.aiDeps?.generateContentStream) {
@@ -6864,13 +6902,14 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               },
               { totalBudgetMs: computeRemainingAiBudget(reqStart) },
             );
-            const rawSingle = extractGeminiResponseText(
+            rawAccumulated = extractGeminiResponseText(
               single as Parameters<typeof extractGeminiResponseText>[0],
             );
-            streamedReply = stripMarkdownForChat(rawSingle) || rawSingle;
+            streamedReply = normalizeRichMarkdownForChat(rawAccumulated);
             usedModel = (single as { modelVersion?: string }).modelVersion || 'gemini-4-hydrogen';
             if (streamedReply) writeSse('delta', { text: streamedReply });
           } else {
+            let lastEmittedLen = 0;
             const streamResult = await generateAiContentStream(
               {
                 model: 'gemini-4-hydrogen',
@@ -6884,14 +6923,22 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
                 totalBudgetMs: computeRemainingAiBudget(reqStart),
                 abortSignal: clientAbort.signal,
                 onChunk: (chunkText) => {
-                  writeSse('delta', { text: chunkText });
+                  rawAccumulated += chunkText;
+                  const safeSoFar = sanitizeStreamingVisualMarker(rawAccumulated);
+                  if (safeSoFar.length > lastEmittedLen) {
+                    const delta = safeSoFar.slice(lastEmittedLen);
+                    lastEmittedLen = safeSoFar.length;
+                    writeSse('delta', { text: delta });
+                  }
                 },
               },
             );
-            streamedReply = stripMarkdownForChat(streamResult.text) || streamResult.text;
+            rawAccumulated = streamResult.text || rawAccumulated;
+            streamedReply = normalizeRichMarkdownForChat(rawAccumulated);
             usedModel = streamResult.modelVersion || 'gemini-4-hydrogen';
           }
 
+          const { visualQuery } = extractAndStripVisualQuery(rawAccumulated);
           const aiMs = Date.now() - aiStart;
           if (!streamedReply) {
             writeSse('error', {
@@ -6903,13 +6950,23 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             return;
           }
 
+          let visuals: Awaited<ReturnType<typeof searchVerifiedVisuals>> = [];
+          if (includeVisuals && visualQuery && !userImage && !options?.aiDeps?.generateContent) {
+            try {
+              visuals = await searchVerifiedVisuals(visualQuery, langCode, 2);
+            } catch {
+              visuals = [];
+            }
+          }
+
           console.info(
-            `[NEXORA AI Chat] stream_ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
+            `[NEXORA AI Chat] stream_ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} image=${Boolean(userImage)} visuals=${visuals.length} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
           );
           writeSse('done', {
             reply: streamedReply,
             model: usedModel,
             language: langCode,
+            ...(visuals.length > 0 ? { visuals } : {}),
             ...(requestedBusinessId ? { businessId: requestedBusinessId } : {}),
             ...(isEstimateNote ? { isEstimateNote } : {}),
           });
@@ -6974,7 +7031,8 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
           const rawReply = extractGeminiResponseText(
             response as Parameters<typeof extractGeminiResponseText>[0],
           );
-          const reply = stripMarkdownForChat(rawReply) || rawReply;
+          const { visualQuery } = extractAndStripVisualQuery(rawReply);
+          const reply = normalizeRichMarkdownForChat(rawReply);
           if (!reply) {
             console.warn(
               `[NEXORA AI Chat] empty_reply stage=${innerStage} business=${requestedBusinessId || 'none'} model=${usedModel} totalMs=${Date.now() - reqStart}`,
@@ -6989,8 +7047,17 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
             };
           }
 
+          let visuals: Awaited<ReturnType<typeof searchVerifiedVisuals>> = [];
+          if (includeVisuals && visualQuery && !userImage && !options?.aiDeps?.generateContent) {
+            try {
+              visuals = await searchVerifiedVisuals(visualQuery, langCode, 2);
+            } catch {
+              visuals = [];
+            }
+          }
+
           console.info(
-            `[NEXORA AI Chat] ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
+            `[NEXORA AI Chat] ok business=${requestedBusinessId || 'none'} lang=${langCode} model=${usedModel} image=${Boolean(userImage)} visuals=${visuals.length} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`,
           );
 
           return {
@@ -6999,6 +7066,7 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
               reply,
               model: usedModel,
               language: langCode,
+              ...(visuals.length > 0 ? { visuals } : {}),
               businessId: requestedBusinessId || undefined,
               ...(isEstimateNote ? { isEstimateNote } : {}),
             },

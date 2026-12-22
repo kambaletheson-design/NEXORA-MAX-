@@ -1168,7 +1168,7 @@ async function runNexoraAiTests() {
     assert.ok(cleaned.includes('TZS 120,000'));
   });
 
-  await test('POST /api/ai/chat supports standalone Global AI conversations without businessId and returns plain conversational text', async () => {
+  await test('POST /api/ai/chat supports standalone Global AI conversations without businessId and preserves rich Markdown formatting', async () => {
     let seenSystemInstruction = '';
     const app = createApiApp({
       aiDeps: {
@@ -1200,10 +1200,10 @@ async function runNexoraAiTests() {
       });
       assert.equal(res.status, 200);
       const body = (await res.json()) as { reply?: string; isEstimateNote?: unknown };
-      assert.equal(body.reply, 'Nitrogen fixation helps legumes thrive without heavy fertilizer.');
+      assert.equal(body.reply, '**Nitrogen fixation** helps legumes *thrive* without heavy fertilizer.');
       assert.equal(body.isEstimateNote, undefined);
-      assert.ok(seenSystemInstruction.includes('Never use Markdown formatting'));
       assert.ok(seenSystemInstruction.includes('global AI assistant inside NEXORA MAX'));
+      assert.ok(!seenSystemInstruction.includes('Never use Markdown formatting'));
     });
   });
 
@@ -1267,8 +1267,7 @@ async function runNexoraAiTests() {
       assert.ok(raw.includes('event: status'));
       assert.ok(raw.includes('event: delta'));
       assert.ok(raw.includes('event: done'));
-      assert.ok(raw.includes('Mauzo ya leo ni TZS 50,000.'));
-      assert.ok(!raw.includes('"reply":"**Mauzo**'));
+      assert.ok(raw.includes('"reply":"**Mauzo** ya leo ni TZS 50,000."'));
     });
   });
 

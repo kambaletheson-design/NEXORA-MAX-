@@ -115,14 +115,17 @@ export function resolveSpeechLocale(language?: string | null): string {
 
 function stripMarkdownForSpeech(raw: string): string {
   return raw
+    .replace(/\[\[VISUAL_QUERY:[^\]]*\]\]/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^\s*[-*•]\s+/gm, '')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^\|?[\s:-]+\|[\s|:-]*$/gm, ' ')
     .replace(/[|*_~>#]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -383,6 +386,7 @@ export function VoiceMicButton({
 
 export function VoiceReadAloudToggle({
   enabled,
+  language,
   onToggle,
   alwaysShowLabel = false,
 }: {
@@ -391,7 +395,9 @@ export function VoiceReadAloudToggle({
   onToggle: () => void;
   alwaysShowLabel?: boolean;
 }) {
-  const label = enabled ? 'Sauti: ON' : 'Sauti: OFF';
+  const baseLang = (language || 'sw').trim().toLowerCase().split(/[-_]/)[0];
+  const prefix = baseLang === 'sw' ? 'Sauti' : baseLang === 'fr' ? 'Voix' : 'Voice';
+  const label = `${prefix}: ${enabled ? 'ON' : 'OFF'}`;
   return (
     <button
       type="button"
@@ -399,7 +405,7 @@ export function VoiceReadAloudToggle({
         if (enabled) stopSpeakingBusinessText();
         onToggle();
       }}
-      className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] px-2.5 rounded-full border text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${
+      className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40 ${
         enabled
           ? 'bg-[#079B87]/12 dark:bg-teal-950/60 border-[#079B87]/50 text-[#079B87] dark:text-teal-300'
           : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'

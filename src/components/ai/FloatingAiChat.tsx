@@ -3,18 +3,36 @@ import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  Check,
+  Copy,
   History,
+  ImagePlus,
   MessageSquarePlus,
+  RefreshCw,
   RotateCcw,
   Send,
   Sparkles,
   Square,
+  ThumbsDown,
+  ThumbsUp,
   Volume2,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { buildBusinessAiSnapshot, computeBusinessAnalytics } from '../../lib/analytics';
-import { requestNexoraAiChat } from '../../lib/aiClient';
+import {
+  compressAiChatImage,
+  getDefaultImagePrompt,
+  loadAiMessageFeedbackMap,
+  normalizeAiLanguage,
+  requestNexoraAiChat,
+  saveAiMessageFeedback,
+} from '../../lib/aiClient';
+import type {
+  AiMessageFeedback,
+  AiUserImageAttachment,
+  AiVisualAttachment,
+} from '../../../shared/aiVisualTypes';
 import {
   buildChatSessionTitle,
   createChatSessionId,
@@ -28,6 +46,7 @@ import {
   type AiChatHistoryMessage,
 } from '../../services/aiChatHistoryService';
 import { AiFormattedMessage } from './AiFormattedMessage';
+import { AiImageLightbox, AiVisualGallery } from './AiVisualGallery';
 import {
   VoiceMicButton,
   VoiceReadAloudToggle,
@@ -44,13 +63,112 @@ interface FloatingMessage {
   timestamp: string;
   isError?: boolean;
   retryPrompt?: string;
+  visuals?: AiVisualAttachment[];
+  userImagePreviewUrl?: string;
+  userImageName?: string;
+  isStreaming?: boolean;
 }
 
-const STARTER_PROMPTS: readonly string[] = [
-  'Mauzo ya leo yakoje?',
-  'Bidhaa zipi zinakaribia kuisha stoo?',
-  'Nani anadaiwa zaidi?',
-];
+function getFloatingCopy(language?: string | null) {
+  const lang = normalizeAiLanguage(language);
+  if (lang === 'sw') {
+    return {
+      newChat: 'Chat Mpya',
+      savedChats: 'Mazungumzo Yaliyohifadhiwa',
+      noSavedChats: 'Bado hakuna mazungumzo yaliyohifadhiwa.',
+      history: 'Historia ya Chat',
+      close: 'Funga',
+      welcomeTitle: 'Ninasaidia vipi leo?',
+      welcomePrefix: 'Majibu yanatokana moja kwa moja na mauzo, stoo, wateja na madeni ya',
+      placeholder: 'Uliza au ongea kuhusu biashara...',
+      send: 'Tuma ujumbe',
+      stop: 'Acha',
+      thinking: 'Inafikiri...',
+      retry: 'Jaribu tena',
+      listen: 'Sikiliza',
+      readAloud: 'Soma kwa sauti',
+      stopSpeech: 'Acha kusoma',
+      copy: 'Nakili',
+      copied: 'Imenakiliwa',
+      regenerate: 'Tengeneza upya',
+      helpful: 'Jibu zuri',
+      notHelpful: 'Boresha jibu',
+      attachImage: 'Ambatisha picha',
+      removeImage: 'Ondoa picha',
+      imageError: 'Imeshindikana kusoma picha hii. Chagua JPG, PNG, WebP au GIF.',
+      genericError: 'Samahani, imeshindikana kuwasiliana na NEXORA AI. Tafadhali jaribu tena.',
+      starters: [
+        'Mauzo ya leo yakoje?',
+        'Bidhaa zipi zinakaribia kuisha stoo?',
+        'Nani anadaiwa zaidi?',
+      ],
+    };
+  }
+  if (lang === 'fr') {
+    return {
+      newChat: 'Nouveau',
+      savedChats: 'Discussions enregistrées',
+      noSavedChats: 'Aucune discussion enregistrée pour le moment.',
+      history: 'Historique',
+      close: 'Fermer',
+      welcomeTitle: 'Comment puis-je vous aider ?',
+      welcomePrefix: 'Les réponses s’appuient directement sur les ventes, stocks, clients et dettes de',
+      placeholder: 'Posez une question ou parlez...',
+      send: 'Envoyer',
+      stop: 'Arrêter',
+      thinking: 'Réflexion...',
+      retry: 'Réessayer',
+      listen: 'Écouter',
+      readAloud: 'Lire à voix haute',
+      stopSpeech: 'Arrêter la lecture',
+      copy: 'Copier',
+      copied: 'Copié',
+      regenerate: 'Régénérer',
+      helpful: 'Utile',
+      notHelpful: 'À améliorer',
+      attachImage: 'Joindre une image',
+      removeImage: 'Retirer l’image',
+      imageError: 'Impossible de lire cette image. Choisissez JPG, PNG, WebP ou GIF.',
+      genericError: 'Désolé, impossible de joindre NEXORA IA. Veuillez réessayer.',
+      starters: [
+        'Comment sont les ventes aujourd’hui ?',
+        'Quels produits sont presque en rupture ?',
+        'Qui a la dette la plus élevée ?',
+      ],
+    };
+  }
+  return {
+    newChat: 'New Chat',
+    savedChats: 'Saved Chats',
+    noSavedChats: 'No saved conversations yet.',
+    history: 'Chat History',
+    close: 'Close',
+    welcomeTitle: 'How can I help today?',
+    welcomePrefix: 'Answers are grounded directly in live sales, inventory, customers, and debts for',
+    placeholder: 'Ask or speak about your business...',
+    send: 'Send message',
+    stop: 'Stop',
+    thinking: 'Thinking...',
+    retry: 'Try again',
+    listen: 'Listen',
+    readAloud: 'Read aloud',
+    stopSpeech: 'Stop reading',
+    copy: 'Copy',
+    copied: 'Copied',
+    regenerate: 'Regenerate',
+    helpful: 'Helpful',
+    notHelpful: 'Not helpful',
+    attachImage: 'Attach image',
+    removeImage: 'Remove image',
+    imageError: 'Could not read that image. Choose JPG, PNG, WebP, or GIF.',
+    genericError: 'Sorry, could not reach NEXORA AI. Please try again.',
+    starters: [
+      'How are today’s sales?',
+      'Which products are running low?',
+      'Who owes the most right now?',
+    ],
+  };
+}
 
 export function FloatingAiChat() {
   const {
@@ -88,13 +206,21 @@ export function FloatingAiChat() {
   const [messages, setMessages] = useState<FloatingMessage[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [streamActive, setStreamActive] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => loadVoiceEnabledPreference());
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [interimTranscript, setInterimTranscript] = useState('');
+  const [attachedImage, setAttachedImage] = useState<AiUserImageAttachment | null>(null);
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, AiMessageFeedback>>({});
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [previewUserImage, setPreviewUserImage] = useState<{ url: string; alt: string } | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const hydratedRef = useRef(false);
+  const copy = useMemo(() => getFloatingCopy(language), [language]);
 
   // Load saved chat history per user (localStorage instant + Firestore merge)
   useEffect(() => {
@@ -184,7 +310,12 @@ export function FloatingAiChat() {
   }, [open, messages, loading]);
 
   useEffect(() => {
+    setFeedbackMap(loadAiMessageFeedbackMap(user?.uid));
+  }, [user?.uid]);
+
+  useEffect(() => {
     return () => {
+      abortControllerRef.current?.abort();
       stopSpeakingBusinessText();
     };
   }, []);
@@ -262,8 +393,55 @@ export function FloatingAiChat() {
     setActiveSessionId(createChatSessionId());
     setMessages([]);
     setInput('');
+    setAttachedImage(null);
     setHistoryOpen(false);
     setVoiceNotice(null);
+  };
+
+  const handleStopStream = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setStreamActive(false);
+    setLoading(false);
+    setMessages((prev) =>
+      prev.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
+    );
+  };
+
+  const handleCopyMessage = async (msg: FloatingMessage) => {
+    try {
+      await navigator.clipboard.writeText(msg.text);
+      setCopiedMsgId(msg.id);
+      window.setTimeout(() => {
+        setCopiedMsgId((prev) => (prev === msg.id ? null : prev));
+      }, 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleFeedback = (messageId: string, feedback: AiMessageFeedback) => {
+    if (!user?.uid) return;
+    setFeedbackMap((prev) => {
+      const next = { ...prev };
+      if (feedback === null) delete next[messageId];
+      else next[messageId] = feedback;
+      return next;
+    });
+    saveAiMessageFeedback(user.uid, messageId, feedback);
+  };
+
+  const handleSelectImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressAiChatImage(file);
+      setAttachedImage(compressed);
+      setVoiceNotice(null);
+    } catch {
+      setVoiceNotice(copy.imageError);
+    }
   };
 
   const handleSelectSession = (sessionId: string) => {
@@ -273,6 +451,7 @@ export function FloatingAiChat() {
     stopSpeakingBusinessText();
     setSpeakingMsgId(null);
     setActiveSessionId(found.sessionId);
+    setAttachedImage(null);
     setMessages(
       found.messages.map((m) => ({
         id: m.id,
@@ -287,7 +466,9 @@ export function FloatingAiChat() {
   };
 
   const handleSend = async (promptText?: string, isRetry = false) => {
-    const text = (promptText ?? input).trim();
+    const pendingImage = promptText ? null : attachedImage;
+    const rawText = (promptText ?? input).trim();
+    const text = rawText || (pendingImage ? getDefaultImagePrompt(language) : '');
     if (!text || loading || !user) return;
 
     const cleanHistory = messages.filter((m) => !m.isError);
@@ -308,6 +489,8 @@ export function FloatingAiChat() {
           role: 'user',
           text,
           timestamp: userTimestamp,
+          userImagePreviewUrl: pendingImage?.previewUrl,
+          userImageName: pendingImage?.name,
         },
       ];
       setMessages(nextHistory);
@@ -317,9 +500,13 @@ export function FloatingAiChat() {
 
     if (!promptText) {
       setInput('');
+      setAttachedImage(null);
     }
     setVoiceNotice(null);
     setLoading(true);
+    setStreamActive(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     const streamMsgId = `a_${Date.now()}`;
     let streamStarted = false;
 
@@ -330,6 +517,9 @@ export function FloatingAiChat() {
         message: text,
         language: language || 'sw',
         history: cleanHistory.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+        image: pendingImage,
+        includeVisuals: !pendingImage,
+        signal: controller.signal,
         businessContext: buildContextSnapshot(),
         onStreamDelta: (partialText) => {
           streamStarted = true;
@@ -338,7 +528,7 @@ export function FloatingAiChat() {
             const exists = prev.some((m) => m.id === streamMsgId);
             if (exists) {
               return prev.map((m) =>
-                m.id === streamMsgId ? { ...m, text: partialText } : m,
+                m.id === streamMsgId ? { ...m, text: partialText, isStreaming: true } : m,
               );
             }
             return [
@@ -350,6 +540,7 @@ export function FloatingAiChat() {
                 role: 'assistant',
                 text: partialText,
                 timestamp: nowIso,
+                isStreaming: true,
               },
             ];
           });
@@ -363,7 +554,13 @@ export function FloatingAiChat() {
           if (exists) {
             return prev.map((m) =>
               m.id === streamMsgId
-                ? { ...m, text: result.reply, timestamp: aiTimestamp }
+                ? {
+                    ...m,
+                    text: result.reply,
+                    visuals: result.visuals,
+                    timestamp: aiTimestamp,
+                    isStreaming: false,
+                  }
                 : m,
             );
           }
@@ -375,7 +572,9 @@ export function FloatingAiChat() {
               sessionTitle: currentSessionTitle,
               role: 'assistant',
               text: result.reply,
+              visuals: result.visuals,
               timestamp: aiTimestamp,
+              isStreaming: false,
             },
           ];
         });
@@ -409,13 +608,17 @@ export function FloatingAiChat() {
           return base;
         });
 
-        // Auto-speak reply in Swahili when voice is ON
+        // Auto-speak reply when voice is ON
         if (voiceEnabled && result.reply) {
           setSpeakingMsgId(streamMsgId);
           speakBusinessText(result.reply, language || 'sw', () => {
             setSpeakingMsgId((prev) => (prev === streamMsgId ? null : prev));
           });
         }
+      } else if (result.aborted) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === streamMsgId ? { ...m, isStreaming: false } : m)),
+        );
       } else {
         setMessages((prev) => {
           const base = streamStarted
@@ -448,7 +651,7 @@ export function FloatingAiChat() {
             sessionId: activeSessionId,
             sessionTitle: currentSessionTitle,
             role: 'assistant',
-            text: 'Samahani, imeshindikana kuwasiliana na NEXORA AI. Tafadhali jaribu tena.',
+            text: copy.genericError,
             timestamp: new Date().toISOString(),
             isError: true,
             retryPrompt: text,
@@ -456,6 +659,10 @@ export function FloatingAiChat() {
         ];
       });
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setStreamActive(false);
       setLoading(false);
     }
   };
@@ -569,8 +776,8 @@ export function FloatingAiChat() {
                   <button
                     type="button"
                     onClick={() => setHistoryOpen((prev) => !prev)}
-                    aria-label="Historia ya Chat"
-                    title="Historia ya Chat"
+                    aria-label={copy.history}
+                    title={copy.history}
                     className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors shrink-0 ${
                       historyOpen
                         ? 'bg-[#2563EB] text-white'
@@ -582,17 +789,17 @@ export function FloatingAiChat() {
                   <button
                     type="button"
                     onClick={handleStartNewChat}
-                    aria-label="Chat Mpya"
-                    title="Chat Mpya"
+                    aria-label={copy.newChat}
+                    title={copy.newChat}
                     className="inline-flex items-center gap-1 px-2.5 h-9 rounded-full bg-[#079B87] hover:bg-[#068271] text-white text-[11px] font-bold transition-colors shrink-0"
                   >
                     <MessageSquarePlus className="w-3.5 h-3.5" />
-                    <span className="hidden min-[390px]:inline">Chat Mpya</span>
+                    <span className="hidden min-[390px]:inline">{copy.newChat}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setOpen(false)}
-                    aria-label="Funga"
+                    aria-label={copy.close}
                     className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors shrink-0"
                   >
                     <X className="w-4.5 h-4.5" />
@@ -605,19 +812,19 @@ export function FloatingAiChat() {
                 <div className="px-3.5 py-3 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 max-h-56 overflow-y-auto shrink-0 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Mazungumzo Yaliyohifadhiwa ({sessions.length})
+                      {copy.savedChats} ({sessions.length})
                     </span>
                     <button
                       type="button"
                       onClick={handleStartNewChat}
                       className="text-[11px] font-bold text-[#079B87] hover:underline"
                     >
-                      + Chat Mpya
+                      + {copy.newChat}
                     </button>
                   </div>
                   {sessions.length === 0 ? (
                     <p className="text-xs text-slate-500 py-2">
-                      Bado hakuna mazungumzo yaliyohifadhiwa.
+                      {copy.noSavedChats}
                     </p>
                   ) : (
                     <div className="space-y-1.5">
@@ -662,10 +869,10 @@ export function FloatingAiChat() {
                         <Sparkles className="w-6 h-6" aria-hidden="true" />
                       </div>
                       <h3 className="text-sm font-display font-bold text-[#101B35] dark:text-white">
-                        Ninasaidia vipi leo?
+                        {copy.welcomeTitle}
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                        Majibu yanatokana moja kwa moja na mauzo, stoo, wateja na madeni ya{' '}
+                        {copy.welcomePrefix}{' '}
                         <span className="font-semibold text-slate-700 dark:text-slate-200">
                           {activeBusiness.name}
                         </span>
@@ -674,7 +881,7 @@ export function FloatingAiChat() {
                     </div>
 
                     <div className="w-full max-w-sm space-y-2">
-                      {STARTER_PROMPTS.map((prompt) => (
+                      {copy.starters.map((prompt) => (
                         <button
                           key={prompt}
                           type="button"
@@ -689,14 +896,37 @@ export function FloatingAiChat() {
                   </div>
                 ) : (
                   <>
-                    {messages.map((msg) => {
+                    {messages.map((msg, idx) => {
                       const isSpeaking = speakingMsgId === msg.id;
                       const isLong = msg.role === 'assistant' && !msg.isError && msg.text.length > 180;
                       const formattedTime = formatChatTimestamp(msg.timestamp);
+                      const feedback = feedbackMap[msg.id] ?? null;
+                      const prevUserPrompt =
+                        msg.role === 'assistant'
+                          ? [...messages.slice(0, idx)].reverse().find((m) => m.role === 'user')?.text
+                          : undefined;
 
                       if (msg.role === 'user') {
                         return (
                           <div key={msg.id} className="flex flex-col items-end gap-1">
+                            {msg.userImagePreviewUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewUserImage({
+                                    url: msg.userImagePreviewUrl!,
+                                    alt: msg.userImageName || msg.text,
+                                  })
+                                }
+                                className="max-w-[75%] overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs"
+                              >
+                                <img
+                                  src={msg.userImagePreviewUrl}
+                                  alt={msg.userImageName || msg.text}
+                                  className="max-h-40 w-auto object-cover"
+                                />
+                              </button>
+                            )}
                             <div className="max-w-[84%] rounded-2xl rounded-br-md bg-gradient-to-br from-[#0F766E] to-[#2563EB] text-white px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed shadow-xs">
                               {msg.text}
                             </div>
@@ -724,7 +954,7 @@ export function FloatingAiChat() {
                                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold text-rose-700 dark:text-rose-300"
                                 >
                                   <RotateCcw className="w-3 h-3" />
-                                  <span>Jaribu tena</span>
+                                  <span>{copy.retry}</span>
                                 </button>
                               )}
                             </div>
@@ -734,15 +964,19 @@ export function FloatingAiChat() {
 
                       return (
                         <div key={msg.id} className="flex flex-col items-start gap-1">
-                          <div className="max-w-[90%] rounded-2xl rounded-bl-md bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 px-3.5 py-2.5 text-xs sm:text-sm text-slate-800 dark:text-slate-100 shadow-[0_2px_8px_rgba(16,27,53,0.04)] space-y-2">
-                            <AiFormattedMessage text={msg.text} />
+                          <div className="max-w-[92%] rounded-2xl rounded-bl-md bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 px-3.5 py-2.5 text-xs sm:text-sm text-slate-800 dark:text-slate-100 shadow-[0_2px_8px_rgba(16,27,53,0.04)] space-y-2">
+                            <AiFormattedMessage text={msg.text} isStreaming={msg.isStreaming} />
 
-                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-700/70">
-                              <div className="flex items-center gap-1.5">
+                            {msg.visuals && msg.visuals.length > 0 && (
+                              <AiVisualGallery visuals={msg.visuals} language={language || 'sw'} />
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-700/70">
+                              <div className="flex items-center gap-0.5 flex-wrap">
                                 <button
                                   type="button"
                                   onClick={() => handleToggleSpeakMsg(msg)}
-                                  aria-label={isSpeaking ? 'Acha kusoma' : 'Sikiliza jibu'}
+                                  aria-label={isSpeaking ? copy.stopSpeech : copy.readAloud}
                                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
                                     isSpeaking
                                       ? 'bg-[#079B87]/15 text-[#079B87] dark:text-teal-300'
@@ -755,9 +989,68 @@ export function FloatingAiChat() {
                                     <Volume2 className="w-3.5 h-3.5" />
                                   )}
                                   <span>
-                                    {isSpeaking ? 'Acha' : isLong ? 'Soma kwa sauti' : 'Sikiliza'}
+                                    {isSpeaking ? copy.stop : isLong ? copy.readAloud : copy.listen}
                                   </span>
                                 </button>
+                                {!msg.isStreaming && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopyMessage(msg)}
+                                      aria-label={copiedMsgId === msg.id ? copy.copied : copy.copy}
+                                      title={copiedMsgId === msg.id ? copy.copied : copy.copy}
+                                      className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700 transition-colors"
+                                    >
+                                      {copiedMsgId === msg.id ? (
+                                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                      ) : (
+                                        <Copy className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                    {prevUserPrompt && (
+                                      <button
+                                        type="button"
+                                        disabled={loading}
+                                        onClick={() => void handleSend(prevUserPrompt, true)}
+                                        aria-label={copy.regenerate}
+                                        title={copy.regenerate}
+                                        className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700 disabled:opacity-40 transition-colors"
+                                      >
+                                        <RefreshCw className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleFeedback(msg.id, feedback === 'up' ? null : 'up')
+                                      }
+                                      aria-label={copy.helpful}
+                                      title={copy.helpful}
+                                      className={`p-1.5 rounded-lg transition-colors ${
+                                        feedback === 'up'
+                                          ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
+                                          : 'text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700'
+                                      }`}
+                                    >
+                                      <ThumbsUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleFeedback(msg.id, feedback === 'down' ? null : 'down')
+                                      }
+                                      aria-label={copy.notHelpful}
+                                      title={copy.notHelpful}
+                                      className={`p-1.5 rounded-lg transition-colors ${
+                                        feedback === 'down'
+                                          ? 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40'
+                                          : 'text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700'
+                                      }`}
+                                    >
+                                      <ThumbsDown className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
                               </div>
                               {formattedTime && (
                                 <span className="text-[10px] font-mono-tabular text-slate-400">
@@ -770,7 +1063,7 @@ export function FloatingAiChat() {
                       );
                     })}
 
-                    {loading && (
+                    {loading && !messages.some((m) => m.isStreaming) && (
                       <div className="flex justify-start">
                         <div className="inline-flex items-center gap-2 rounded-2xl rounded-bl-md bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 px-3.5 py-2.5 text-xs text-slate-500 dark:text-slate-300">
                           <span className="flex gap-1" aria-hidden="true">
@@ -778,7 +1071,7 @@ export function FloatingAiChat() {
                             <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] animate-bounce [animation-delay:-0.1s]" />
                             <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-bounce" />
                           </span>
-                          <span>Inafikiri...</span>
+                          <span>{copy.thinking}</span>
                         </div>
                       </div>
                     )}
@@ -806,14 +1099,55 @@ export function FloatingAiChat() {
                 </div>
               )}
 
-              {/* Input Bar with Mic (Auto-send) */}
+              {/* Attached Image Preview Strip */}
+              {attachedImage && (
+                <div className="px-3.5 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center gap-2.5 shrink-0">
+                  <div className="relative w-12 h-12 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 shrink-0">
+                    <img
+                      src={attachedImage.previewUrl}
+                      alt={attachedImage.name || copy.attachImage}
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setAttachedImage(null)}
+                      aria-label={copy.removeImage}
+                      className="absolute top-0.5 end-0.5 w-5 h-5 rounded-full bg-slate-900/80 text-white flex items-center justify-center"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                    {attachedImage.name || copy.attachImage}
+                  </span>
+                </div>
+              )}
+
+              {/* Input Bar with Image Upload, Mic & Stop */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   void handleSend();
                 }}
-                className="px-3 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-2 shrink-0"
+                className="px-3 pt-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-1.5 shrink-0"
               >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  className="hidden"
+                  onChange={(e) => void handleSelectImageFile(e)}
+                />
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label={copy.attachImage}
+                  title={copy.attachImage}
+                  className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center disabled:opacity-45 shrink-0 transition-colors"
+                >
+                  <ImagePlus className="w-4 h-4" />
+                </button>
                 <VoiceMicButton
                   compact
                   language={language || 'sw'}
@@ -822,7 +1156,11 @@ export function FloatingAiChat() {
                     setVoiceNotice(null);
                     if (isFinal && spoken.trim()) {
                       setInterimTranscript('');
-                      void handleSend(spoken.trim());
+                      if (attachedImage) {
+                        setInput((prev) => (prev ? `${prev} ${spoken.trim()}` : spoken.trim()));
+                      } else {
+                        void handleSend(spoken.trim());
+                      }
                     } else {
                       setInterimTranscript(spoken);
                     }
@@ -838,22 +1176,44 @@ export function FloatingAiChat() {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   disabled={loading}
-                  placeholder="Uliza au ongea kuhusu biashara..."
+                  placeholder={copy.placeholder}
                   className="flex-1 min-w-0 h-10 px-3.5 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/40 focus:border-[#0F766E] disabled:opacity-60"
                 />
-                <button
-                  type="submit"
-                  disabled={!input.trim() || loading}
-                  aria-label="Tuma ujumbe"
-                  className="w-10 h-10 rounded-full bg-gradient-to-br from-[#0F766E] to-[#2563EB] text-white flex items-center justify-center shadow-sm active:scale-95 transition-all disabled:opacity-45 shrink-0"
-                >
-                  <Send className="w-4 h-4" aria-hidden="true" />
-                </button>
+                {streamActive ? (
+                  <button
+                    type="button"
+                    onClick={handleStopStream}
+                    aria-label={copy.stop}
+                    title={copy.stop}
+                    className="w-10 h-10 rounded-full bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 flex items-center justify-center shadow-sm active:scale-95 transition-all shrink-0"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={(!input.trim() && !attachedImage) || loading}
+                    aria-label={copy.send}
+                    className="w-10 h-10 rounded-full bg-gradient-to-br from-[#0F766E] to-[#2563EB] text-white flex items-center justify-center shadow-sm active:scale-95 transition-all disabled:opacity-45 shrink-0"
+                  >
+                    <Send className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                )}
               </form>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
+
+      {previewUserImage && (
+        <AiImageLightbox
+          src={previewUserImage.url}
+          alt={previewUserImage.alt}
+          title={previewUserImage.alt}
+          language={language || 'sw'}
+          onClose={() => setPreviewUserImage(null)}
+        />
+      )}
     </>
   );
 }
