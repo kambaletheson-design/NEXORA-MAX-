@@ -1,10 +1,12 @@
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   Bookmark,
   Edit2,
   Film,
   Flag,
   MapPin,
+  MessageCircle,
   Package,
   PauseCircle,
   PlayCircle,
@@ -34,17 +36,18 @@ interface ListingCardProps {
   onShare: (listing: MarketplaceListing) => void;
   onOrder: (listing: MarketplaceListing) => void;
   onOpenSeller: (businessId: string) => void;
+  onContactSeller?: (listing: MarketplaceListing) => void;
   onEdit?: (listing: MarketplaceListing) => void;
   onToggleStatus?: (listing: MarketplaceListing) => void;
   onDelete?: (listing: MarketplaceListing) => void;
   onReport?: (listing: MarketplaceListing) => void;
 }
 
-const AVAILABILITY_LABEL: Record<ReturnType<typeof deriveListingAvailability>, { text: string; tone: string }> = {
-  in_stock: { text: 'In stock', tone: 'text-emerald-700 dark:text-emerald-400' },
-  low_stock: { text: 'Low stock', tone: 'text-amber-700 dark:text-amber-400' },
-  made_to_order: { text: 'Made to order', tone: 'text-sky-700 dark:text-sky-400' },
-  out_of_stock: { text: 'Out of stock', tone: 'text-rose-700 dark:text-rose-400' },
+const AVAILABILITY_TONE: Record<ReturnType<typeof deriveListingAvailability>, string> = {
+  in_stock: 'text-emerald-700 dark:text-emerald-400',
+  low_stock: 'text-amber-700 dark:text-amber-400',
+  made_to_order: 'text-sky-700 dark:text-sky-400',
+  out_of_stock: 'text-rose-700 dark:text-rose-400',
 };
 
 export function ListingCard({
@@ -58,11 +61,13 @@ export function ListingCard({
   onShare,
   onOrder,
   onOpenSeller,
+  onContactSeller,
   onEdit,
   onToggleStatus,
   onDelete,
   onReport,
 }: ListingCardProps) {
+  const { t } = useTranslation();
   const [imgFailed, setImgFailed] = useState(false);
   const previewImg = !imgFailed
     ? ((isSafeHttpUrl(listing.thumbnailUrl) && listing.thumbnailUrl) ||
@@ -72,7 +77,15 @@ export function ListingCard({
     : '';
   const hasVideo = isSafeHttpUrl(listing.videoUrl);
   const avail = deriveListingAvailability(listing);
-  const availMeta = AVAILABILITY_LABEL[avail];
+  const availTone = AVAILABILITY_TONE[avail];
+  const availText =
+    avail === 'in_stock'
+      ? t('marketCard.inStock')
+      : avail === 'low_stock'
+        ? t('marketCard.lowStock')
+        : avail === 'made_to_order'
+          ? t('marketCard.madeToOrder')
+          : t('marketCard.outOfStock');
   const currency = listing.currency || fallbackCurrency;
   const locationText = [listing.city, listing.originCountry].filter(Boolean).join(', ');
   const ratingCount = listing.reviewCount || 0;
@@ -84,7 +97,7 @@ export function ListingCard({
       <button
         type="button"
         onClick={() => onView(listing)}
-        className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden text-left"
+        className="relative aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden text-start"
       >
         {previewImg ? (
           <img
@@ -99,18 +112,20 @@ export function ListingCard({
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 gap-1.5">
             {hasVideo ? <Film className="w-8 h-8" /> : <Package className="w-8 h-8" />}
-            <span className="text-[11px] font-medium">{hasVideo ? 'Product video' : listing.category}</span>
+            <span className="text-[11px] font-medium">
+              {hasVideo ? t('marketCard.productVideo') : listing.category}
+            </span>
           </div>
         )}
 
         {hasVideo && (
           <span className="absolute bottom-2 start-2 px-2 py-0.5 rounded bg-slate-950/75 text-white text-[10px] font-semibold inline-flex items-center gap-1">
-            <Film className="w-3 h-3" /> Video
+            <Film className="w-3 h-3" /> {t('marketCard.video')}
           </span>
         )}
         {(listing.imageUrls?.length || 0) > 1 && (
           <span className="absolute bottom-2 end-2 px-2 py-0.5 rounded bg-slate-950/75 text-white text-[10px] font-semibold font-mono-tabular">
-            {listing.imageUrls?.length} photos
+            {t('marketCard.photosCount', { count: listing.imageUrls?.length || 0 })}
           </span>
         )}
       </button>
@@ -119,13 +134,13 @@ export function ListingCard({
       <div className="p-3.5 flex flex-col flex-1 gap-2 min-w-0">
         <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 min-w-0">
           <span className="truncate font-medium">{listing.category}</span>
-          <span className={`font-semibold shrink-0 ${availMeta.tone}`}>{availMeta.text}</span>
+          <span className={`font-semibold shrink-0 ${availTone}`}>{availText}</span>
         </div>
 
         <button
           type="button"
           onClick={() => onView(listing)}
-          className="text-left text-sm font-bold text-[#101B35] dark:text-white line-clamp-2 leading-snug hover:text-[#079B87] transition-colors"
+          className="text-start text-sm font-bold text-[#101B35] dark:text-white line-clamp-2 leading-snug hover:text-[#079B87] transition-colors"
         >
           {listing.title}
         </button>
@@ -143,7 +158,7 @@ export function ListingCard({
           <button
             type="button"
             onClick={() => onOpenSeller(listing.businessId)}
-            className="flex items-center gap-1.5 hover:text-[#079B87] transition-colors max-w-full"
+            className="flex items-center gap-1.5 hover:text-[#079B87] transition-colors max-w-full min-h-[28px]"
           >
             <Store className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate font-medium">{listing.sellerName}</span>
@@ -160,44 +175,60 @@ export function ListingCard({
               <MapPin className="w-3 h-3 shrink-0" />
               <span className="truncate">
                 {listing.originCountry ? `${getCountryFlagEmoji(listing.originCountry)} ` : ''}
-                {locationText || 'Global'}
+                {locationText || t('marketCard.global')}
               </span>
             </span>
             <span className="shrink-0 font-mono-tabular">
-              Qty {listing.availableQty}
+              {t('marketCard.qty', { count: listing.availableQty })}
             </span>
           </div>
         </div>
 
-        {/* Actions */}
-        <div className="mt-auto pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-1.5">
+        {/* Primary & Secondary Actions (44px tap targets) */}
+        <div className="mt-auto pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
           {!isOwn ? (
-            <button
-              type="button"
-              onClick={() => onOrder(listing)}
-              className="flex-1 min-h-[40px] px-3 rounded-lg bg-[#101B35] dark:bg-[#079B87] text-white text-xs font-semibold hover:opacity-90 inline-flex items-center justify-center gap-1.5"
-            >
-              <ShoppingCart className="w-3.5 h-3.5" />
-              <span>Order</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onOrder(listing)}
+                className="flex-1 min-h-[44px] px-3 rounded-lg bg-[#101B35] dark:bg-[#079B87] text-white text-xs font-semibold hover:opacity-90 inline-flex items-center justify-center gap-1.5"
+              >
+                <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t('marketCard.order')}</span>
+              </button>
+              {onContactSeller && (
+                <button
+                  type="button"
+                  onClick={() => onContactSeller(listing)}
+                  aria-label={t('marketCard.contactSellerAria')}
+                  className="min-h-[44px] min-w-[44px] px-2.5 rounded-lg border border-[#079B87]/40 bg-[#079B87]/10 text-[#079B87] dark:text-teal-300 text-xs font-semibold hover:bg-[#079B87]/20 inline-flex items-center justify-center gap-1 shrink-0 transition-colors"
+                >
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                </button>
+              )}
+            </div>
           ) : (
-            <div className="flex items-center gap-1 flex-1">
+            <div className="flex items-center gap-1">
               {onEdit && (
                 <button
                   type="button"
                   onClick={() => onEdit(listing)}
-                  aria-label="Edit listing"
-                  className="flex-1 min-h-[40px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1"
+                  aria-label={t('marketCard.editListingAria')}
+                  className="flex-1 min-h-[44px] px-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1"
                 >
-                  <Edit2 className="w-3.5 h-3.5" /> Edit
+                  <Edit2 className="w-3.5 h-3.5" /> {t('marketCard.edit')}
                 </button>
               )}
               {onToggleStatus && (
                 <button
                   type="button"
                   onClick={() => onToggleStatus(listing)}
-                  aria-label={listing.status === 'active' ? 'Pause listing' : 'Activate listing'}
-                  className="w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center shrink-0"
+                  aria-label={
+                    listing.status === 'active'
+                      ? t('marketCard.pauseListingAria')
+                      : t('marketCard.activateListingAria')
+                  }
+                  className="min-w-[44px] min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center shrink-0"
                 >
                   {listing.status === 'active' ? (
                     <PauseCircle className="w-4 h-4" />
@@ -210,8 +241,8 @@ export function ListingCard({
                 <button
                   type="button"
                   onClick={() => onDelete(listing)}
-                  aria-label="Delete listing"
-                  className="w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center shrink-0"
+                  aria-label={t('marketCard.deleteListingAria')}
+                  className="min-w-[44px] min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center shrink-0"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -219,36 +250,40 @@ export function ListingCard({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={() => onToggleSave(listing)}
-            aria-label={isSaved ? 'Remove saved listing' : 'Save listing'}
-            className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
-              isSaved
-                ? 'border-[#079B87] bg-[#079B87]/10 text-[#079B87]'
-                : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#101B35] dark:hover:text-white'
-            }`}
-          >
-            <Bookmark className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`} />
-          </button>
-          <button
-            type="button"
-            onClick={() => onShare(listing)}
-            aria-label="Share listing"
-            className="w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#101B35] dark:hover:text-white flex items-center justify-center shrink-0"
-          >
-            <Share2 className="w-4 h-4" />
-          </button>
-          {!isOwn && onReport && (
+          <div className="flex items-center justify-end gap-1.5">
             <button
               type="button"
-              onClick={() => onReport(listing)}
-              aria-label="Report listing"
-              className="w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600 flex items-center justify-center shrink-0"
+              onClick={() => onToggleSave(listing)}
+              aria-label={
+                isSaved ? t('marketCard.removeSavedAria') : t('marketCard.saveListingAria')
+              }
+              className={`min-w-[44px] min-h-[44px] rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+                isSaved
+                  ? 'border-[#079B87] bg-[#079B87]/10 text-[#079B87]'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#101B35] dark:hover:text-white'
+              }`}
             >
-              <Flag className="w-4 h-4" />
+              <Bookmark className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`} />
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => onShare(listing)}
+              aria-label={t('marketCard.shareListingAria')}
+              className="min-w-[44px] min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#101B35] dark:hover:text-white flex items-center justify-center shrink-0"
+            >
+              <Share2 className="w-4 h-4" />
+            </button>
+            {!isOwn && onReport && (
+              <button
+                type="button"
+                onClick={() => onReport(listing)}
+                aria-label={t('marketCard.reportListingAria')}
+                className="min-w-[44px] min-h-[44px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600 flex items-center justify-center shrink-0"
+              >
+                <Flag className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </article>

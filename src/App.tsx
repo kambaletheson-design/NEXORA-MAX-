@@ -145,7 +145,16 @@ const MessagesPage = lazyWithRetry(() =>
   import('./pages/MessagesPage').then((m) => ({ default: m.MessagesPage })),
 );
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 2 * 60_000,
+      gcTime: 10 * 60_000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
 
 function LoadingScreen() {
   return (

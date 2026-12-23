@@ -1001,6 +1001,15 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                     onToggleSave={toggleSaveListing}
                     onShare={(item) => void handleShareListing(item)}
                     onOrder={openOrderForListing}
+                    onContactSeller={(item) =>
+                      navigate(
+                        buildNexoraConnectUrl({
+                          from: 'marketplace',
+                          dm: item.ownerId,
+                          product: item.title,
+                        }),
+                      )
+                    }
                     onOpenSeller={(bizId) => void openSellerProfileModal(bizId, l.sellerName)}
                   />
                 ))}
@@ -1017,7 +1026,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                     <div className="text-[11px] text-slate-500 font-mono-tabular">
                       {w.unitPriceSnapshot !== undefined
                         ? fmtMoney(w.unitPriceSnapshot, (w.currencySnapshot as SupportedCurrency) || 'USD')
-                        : 'Saved product'}
+                        : t('marketCard.savedProduct')}
                     </div>
                     <button
                       type="button"
@@ -1025,9 +1034,9 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                         setWishlistItems((p) => p.filter((x) => x.id !== w.id));
                         setSavedListingIds((p) => { const n = new Set(p); n.delete(w.listingId); return n; });
                       })}
-                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-rose-600"
+                      className="min-h-[44px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-rose-600"
                     >
-                      Remove
+                      {t('marketCard.remove')}
                     </button>
                   </div>
                 ))}
@@ -1180,6 +1189,15 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                     onToggleSave={toggleSaveListing}
                     onShare={(item) => void handleShareListing(item)}
                     onOrder={openOrderForListing}
+                    onContactSeller={(item) =>
+                      navigate(
+                        buildNexoraConnectUrl({
+                          from: 'marketplace',
+                          dm: item.ownerId,
+                          product: item.title,
+                        }),
+                      )
+                    }
                     onOpenSeller={(bizId) => void openSellerProfileModal(bizId, l.sellerName)}
                     onEdit={openEditListing}
                     onToggleStatus={(item) => void handleToggleListing(item)}
@@ -1204,7 +1222,9 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                     onClick={() => setListingsVisibleCount((c) => c + LISTINGS_BATCH_SIZE)}
                     className="min-h-[44px] px-6 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-[#101B35] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
                   >
-                    Load more ({fmtNum(filteredListings.length - listingsVisibleCount)} remaining)
+                    {t('marketCard.loadMoreRemaining', {
+                      count: filteredListings.length - listingsVisibleCount,
+                    })}
                   </button>
                 </div>
               )}
@@ -1212,7 +1232,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
               {recommendedListings.length > 0 && !search.trim() && (
                 <section className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
                   <h3 className="text-sm font-bold text-[#101B35] dark:text-white">
-                    Recommended Products
+                    {t('marketCard.recommendedProducts')}
                   </h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                     {recommendedListings.map((rec) => (
@@ -1227,6 +1247,15 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                         onToggleSave={toggleSaveListing}
                         onShare={(item) => void handleShareListing(item)}
                         onOrder={openOrderForListing}
+                        onContactSeller={(item) =>
+                          navigate(
+                            buildNexoraConnectUrl({
+                              from: 'marketplace',
+                              dm: item.ownerId,
+                              product: item.title,
+                            }),
+                          )
+                        }
                         onOpenSeller={(bizId) => void openSellerProfileModal(bizId, rec.sellerName)}
                       />
                     ))}

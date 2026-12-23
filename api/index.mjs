@@ -1,10 +1,11 @@
 // api/_app.ts
 import express from "express";
-import crypto7 from "node:crypto";
+import crypto8 from "node:crypto";
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { GoogleGenAI as GoogleGenAI2, ThinkingLevel, Type } from "@google/genai";
+import { GoogleGenAI as GoogleGenAI3, ThinkingLevel, Type } from "@google/genai";
+import { z as z5 } from "zod";
 
 // shared/aiTimeGreeting.ts
 var AI_TIME_GREETINGS = {
@@ -477,6 +478,579 @@ function buildAiTimeGreetingInstruction(params) {
     `- ACCURACY GUARD: Never let greetings alter, shorten, pad, or interfere with business records, calculations, exact numbers, ISO currency codes, reports, or transaction confirmation checks.`
   );
   return lines.join("\n");
+}
+
+// shared/aiVisualTypes.ts
+var VISUAL_TAG_REGEX = /\[\[VISUAL_QUERY:\s*([^\]]+?)\s*\]\]/gi;
+var VISUAL_MARKER_PREFIX = "[[VISUAL_QUERY:";
+function extractAndStripVisualQuery(raw) {
+  if (!raw) return { cleanText: "", visualQuery: null };
+  let firstQuery = null;
+  const stripped = raw.replace(VISUAL_TAG_REGEX, (_match, q) => {
+    const candidate = String(q || "").replace(/["'`<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 90);
+    if (!firstQuery && candidate.length >= 2) {
+      firstQuery = candidate;
+    }
+    return "";
+  });
+  const withoutUnclosed = stripped.replace(/\[\[VISUAL_QUERY:[^\]]*$/i, "");
+  const cleanText2 = withoutUnclosed.replace(/\n{3,}/g, "\n\n").trim();
+  return { cleanText: cleanText2, visualQuery: firstQuery };
+}
+function dropTrailingLoneSurrogate(text) {
+  if (!text) return "";
+  const last = text.charCodeAt(text.length - 1);
+  if (last >= 55296 && last <= 56319) {
+    return text.slice(0, -1);
+  }
+  return text;
+}
+function sanitizeStreamingVisualMarker(partial) {
+  if (!partial) return "";
+  let text = partial.replace(VISUAL_TAG_REGEX, "");
+  const openIdx = text.lastIndexOf("[[");
+  if (openIdx !== -1) {
+    const tailUpper = text.slice(openIdx).toUpperCase();
+    if (VISUAL_MARKER_PREFIX.startsWith(tailUpper) || tailUpper.startsWith(VISUAL_MARKER_PREFIX) && !tailUpper.includes("]]")) {
+      text = text.slice(0, openIdx);
+    }
+  }
+  return dropTrailingLoneSurrogate(text).trimEnd();
+}
+function normalizeRichMarkdownForChat(raw) {
+  if (!raw) return "";
+  const { cleanText: cleanText2 } = extractAndStripVisualQuery(String(raw).replace(/\r\n/g, "\n"));
+  return cleanText2.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+var IMAGE_GEN_PATTERNS = /\b(generate|create|draw|design|render|make|paint)\s+(?:me\s+)?(?:an?\s+)?(?:ai\s+)?(?:image|picture|photo|illustration|artwork|poster|logo|diagram|drawing)\b|\b(nitengenezee|tengeneza|nichoree|chora|buni)\s+(?:picha|mchoro|kielelezo|nembo)\b|\b(g[eé]n[eè]re[rz]?|cr[eé]e[rz]?|dessine[rz]?)\s+(?:moi\s+)?(?:une?\s+)?(?:image|photo|illustration|dessin|logo|sch[eé]ma)\b/i;
+var EXPLICIT_VISUAL_PATTERNS = /\b(show\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|diagram|illustration|visual|example)|picture\s+of|photo\s+of|image\s+of|diagram\s+of|illustration\s+of|what\s+does\s+.{2,40}\s+look\s+like)\b|\b(nionyeshe|onyesha|picha\s+ya|mchoro\s+wa|kielelezo\s+cha|inaonekanaje|linaonekanaje|wanaonekanaje)\b|\b(montre(?:-moi)?\s+(?:une?\s+)?(?:image|photo|illustration|sch[eé]ma)|photo\s+de|image\s+de|sch[eé]ma\s+de|à\s+quoi\s+ressemble)\b/i;
+var PRIVATE_BUSINESS_DATA_ONLY = /\b(my\s+(?:sales|revenue|profit|expenses?|debts?|inventory|stock|customers?)|mauzo\s+yangu|faida\s+yangu|matumizi\s+yangu|madeni\s+yangu|stoo\s+yangu|mes\s+(?:ventes|d[eé]penses|dettes|stocks))\b/i;
+function detectVisualIntent(message) {
+  const text = String(message || "").trim();
+  if (!text) return { requestsGeneratedImage: false, requestsVisual: false };
+  const requestsGeneratedImage = IMAGE_GEN_PATTERNS.test(text);
+  const explicitVisual = EXPLICIT_VISUAL_PATTERNS.test(text) || requestsGeneratedImage;
+  const isPrivateOnly = PRIVATE_BUSINESS_DATA_ONLY.test(text) && !/\b(image|picture|photo|diagram|picha|mchoro|sch[eé]ma)\b/i.test(text);
+  return {
+    requestsGeneratedImage,
+    requestsVisual: explicitVisual && !isPrivateOnly
+  };
+}
+function extractFallbackVisualQuery(message) {
+  const cleaned = String(message || "").replace(/\b(please|tafadhali|s'il vous pla[iî]t|naomba|can you|could you|unaweza)\b/gi, " ").replace(
+    /\b(show\s+me|generate|create|draw|design|render|make|give\s+me|explain|with|and|a\s+brief|short|explanation|of|for|about|an?|the|real|ai|new|custom|photo|picture|image|diagram|illustration|visual|example|look\s+like|what\s+does)\b/gi,
+    " "
+  ).replace(
+    /\b(nionyeshe|onyesha|nitengenezee|tengeneza|nichoree|chora|buni|picha|mchoro|kielelezo|maelezo|mafupi|na|ya|wa|cha|za|kuhusu|mfumo|mfano|ai)\b/gi,
+    " "
+  ).replace(
+    /\b(montre-moi|montre|g[eé]n[eè]re[rz]?|cr[eé]e[rz]?|dessine[rz]?|une?|des?|du|de\s+la|image|photo|illustration|sch[eé]ma|avec|explication|exemple)\b/gi,
+    " "
+  ).replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/\s+/g, " ").trim();
+  if (cleaned.length < 3) return null;
+  return cleaned.split(" ").slice(0, 5).join(" ").slice(0, 80);
+}
+
+// api/_aiVisuals.ts
+import crypto from "node:crypto";
+import { GoogleGenAI } from "@google/genai";
+var OPENVERSE_API = "https://api.openverse.org/v1/images/";
+var PEXELS_API = "https://api.pexels.com/v1/search";
+var UNSPLASH_API = "https://api.unsplash.com/search/photos";
+var WIKIMEDIA_COMMONS_API = "https://commons.wikimedia.org/w/api.php";
+var WIKI_SUMMARY_HOSTS = {
+  sw: "https://sw.wikipedia.org",
+  fr: "https://fr.wikipedia.org",
+  en: "https://en.wikipedia.org"
+};
+var USER_AGENT = "NEXORAMAX-AI/1.0 (https://nexoramax.app; contact@nexoramax.app)";
+var ALLOWED_IMAGE_HOSTS = /* @__PURE__ */ new Set([
+  "api.openverse.org",
+  "upload.wikimedia.org",
+  "thumb.wikimedia.org",
+  "live.staticflickr.com",
+  "images.unsplash.com",
+  "images.pexels.com",
+  "cdn.rawpixel.com",
+  "images.rawpixel.com",
+  "images-assets.nasa.gov"
+]);
+var ALLOWED_WIKIMEDIA_HOSTS = /* @__PURE__ */ new Set([
+  "upload.wikimedia.org",
+  "thumb.wikimedia.org"
+]);
+var openverseCooldownUntil = 0;
+var BLOCKED_TITLE_PATTERNS = /\b(logo|icon|flag|coat of arms|emblem|seal|commons-logo|wikimedia|wikipedia|symbol|signature|stamp|banner|stub|disambiguation|diagram_blank|wireframe|template|mockup|clipart|vector|low poly|watermark|infographic_blank|qr code|placeholder)\b/i;
+var ALLOWED_IMAGE_MIME = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/webp"]);
+var VISUAL_FETCH_TIMEOUT_MS = 4e3;
+function stripHtmlTags(input) {
+  return String(input || "").replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
+}
+function isSafeHttpsUrl(urlStr) {
+  if (!urlStr) return false;
+  try {
+    const parsed = new URL(urlStr);
+    return parsed.protocol === "https:" && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+function isAllowedImageHost(urlStr) {
+  if (!urlStr) return false;
+  try {
+    const parsed = new URL(urlStr);
+    return parsed.protocol === "https:" && ALLOWED_IMAGE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+function isAllowedWikimediaHost(urlStr) {
+  if (!urlStr) return false;
+  try {
+    const parsed = new URL(urlStr);
+    return parsed.protocol === "https:" && ALLOWED_WIKIMEDIA_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+function makeVisualId(seed) {
+  return `vis_${crypto.createHash("sha256").update(seed).digest("hex").slice(0, 12)}`;
+}
+async function fetchJsonWithTimeout(url, timeoutMs, extraHeaders) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        "User-Agent": USER_AGENT,
+        Accept: "application/json",
+        ...extraHeaders || {}
+      },
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, data: null, failed: res.status >= 500 || res.status === 429 };
+    }
+    const data = await res.json();
+    return { ok: true, status: res.status, data, failed: false };
+  } catch {
+    return { ok: false, status: 0, data: null, failed: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function buildSearchTerms(rawQuery) {
+  return rawQuery.replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 90);
+}
+async function searchOpenverse(query, maxItems) {
+  if (Date.now() < openverseCooldownUntil) {
+    return { items: [], error: true };
+  }
+  const params = new URLSearchParams({
+    q: query,
+    page_size: String(Math.min(10, Math.max(4, maxItems * 4))),
+    mature: "false",
+    size: "medium,large"
+  });
+  const resp = await fetchJsonWithTimeout(
+    `${OPENVERSE_API}?${params.toString()}`,
+    VISUAL_FETCH_TIMEOUT_MS
+  );
+  if (resp.status === 429) {
+    openverseCooldownUntil = Date.now() + 30 * 60 * 1e3;
+    return { items: [], error: true };
+  }
+  if (!resp.ok || !resp.data) return { items: [], error: resp.failed };
+  const data = resp.data;
+  const items = [];
+  const seen = /* @__PURE__ */ new Set();
+  const seenTitles = /* @__PURE__ */ new Set();
+  for (const row of data.results || []) {
+    if (items.length >= maxItems) break;
+    if (row.mature) continue;
+    const rawTitle = stripHtmlTags(row.title || "").slice(0, 100);
+    if (!rawTitle || BLOCKED_TITLE_PATTERNS.test(rawTitle)) continue;
+    const titleKey = rawTitle.toLowerCase();
+    if (seenTitles.has(titleKey)) continue;
+    if ((row.width ?? 0) > 0 && (row.width ?? 0) < 320) continue;
+    if ((row.height ?? 0) > 0 && (row.height ?? 0) < 220) continue;
+    const thumbUrl = isAllowedImageHost(row.thumbnail) ? String(row.thumbnail) : "";
+    const fullCandidate = isAllowedImageHost(row.url) ? String(row.url) : thumbUrl;
+    const safeThumb = thumbUrl || fullCandidate;
+    if (!safeThumb || seen.has(safeThumb)) continue;
+    const sourceUrl = isSafeHttpsUrl(row.foreign_landing_url) ? String(row.foreign_landing_url) : `https://openverse.org/image/${encodeURIComponent(row.id || "")}`;
+    const rawLicense = String(row.license || "").toUpperCase();
+    const versionSuffix = row.license_version ? ` ${row.license_version}` : "";
+    const licenseLabel = rawLicense ? rawLicense.startsWith("CC") || rawLicense === "PDM" ? `${rawLicense}${versionSuffix}` : `CC ${rawLicense}${versionSuffix}` : void 0;
+    const creator = stripHtmlTags(row.creator || "").slice(0, 70) || String(row.source || "Openverse contributor");
+    const attribution = stripHtmlTags(row.attribution || "").slice(0, 180) || `${creator}${licenseLabel ? ` \xB7 ${licenseLabel}` : ""}`;
+    seen.add(safeThumb);
+    seenTitles.add(titleKey);
+    items.push({
+      id: makeVisualId(row.id || safeThumb),
+      title: rawTitle,
+      imageUrl: fullCandidate,
+      thumbnailUrl: safeThumb,
+      sourceUrl,
+      sourceLabel: "Openverse",
+      attribution,
+      license: licenseLabel,
+      isAiGenerated: false,
+      alt: rawTitle
+    });
+  }
+  return { items, error: false };
+}
+async function searchPexels(query, maxItems) {
+  const apiKey = process.env.PEXELS_API_KEY?.trim();
+  if (!apiKey) return null;
+  const params = new URLSearchParams({
+    query,
+    per_page: String(Math.min(6, maxItems * 2))
+  });
+  const resp = await fetchJsonWithTimeout(
+    `${PEXELS_API}?${params.toString()}`,
+    VISUAL_FETCH_TIMEOUT_MS,
+    { Authorization: apiKey }
+  );
+  if (!resp.ok || !resp.data) return { items: [], error: resp.failed };
+  const data = resp.data;
+  const items = [];
+  for (const photo of data.photos || []) {
+    if (items.length >= maxItems) break;
+    const thumb = photo.src?.medium || photo.src?.large || "";
+    const full = photo.src?.large2x || photo.src?.large || thumb;
+    if (!isAllowedImageHost(thumb) || !isAllowedImageHost(full)) continue;
+    const title = stripHtmlTags(photo.alt || query).slice(0, 100) || query;
+    const sourceUrl = isSafeHttpsUrl(photo.url) ? String(photo.url) : "https://www.pexels.com/";
+    items.push({
+      id: makeVisualId(`pexels_${photo.id || thumb}`),
+      title,
+      imageUrl: full,
+      thumbnailUrl: thumb,
+      sourceUrl,
+      sourceLabel: "Pexels",
+      attribution: `Photo by ${stripHtmlTags(photo.photographer || "Pexels contributor")} on Pexels`,
+      license: "Pexels License",
+      isAiGenerated: false,
+      alt: title
+    });
+  }
+  return { items, error: false };
+}
+async function searchUnsplash(query, maxItems) {
+  const accessKey = process.env.UNSPLASH_ACCESS_KEY?.trim();
+  if (!accessKey) return null;
+  const params = new URLSearchParams({
+    query,
+    per_page: String(Math.min(6, maxItems * 2)),
+    content_filter: "high"
+  });
+  const resp = await fetchJsonWithTimeout(
+    `${UNSPLASH_API}?${params.toString()}`,
+    VISUAL_FETCH_TIMEOUT_MS,
+    { Authorization: `Client-ID ${accessKey}` }
+  );
+  if (!resp.ok || !resp.data) return { items: [], error: resp.failed };
+  const data = resp.data;
+  const items = [];
+  for (const photo of data.results || []) {
+    if (items.length >= maxItems) break;
+    const thumb = photo.urls?.small || photo.urls?.regular || "";
+    const full = photo.urls?.regular || thumb;
+    if (!isAllowedImageHost(thumb) || !isAllowedImageHost(full)) continue;
+    const title = stripHtmlTags(photo.alt_description || photo.description || query).slice(0, 100) || query;
+    const sourceUrl = isSafeHttpsUrl(photo.links?.html) ? String(photo.links?.html) : "https://unsplash.com/";
+    items.push({
+      id: makeVisualId(`unsplash_${photo.id || thumb}`),
+      title,
+      imageUrl: full,
+      thumbnailUrl: thumb,
+      sourceUrl,
+      sourceLabel: "Unsplash",
+      attribution: `Photo by ${stripHtmlTags(photo.user?.name || "Unsplash contributor")} on Unsplash`,
+      license: "Unsplash License",
+      isAiGenerated: false,
+      alt: title
+    });
+  }
+  return { items, error: false };
+}
+async function searchWikimediaCommons(query, maxItems) {
+  const commonsParams = new URLSearchParams({
+    action: "query",
+    format: "json",
+    generator: "search",
+    gsrnamespace: "6",
+    gsrlimit: "8",
+    gsrsearch: query,
+    prop: "imageinfo",
+    iiprop: "url|size|mime|extmetadata",
+    iiurlwidth: "960"
+  });
+  const resp = await fetchJsonWithTimeout(
+    `${WIKIMEDIA_COMMONS_API}?${commonsParams.toString()}`,
+    VISUAL_FETCH_TIMEOUT_MS
+  );
+  if (!resp.ok || !resp.data) return { items: [], error: resp.failed };
+  const commonsData = resp.data;
+  if (commonsData.error) {
+    return { items: [], error: true };
+  }
+  const pages = Object.values(commonsData.query?.pages || {}).sort(
+    (a, b) => (a.index ?? 99) - (b.index ?? 99)
+  );
+  const items = [];
+  const seenUrls = /* @__PURE__ */ new Set();
+  for (const page of pages) {
+    if (items.length >= maxItems) break;
+    const rawTitle = String(page.title || "").replace(/^File:/i, "").replace(/\.[a-z0-9]+$/i, "");
+    const cleanTitle = rawTitle.replace(/_/g, " ").trim();
+    if (!cleanTitle || BLOCKED_TITLE_PATTERNS.test(cleanTitle)) continue;
+    const info = page.imageinfo?.[0];
+    if (!info) continue;
+    if (!info.mime || !ALLOWED_IMAGE_MIME.has(info.mime.toLowerCase())) continue;
+    if ((info.width ?? 0) < 320 || (info.height ?? 0) < 220) continue;
+    const thumbUrl = info.thumburl || info.url || "";
+    const fullUrl = info.url || thumbUrl;
+    if (!isAllowedWikimediaHost(thumbUrl) || !isAllowedWikimediaHost(fullUrl)) continue;
+    if (seenUrls.has(thumbUrl)) continue;
+    const sourceUrl = info.descriptionurl && /^https:\/\/commons\.wikimedia\.org\//i.test(info.descriptionurl) ? info.descriptionurl : `https://commons.wikimedia.org/wiki/${encodeURIComponent(page.title || cleanTitle)}`;
+    const artist = stripHtmlTags(info.extmetadata?.Artist?.value || "").slice(0, 90);
+    const license = stripHtmlTags(info.extmetadata?.LicenseShortName?.value || "").slice(0, 48);
+    const desc = stripHtmlTags(info.extmetadata?.ImageDescription?.value || "").slice(0, 140);
+    const attributionParts = [
+      artist || "Wikimedia Commons contributor",
+      license || void 0
+    ].filter(Boolean);
+    seenUrls.add(thumbUrl);
+    items.push({
+      id: makeVisualId(fullUrl),
+      title: cleanTitle.slice(0, 100),
+      imageUrl: fullUrl,
+      thumbnailUrl: thumbUrl,
+      sourceUrl,
+      sourceLabel: "Wikimedia Commons",
+      attribution: attributionParts.join(" \xB7 "),
+      license: license || void 0,
+      isAiGenerated: false,
+      alt: desc || cleanTitle
+    });
+  }
+  return { items, error: false };
+}
+async function searchWikipediaSummary(query, language, maxItems = 2) {
+  const langKey = (language || "en").trim().toLowerCase().slice(0, 2);
+  const candidateHosts = Array.from(
+    /* @__PURE__ */ new Set([WIKI_SUMMARY_HOSTS[langKey] || WIKI_SUMMARY_HOSTS.en, WIKI_SUMMARY_HOSTS.en])
+  );
+  const upperFirst = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+  const words = query.split(" ").filter(Boolean);
+  const titleCandidates = Array.from(
+    new Set(
+      [
+        upperFirst(query),
+        words.length > 3 ? upperFirst(words.slice(0, 3).join(" ")) : "",
+        words.length > 2 ? upperFirst(words.slice(0, 2).join(" ")) : "",
+        words.length > 2 ? upperFirst(words.slice(-2).join(" ")) : "",
+        words.length >= 2 && words[0].length >= 4 ? upperFirst(words[0]) : ""
+      ].filter((s) => s.length >= 3)
+    )
+  );
+  let hadError = false;
+  for (const host of candidateHosts) {
+    for (const candidate of titleCandidates) {
+      const slug = encodeURIComponent(candidate.replace(/\s+/g, "_"));
+      const summaryUrl = `${host}/api/rest_v1/page/summary/${slug}`;
+      const resp = await fetchJsonWithTimeout(summaryUrl, VISUAL_FETCH_TIMEOUT_MS);
+      if (resp.failed) hadError = true;
+      if (!resp.ok || !resp.data) continue;
+      const summary = resp.data;
+      if (!summary || summary.type === "disambiguation") continue;
+      const pageTitle = String(summary.title || candidate).slice(0, 100);
+      const pageUrl = summary.content_urls?.desktop?.page || `${host}/wiki/${encodeURIComponent(pageTitle.replace(/\s+/g, "_"))}`;
+      const hostLabel = host.includes("sw.") ? "SW" : host.includes("fr.") ? "FR" : "EN";
+      const thumbSrc = summary.thumbnail?.source || "";
+      const fullSrc = summary.originalimage?.source || thumbSrc;
+      if (isAllowedWikimediaHost(thumbSrc) && isAllowedWikimediaHost(fullSrc) && (summary.thumbnail?.width ?? 0) >= 220 && !BLOCKED_TITLE_PATTERNS.test(pageTitle)) {
+        return {
+          items: [
+            {
+              id: makeVisualId(fullSrc),
+              title: pageTitle,
+              imageUrl: fullSrc,
+              thumbnailUrl: thumbSrc,
+              sourceUrl: pageUrl,
+              sourceLabel: "Wikipedia",
+              attribution: `Wikipedia (${hostLabel}) \xB7 Creative Commons`,
+              license: "CC BY-SA",
+              isAiGenerated: false,
+              alt: String(summary.extract || pageTitle).slice(0, 140)
+            }
+          ],
+          error: false
+        };
+      }
+      const mediaResp = await fetchJsonWithTimeout(
+        `${host}/api/rest_v1/page/media-list/${encodeURIComponent(pageTitle.replace(/\s+/g, "_"))}`,
+        VISUAL_FETCH_TIMEOUT_MS
+      );
+      if (mediaResp.failed) hadError = true;
+      if (!mediaResp.ok || !mediaResp.data) continue;
+      const mediaData = mediaResp.data;
+      const picked = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of mediaData.items || []) {
+        if (picked.length >= maxItems) break;
+        if (item.type !== "image" || !Array.isArray(item.srcset) || item.srcset.length === 0) continue;
+        const cleanTitle = String(item.title || "").replace(/^File:/i, "").replace(/\.[a-z0-9]+$/i, "").replace(/_/g, " ").trim();
+        if (!cleanTitle || BLOCKED_TITLE_PATTERNS.test(cleanTitle)) continue;
+        const firstSrcRaw = String(item.srcset[0]?.src || "");
+        const lastSrcRaw = String(item.srcset[item.srcset.length - 1]?.src || firstSrcRaw);
+        const normThumb = firstSrcRaw.startsWith("//") ? `https:${firstSrcRaw}` : firstSrcRaw;
+        const normFull = lastSrcRaw.startsWith("//") ? `https:${lastSrcRaw}` : lastSrcRaw;
+        if (/\.(svg|gif)(\?|$)/i.test(normThumb)) continue;
+        if (!isAllowedWikimediaHost(normThumb) || !isAllowedWikimediaHost(normFull)) continue;
+        if (seen.has(normThumb)) continue;
+        seen.add(normThumb);
+        const caption = stripHtmlTags(item.caption?.text || "").slice(0, 140);
+        picked.push({
+          id: makeVisualId(normFull),
+          title: (caption || cleanTitle || pageTitle).slice(0, 100),
+          imageUrl: normFull,
+          thumbnailUrl: normThumb,
+          sourceUrl: pageUrl,
+          sourceLabel: "Wikipedia",
+          attribution: `Wikipedia (${hostLabel}) \xB7 Wikimedia Commons`,
+          license: "CC BY-SA",
+          isAiGenerated: false,
+          alt: caption || cleanTitle || pageTitle
+        });
+      }
+      if (picked.length > 0) {
+        return { items: picked, error: false };
+      }
+    }
+  }
+  return { items: [], error: hadError };
+}
+async function searchVerifiedVisualsDetailed(rawQuery, language, maxItems = 2) {
+  const query = buildSearchTerms(rawQuery);
+  if (query.length < 2) {
+    return { visuals: [], status: "none", providersTried: [], hadProviderError: false };
+  }
+  const providersTried = [];
+  let hadProviderError = false;
+  providersTried.push("pexels");
+  const pexelsRes = await searchPexels(query, maxItems);
+  if (pexelsRes) {
+    if (pexelsRes.items.length > 0) {
+      return { visuals: pexelsRes.items, status: "ok", providersTried, hadProviderError };
+    }
+    if (pexelsRes.error) hadProviderError = true;
+  }
+  providersTried.push("unsplash");
+  const unsplashRes = await searchUnsplash(query, maxItems);
+  if (unsplashRes) {
+    if (unsplashRes.items.length > 0) {
+      return { visuals: unsplashRes.items, status: "ok", providersTried, hadProviderError };
+    }
+    if (unsplashRes.error) hadProviderError = true;
+  }
+  providersTried.push("wikipedia");
+  const wikiRes = await searchWikipediaSummary(query, language, maxItems);
+  if (wikiRes.items.length > 0) {
+    return { visuals: wikiRes.items, status: "ok", providersTried, hadProviderError };
+  }
+  if (wikiRes.error) hadProviderError = true;
+  providersTried.push("wikimedia_commons");
+  const commonsRes = await searchWikimediaCommons(query, maxItems);
+  if (commonsRes.items.length > 0) {
+    return { visuals: commonsRes.items, status: "ok", providersTried, hadProviderError };
+  }
+  if (commonsRes.error) hadProviderError = true;
+  providersTried.push("openverse");
+  const openverseRes = await searchOpenverse(query, maxItems);
+  if (openverseRes.items.length > 0) {
+    return { visuals: openverseRes.items, status: "ok", providersTried, hadProviderError };
+  }
+  if (openverseRes.error) hadProviderError = true;
+  return {
+    visuals: [],
+    status: hadProviderError ? "unavailable" : "none",
+    providersTried,
+    hadProviderError
+  };
+}
+async function tryGenerateAiImageWithGemini(prompt) {
+  if (process.env.ENABLE_GEMINI_IMAGE_GEN !== "true") {
+    return { ok: false, status: "generation_not_configured" };
+  }
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return { ok: false, status: "generation_not_configured" };
+  }
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+    });
+    const interaction = await ai.interactions.create({
+      model: "gemini-3.1-flash-lite-image",
+      input: prompt.slice(0, 600),
+      response_format: {
+        type: "image",
+        aspect_ratio: "4:3"
+      },
+      store: false
+    });
+    const img = interaction.output_image;
+    const rawMime = (img?.mime_type || "image/png").toLowerCase();
+    const safeMime = ALLOWED_IMAGE_MIME.has(rawMime) ? rawMime : "image/png";
+    if (!img?.data) return { ok: false, status: "unavailable" };
+    const dataUrl = `data:${safeMime};base64,${img.data}`;
+    const cleanPrompt = prompt.trim().slice(0, 90) || "AI illustration";
+    return {
+      ok: true,
+      visual: {
+        id: makeVisualId(`ai_${cleanPrompt}_${Date.now()}`),
+        title: cleanPrompt,
+        imageUrl: dataUrl,
+        thumbnailUrl: dataUrl,
+        sourceUrl: "",
+        sourceLabel: "NEXORA AI",
+        attribution: "AI-generated illustration (NEXORA AI)",
+        isAiGenerated: true,
+        alt: cleanPrompt
+      }
+    };
+  } catch (err) {
+    console.warn(
+      "[NEXORA AI Image Gen] failed:",
+      err instanceof Error ? err.message : "unknown error"
+    );
+    return { ok: false, status: "unavailable" };
+  }
+}
+function getVisualStatusNotice(status, language, hasReferencePhoto) {
+  const base = (language || "en").trim().toLowerCase().split(/[-_]/)[0];
+  if (status === "generation_not_configured") {
+    if (base === "sw") {
+      return hasReferencePhoto ? "Uzalishaji wa picha mpya za AI haujawashwa kwenye seva hii. Badala yake, nimekuonyesha picha halisi ya marejeleo yenye chanzo." : "Uzalishaji wa picha mpya za AI haujawashwa kwenye seva hii (unahitaji huduma ya kulipia ya Gemini image generation). Jaribu kuuliza picha halisi ya marejeleo au pakia picha yako nichambue.";
+    }
+    if (base === "fr") {
+      return hasReferencePhoto ? "La g\xE9n\xE9ration d\u2019images IA n\u2019est pas activ\xE9e sur ce serveur. Voici une photo r\xE9elle de r\xE9f\xE9rence avec sa source." : "La g\xE9n\xE9ration d\u2019images IA n\u2019est pas activ\xE9e sur ce serveur (n\xE9cessite une cl\xE9 payante Gemini image generation). Vous pouvez demander une photo de r\xE9f\xE9rence ou envoyer votre image \xE0 analyser.";
+    }
+    return hasReferencePhoto ? "AI image generation is not enabled on this server, so I attached a real reference photo with source attribution instead." : "AI image generation is not enabled on this server (it requires a paid Gemini image-generation key). You can ask for a real reference photo or upload an image for me to analyze.";
+  }
+  if (base === "sw") {
+    return "Huduma ya kutafuta picha haipatikani kwa muda huu. Tafadhali jaribu tena baadaye.";
+  }
+  if (base === "fr") {
+    return "Le service de recherche d\u2019images est temporairement indisponible. R\xE9essayez dans un instant.";
+  }
+  return "Image lookup service is temporarily unavailable. Please try again shortly.";
 }
 
 // shared/dailyReportCalculator.ts
@@ -6902,14 +7476,14 @@ function normalizeHardwareTelemetryPayload(adapter, rawBody, nowMs = Date.now())
 }
 
 // api/_securityMiddleware.ts
-import crypto from "node:crypto";
+import crypto2 from "node:crypto";
 import { z } from "zod";
 function timingSafeSecretEqual(provided, expected) {
   if (typeof provided !== "string" || typeof expected !== "string") return false;
   if (expected.length === 0) return false;
-  const a = crypto.createHash("sha256").update(provided, "utf8").digest();
-  const b = crypto.createHash("sha256").update(expected, "utf8").digest();
-  return crypto.timingSafeEqual(a, b);
+  const a = crypto2.createHash("sha256").update(provided, "utf8").digest();
+  const b = crypto2.createHash("sha256").update(expected, "utf8").digest();
+  return crypto2.timingSafeEqual(a, b);
 }
 function securityHeadersMiddleware(req, res, next) {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -6975,7 +7549,7 @@ var SlidingWindowRateLimiter = class {
     return (req, res, next) => {
       const ip = extractClientIp(req);
       const authHeader = req.headers.authorization || "";
-      const tokenHash = authHeader.startsWith("Bearer ") ? crypto.createHash("sha256").update(authHeader.slice(7, 64)).digest("hex").slice(0, 12) : "anon";
+      const tokenHash = authHeader.startsWith("Bearer ") ? crypto2.createHash("sha256").update(authHeader.slice(7, 64)).digest("hex").slice(0, 12) : "anon";
       const result = this.check(`${ip}:${tokenHash}`);
       res.setHeader("X-RateLimit-Limit", String(result.limit));
       res.setHeader("X-RateLimit-Remaining", String(result.remaining));
@@ -7092,6 +7666,12 @@ var aiChatRequestSchema = z.object({
   message: z.string().trim().min(1).max(2e3),
   language: z.string().max(16).optional(),
   stream: z.boolean().optional(),
+  includeVisuals: z.boolean().optional(),
+  image: z.object({
+    data: z.string().min(16).max(55e5).regex(/^[A-Za-z0-9+/=\r\n]+$/, "Invalid base64 image data"),
+    mimeType: z.enum(["image/jpeg", "image/png", "image/webp", "image/gif"]),
+    name: z.string().max(140).optional()
+  }).optional(),
   history: z.array(
     z.object({
       role: z.enum(["user", "assistant"]),
@@ -7356,7 +7936,7 @@ function sanitizeServerRoutingUrl(raw, allowLocalDev = process.env.NODE_ENV !== 
 }
 
 // api/_trackingRoutes.ts
-import crypto2 from "node:crypto";
+import crypto3 from "node:crypto";
 
 // shared/nexoraTrackEngine.ts
 var DEFAULT_GPS_STALE_THRESHOLD_SEC = 300;
@@ -7495,10 +8075,10 @@ function canExposeLiveGpsToViewer(params) {
 
 // api/_trackingRoutes.ts
 function sha256Hex(raw) {
-  return crypto2.createHash("sha256").update(raw, "utf8").digest("hex");
+  return crypto3.createHash("sha256").update(raw, "utf8").digest("hex");
 }
 function verifyHmacSha256Signature(params) {
-  const expected = crypto2.createHmac("sha256", params.secret).update(params.payload, "utf8").digest("hex");
+  const expected = crypto3.createHmac("sha256", params.secret).update(params.payload, "utf8").digest("hex");
   const cleanProvided = params.providedSignature.replace(/^sha256=/i, "").trim().toLowerCase();
   return timingSafeSecretEqual(expected, cleanProvided);
 }
@@ -7621,7 +8201,7 @@ function registerGlobalTrackingRoutes(app, ctx) {
   };
   const writeAuditWithAuth = async (params) => {
     const nowIso = new Date(nowFn()).toISOString();
-    const logId = `seclog_${Date.now().toString(36)}_${crypto2.randomBytes(4).toString("hex")}`;
+    const logId = `seclog_${Date.now().toString(36)}_${crypto3.randomBytes(4).toString("hex")}`;
     const docData = {
       id: logId,
       businessId: params.businessId,
@@ -7673,8 +8253,8 @@ function registerGlobalTrackingRoutes(app, ctx) {
         res.status(accessCheck.status).json({ error: accessCheck.error });
         return;
       }
-      const providerId = `gprov_${Date.now().toString(36)}_${crypto2.randomBytes(4).toString("hex")}`;
-      const rawSecret = `nxp_${crypto2.randomBytes(24).toString("hex")}`;
+      const providerId = `gprov_${Date.now().toString(36)}_${crypto3.randomBytes(4).toString("hex")}`;
+      const rawSecret = `nxp_${crypto3.randomBytes(24).toString("hex")}`;
       const secretHash = sha256Hex(rawSecret);
       const secretPreview = `\u2022\u2022\u2022\u2022${rawSecret.slice(-6)}`;
       const webhookPath = `/api/gps/ingest/${parsed.data.adapter}`;
@@ -7750,8 +8330,8 @@ function registerGlobalTrackingRoutes(app, ctx) {
         res.status(accessCheck.status).json({ error: accessCheck.error });
         return;
       }
-      const deviceId = `gdev_${Date.now().toString(36)}_${crypto2.randomBytes(4).toString("hex")}`;
-      const rawIngestToken = `nxdev_${crypto2.randomBytes(24).toString("hex")}`;
+      const deviceId = `gdev_${Date.now().toString(36)}_${crypto3.randomBytes(4).toString("hex")}`;
+      const rawIngestToken = `nxdev_${crypto3.randomBytes(24).toString("hex")}`;
       const ingestTokenHash = sha256Hex(rawIngestToken);
       const tokenPreview = `\u2022\u2022\u2022\u2022${rawIngestToken.slice(-6)}`;
       const deviceDoc = {
@@ -8474,7 +9054,7 @@ function registerGlobalTrackingRoutes(app, ctx) {
         res.status(accessCheck.status).json({ error: accessCheck.error });
         return;
       }
-      const rawToken = `nxtk_${crypto2.randomBytes(24).toString("hex")}`;
+      const rawToken = `nxtk_${crypto3.randomBytes(24).toString("hex")}`;
       const tokenHash = sha256Hex(rawToken);
       const ttlHours = parsed.data.ttlHours ?? DEFAULT_ACCESS_TOKEN_TTL_HOURS;
       const nowMs = nowFn();
@@ -9366,7 +9946,7 @@ function registerGlobalTrackingRoutes(app, ctx) {
         }
         const trackingCode = String(shp.trackingCode || req.body?.trackingCode || "").trim().toUpperCase();
         const route = `/driver?shipment=${encodeURIComponent(shipmentId)}&consent=1`;
-        const notifId = `dntf_${Date.now().toString(36)}_${crypto2.randomBytes(4).toString("hex")}`;
+        const notifId = `dntf_${Date.now().toString(36)}_${crypto3.randomBytes(4).toString("hex")}`;
         const nowIso = new Date(nowFn()).toISOString();
         const expiresAtIso = new Date(nowFn() + 48 * 60 * 60 * 1e3).toISOString();
         const title = langRaw === "en" ? `NEXORA TRACK: GPS Consent Request (${trackingCode})` : langRaw === "fr" ? `NEXORA TRACK : Demande GPS (${trackingCode})` : `NEXORA TRACK: Ombi la GPS (${trackingCode})`;
@@ -9610,7 +10190,7 @@ function registerGlobalTrackingRoutes(app, ctx) {
         res.status(accessCheck.status).json({ error: accessCheck.error });
         return;
       }
-      const geofenceId = `gf_${data.businessId.slice(0, 12)}_${Date.now().toString(36)}_${crypto2.randomBytes(3).toString("hex")}`;
+      const geofenceId = `gf_${data.businessId.slice(0, 12)}_${Date.now().toString(36)}_${crypto3.randomBytes(3).toString("hex")}`;
       const docFieldsPayload = {
         id: geofenceId,
         businessId: data.businessId,
@@ -9823,7 +10403,7 @@ function registerGlobalTrackingRoutes(app, ctx) {
 }
 
 // api/_whatsappRoutes.ts
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import { z as z2 } from "zod";
 
 // shared/receiptPdf.ts
@@ -10916,11 +11496,11 @@ function verifyMetaWebhookSignature(params) {
   if (!/^[a-f0-9]{64}$/.test(providedHex)) {
     return false;
   }
-  const expectedHex = crypto3.createHmac("sha256", params.appSecret).update(params.rawBody).digest("hex");
-  return crypto3.timingSafeEqual(Buffer.from(expectedHex, "hex"), Buffer.from(providedHex, "hex"));
+  const expectedHex = crypto4.createHmac("sha256", params.appSecret).update(params.rawBody).digest("hex");
+  return crypto4.timingSafeEqual(Buffer.from(expectedHex, "hex"), Buffer.from(providedHex, "hex"));
 }
 function sha256Hex2(raw) {
-  return crypto3.createHash("sha256").update(raw, "utf8").digest("hex");
+  return crypto4.createHash("sha256").update(raw, "utf8").digest("hex");
 }
 function buildMessageIdempotencyId(params) {
   const seed = params.customKey ? `custom:${params.businessId}:${params.customKey}` : `${params.businessId}:${params.scopeKey}:${params.recipientDigits}`;
@@ -13240,7 +13820,7 @@ function registerWhatsAppRoutes(app, ctx) {
 }
 
 // api/_cloudinaryRoutes.ts
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
 import { z as z3 } from "zod";
 
 // shared/cloudinaryEngine.ts
@@ -13612,7 +14192,7 @@ function listMissingCloudinaryEnvVars(config) {
 }
 function computeCloudinarySignature(params, apiSecret) {
   const canonical = buildCloudinaryCanonicalString(params);
-  return crypto4.createHash("sha1").update(`${canonical}${apiSecret}`).digest("hex");
+  return crypto5.createHash("sha1").update(`${canonical}${apiSecret}`).digest("hex");
 }
 function extractBearerToken(req) {
   const authHeader = String(req.headers.authorization || "");
@@ -13815,7 +14395,7 @@ function registerCloudinaryRoutes(app, ctx) {
       account.uid,
       businessId
     );
-    const uniqueSuffix = `${nowMs()}_${crypto4.randomBytes(5).toString("hex")}`;
+    const uniqueSuffix = `${nowMs()}_${crypto5.randomBytes(5).toString("hex")}`;
     const safeScopeTag = sanitizeCloudinarySegment(scope, "media", 24);
     const publicIdLeaf = `${safeScopeTag}_${uniqueSuffix}`;
     const publicId = `${folder}/${publicIdLeaf}`;
@@ -14032,7 +14612,7 @@ function registerCloudinaryRoutes(app, ctx) {
 }
 
 // api/_communicationRoutes.ts
-import crypto6 from "node:crypto";
+import crypto7 from "node:crypto";
 
 // shared/communicationEngine.ts
 function normalizeCommunicationPhone(rawPhone, dialCode) {
@@ -14241,7 +14821,7 @@ function computeCommunicationStats(logs, nowMs = Date.now()) {
 }
 
 // api/_smsGateway.ts
-import crypto5 from "node:crypto";
+import crypto6 from "node:crypto";
 function resolveSmsEnvConfig(override) {
   const rawPref = String(override?.preferredProvider ?? process.env.SMS_PROVIDER ?? "auto").trim().toLowerCase();
   const preferredProvider = rawPref === "beem" || rawPref === "africastalking" || rawPref === "twilio" ? rawPref : "auto";
@@ -14629,7 +15209,7 @@ function timingSafeEqualStr(a, b) {
   const bufA = Buffer.from(a);
   const bufB = Buffer.from(b);
   if (bufA.length !== bufB.length) return false;
-  return crypto5.timingSafeEqual(bufA, bufB);
+  return crypto6.timingSafeEqual(bufA, bufB);
 }
 function verifySmsWebhookAuth(params) {
   if (params.cfg.webhookSecret && (params.bearerOrHeaderSecret || params.queryToken)) {
@@ -14644,7 +15224,7 @@ function verifySmsWebhookAuth(params) {
     for (const k of keys) {
       payload += `${k}${params.formParams[k] ?? ""}`;
     }
-    const expected = crypto5.createHmac("sha1", params.cfg.twilioAuthToken).update(payload, "utf8").digest("base64");
+    const expected = crypto6.createHmac("sha1", params.cfg.twilioAuthToken).update(payload, "utf8").digest("base64");
     if (timingSafeEqualStr(params.twilioSignature.trim(), expected)) {
       return true;
     }
@@ -14679,7 +15259,7 @@ var VALID_MODES = /* @__PURE__ */ new Set([
   "both"
 ]);
 function sha256Hex3(input) {
-  return crypto6.createHash("sha256").update(input).digest("hex");
+  return crypto7.createHash("sha256").update(input).digest("hex");
 }
 function buildPrefDocId(businessId, phoneHash) {
   return `${businessId}_${phoneHash.slice(0, 24)}`.replace(/[^A-Za-z0-9_-]/g, "_");
@@ -15168,7 +15748,7 @@ function registerCommunicationRoutes(app, ctx) {
   };
   const executeWhatsAppChannel = async (params) => {
     const nowIso = new Date(nowFn()).toISOString();
-    const logId = `comlog_${nowFn()}_${crypto6.randomBytes(5).toString("hex")}`;
+    const logId = `comlog_${nowFn()}_${crypto7.randomBytes(5).toString("hex")}`;
     const conversationId = buildWhatsAppConversationId(params.businessId, params.phoneHash);
     const waStatus = getWhatsAppConfigStatus(params.waCfg);
     const baseLog = {
@@ -15262,7 +15842,7 @@ function registerCommunicationRoutes(app, ctx) {
         return rec2;
       }
       const wamid = json.messages[0].id;
-      const waMsgId = `wamsg_${nowFn()}_${crypto6.randomBytes(4).toString("hex")}`;
+      const waMsgId = `wamsg_${nowFn()}_${crypto7.randomBytes(4).toString("hex")}`;
       const rec = {
         ...baseLog,
         status: "sent",
@@ -15329,7 +15909,7 @@ function registerCommunicationRoutes(app, ctx) {
   };
   const executeSmsChannel = async (params) => {
     const nowIso = new Date(nowFn()).toISOString();
-    const logId = `comlog_${nowFn()}_${crypto6.randomBytes(5).toString("hex")}`;
+    const logId = `comlog_${nowFn()}_${crypto7.randomBytes(5).toString("hex")}`;
     const safeBody = sanitizeSmsText(params.bodyText, 640);
     const est = estimateSmsSegments(safeBody);
     const smsRes = await dispatchSmsViaProvider({
@@ -15560,7 +16140,7 @@ function registerCommunicationRoutes(app, ctx) {
       if (!consentCheck.allowed) {
         const nowIso = new Date(nowFn()).toISOString();
         const blocked = {
-          id: `comlog_${nowFn()}_${crypto6.randomBytes(5).toString("hex")}`,
+          id: `comlog_${nowFn()}_${crypto7.randomBytes(5).toString("hex")}`,
           businessId,
           ownerId: access.ownerId,
           createdBy: auth.account.uid,
@@ -17436,7 +18016,7 @@ function registerHqRoutes(app, ctx) {
 }
 
 // api/_expenseRoutes.ts
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI as GoogleGenAI2 } from "@google/genai";
 import { z as z4 } from "zod";
 var EXPENSE_PAYMENT_METHODS = [
   "cash",
@@ -17560,7 +18140,7 @@ function buildConfirmedDraftFromJson(parsed, defaults) {
   };
 }
 function createGenAiClient(apiKey) {
-  return new GoogleGenAI({
+  return new GoogleGenAI2({
     apiKey,
     httpOptions: {
       headers: {
@@ -17887,7 +18467,7 @@ function resolveVertexOverrideFlag() {
 }
 function buildGeminiClientForKey(apiKey, mode = "developer") {
   const useVertex = mode === "vertex";
-  return new GoogleGenAI2({
+  return new GoogleGenAI3({
     apiKey,
     vertexai: useVertex,
     httpOptions: {
@@ -18414,7 +18994,7 @@ async function verifyFirebaseIdToken(token) {
   if (claimExpMs <= nowMs) {
     return null;
   }
-  const cacheKey = crypto7.createHash("sha256").update(token).digest("hex").slice(0, 32);
+  const cacheKey = crypto8.createHash("sha256").update(token).digest("hex").slice(0, 32);
   const cached = verifiedTokenCache.get(cacheKey);
   if (cached && cached.expiresAtMs > nowMs) {
     return cached.account;
@@ -18585,7 +19165,7 @@ var SERVER_TRACKING_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 function generateServerTrackingCandidate(year, length = 6) {
   let suffix = "";
   for (let i = 0; i < length; i += 1) {
-    suffix += SERVER_TRACKING_ALPHABET[crypto7.randomInt(0, SERVER_TRACKING_ALPHABET.length)];
+    suffix += SERVER_TRACKING_ALPHABET[crypto8.randomInt(0, SERVER_TRACKING_ALPHABET.length)];
   }
   return `NXR-${year}-${suffix}`;
 }
@@ -18594,6 +19174,7 @@ function createApiApp(options) {
   app.disable("x-powered-by");
   app.use(securityHeadersMiddleware);
   app.use("/api/ai/scan-inventory", express.json({ limit: "5mb" }));
+  app.use("/api/ai/chat", express.json({ limit: "6mb" }));
   app.use(
     express.json({
       limit: "2mb",
@@ -19755,7 +20336,7 @@ Respond in ${targetLanguage}.`,
           exp: nowSec + 3600
         })
       ).toString("base64url");
-      const signer = crypto7.createSign("RSA-SHA256");
+      const signer = crypto8.createSign("RSA-SHA256");
       signer.update(`${header}.${payload}`);
       const signature = signer.sign(sa.private_key, "base64url");
       const assertion = `${header}.${payload}.${signature}`;
@@ -22194,7 +22775,7 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           exp: nowSec + 3600
         })
       ).toString("base64url");
-      const signer = crypto7.createSign("RSA-SHA256");
+      const signer = crypto8.createSign("RSA-SHA256");
       signer.update(`${jwtHeader}.${jwtClaim}`);
       const jwtSig = signer.sign(sa.private_key).toString("base64url");
       const tokenRes = await fetch(sa.token_uri || "https://oauth2.googleapis.com/token", {
@@ -22828,10 +23409,12 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
       const body = parsedBody.data;
       const wantsStream = body.stream === true || String(req.headers.accept || "").toLowerCase().includes("text/event-stream");
       const message = String(body.message || "").trim().slice(0, 1800);
-      if (!message) {
+      const userImage = body.image;
+      const includeVisuals = body.includeVisuals !== false;
+      if (!message && !userImage) {
         res.status(400).json({
           errorCode: "AI_INVALID_REQUEST",
-          error: "Message is required.",
+          error: "Message or image is required.",
           stage
         });
         return;
@@ -22987,14 +23570,23 @@ ${JSON.stringify(snapshot).slice(0, 9e3)}`
           isPureGreeting: pureGreeting
         });
         const conversationalRules = [
-          "RESPONSE STYLE (CRITICAL \u2014 FOLLOW EVERY RULE):",
+          "RESPONSE STYLE & INTELLIGENT FORMATTING (CRITICAL \u2014 FOLLOW EVERY RULE):",
           `1. SYSTEM LANGUAGE LOCK: Always write your ENTIRE response strictly in natural, professional ${targetLanguage} (${langCode}), which is the user's selected system language. You MUST understand questions written in ANY language (Swahili, English, French, Arabic, Spanish, Chinese, or any other language), yet ALWAYS respond, explain insights, generate reports, and give recommendations in ${targetLanguage}. Maintain ${targetLanguage} consistently across the entire conversation. Do NOT translate product names, customer names, company names (NEXORA MAX, NEXORA HQ), SKU codes, or user-entered business records.`,
-          "2. SHORT & DIRECT BY DEFAULT: Keep replies concise, clear, and meaningful (typically 1 to 4 sentences). Only write a longer detailed breakdown if the user explicitly asks for detail, steps, or a full analysis.",
-          "3. PLAIN TEXT ONLY \u2014 NO MARKDOWN: Never use Markdown formatting. Do NOT use headings (#), bold (**text**), italics (*text*), code blocks, tables, bullet lists, or decorative emojis/symbols. Write smooth natural sentences and paragraphs like a human conversation.",
-          '4. NO ROBOTIC FILLER OR REPETITION: Never use robotic filler ("Sure!", "Great question!", "As an AI...") and never repeat points or greetings already used in earlier turns. Follow the TIME-BASED GREETING RULES below naturally.',
-          "5. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request or currency is ambiguous instead of guessing.",
-          "6. HONESTY: Never invent facts, exchange rates, or transactions, or pretend to have carried out actions you did not actually execute.",
-          "7. MULTI-CURRENCY ACCURACY: Always state the exact ISO 4217 currency code with every monetary amount. Never silently mix or sum different currencies without explicit verified conversion using the FX snapshot below. When converting currencies, mention the rate and update timestamp (and warn if stale). When the user wants to record or save an important financial transaction, always ask for explicit confirmation first before proceeding.",
+          "2. ADAPTIVE FORMAT (CHOOSE THE BEST STRUCTURE AUTOMATICALLY):",
+          "   - Simple questions: short, direct, clear answer (1 to 3 sentences). Do not pad.",
+          "   - Tutorials / how-to / troubleshooting: concise numbered steps (1., 2., 3.).",
+          "   - Business analysis / comparisons / inventory / multi-metric summaries: clean headings (##), bullet lists (-), and compact Markdown tables (| Metric | Value |) so numbers align cleanly.",
+          "   - Financial summaries & formal reports: structured table + brief takeaway with exact figures and ISO 4217 currency codes.",
+          "   - Greetings: warm, concise natural greeting based on the user\u2019s local time.",
+          "   - Code/formulas/templates: fenced code block when genuinely useful.",
+          "3. NATURAL MARKDOWN: Use clean Markdown (headings, **bold**, *italic*, bullet lists, numbered steps, tables, blockquotes) whenever it makes the reply easier to scan \u2014 never dump a wall of text, and never add gratuitous formatting to a one-sentence answer.",
+          "4. SMART EMOJI USAGE: Use relevant emojis naturally and sparingly in greetings, friendly explanations, tips, and highlights to feel warm and modern. Avoid excessive emojis in financial reports, debt ledgers, and formal documents (at most 1 subtle emoji on a section heading, never cluttering numeric cells).",
+          "5. OPTIONAL REAL VISUAL AID (`[[VISUAL_QUERY: ...]]`): ONLY when a real photograph or educational illustration genuinely helps explain the user\u2019s question (e.g., product explanations, agriculture/livestock education, crops, pests, technology/hardware, science concepts, tools, visual guides, machinery, geographic locations, logistics), append ONE single line at the very end in the exact form: `[[VISUAL_QUERY: concise English subject]]`. Do NOT emit `[[VISUAL_QUERY: ...]]` for greetings, financial reports, sales/profit/expense totals, debt balances, simple yes/no questions, or internal private business data. Never fabricate image URLs, never claim an external photo depicts the user\u2019s private shop/inventory, and NEVER pretend you generated a custom AI image yourself \u2014 the server will attach verified photos (or generated imagery when enabled) below your text.",
+          "6. MULTIMODAL IMAGE UNDERSTANDING: When the user attaches an image (receipt, product, crop, invoice, shelf, device, document), inspect it carefully, describe exact visible details, extract readable figures accurately (noting any unclear/blurry text), and NEVER execute or claim to save a financial record without explicit user confirmation.",
+          '7. NO ROBOTIC FILLER OR REPETITION: Never use robotic filler ("Sure!", "Great question!", "As an AI...") and never repeat points or greetings already used in earlier turns. Follow the TIME-BASED GREETING RULES below naturally.',
+          "8. CONTEXT & CLARIFICATION: Remember details from earlier messages in the conversation. Ask one brief clarifying question when the user request or currency is ambiguous instead of guessing.",
+          "9. HONESTY: Never invent facts, exchange rates, or transactions, or pretend to have carried out actions you did not actually execute.",
+          "10. MULTI-CURRENCY ACCURACY: Always state the exact ISO 4217 currency code with every monetary amount. Never silently mix or sum different currencies without explicit verified conversion using the FX snapshot below. When converting currencies, mention the rate and update timestamp (and warn if stale). When the user wants to record or save an important financial transaction, always ask for explicit confirmation first before proceeding.",
           timeGreetingInstruction,
           fxContextLine
         ];
@@ -23029,7 +23621,7 @@ ${serializedContext}`
           const role = item.role === "assistant" ? "model" : "user";
           if (turns.length === 0 && role !== "user") continue;
           const prev = turns[turns.length - 1];
-          if (prev && prev.role === role) {
+          if (prev && prev.role === role && prev.parts[0] && "text" in prev.parts[0]) {
             prev.parts[0].text = `${prev.parts[0].text}
 
 ${cleanText2}`;
@@ -23037,16 +23629,92 @@ ${cleanText2}`;
             turns.push({ role, parts: [{ text: cleanText2 }] });
           }
         }
+        const finalParts = [];
+        if (userImage?.data) {
+          finalParts.push({
+            inlineData: {
+              mimeType: userImage.mimeType,
+              data: userImage.data.replace(/\s+/g, "")
+            }
+          });
+        }
+        if (message) {
+          finalParts.push({ text: message });
+        }
         const lastTurn = turns[turns.length - 1];
-        if (!lastTurn || lastTurn.role !== "user" || lastTurn.parts[0].text !== message) {
+        const lastFirstText = lastTurn && lastTurn.parts[0] && "text" in lastTurn.parts[0] ? lastTurn.parts[0].text : "";
+        if (!lastTurn || lastTurn.role !== "user" || lastFirstText !== message || Boolean(userImage)) {
           if (lastTurn && lastTurn.role === "user") {
-            lastTurn.parts[0].text = message;
+            lastTurn.parts = finalParts;
           } else {
-            turns.push({ role: "user", parts: [{ text: message }] });
+            turns.push({ role: "user", parts: finalParts });
           }
         }
         const isEstimateNote = requestedBusinessId ? langCode === "sw" ? "Takwimu halisi zinatoka kwenye rekodi zako za Firebase; mapendekezo ya AI yanahitaji idhini yako." : langCode === "fr" ? "Les chiffres r\xE9els proviennent de vos \xE9critures Firebase ; les estimations IA restent indicatives et exigent votre validation." : "Actual figures come from your Firebase records; AI estimates are directional and require human approval." : void 0;
         return { contextMs, systemInstruction, turns, isEstimateNote };
+      };
+      const resolveChatVisuals = async (modelVisualQuery) => {
+        if (!includeVisuals || userImage) return { visuals: [] };
+        const hasInjectedAiStub = Boolean(
+          options?.aiDeps?.generateContent || options?.aiDeps?.generateContentStream
+        );
+        const visualIntent = detectVisualIntent(message);
+        const effectiveQuery = modelVisualQuery || (visualIntent.requestsVisual ? extractFallbackVisualQuery(message) : null);
+        if (visualIntent.requestsGeneratedImage) {
+          const genFn = options?.aiDeps?.generateImage ?? (hasInjectedAiStub ? void 0 : tryGenerateAiImageWithGemini);
+          if (genFn) {
+            const genRes = await genFn(effectiveQuery || message);
+            if (genRes.ok) {
+              return { visuals: [genRes.visual], visualStatus: "ok" };
+            }
+            let refVisuals = [];
+            const searchFn2 = options?.aiDeps?.searchVisuals ?? (hasInjectedAiStub ? void 0 : searchVerifiedVisualsDetailed);
+            if (searchFn2 && effectiveQuery) {
+              try {
+                const searchRes = await searchFn2(effectiveQuery, langCode, 1);
+                refVisuals = searchRes.visuals;
+              } catch {
+                refVisuals = [];
+              }
+            }
+            return {
+              visuals: refVisuals,
+              visualStatus: genRes.status,
+              visualNotice: getVisualStatusNotice(genRes.status, langCode, refVisuals.length > 0)
+            };
+          }
+          return {
+            visuals: [],
+            visualStatus: "generation_not_configured",
+            visualNotice: getVisualStatusNotice("generation_not_configured", langCode, false)
+          };
+        }
+        if (!effectiveQuery) return { visuals: [] };
+        const searchFn = options?.aiDeps?.searchVisuals ?? (hasInjectedAiStub ? void 0 : searchVerifiedVisualsDetailed);
+        if (!searchFn) return { visuals: [] };
+        try {
+          const searchRes = await searchFn(effectiveQuery, langCode, 2);
+          if (searchRes.visuals.length > 0) {
+            return { visuals: searchRes.visuals, visualStatus: "ok" };
+          }
+          if (searchRes.status === "unavailable" && visualIntent.requestsVisual) {
+            return {
+              visuals: [],
+              visualStatus: "unavailable",
+              visualNotice: getVisualStatusNotice("unavailable", langCode, false)
+            };
+          }
+          return { visuals: [], visualStatus: searchRes.status };
+        } catch {
+          if (visualIntent.requestsVisual) {
+            return {
+              visuals: [],
+              visualStatus: "unavailable",
+              visualNotice: getVisualStatusNotice("unavailable", langCode, false)
+            };
+          }
+          return { visuals: [], visualStatus: "unavailable" };
+        }
       };
       if (wantsStream) {
         const writeSse = (event, data) => {
@@ -23078,6 +23746,7 @@ data: ${JSON.stringify(data)}
           writeSse("status", { stage: "generating" });
           const aiStart = Date.now();
           let streamedReply = "";
+          let rawAccumulated = "";
           let usedModel = "gemini-4-hydrogen";
           if (options?.aiDeps?.generateContent && !options?.aiDeps?.generateContentStream) {
             const single = await options.aiDeps.generateContent(
@@ -23091,13 +23760,14 @@ data: ${JSON.stringify(data)}
               },
               { totalBudgetMs: computeRemainingAiBudget(reqStart) }
             );
-            const rawSingle = extractGeminiResponseText(
+            rawAccumulated = extractGeminiResponseText(
               single
             );
-            streamedReply = stripMarkdownForChat(rawSingle) || rawSingle;
+            streamedReply = normalizeRichMarkdownForChat(rawAccumulated);
             usedModel = single.modelVersion || "gemini-4-hydrogen";
             if (streamedReply) writeSse("delta", { text: streamedReply });
           } else {
+            let lastEmittedLen = 0;
             const streamResult = await generateAiContentStream(
               {
                 model: "gemini-4-hydrogen",
@@ -23111,13 +23781,21 @@ data: ${JSON.stringify(data)}
                 totalBudgetMs: computeRemainingAiBudget(reqStart),
                 abortSignal: clientAbort.signal,
                 onChunk: (chunkText) => {
-                  writeSse("delta", { text: chunkText });
+                  rawAccumulated += chunkText;
+                  const safeSoFar = sanitizeStreamingVisualMarker(rawAccumulated);
+                  if (safeSoFar.length > lastEmittedLen) {
+                    const delta = safeSoFar.slice(lastEmittedLen);
+                    lastEmittedLen = safeSoFar.length;
+                    writeSse("delta", { text: delta });
+                  }
                 }
               }
             );
-            streamedReply = stripMarkdownForChat(streamResult.text) || streamResult.text;
+            rawAccumulated = streamResult.text || rawAccumulated;
+            streamedReply = normalizeRichMarkdownForChat(rawAccumulated);
             usedModel = streamResult.modelVersion || "gemini-4-hydrogen";
           }
+          const { visualQuery } = extractAndStripVisualQuery(rawAccumulated);
           const aiMs = Date.now() - aiStart;
           if (!streamedReply) {
             writeSse("error", {
@@ -23128,13 +23806,17 @@ data: ${JSON.stringify(data)}
             });
             return;
           }
+          const { visuals, visualStatus, visualNotice } = await resolveChatVisuals(visualQuery);
           console.info(
-            `[NEXORA AI Chat] stream_ok business=${requestedBusinessId || "none"} lang=${langCode} model=${usedModel} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`
+            `[NEXORA AI Chat] stream_ok business=${requestedBusinessId || "none"} lang=${langCode} model=${usedModel} image=${Boolean(userImage)} visuals=${visuals.length} visualStatus=${visualStatus || "none"} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`
           );
           writeSse("done", {
             reply: streamedReply,
             model: usedModel,
             language: langCode,
+            ...visuals.length > 0 ? { visuals } : {},
+            ...visualStatus ? { visualStatus } : {},
+            ...visualNotice ? { visualNotice } : {},
             ...requestedBusinessId ? { businessId: requestedBusinessId } : {},
             ...isEstimateNote ? { isEstimateNote } : {}
           });
@@ -23156,7 +23838,7 @@ data: ${JSON.stringify(data)}
         }
         return;
       }
-      const dedupKey = `${verified.uid}:${requestedBusinessId || "none"}:${langCode}:${crypto7.createHash("sha256").update(`${message}::${JSON.stringify(body.history || []).slice(-600)}`).digest("hex").slice(0, 24)}`;
+      const dedupKey = `${verified.uid}:${requestedBusinessId || "none"}:${langCode}:${crypto8.createHash("sha256").update(`${message}::${JSON.stringify(body.history || []).slice(-600)}`).digest("hex").slice(0, 24)}`;
       const existingInFlight = inFlightAiChatRequests.get(dedupKey);
       if (existingInFlight) {
         const outcome2 = await existingInFlight;
@@ -23190,7 +23872,8 @@ data: ${JSON.stringify(data)}
           const rawReply = extractGeminiResponseText(
             response
           );
-          const reply = stripMarkdownForChat(rawReply) || rawReply;
+          const { visualQuery } = extractAndStripVisualQuery(rawReply);
+          const reply = normalizeRichMarkdownForChat(rawReply);
           if (!reply) {
             console.warn(
               `[NEXORA AI Chat] empty_reply stage=${innerStage} business=${requestedBusinessId || "none"} model=${usedModel} totalMs=${Date.now() - reqStart}`
@@ -23204,8 +23887,9 @@ data: ${JSON.stringify(data)}
               }
             };
           }
+          const { visuals, visualStatus, visualNotice } = await resolveChatVisuals(visualQuery);
           console.info(
-            `[NEXORA AI Chat] ok business=${requestedBusinessId || "none"} lang=${langCode} model=${usedModel} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`
+            `[NEXORA AI Chat] ok business=${requestedBusinessId || "none"} lang=${langCode} model=${usedModel} image=${Boolean(userImage)} visuals=${visuals.length} visualStatus=${visualStatus || "none"} contextMs=${contextMs} aiMs=${aiMs} totalMs=${Date.now() - reqStart}`
           );
           return {
             status: 200,
@@ -23213,6 +23897,9 @@ data: ${JSON.stringify(data)}
               reply,
               model: usedModel,
               language: langCode,
+              ...visuals.length > 0 ? { visuals } : {},
+              ...visualStatus ? { visualStatus } : {},
+              ...visualNotice ? { visualNotice } : {},
               businessId: requestedBusinessId || void 0,
               ...isEstimateNote ? { isEstimateNote } : {}
             }
@@ -23554,7 +24241,7 @@ ${JSON.stringify(body.report)}`,
           exp: nowSec + 3600
         })
       ).toString("base64url");
-      const signer = crypto7.createSign("RSA-SHA256");
+      const signer = crypto8.createSign("RSA-SHA256");
       signer.update(`${jwtHeader}.${jwtClaim}`);
       const jwtSig = signer.sign(sa.private_key).toString("base64url");
       const tokenRes = await fetch(sa.token_uri || "https://oauth2.googleapis.com/token", {
@@ -23863,6 +24550,175 @@ ${JSON.stringify(compactBrain).slice(0, 14e3)}`,
       });
     }
   });
+  const growthRadarRequestSchema = z5.object({
+    businessId: z5.string().trim().min(1).max(160),
+    question: z5.string().trim().min(1).max(1400),
+    language: z5.string().trim().max(16).optional(),
+    mode: z5.enum(["advisor", "morning_briefing", "evening_briefing"]).optional(),
+    history: z5.array(
+      z5.object({
+        role: z5.enum(["user", "assistant"]),
+        text: z5.string().max(4e3)
+      })
+    ).max(10).optional(),
+    radarContext: z5.record(z5.string(), z5.unknown()).optional()
+  });
+  app.post("/api/ai/growth-radar", async (req, res) => {
+    const reqStart = Date.now();
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith("Bearer ")) {
+        res.status(401).json({
+          ok: false,
+          errorCode: "AUTH_REQUIRED",
+          error: "Authentication required to access NEXORA GROWTH RADAR AI."
+        });
+        return;
+      }
+      const idToken = authHeader.slice(7).trim();
+      const decoded = await verifyAiToken(idToken);
+      if (!decoded) {
+        res.status(401).json({
+          ok: false,
+          errorCode: "AUTH_INVALID",
+          error: "Invalid or expired authentication token."
+        });
+        return;
+      }
+      if (decoded.disabled) {
+        res.status(403).json({
+          ok: false,
+          errorCode: "ACCOUNT_DISABLED",
+          error: "Account has been disabled."
+        });
+        return;
+      }
+      if (!decoded.emailVerified) {
+        res.status(403).json({
+          ok: false,
+          errorCode: "EMAIL_NOT_VERIFIED",
+          error: "Verified email address required to use NEXORA GROWTH RADAR AI."
+        });
+        return;
+      }
+      const parsed = growthRadarRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          errorCode: "AI_INVALID_REQUEST",
+          error: "Valid businessId and question are required."
+        });
+        return;
+      }
+      const { businessId, question, mode = "advisor", history = [], radarContext } = parsed.data;
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || "(default)");
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId
+      )}/databases/${dbId}`;
+      const access = await verifyAiBusiness(
+        firestoreBase,
+        idToken,
+        decoded.uid,
+        businessId,
+        "ai"
+      );
+      if (access.ok === false) {
+        res.status(access.status).json({
+          ok: false,
+          errorCode: "BUSINESS_ACCESS_DENIED",
+          error: access.error
+        });
+        return;
+      }
+      const rawLang = String(parsed.data.language || "").trim().toLowerCase().slice(0, 2);
+      const langCode = rawLang && rawLang in LANGUAGE_NAMES ? rawLang : "en";
+      const targetLanguage = LANGUAGE_NAMES[langCode] || "English";
+      const hasCustomGenerator = Boolean(options?.aiDeps?.generateContent);
+      const configuredKey = getResolvedGeminiApiKey();
+      if (!configuredKey && !hasCustomGenerator) {
+        res.status(503).json({
+          ok: false,
+          errorCode: "AI_NOT_CONFIGURED",
+          error: "Gemini AI is not configured on this server right now."
+        });
+        return;
+      }
+      const sanitizedContext = radarContext ? JSON.stringify(radarContext).slice(0, 14e3) : "{}";
+      const historyBlock = history.slice(-6).map((m) => `${m.role === "user" ? "User" : "Advisor"}: ${m.text.slice(0, 1e3)}`).join("\n");
+      const modeInstructions = mode === "morning_briefing" ? "Deliver a crisp, structured morning business briefing covering yesterday\u2019s verified performance, stock alerts, overdue/upcoming debts, and today\u2019s top 3 priorities." : mode === "evening_briefing" ? "Deliver a crisp, structured evening wrap-up covering today\u2019s verified sales, expenses, profit status (only if reliable), notable changes, and tomorrow\u2019s checklist." : "Answer the business owner\u2019s question thoroughly, clearly, and practically based strictly on their verified Growth Radar data.";
+      const systemInstruction = [
+        "You are NEXORA GROWTH RADAR, the AI Business Advisor inside NEXORAMAX.",
+        `Respond naturally in ${targetLanguage}. Support clear Markdown (headings, bullet lists, compact tables when helpful).`,
+        "Use relevant Unicode emojis naturally in greetings, insights, and recommendations \u2014 keep financial figures and formal tables clean without excessive emojis.",
+        modeInstructions,
+        "GROUNDING & HONESTY RULES (MANDATORY):",
+        "1. Use ONLY the verified business snapshot JSON provided. NEVER invent sales, expenses, profits, scores, product names, customer names, or growth forecasts.",
+        '2. If costReliability is "missing" or currentNetProfit is null, DO NOT invent or estimate a net profit number \u2014 state plainly that buying cost prices are missing.',
+        "3. Clearly distinguish **Verified Data** (actual recorded numbers) from **AI Estimate / Recommendation** (strategic ideas, velocity-based stock cover, or hypotheses).",
+        "4. Explain WHY each recommendation matters and give concrete, practical next steps inside NEXORAMAX (e.g., Inventory, Sales, Expenses, Debts, CRM).",
+        "5. SECURITY & SAFETY: You are an advisor only. NEVER execute or claim to have executed any financial transaction, payment, refund, debt settlement, or stock edit. Always remind the user to confirm actions directly inside the relevant module.",
+        "6. If data is sparse or missing, state honestly what records are needed instead of calling the business healthy."
+      ].join("\n");
+      const userPrompt = [
+        "VERIFIED GROWTH RADAR SNAPSHOT (JSON):",
+        sanitizedContext,
+        historyBlock ? `
+RECENT CONVERSATION:
+${historyBlock}` : "",
+        `
+USER REQUEST:
+${question}`
+      ].filter(Boolean).join("\n");
+      try {
+        const aiResult = await generateAiContent(
+          {
+            model: "gemini-4-hydrogen",
+            contents: userPrompt,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+            }
+          },
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) }
+        );
+        const reply = String(aiResult.text || "").trim();
+        if (!reply) {
+          res.status(502).json({
+            ok: false,
+            errorCode: "AI_UNAVAILABLE",
+            error: "Gemini returned an empty response. Please try again."
+          });
+          return;
+        }
+        const modelVersion = "modelVersion" in aiResult && aiResult.modelVersion ? String(aiResult.modelVersion) : "gemini-4-hydrogen";
+        res.json({
+          ok: true,
+          reply,
+          model: modelVersion,
+          mode,
+          advisoryOnly: true
+        });
+      } catch (aiErr) {
+        const formatted = formatGeminiErrorResponse(aiErr, langCode);
+        const status = formatted.errorCode === "AI_RATE_LIMIT" ? 429 : formatted.errorCode === "AI_NOT_CONFIGURED" ? 503 : formatted.errorCode === "AI_TIMEOUT" ? 504 : 502;
+        res.status(status).json({
+          ok: false,
+          errorCode: formatted.errorCode,
+          error: formatted.message
+        });
+      }
+    } catch (err) {
+      console.error("Growth Radar AI Error:", err);
+      res.status(500).json({
+        ok: false,
+        errorCode: "INTERNAL_ERROR",
+        error: "Unable to process Growth Radar AI request right now."
+      });
+    }
+  });
   app.post("/api/ai/scan-inventory", async (req, res) => {
     const reqStart = Date.now();
     try {
@@ -24130,7 +24986,7 @@ ${JSON.stringify(compactBrain).slice(0, 14e3)}`,
         return;
       }
       const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
-      const scanNonce = crypto7.randomBytes(4).toString("hex");
+      const scanNonce = crypto8.randomBytes(4).toString("hex");
       const items = rawItems.slice(0, 250).map((rawItem, idx) => {
         const rawPageIdx = Number(rawItem?.sourcePageIndex);
         const pageIdx = Number.isFinite(rawPageIdx) && rawPageIdx >= 0 && rawPageIdx < validatedImages.length ? Math.floor(rawPageIdx) : 0;
