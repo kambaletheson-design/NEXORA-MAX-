@@ -30,6 +30,7 @@ import {
   type LiveBusinessInfoItem,
 } from '../../../shared/weeklyProductsEngine';
 import { AiFormattedMessage } from '../ai/AiFormattedMessage';
+import { MoneyText } from '../ui/MoneyText';
 
 function getCopy(language: string, fallbackTitle: string) {
   const base = (language || 'en').trim().toLowerCase().split(/[-_]/)[0];
@@ -475,12 +476,14 @@ export function BusinessInfoCenter() {
       {/* Period Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 divide-x divide-slate-100 dark:divide-slate-800 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30">
         <div className="px-4 py-3 min-w-0">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
             {copy.stats.sales}
           </div>
-          <div className="text-sm sm:text-base font-display font-bold font-mono-tabular text-[#079B87] dark:text-teal-400 truncate mt-0.5">
-            {fmtMoney(infoData.periodSalesRevenue)}
-          </div>
+          <MoneyText
+            value={fmtMoney(infoData.periodSalesRevenue)}
+            size="card"
+            className="text-[#079B87] dark:text-teal-400 mt-0.5"
+          />
           <div className="text-[11px] font-mono-tabular text-slate-400">
             {fmtNum(infoData.periodSalesCount)} · {copy.periods[period]}
           </div>
@@ -491,11 +494,11 @@ export function BusinessInfoCenter() {
           onClick={() => navigate('/debts')}
           className="px-4 py-3 min-w-0 text-start hover:bg-slate-100/70 dark:hover:bg-slate-800/40 transition-colors"
         >
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
             {copy.stats.debts}
           </div>
           <div
-            className={`text-sm sm:text-base font-display font-bold font-mono-tabular truncate mt-0.5 ${
+            className={`text-sm sm:text-base font-display font-bold font-mono-tabular mt-0.5 ${
               infoData.overdueDebtsCount > 0
                 ? 'text-rose-700 dark:text-rose-400'
                 : 'text-[#101B35] dark:text-white'
@@ -503,9 +506,11 @@ export function BusinessInfoCenter() {
           >
             {fmtNum(infoData.overdueDebtsCount)}
           </div>
-          <div className="text-[11px] font-mono-tabular text-slate-400 truncate">
-            {fmtMoney(infoData.openCustomerDebtsTotal)}
-          </div>
+          <MoneyText
+            value={fmtMoney(infoData.openCustomerDebtsTotal)}
+            size="inline"
+            className="text-slate-500 dark:text-slate-400 font-medium"
+          />
         </button>
 
         <button

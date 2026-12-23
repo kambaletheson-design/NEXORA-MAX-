@@ -132,7 +132,7 @@ export function ModuleStatCard({
       </div>
 
       {subtext && (
-        <div className={`mt-1.5 text-[11px] font-medium truncate ${theme.accentText}`}>
+        <div className={`mt-1.5 text-[11px] font-medium whitespace-normal break-words leading-snug ${theme.accentText}`}>
           {subtext}
         </div>
       )}

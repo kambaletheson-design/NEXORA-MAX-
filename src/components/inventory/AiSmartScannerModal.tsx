@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { generateEntityId } from '../../lib/format';
+import { MoneyText } from '../ui/MoneyText';
 import { requestNexoraAiChat } from '../../lib/aiClient';
 import {
   commitScannedInventoryBatch,
@@ -911,13 +912,15 @@ export function AiSmartScannerModal({
                     {fmtNum(summary.missingAnyPriceCount)}
                   </div>
                 </div>
-                <div className="col-span-2 sm:col-span-1 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="min-w-0 col-span-2 sm:col-span-1 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                     {t('smartScanner.summary.estPurchaseValue')}
                   </div>
-                  <div className="text-sm sm:text-base font-display font-bold font-mono-tabular text-[#101B35] dark:text-white truncate">
-                    {fmtMoney(summary.totalPurchaseValue)}
-                  </div>
+                  <MoneyText
+                    value={fmtMoney(summary.totalPurchaseValue)}
+                    size="card"
+                    className="text-[#101B35] dark:text-white mt-0.5"
+                  />
                 </div>
               </div>
 

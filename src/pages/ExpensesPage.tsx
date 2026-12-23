@@ -35,6 +35,7 @@ import { NexoraAiInsightStrip } from '../components/ai/NexoraAiInsightStrip';
 import { MutationFeedbackBanner, useMutationStatus } from '../components/offline/MutationFeedbackBanner';
 import { TableSkeleton } from '../components/ui/LoadingSkeleton';
 import { CurrencyInput } from '../components/ui/CurrencyInput';
+import { MoneyText } from '../components/ui/MoneyText';
 import {
   ModuleBarDistributionChart,
   ModuleHeader,
@@ -1081,49 +1082,57 @@ export function ExpensesPage() {
       )}
 
       {/* Quick Mobile-First Financial Overview: Today / This Week / This Month / All-Time Total */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 text-white p-4 shadow-sm">
+      <div className="grid grid-cols-1 min-[360px]:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="min-w-0 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 text-white p-3.5 sm:p-4 shadow-sm">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-50/95">
             {t('expenses.overview.todayLabel')}
           </div>
-          <div className="mt-1 text-lg sm:text-xl font-display font-extrabold font-mono-tabular break-all">
-            {fmtMoney(overviewSnapshots.todayRep.totalExpenses)}
-          </div>
+          <MoneyText
+            value={fmtMoney(overviewSnapshots.todayRep.totalExpenses)}
+            size="kpi"
+            className="mt-1 font-extrabold text-white"
+          />
           <div className="mt-0.5 text-[11px] text-amber-50/90">
             {fmtNum(overviewSnapshots.todayRep.expenseCount)} {t('expenses.exports.countLabel')}
           </div>
         </div>
-        <div className="rounded-2xl bg-gradient-to-br from-violet-600 to-purple-600 text-white p-4 shadow-sm">
+        <div className="min-w-0 rounded-2xl bg-gradient-to-br from-violet-600 to-purple-600 text-white p-3.5 sm:p-4 shadow-sm">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-violet-100">
             {t('expenses.overview.weekLabel')}
           </div>
-          <div className="mt-1 text-lg sm:text-xl font-display font-extrabold font-mono-tabular break-all">
-            {fmtMoney(overviewSnapshots.weekRep.totalExpenses)}
-          </div>
+          <MoneyText
+            value={fmtMoney(overviewSnapshots.weekRep.totalExpenses)}
+            size="kpi"
+            className="mt-1 font-extrabold text-white"
+          />
           <div className="mt-0.5 text-[11px] text-violet-100/90">
             {fmtNum(overviewSnapshots.weekRep.expenseCount)} {t('expenses.exports.countLabel')}
           </div>
         </div>
-        <div className="rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white p-4 shadow-sm">
+        <div className="min-w-0 rounded-2xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white p-3.5 sm:p-4 shadow-sm">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-teal-100">
             {t('expenses.overview.monthLabel')}
           </div>
-          <div className="mt-1 text-lg sm:text-xl font-display font-extrabold font-mono-tabular break-all">
-            {fmtMoney(overviewSnapshots.monthRep.totalExpenses)}
-          </div>
+          <MoneyText
+            value={fmtMoney(overviewSnapshots.monthRep.totalExpenses)}
+            size="kpi"
+            className="mt-1 font-extrabold text-white"
+          />
           <div className="mt-0.5 text-[11px] text-teal-100/90">
             {overviewSnapshots.monthRep.expenseChangePct !== null
               ? `${overviewSnapshots.monthRep.expenseChangePct > 0 ? '+' : ''}${overviewSnapshots.monthRep.expenseChangePct}% vs prev`
               : `${fmtNum(overviewSnapshots.monthRep.expenseCount)} ${t('expenses.exports.countLabel')}`}
           </div>
         </div>
-        <div className="rounded-2xl bg-gradient-to-br from-slate-800 to-slate-900 text-white p-4 shadow-sm">
+        <div className="min-w-0 rounded-2xl bg-gradient-to-br from-slate-800 to-slate-900 text-white p-3.5 sm:p-4 shadow-sm">
           <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">
             {t('expenses.overview.totalLabel')}
           </div>
-          <div className="mt-1 text-lg sm:text-xl font-display font-extrabold font-mono-tabular break-all">
-            {fmtMoney(overviewSnapshots.allTimeTotal)}
-          </div>
+          <MoneyText
+            value={fmtMoney(overviewSnapshots.allTimeTotal)}
+            size="kpi"
+            className="mt-1 font-extrabold text-white"
+          />
           <div className="mt-0.5 text-[11px] text-slate-300">
             {fmtNum(expenses.length)} {t('expenses.exports.countLabel')}
           </div>

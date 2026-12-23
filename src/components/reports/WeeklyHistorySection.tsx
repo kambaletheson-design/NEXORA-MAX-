@@ -579,25 +579,25 @@ export function WeeklyHistorySection() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 text-xs bg-slate-50 dark:bg-slate-800/50 rounded-lg p-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs bg-slate-50 dark:bg-slate-800/50 rounded-lg p-3">
                     <div className="min-w-0">
-                      <div className="text-[11px] text-slate-500 truncate">{t('reports.grossSales')}</div>
-                      <div className="font-mono-tabular font-semibold text-[#101B35] dark:text-white truncate">
+                      <div className="text-[11px] text-slate-500 leading-snug">{t('reports.grossSales')}</div>
+                      <div className="font-mono-tabular tabular-nums font-semibold text-[#101B35] dark:text-white break-words leading-tight">
                         {fmtMoney(rep.totalSales, cur)}
                       </div>
                     </div>
                     <div className="min-w-0">
-                      <div className="text-[11px] text-slate-500 truncate">
+                      <div className="text-[11px] text-slate-500 leading-snug">
                         {t('reports.operatingExpenses')}
                       </div>
-                      <div className="font-mono-tabular font-semibold text-amber-700 dark:text-amber-400 truncate">
+                      <div className="font-mono-tabular tabular-nums font-semibold text-amber-700 dark:text-amber-400 break-words leading-tight">
                         {fmtMoney(rep.totalExpenses, cur)}
                       </div>
                     </div>
                     <div className="min-w-0">
-                      <div className="text-[11px] text-slate-500 truncate">{t('reports.netProfit')}</div>
+                      <div className="text-[11px] text-slate-500 leading-snug">{t('reports.netProfit')}</div>
                       <div
-                        className={`font-mono-tabular font-semibold truncate ${
+                        className={`font-mono-tabular tabular-nums font-semibold break-words leading-tight ${
                           rep.netProfit >= 0
                             ? 'text-emerald-700 dark:text-emerald-400'
                             : 'text-rose-600 dark:text-rose-400'

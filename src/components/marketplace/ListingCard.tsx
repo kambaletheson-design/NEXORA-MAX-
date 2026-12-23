@@ -22,6 +22,7 @@ import {
 } from '../../../shared/marketplaceEngine';
 import { getCountryFlagEmoji } from '../../../shared/messagingEngine';
 import { formatCurrency } from '../../lib/format';
+import { MoneyText } from '../ui/MoneyText';
 import type { MarketplaceListing, SupportedCurrency, VerifiedSellerBadge } from '../../types/domain';
 import { TrustBadge } from './TrustBadge';
 
@@ -146,11 +147,13 @@ export function ListingCard({
         </button>
 
         {/* Price baseline */}
-        <div className="flex items-baseline gap-1.5 flex-wrap">
-          <span className="text-base font-bold text-[#101B35] dark:text-white font-mono-tabular">
-            {formatCurrency(listing.unitPrice, currency)}
-          </span>
-          <span className="text-xs text-slate-500 dark:text-slate-400">/ {listing.unit}</span>
+        <div className="flex items-baseline gap-1.5 flex-wrap min-w-0">
+          <MoneyText
+            value={formatCurrency(listing.unitPrice, currency)}
+            size="card"
+            className="text-[#101B35] dark:text-white inline-block"
+          />
+          <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">/ {listing.unit}</span>
         </div>
 
         {/* Seller & Location */}

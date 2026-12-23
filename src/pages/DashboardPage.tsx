@@ -492,20 +492,20 @@ export function DashboardPage() {
                 navigate('/sales');
               }
             }}
-            className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] p-4 sm:p-5 shadow-[0_4px_20px_rgba(16,27,53,0.06)] flex items-center justify-between gap-3 cursor-pointer hover:border-emerald-200 dark:hover:border-emerald-800 transition-colors"
+            className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-[20px] p-4 sm:p-5 shadow-[0_4px_20px_rgba(16,27,53,0.06)] flex items-center justify-between gap-2.5 sm:gap-3 cursor-pointer hover:border-emerald-200 dark:hover:border-emerald-800 transition-colors min-w-0"
           >
-            <div className="flex items-center gap-3 min-w-0 flex-1">
-              <div className="w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-[#16A34A] dark:text-emerald-400 flex items-center justify-center shrink-0">
-                <BarChart3 className="w-6 h-6" strokeWidth={2.2} aria-hidden="true" />
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-[#16A34A] dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <BarChart3 className="w-5 h-5 sm:w-6 sm:h-6" strokeWidth={2.2} aria-hidden="true" />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                   {t('dashboardHome.todaySales')}
                 </div>
                 <MoneyText
                   value={fmtMoney(salesAgg.todaySalesTotal)}
-                  size="card"
-                  className="text-[20px] sm:text-2xl font-extrabold text-[#101B35] dark:text-white mt-0.5"
+                  size="kpi"
+                  className="font-extrabold text-[#101B35] dark:text-white mt-0.5"
                 />
               </div>
             </div>

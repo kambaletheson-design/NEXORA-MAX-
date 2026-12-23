@@ -980,7 +980,7 @@ export function SalesPage() {
                 {t('whatsappBiz.receipt.readyTitle')} · {justCompletedSale.receiptNumber || justCompletedSale.invoiceNumber}
               </span>
             </div>
-            <p className="text-xs text-emerald-800/85 dark:text-emerald-300/85 mt-0.5 truncate">
+            <p className="text-xs text-emerald-800/85 dark:text-emerald-300/85 mt-0.5 whitespace-normal break-words font-mono-tabular">
               {justCompletedSale.customerName} · {fmtMoney(justCompletedSale.totalAmount, justCompletedSale.currency)}
             </p>
           </div>

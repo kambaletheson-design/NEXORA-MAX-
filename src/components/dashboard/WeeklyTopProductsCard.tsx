@@ -18,6 +18,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { requestNexoraAiChat } from '../../lib/aiClient';
 import { computeWeeklyProductsAnalysis } from '../../../shared/weeklyProductsEngine';
 import { AiFormattedMessage } from '../ai/AiFormattedMessage';
+import { MoneyText } from '../ui/MoneyText';
 
 type ProductTab = 'top' | 'declining' | 'restock';
 type SortMetric = 'revenue' | 'quantity';
@@ -358,9 +359,11 @@ export function WeeklyTopProductsCard() {
       <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 dark:divide-slate-800 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30">
         <div className="px-4 py-3 space-y-0.5 min-w-0">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">{copy.metrics.revenue}</div>
-          <div className="text-base sm:text-lg font-display font-bold font-mono-tabular text-[#101B35] dark:text-white truncate">
-            {fmtMoney(analysis.totalRevenue)}
-          </div>
+          <MoneyText
+            value={fmtMoney(analysis.totalRevenue)}
+            size="card"
+            className="text-[#101B35] dark:text-white"
+          />
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono-tabular">
             {analysis.revenueDeltaPct !== null ? (
               <span

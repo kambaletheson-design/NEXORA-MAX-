@@ -31,6 +31,7 @@ import {
 } from '../components/growth/GrowthRadarCharts';
 import { GrowthRadarBriefingPanel } from '../components/growth/GrowthRadarBriefingPanel';
 import { GrowthRadarAdvisorPanel } from '../components/growth/GrowthRadarAdvisorPanel';
+import { MoneyText } from '../components/ui/MoneyText';
 import { logGrowthRadarAction } from '../services/firestoreService';
 
 type RadarTab = 'overview' | 'signals' | 'briefings' | 'advisor' | 'goals';
@@ -355,41 +356,49 @@ export function GrowthEnginePage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-1.5">
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+            <div className="grid grid-cols-1 min-[380px]:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="min-w-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 space-y-1.5">
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
                   {t('growthRadar.kpis.sales')} ({currentPeriodMetrics.currentLabel})
                 </p>
-                <p className="font-mono tabular-nums text-lg sm:text-xl font-bold text-[#101B35] dark:text-white truncate">
-                  {fmtMoney(currentPeriodMetrics.currentRevenue)}
-                </p>
-                <p className={`text-[11px] font-mono tabular-nums ${deltaTone(currentPeriodMetrics.revenueDeltaPct)}`}>
+                <MoneyText
+                  value={fmtMoney(currentPeriodMetrics.currentRevenue)}
+                  size="kpi"
+                  className="text-[#101B35] dark:text-white"
+                />
+                <p className={`text-[11px] font-mono tabular-nums break-words ${deltaTone(currentPeriodMetrics.revenueDeltaPct)}`}>
                   {deltaLabel(currentPeriodMetrics.revenueDeltaPct)} · {fmtNum(currentPeriodMetrics.currentOrders)} {t('growthRadar.kpis.orders')}
                 </p>
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-1.5">
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+              <div className="min-w-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 space-y-1.5">
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
                   {t('growthRadar.kpis.expenses')} ({currentPeriodMetrics.currentLabel})
                 </p>
-                <p className="font-mono tabular-nums text-lg sm:text-xl font-bold text-[#101B35] dark:text-white truncate">
-                  {fmtMoney(currentPeriodMetrics.currentExpenses)}
-                </p>
-                <p className={`text-[11px] font-mono tabular-nums ${deltaTone(currentPeriodMetrics.expensesDeltaPct, true)}`}>
+                <MoneyText
+                  value={fmtMoney(currentPeriodMetrics.currentExpenses)}
+                  size="kpi"
+                  className="text-[#101B35] dark:text-white"
+                />
+                <p className={`text-[11px] font-mono tabular-nums break-words ${deltaTone(currentPeriodMetrics.expensesDeltaPct, true)}`}>
                   {deltaLabel(currentPeriodMetrics.expensesDeltaPct)} vs {currentPeriodMetrics.previousLabel.toLowerCase()}
                 </p>
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-1.5">
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+              <div className="min-w-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 space-y-1.5">
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
                   {t('growthRadar.kpis.netProfit')}
                 </p>
-                <p className="font-mono tabular-nums text-lg sm:text-xl font-bold text-[#101B35] dark:text-white truncate">
-                  {currentPeriodMetrics.currentNetProfit !== null
-                    ? fmtMoney(currentPeriodMetrics.currentNetProfit)
-                    : '—'}
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                <MoneyText
+                  value={
+                    currentPeriodMetrics.currentNetProfit !== null
+                      ? fmtMoney(currentPeriodMetrics.currentNetProfit)
+                      : '—'
+                  }
+                  size="kpi"
+                  className="text-[#101B35] dark:text-white"
+                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                   {currentPeriodMetrics.profitReliable
                     ? t('growthRadar.kpis.profitVerified')
                     : t('growthRadar.kpis.profitNeedsCosts')}
@@ -671,9 +680,9 @@ export function GrowthEnginePage() {
                       </div>
                       <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                         {group.items.slice(0, 5).map((d) => (
-                          <li key={d.debtId} className="flex items-center justify-between gap-2">
-                            <span className="truncate">{d.counterpartyName}</span>
-                            <span className="font-mono tabular-nums whitespace-nowrap text-slate-500 dark:text-slate-400">
+                          <li key={d.debtId} className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                            <span className="min-w-0 break-words">{d.counterpartyName}</span>
+                            <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400 break-words text-end">
                               {fmtMoney(d.remainingBalance)} · {d.dueDate}
                             </span>
                           </li>
