@@ -1053,8 +1053,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <main
           className={`flex-1 max-w-[1440px] w-full mx-auto min-w-0 ${
             isActiveMobileChatThread
-              ? 'p-0 sm:p-5 lg:p-6 pb-0 sm:pb-24 lg:pb-8'
-              : 'p-3 sm:p-5 lg:p-6 pb-24 lg:pb-8'
+              ? 'p-0 sm:p-5 lg:p-6 pb-0 sm:pb-28 lg:pb-24'
+              : 'p-3 sm:p-5 lg:p-6 pb-[calc(10rem+env(safe-area-inset-bottom,0px))] lg:pb-24'
           }`}
         >
           {!isOnline && (

@@ -13,12 +13,13 @@ import {
   FileText,
   Home,
   Layers,
+  Lock,
   MapPin,
   MessageCircle,
   Package,
   Plus,
+  Radar,
   Receipt,
-  ShoppingBag,
   ShoppingCart,
   Store,
   TrendingUp,
@@ -38,7 +39,6 @@ import { BusinessInfoCenter } from '../components/dashboard/BusinessInfoCenter';
 import { GrowthEngineCard } from '../components/dashboard/GrowthEngineCard';
 import { WeeklyTopProductsCard } from '../components/dashboard/WeeklyTopProductsCard';
 import { QuickActionsFab } from '../components/dashboard/QuickActionsFab';
-import { GettingStartedChecklist } from '../components/dashboard/GettingStartedChecklist';
 import { ProfileWelcomeCard } from '../components/profile/ProfileWelcomeCard';
 import { resolveProfileWelcomeDisplay } from '../lib/profileCustomization';
 import { BusinessAvatar } from '../components/business/BusinessAvatar';
@@ -318,18 +318,6 @@ export function DashboardPage() {
       shadow: 'shadow-[0_8px_20px_rgba(13,148,136,0.22)]',
       onClick: () => navigate(trackingRoute),
     },
-    ...(FEATURE_FLAGS.ENABLE_MARKETPLACE
-      ? [
-          {
-            id: 'marketplace',
-            title: t('dashboardHome.marketplace'),
-            icon: ShoppingBag,
-            gradient: 'from-[#0284C7] to-[#0369A1]',
-            shadow: 'shadow-[0_8px_20px_rgba(2,132,199,0.22)]',
-            onClick: () => navigate('/marketplace'),
-          },
-        ]
-      : []),
     {
       id: 'messages',
       title: t('dashboardHome.messages'),
@@ -339,15 +327,17 @@ export function DashboardPage() {
       badgeCount: messagingUnreadCount > 0 ? messagingUnreadCount : undefined,
       onClick: () => navigate('/messages'),
     },
-    {
-      id: 'expenses',
-      title: t('dashboardHome.expenses'),
-      icon: Wallet,
-      gradient: 'from-[#F59E0B] to-[#D97706]',
-      shadow: 'shadow-[0_8px_20px_rgba(245,158,11,0.24)]',
-      onClick: () => navigate('/expenses'),
-    },
   ];
+
+  const canViewGrowthRadar =
+    canAccessModule('reports') ||
+    canAccessModule('ai') ||
+    canAccessModule('sales') ||
+    canAccessModule('inventory') ||
+    canAccessModule('finance');
+  const growthRadarPlanCode = (activeBusiness.subscriptionPlan || 'free').toLowerCase();
+  const growthRadarPlanLabel =
+    growthRadarPlanCode.charAt(0).toUpperCase() + growthRadarPlanCode.slice(1);
 
   const isTrendUp = todaySparklineData.pctDelta !== null && todaySparklineData.pctDelta >= 0;
   const isTrendDown = todaySparklineData.pctDelta !== null && todaySparklineData.pctDelta < 0;
@@ -369,18 +359,10 @@ export function DashboardPage() {
             onEditProfile={() => navigate('/settings?section=profile')}
           />
 
-          {/* FIRST-TIME SETUP CHECKLIST (auto-hides once complete or skipped) */}
-          <GettingStartedChecklist
-            businessId={activeBusiness.id}
-            productsCount={verifiedWorkspace.products.length}
-            salesCount={verifiedWorkspace.sales.length}
-            expensesCount={verifiedWorkspace.expenses.length}
-          />
-
-          {/* MAIN MODULE CARDS (Colorful 2-col on mobile, 4-col on desktop: Business, Sales, Inventory, Debts, Tracking, Marketplace, Messages, Expenses) */}
+          {/* MAIN MODULE CARDS (Exact original 2x3 grid) */}
           <section
             aria-label={t('dashboardHome.quickModulesAria')}
-            className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3.5"
+            className="grid grid-cols-2 min-[380px]:grid-cols-3 gap-2.5 sm:gap-3.5"
           >
             {mobileHeroCards.map((card) => {
               const CardIcon = card.icon;
@@ -389,7 +371,7 @@ export function DashboardPage() {
                   key={card.id}
                   type="button"
                   onClick={card.onClick}
-                  className={`group relative overflow-hidden rounded-[20px] bg-gradient-to-br ${card.gradient} ${card.shadow} p-3 sm:p-4 min-h-[108px] sm:min-h-[124px] flex flex-col items-center justify-center text-center text-white active:scale-[0.97] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#101B35]`}
+                  className={`group relative overflow-hidden rounded-[20px] bg-gradient-to-br ${card.gradient} ${card.shadow} p-3 sm:p-4 min-h-[118px] sm:min-h-[132px] flex flex-col items-center justify-center text-center text-white active:scale-[0.96] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#101B35]`}
                 >
                   <div
                     aria-hidden="true"
@@ -414,16 +396,88 @@ export function DashboardPage() {
                   <div className="relative text-[12px] sm:text-sm font-display font-bold text-white leading-tight line-clamp-2">
                     {card.title}
                   </div>
-                  {card.id === 'expenses' && (todayExpenseSummary.count > 0 || offlinePendingSummary.pendingExpensesCount > 0) && (
-                    <div className="relative text-[10px] sm:text-[11px] font-medium text-amber-50/95 truncate max-w-full mt-0.5 font-mono-tabular">
-                      {todayExpenseSummary.count > 0
-                        ? fmtMoney(todayExpenseSummary.total)
-                        : `${fmtNum(offlinePendingSummary.pendingExpensesCount)} ${t('offline.pendingSyncBadge')}`}
-                    </div>
-                  )}
                 </button>
               );
             })}
+          </section>
+
+          {/* MATUMIZI (EXPENSES) & GROWTH RADAR — EQUAL-WIDTH, EQUAL-HEIGHT ROW */}
+          <section
+            aria-label={`${t('dashboardHome.expenses')} & ${t('dashboardHome.growthRadarTitle')}`}
+            className="grid grid-cols-2 items-stretch gap-2.5 sm:gap-3.5"
+          >
+            {/* Existing Matumizi (Expenses) Card */}
+            <button
+              type="button"
+              onClick={() => navigate('/expenses')}
+              className="group relative overflow-hidden h-full w-full rounded-[20px] bg-gradient-to-br from-[#F59E0B] via-[#EAB308] to-[#D97706] shadow-[0_8px_22px_rgba(245,158,11,0.28)] px-3 sm:px-5 py-3.5 sm:py-4 min-h-[104px] sm:min-h-[88px] flex flex-col sm:flex-row items-center sm:justify-between justify-center gap-2 sm:gap-3 text-center sm:text-start text-white active:scale-[0.98] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#101B35] min-w-0"
+            >
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-6 -end-6 w-20 h-20 rounded-full bg-white/15"
+              />
+              <div className="relative flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3.5 min-w-0 w-full sm:w-auto sm:flex-1">
+                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-white/25 flex items-center justify-center shrink-0">
+                  <Wallet className="w-5 h-5 sm:w-6 sm:h-6 text-white" strokeWidth={2.2} />
+                </div>
+                <div className="min-w-0 w-full sm:flex-1">
+                  <div className="text-[13px] sm:text-base font-display font-extrabold text-white leading-snug break-words">
+                    {t('dashboardHome.expenses')}
+                  </div>
+                  <div className="text-[11px] sm:text-xs font-medium text-amber-50/95 leading-snug break-words mt-0.5 font-mono-tabular">
+                    {todayExpenseSummary.count > 0
+                      ? fmtMoney(todayExpenseSummary.total)
+                      : offlinePendingSummary.pendingExpensesCount > 0
+                        ? `${fmtNum(offlinePendingSummary.pendingExpensesCount)} ${t('offline.pendingSyncBadge')}`
+                        : t('expenses.reports.daily')}
+                  </div>
+                </div>
+              </div>
+              <div className="relative hidden sm:flex w-8 h-8 rounded-full bg-white/20 items-center justify-center shrink-0 group-hover:bg-white/30 transition-colors">
+                <ArrowRight className="w-4 h-4 text-white rtl:rotate-180" aria-hidden="true" />
+              </div>
+            </button>
+
+            {/* Separate Growth Radar Button (preserves role/plan access without activating Premium) */}
+            <button
+              type="button"
+              onClick={() => navigate(canViewGrowthRadar ? '/growth-radar' : '/plans')}
+              aria-label={
+                canViewGrowthRadar
+                  ? t('dashboardHome.growthRadarTitle')
+                  : `${t('dashboardHome.growthRadarTitle')} — ${t('growthRadar.restrictedAccess')}`
+              }
+              className={`group relative overflow-hidden h-full w-full rounded-[20px] px-3 sm:px-5 py-3.5 sm:py-4 min-h-[104px] sm:min-h-[88px] flex flex-col sm:flex-row items-center sm:justify-between justify-center gap-2 sm:gap-3 text-center sm:text-start text-white active:scale-[0.98] transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#101B35] min-w-0 ${
+                canViewGrowthRadar
+                  ? 'bg-gradient-to-br from-[#079B87] via-[#0F766E] to-[#101B35] shadow-[0_8px_22px_rgba(7,155,135,0.28)]'
+                  : 'bg-gradient-to-br from-slate-600 to-slate-800 shadow-[0_8px_20px_rgba(15,23,42,0.22)]'
+              }`}
+            >
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-6 -end-6 w-20 h-20 rounded-full bg-white/12"
+              />
+              <div className="relative flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3.5 min-w-0 w-full sm:w-auto sm:flex-1">
+                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
+                  {canViewGrowthRadar ? (
+                    <Radar className="w-5 h-5 sm:w-6 sm:h-6 text-white" strokeWidth={2.2} />
+                  ) : (
+                    <Lock className="w-5 h-5 sm:w-6 sm:h-6 text-white" strokeWidth={2.2} />
+                  )}
+                </div>
+                <div className="min-w-0 w-full sm:flex-1">
+                  <div className="text-[13px] sm:text-base font-display font-extrabold text-white leading-snug break-words">
+                    GROWTH RADAR
+                  </div>
+                  <div className="text-[11px] sm:text-xs font-medium text-teal-50/90 leading-snug break-words mt-0.5 capitalize">
+                    {canViewGrowthRadar ? growthRadarPlanLabel : t('growthRadar.viewAccessStatus')}
+                  </div>
+                </div>
+              </div>
+              <div className="relative hidden sm:flex w-8 h-8 rounded-full bg-white/20 items-center justify-center shrink-0 group-hover:bg-white/30 transition-colors">
+                <ArrowRight className="w-4 h-4 text-white rtl:rotate-180" aria-hidden="true" />
+              </div>
+            </button>
           </section>
 
           {/* SALES SUMMARY CARD (White, rounded 20px, REAL Firestore data + mini sparkline) */}
@@ -499,96 +553,46 @@ export function DashboardPage() {
             </div>
           </section>
 
-          {/* REAL BUSINESS SNAPSHOT (Genuine Firestore figures only) */}
+          {/* AI ASSISTANT CARD (Exact original lavender background, rounded 20px) */}
           <section
-            aria-label={t('dashboardHome.snapshotAria')}
-            className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3"
+            aria-label={t('dashboardHome.aiTitle')}
+            onClick={() => navigate('/ai?tab=chat')}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                navigate('/ai?tab=chat');
+              }
+            }}
+            className="bg-[#EDE9FE] dark:bg-violet-950/45 border border-violet-200/80 dark:border-violet-800/60 rounded-[20px] p-3.5 sm:p-4 shadow-[0_4px_18px_rgba(109,40,217,0.1)] flex items-center justify-between gap-3 cursor-pointer hover:border-violet-300 dark:hover:border-violet-700 active:scale-[0.99] transition-all"
           >
-            <button
-              type="button"
-              onClick={() => navigate('/expenses')}
-              className="min-h-[68px] p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-[#079B87]/50 text-start transition-colors"
-            >
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                {t('dashboardHome.todayExpenses')}
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl overflow-hidden bg-[#EDE9FE] dark:bg-violet-900/50 shrink-0 ring-2 ring-white/80 dark:ring-violet-700/50">
+                <img
+                  src={aiRobotImg}
+                  alt={t('dashboardHome.aiTitle')}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
               </div>
-              <div className="text-base font-bold font-mono-tabular text-[#101B35] dark:text-white mt-0.5 truncate">
-                {fmtMoney(todayExpenseSummary.total)}
+              <div className="min-w-0">
+                <h2 className="text-[14px] sm:text-base font-display font-extrabold text-[#101B35] dark:text-white leading-tight truncate">
+                  {t('dashboardHome.aiTitle')}
+                </h2>
+                <p className="text-xs sm:text-[13px] text-violet-900/80 dark:text-violet-200/90 mt-0.5 truncate">
+                  {t('dashboardHome.aiPrompt')}
+                </p>
               </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/debts')}
-              className="min-h-[68px] p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-[#079B87]/50 text-start transition-colors"
-            >
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                {t('dashboardHome.outstandingDebts')}
-              </div>
-              <div className="text-base font-bold font-mono-tabular text-[#101B35] dark:text-white mt-0.5 truncate">
-                {fmtMoney(analytics.outstandingDebts)}
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/inventory')}
-              className="min-h-[68px] p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-[#079B87]/50 text-start transition-colors"
-            >
-              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                {t('dashboardHome.lowStockItems')}
-              </div>
-              <div className={`text-base font-bold font-mono-tabular mt-0.5 ${analytics.lowStockProducts.length > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-[#101B35] dark:text-white'}`}>
-                {fmtNum(analytics.lowStockProducts.length)}
-              </div>
-            </button>
+            </div>
+
+            <span className="inline-flex items-center gap-1 px-3.5 py-2 min-h-[44px] rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold shadow-sm whitespace-nowrap shrink-0">
+              <span>{t('dashboardHome.askNow')}</span>
+              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
+            </span>
           </section>
-
-          {/* ESSENTIAL INTELLIGENCE CARDS: NEXORA AI & GROWTH RADAR */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-stretch">
-            <section
-              aria-label={t('dashboardHome.aiTitle')}
-              onClick={() => navigate('/ai?tab=chat')}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  navigate('/ai?tab=chat');
-                }
-              }}
-              className="bg-[#EDE9FE] dark:bg-violet-950/45 border border-violet-200/80 dark:border-violet-800/60 rounded-[20px] p-4 sm:p-5 shadow-[0_4px_20px_rgba(109,40,217,0.08)] flex flex-col justify-between gap-4 cursor-pointer hover:border-violet-300 dark:hover:border-violet-700 active:scale-[0.99] transition-all h-full"
-            >
-              <div className="flex items-center gap-3.5 min-w-0">
-                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-[#EDE9FE] dark:bg-violet-900/50 shrink-0 ring-2 ring-white/80 dark:ring-violet-700/50">
-                  <img
-                    src={aiRobotImg}
-                    alt={t('dashboardHome.aiTitle')}
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="text-sm sm:text-base font-display font-extrabold text-[#101B35] dark:text-white leading-tight truncate">
-                    {t('dashboardHome.aiTitle')}
-                  </h2>
-                  <p className="text-xs sm:text-sm text-violet-900/80 dark:text-violet-200/90 mt-1 line-clamp-2">
-                    {t('dashboardHome.aiPrompt')}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end pt-2 border-t border-violet-200/70 dark:border-violet-800/50 mt-auto">
-                <span className="min-h-[44px] inline-flex items-center gap-1.5 px-4 rounded-xl bg-[#101B35] dark:bg-violet-600 text-white text-xs font-bold whitespace-nowrap shrink-0">
-                  <span>{t('dashboardHome.askNow')}</span>
-                  <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
-                </span>
-              </div>
-            </section>
-
-            {/* Real Growth Radar Card (genuine Firestore score, insight & plan/role access status) */}
-            <GrowthEngineCard />
-          </div>
         </div>
       ) : (
         /* PRESERVED FULL ANALYTICS & LEDGER DASHBOARD VIEW */
