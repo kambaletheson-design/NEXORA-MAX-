@@ -986,3 +986,177 @@ export function getDefaultImagePrompt(language?: string | null): string {
   return 'Analyze this image and explain the key details you see.';
 }
 
+export type GrowthRadarAdvisorResult =
+  | {
+      ok: true;
+      reply: string;
+      model: string;
+      advisoryOnly: boolean;
+    }
+  | {
+      ok: false;
+      status: number;
+      errorCode: string;
+      errorMessage: string;
+      retryable: boolean;
+    };
+
+export async function requestGrowthRadarAdvisor(params: {
+  user: User;
+  businessId: string;
+  question: string;
+  language?: string | null;
+  mode?: 'advisor' | 'morning_briefing' | 'evening_briefing';
+  history?: AiChatHistoryItem[];
+  radarContext?: Record<string, unknown>;
+}): Promise<GrowthRadarAdvisorResult> {
+  const lang = normalizeAiLanguage(params.language);
+
+  if (isDeviceOffline()) {
+    return {
+      ok: false,
+      status: 0,
+      errorCode: 'NETWORK_OFFLINE',
+      errorMessage: formatAiErrorForUser({ isNetworkOffline: true, language: lang }),
+      retryable: true,
+    };
+  }
+
+  const sendAttempt = async (forceRefresh: boolean): Promise<GrowthRadarAdvisorResult | 'RETRY_AUTH'> => {
+    let idToken: string;
+    try {
+      idToken = await params.user.getIdToken(forceRefresh);
+    } catch (authErr) {
+      logDevError('Growth Radar getIdToken failed', authErr);
+      const offline = isDeviceOffline();
+      return {
+        ok: false,
+        status: 401,
+        errorCode: offline ? 'NETWORK_OFFLINE' : 'FIREBASE_AUTH_ERROR',
+        errorMessage: formatAiErrorForUser({
+          isNetworkOffline: offline,
+          errorCode: offline ? 'NETWORK_OFFLINE' : 'FIREBASE_AUTH_ERROR',
+          language: lang,
+        }),
+        retryable: true,
+      };
+    }
+
+    const { res, clear } = await fetchWithTimeout(
+      '/api/ai/growth-radar',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          businessId: params.businessId,
+          question: params.question.trim().slice(0, 1400),
+          language: lang,
+          mode: params.mode ?? 'advisor',
+          history: (params.history ?? []).slice(-6).map((m) => ({
+            role: m.role,
+            text: String(m.text || '').slice(0, 4000),
+          })),
+          radarContext: params.radarContext ?? {},
+        }),
+      },
+      CLIENT_AI_TOTAL_TIMEOUT_MS,
+    );
+
+    try {
+      if (res.status === 401 && !forceRefresh) {
+        return 'RETRY_AUTH';
+      }
+
+      const rawText = await res.text().catch(() => '');
+      let payload: {
+        ok?: boolean;
+        reply?: string;
+        model?: string;
+        advisoryOnly?: boolean;
+        error?: string;
+        errorCode?: string;
+      } | null = null;
+      if (rawText) {
+        try {
+          payload = JSON.parse(rawText) as {
+            ok?: boolean;
+            reply?: string;
+            model?: string;
+            advisoryOnly?: boolean;
+            error?: string;
+            errorCode?: string;
+          };
+        } catch {
+          payload = null;
+        }
+      }
+
+      if (!res.ok || !payload?.reply) {
+        const errorCode = classifyProxyHttpError(res, rawText, payload?.errorCode);
+        return {
+          ok: false,
+          status: res.status,
+          errorCode,
+          errorMessage:
+            payload?.error && payload.error.trim().length > 0 && payload.errorCode === 'AI_NOT_CONFIGURED'
+              ? formatAiErrorForUser({ status: res.status, errorCode, language: lang })
+              : formatAiErrorForUser({
+                  status: res.status,
+                  errorCode,
+                  isTimeout: errorCode === 'AI_TIMEOUT',
+                  language: lang,
+                }),
+          retryable: res.status >= 500 || res.status === 429 || res.status === 408,
+        };
+      }
+
+      return {
+        ok: true,
+        reply: payload.reply,
+        model: payload.model || 'gemini-4-hydrogen',
+        advisoryOnly: payload.advisoryOnly !== false,
+      };
+    } finally {
+      clear();
+    }
+  };
+
+  try {
+    const first = await sendAttempt(false);
+    if (first === 'RETRY_AUTH') {
+      const second = await sendAttempt(true);
+      if (second === 'RETRY_AUTH') {
+        return {
+          ok: false,
+          status: 401,
+          errorCode: 'AUTH_INVALID',
+          errorMessage: formatAiErrorForUser({ status: 401, errorCode: 'AUTH_INVALID', language: lang }),
+          retryable: false,
+        };
+      }
+      return second;
+    }
+    return first;
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    const offline = !isTimeout && isDeviceOffline();
+    const errorCode = isTimeout ? 'AI_TIMEOUT' : offline ? 'NETWORK_OFFLINE' : 'SERVER_UNREACHABLE';
+    return {
+      ok: false,
+      status: isTimeout ? 504 : 0,
+      errorCode,
+      errorMessage: formatAiErrorForUser({
+        isTimeout,
+        isNetworkOffline: offline,
+        errorCode,
+        language: lang,
+      }),
+      retryable: true,
+    };
+  }
+}
+
+

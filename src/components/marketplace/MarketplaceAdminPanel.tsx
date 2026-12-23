@@ -31,6 +31,7 @@ import {
 import { updateUserAccountStatusAdmin } from '../../services/adminService';
 import type { MarketplaceListing, SocialReport } from '../../types/domain';
 import { StatusBadge } from '../ui/ModuleChrome';
+import { MarketplaceTrustAdminSection } from './MarketplaceTrustAdminSection';
 
 export function MarketplaceAdminPanel() {
   const { user, fmtMoney } = useAuth();
@@ -212,6 +213,8 @@ export function MarketplaceAdminPanel() {
           <CheckCircle2 className="w-4 h-4" /> {toastMsg}
         </div>
       )}
+
+      <MarketplaceTrustAdminSection />
 
       {/* Suspicious Activity Signals */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">

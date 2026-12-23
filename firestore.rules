@@ -73,37 +73,41 @@ service cloud.firestore {
 
     function hasMemberPerm(businessId, perm) {
       let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
+      let d = get(p).data;
       return businessId is string && businessId.size() > 0 && exists(p)
-        && get(p).data.status == 'active'
-        && get(p).data.permissions.get(perm, false) == true;
+        && d.status == 'active' && d.permissions.get(perm, false) == true;
     }
 
     function hasAnyMemberPerm2(businessId, p1, p2) {
       let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
+      let d = get(p).data;
       return businessId is string && businessId.size() > 0 && exists(p)
-        && get(p).data.status == 'active'
-        && (get(p).data.permissions.get(p1, false) == true || get(p).data.permissions.get(p2, false) == true);
+        && d.status == 'active' && (d.permissions.get(p1, false) == true || d.permissions.get(p2, false) == true);
     }
 
     function hasAnyMemberPerm3(businessId, p1, p2, p3) {
       let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
+      let d = get(p).data;
       return businessId is string && businessId.size() > 0 && exists(p)
-        && get(p).data.status == 'active'
-        && (get(p).data.permissions.get(p1, false) == true || get(p).data.permissions.get(p2, false) == true || get(p).data.permissions.get(p3, false) == true);
+        && d.status == 'active' && (d.permissions.get(p1, false) == true || d.permissions.get(p2, false) == true || d.permissions.get(p3, false) == true);
     }
 
     function hasDebtMemberPerm(bid, allowReports) {
       let p = /databases/$(database)/documents/business_members/$(bid + '_' + request.auth.uid);
+      let d = get(p).data;
+      let pm = d.permissions;
       return bid is string && bid.size() > 0 && exists(p)
-        && get(p).data.status == 'active'
-        && (get(p).data.permissions.get('finance', false) == true || get(p).data.permissions.get('sales', false) == true || get(p).data.permissions.get('customers', false) == true || (allowReports && get(p).data.permissions.get('reports', false) == true));
+        && d.status == 'active'
+        && (pm.get('finance', false) == true || pm.get('sales', false) == true || pm.get('customers', false) == true || (allowReports && pm.get('reports', false) == true));
     }
 
     function hasOpsMemberPerm(businessId) {
       let p = /databases/$(database)/documents/business_members/$(businessId + '_' + request.auth.uid);
+      let d = get(p).data;
+      let pm = d.permissions;
       return businessId is string && businessId.size() > 0 && exists(p)
-        && get(p).data.status == 'active'
-        && (get(p).data.permissions.get('reports', false) == true || get(p).data.permissions.get('sales', false) == true || get(p).data.permissions.get('inventory', false) == true || get(p).data.permissions.get('finance', false) == true || get(p).data.permissions.get('logistics', false) == true);
+        && d.status == 'active'
+        && (pm.get('reports', false) == true || pm.get('sales', false) == true || pm.get('inventory', false) == true || pm.get('finance', false) == true || pm.get('logistics', false) == true);
     }
 
     function canWaRead() {
@@ -270,7 +274,6 @@ service cloud.firestore {
 
     function isValidSaleCreate(saleId) {
       return isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'saleDate', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'invoiceNumber', 'customerName', 'customerPhone', 'items', 'subtotal', 'taxAmount', 'discountAmount', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'paymentStatus', 'currency', 'saleDate', 'dueDate', 'linkedDebtId', 'notes', 'receiptNumber', 'receiptWhatsAppStatus', 'receiptWhatsAppSentAtIso', 'createdAt', 'updatedAt'])
         && incoming().id == saleId && isValidId(saleId)
         && incoming().items is list && incoming().items.size() >= 1 && incoming().items.size() <= 100
@@ -395,7 +398,6 @@ service cloud.firestore {
         allow get: if docId == 'info' && (isOwner(userId) || isAdmin());
         allow list: if false;
         allow create: if isVerifiedUser() && docId == 'info' && isOwner(userId)
-          && incoming().keys().hasAll(['uid', 'email', 'updatedAt'])
           && incoming().keys().hasOnly(['uid', 'email', 'phone', 'updatedAt'])
           && incoming().uid == userId && incoming().email is string && incoming().email.size() <= 254
           && incoming().updatedAt == request.time;
@@ -410,7 +412,6 @@ service cloud.firestore {
     match /login_activity/{activityId} {
       allow read: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'ownerId', 'eventType', 'deviceLabel', 'timezone', 'language', 'timestampIso', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'ownerId', 'eventType', 'deviceLabel', 'timezone', 'language', 'timestampIso', 'createdAt'])
         && incoming().id == activityId && isValidCompositeId(activityId)
         && incoming().ownerId == request.auth.uid
@@ -473,7 +474,6 @@ service cloud.firestore {
     match /business_members/{memberId} {
       allow read: if isSignedIn() && (resource == null || resource.data.memberUid == request.auth.uid || resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'settings') || isAdminCore());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'businessName', 'ownerId', 'memberUid', 'memberEmail', 'memberName', 'role', 'permissions', 'status', 'invitedBy', 'joinedAt', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'memberUid', 'memberEmail', 'memberName', 'role', 'permissions', 'status', 'invitedBy', 'inviteId', 'joinedAt', 'createdAt', 'updatedAt'])
         && incoming().id == memberId && memberId == (incoming().businessId + '_' + incoming().memberUid) && isValidCompositeId(memberId)
         && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
@@ -499,7 +499,6 @@ service cloud.firestore {
     match /business_invites/{inviteId} {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'settings') || ('email' in request.auth.token && request.auth.token.email is string && resource.data.memberEmail == request.auth.token.email.lower()) || isAdminCore());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'businessName', 'ownerId', 'memberEmail', 'role', 'permissions', 'status', 'invitedBy', 'invitedByName', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'memberEmail', 'memberName', 'role', 'permissions', 'status', 'invitedBy', 'invitedByName', 'acceptedUid', 'acceptedAt', 'createdAt', 'updatedAt'])
         && incoming().id == inviteId && isValidCompositeId(inviteId)
         && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'accountant', 'viewer']
@@ -532,7 +531,6 @@ service cloud.firestore {
     match /products/{productId} {
       allow read: if canBizRead2('inventory', 'sales');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'sku', 'name', 'category', 'unit', 'costPrice', 'sellingPrice', 'quantity', 'minStockLevel', 'supplierName', 'imageUrl', 'dateAdded', 'expiryDate', 'status', 'createdAt', 'updatedAt'])
         && incoming().id == productId && isValidId(productId)
         && isNum(incoming().costPrice) && isNum(incoming().sellingPrice) && isNum(incoming().quantity) && isNum(incoming().minStockLevel)
@@ -585,7 +583,6 @@ service cloud.firestore {
     match /debts/{debtId} {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || hasDebtMemberPerm(resource.data.businessId, true));
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'originalAmount', 'amountPaid', 'remainingBalance', 'debtDate', 'dueDate', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'phone', 'originalAmount', 'amountPaid', 'remainingBalance', 'currency', 'debtDate', 'dueDate', 'status', 'notes', 'saleId', 'invoiceNumber', 'registeredAtIso', 'lastPaymentDate', 'lastPaymentMethod', 'whatsappReminderOptIn', 'autoReminderEnabled', 'lastWhatsappReminderAtIso', 'lastWhatsappStatus', 'lastWhatsappPaymentConfirmAtIso', 'createdAt', 'updatedAt'])
         && incoming().id == debtId && isValidId(debtId)
         && incoming().debtType in ['customer', 'business'] && isNum(incoming().originalAmount) && incoming().originalAmount > 0
@@ -611,7 +608,6 @@ service cloud.firestore {
     match /debt_payments/{paymentId} {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore() || hasDebtMemberPerm(resource.data.businessId, true));
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'debtId', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'amountPaid', 'paymentDate', 'paymentMethod', 'remainingBalanceAfter', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'debtId', 'businessId', 'ownerId', 'createdBy', 'debtType', 'counterpartyName', 'amountPaid', 'currency', 'paymentDate', 'paymentMethod', 'remainingBalanceAfter', 'saleId', 'notes', 'recordedAtIso', 'createdAt'])
         && incoming().id == paymentId && isValidId(paymentId)
         && incoming().debtType in ['customer', 'business'] && isNum(incoming().amountPaid) && incoming().amountPaid > 0
@@ -625,7 +621,6 @@ service cloud.firestore {
     match /purchases/{purchaseId} {
       allow read: if canBizRead2('inventory', 'finance');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'orderNumber', 'supplierName', 'productId', 'productName', 'quantity', 'unitCost', 'totalCost', 'paymentStatus', 'status', 'purchaseDate', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'orderNumber', 'supplierName', 'productId', 'productName', 'quantity', 'unitCost', 'totalCost', 'paymentStatus', 'status', 'currency', 'purchaseDate', 'dueDate', 'notes', 'createdAt', 'updatedAt'])
         && incoming().id == purchaseId && isValidId(purchaseId)
         && isNum(incoming().quantity) && incoming().quantity > 0 && isNum(incoming().unitCost) && isNum(incoming().totalCost)
@@ -638,7 +633,6 @@ service cloud.firestore {
     match /incomes/{incomeId} {
       allow read: if canBizRead2('finance', 'reports');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'source', 'amount', 'paymentMethod', 'incomeDate', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'source', 'amount', 'payer', 'paymentMethod', 'currency', 'incomeDate', 'notes', 'createdAt', 'updatedAt'])
         && incoming().id == incomeId && isValidId(incomeId)
         && incoming().source in ['service_fee', 'commission', 'grant_subsidy', 'investment', 'rental', 'other']
@@ -672,7 +666,6 @@ service cloud.firestore {
     match /expenses/{expenseId} {
       allow read: if canBizRead2('finance', 'reports');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'amount', 'paymentMethod', 'expenseDate', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'customCategoryLabel', 'amount', 'vendor', 'paymentMethod', 'reference', 'currency', 'expenseDate', 'expenseTime', 'dueDate', 'paymentStatus', 'obligationType', 'notes', 'receiptUrl', 'receiptPublicId', 'inputSource', 'createdAt', 'updatedAt'])
         && incoming().id == expenseId && isValidId(expenseId)
         && isValidExpenseBody()
@@ -687,7 +680,6 @@ service cloud.firestore {
     match /customers/{customerId} {
       allow read: if canBizRead2('customers', 'sales');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'creditLimit', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'phone', 'email', 'location', 'creditLimit', 'createdAt', 'updatedAt'])
         && incoming().id == customerId && isValidId(customerId) && isNum(incoming().creditLimit)
         && (canBizCreate('customers') || canBizCreate('sales'));
@@ -698,7 +690,6 @@ service cloud.firestore {
     match /suppliers/{supplierId} {
       allow read: if canBizRead('inventory');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'category', 'verified', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'category', 'phone', 'email', 'country', 'verified', 'createdAt', 'updatedAt'])
         && incoming().id == supplierId && isValidId(supplierId) && incoming().verified is bool
         && canBizCreate('inventory');
@@ -709,7 +700,6 @@ service cloud.firestore {
     match /employees/{employeeId} {
       allow read: if canBizRead('settings');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'fullName', 'jobTitle', 'department', 'monthlySalary', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'fullName', 'jobTitle', 'department', 'phone', 'monthlySalary', 'status', 'createdAt', 'updatedAt'])
         && incoming().id == employeeId && isValidId(employeeId)
         && isNum(incoming().monthlySalary) && incoming().status in ['active', 'inactive']
@@ -721,7 +711,6 @@ service cloud.firestore {
     match /farms/{farmId} {
       allow read: if canBizRead('inventory');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'location', 'size', 'sizeUnit', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'location', 'size', 'sizeUnit', 'managerName', 'createdAt', 'updatedAt'])
         && incoming().id == farmId && isValidId(farmId)
         && isNum(incoming().size) && incoming().size > 0 && incoming().sizeUnit in ['acres', 'hectares']
@@ -733,7 +722,6 @@ service cloud.firestore {
     match /crops/{cropId} {
       allow read: if canBizRead('inventory');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'farmId', 'farmName', 'cropName', 'areaPlanted', 'plantedDate', 'expectedHarvestDate', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'farmId', 'farmName', 'cropName', 'variety', 'areaPlanted', 'plantedDate', 'expectedHarvestDate', 'status', 'createdAt', 'updatedAt'])
         && incoming().id == cropId && isValidId(cropId)
         && isNum(incoming().areaPlanted) && incoming().areaPlanted > 0 && incoming().status in ['growing', 'ready', 'harvested']
@@ -745,7 +733,6 @@ service cloud.firestore {
     match /harvests/{harvestId} {
       allow read: if canBizRead('inventory');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'farmName', 'cropName', 'quantity', 'unit', 'qualityGrade', 'estimatedValue', 'harvestDate', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'farmName', 'cropName', 'quantity', 'unit', 'qualityGrade', 'estimatedValue', 'currency', 'harvestDate', 'createdAt', 'updatedAt'])
         && incoming().id == harvestId && isValidId(harvestId)
         && isNum(incoming().quantity) && incoming().quantity > 0 && isNum(incoming().estimatedValue)
@@ -758,7 +745,6 @@ service cloud.firestore {
     match /vehicles/{vehicleId} {
       allow read: if canBizRead('logistics') || (isVerifiedUser() && 'assignedDriverUid' in resource.data && resource.data.assignedDriverUid == request.auth.uid);
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'registration', 'vehicleType', 'capacityKg', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'registration', 'vehicleType', 'capacityKg', 'status', 'operationalStatus', 'gpsSignalHealth', 'branchId', 'branchName', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'gpsAccuracyMeters', 'activeTripId', 'assignedDriverUid', 'assignedDriverName', 'gpsDeviceId', 'gpsDeviceName', 'gpsAdapter', 'gpsSourceType', 'lastTelemetryError', 'odometerKm', 'createdAt', 'updatedAt'])
         && incoming().id == vehicleId && isValidId(vehicleId)
         && isNum(incoming().capacityKg) && incoming().capacityKg > 0
@@ -791,7 +777,6 @@ service cloud.firestore {
     match /drivers/{driverId} {
       allow read: if canBizRead('logistics');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'fullName', 'phone', 'licenseNo', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'fullName', 'phone', 'licenseNo', 'driverEmail', 'accountUid', 'status', 'createdAt', 'updatedAt'])
         && incoming().id == driverId && isValidId(driverId)
         && incoming().status in ['active', 'on_route', 'off_duty']
@@ -831,7 +816,6 @@ service cloud.firestore {
     match /vehicle_trips/{tripId} {
       allow read: if canBizRead('logistics') || isAssignedDriverData(resource.data);
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'tripCode', 'vehicleId', 'vehicleReg', 'driverName', 'shipmentIds', 'origin', 'destination', 'status', 'gpsConsentGranted', 'liveGpsActive', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'tripCode', 'vehicleId', 'vehicleReg', 'driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'branchId', 'branchName', 'shipmentIds', 'origin', 'destination', 'status', 'startOdometerKm', 'endOdometerKm', 'gpsConsentGranted', 'liveGpsActive', 'currentLat', 'currentLng', 'lastGpsUpdateAt', 'lastSpeedKmh', 'startedAtIso', 'endedAtIso', 'notes', 'createdAt', 'updatedAt'])
         && incoming().id == tripId && isValidCompositeId(tripId)
         && incoming().status in ['scheduled', 'active', 'completed', 'cancelled']
@@ -863,7 +847,6 @@ service cloud.firestore {
     match /fleet_fuel_expenses/{expenseId} {
       allow read: if canBizRead2('logistics', 'finance');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'vehicleId', 'vehicleReg', 'liters', 'totalCost', 'fuelDate', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'vehicleId', 'vehicleReg', 'tripId', 'driverName', 'liters', 'totalCost', 'currency', 'odometerKm', 'stationName', 'fuelDate', 'notes', 'createdAt', 'updatedAt'])
         && incoming().id == expenseId && isValidCompositeId(expenseId)
         && isNum(incoming().liters) && incoming().liters > 0 && isNum(incoming().totalCost)
@@ -875,7 +858,6 @@ service cloud.firestore {
     match /maintenance_reminders/{reminderId} {
       allow read: if canBizRead('logistics');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'vehicleId', 'vehicleReg', 'title', 'maintenanceType', 'dueDate', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'vehicleId', 'vehicleReg', 'title', 'maintenanceType', 'dueDate', 'dueOdometerKm', 'estimatedCost', 'currency', 'status', 'completedAtIso', 'notes', 'createdAt', 'updatedAt'])
         && incoming().id == reminderId && isValidCompositeId(reminderId)
         && incoming().maintenanceType in ['service', 'tires', 'brakes', 'oil_change', 'insurance', 'inspection', 'other']
@@ -888,7 +870,6 @@ service cloud.firestore {
     match /company_branches/{branchId} {
       allow read: if canBizRead2('logistics', 'settings');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'code', 'city', 'country', 'isPrimary', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'name', 'code', 'city', 'country', 'address', 'managerName', 'phone', 'isPrimary', 'status', 'createdAt', 'updatedAt'])
         && incoming().id == branchId && isValidCompositeId(branchId)
         && incoming().isPrimary is bool && incoming().status in ['active', 'inactive']
@@ -901,7 +882,6 @@ service cloud.firestore {
       allow get: if isValidCompositeId(trackingCode);
       allow list: if false;
       allow create: if isVerifiedUser() && isValidCompositeId(trackingCode)
-        && incoming().keys().hasAll(['id', 'trackingCode', 'shipmentId', 'confirmedByUid', 'confirmedAtIso', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'trackingCode', 'shipmentId', 'confirmedByUid', 'confirmationNote', 'confirmPinHash', 'confirmedAtIso', 'createdAt'])
         && incoming().id == trackingCode && incoming().trackingCode == trackingCode
         && incoming().confirmedByUid == request.auth.uid
@@ -914,7 +894,6 @@ service cloud.firestore {
     match /marketplace_listings/{listingId} {
       allow read: if (isSignedIn() && resource.data.status == 'active' && (!('moderationStatus' in resource.data) || resource.data.moderationStatus == 'active')) || canBizRead('sales');
       allow create: if isVerifiedUser() && isNotSuspended()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'sellerName', 'originCountry', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'title', 'category', 'listingType', 'unit', 'unitPrice', 'availableQty', 'minOrderQty', 'sellerName', 'originCountry', 'currency', 'status', 'description', 'imageUrls', 'thumbnailUrl', 'videoUrl', 'videoPosterUrl', 'city', 'contactPhone', 'contactEmail', 'contactWhatsApp', 'availability', 'moderationStatus', 'avgRating', 'reviewCount', 'createdAt', 'updatedAt'])
         && incoming().id == listingId && isValidId(listingId)
         && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 140
@@ -950,7 +929,6 @@ service cloud.firestore {
     match /marketplace_categories/{categoryId} {
       allow read: if isSignedIn();
       allow create, update: if isAdmin() && isValidId(categoryId)
-        && incoming().keys().hasAll(['id', 'name', 'slug', 'active', 'sortOrder', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'name', 'slug', 'description', 'active', 'sortOrder', 'updatedBy', 'createdAt', 'updatedAt'])
         && incoming().id == categoryId
         && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80
@@ -965,7 +943,6 @@ service cloud.firestore {
     match /seller_reviews/{reviewId} {
       allow read: if isSignedIn();
       allow create: if isVerifiedUser() && isNotSuspended()
-        && incoming().keys().hasAll(['id', 'businessId', 'businessOwnerId', 'reviewerUid', 'reviewerName', 'rating', 'comment', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'businessOwnerId', 'reviewerUid', 'reviewerName', 'rating', 'comment', 'createdAt', 'updatedAt'])
         && incoming().id == reviewId
         && reviewId == (incoming().businessId + '_' + request.auth.uid)
@@ -989,7 +966,6 @@ service cloud.firestore {
     match /marketplace_orders/{orderId} {
       allow read: if canBizRead('sales');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'orderNumber', 'listingId', 'productTitle', 'buyerName', 'supplierName', 'quantity', 'unitPrice', 'totalAmount', 'paymentStatus', 'orderStatus', 'orderDate', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'orderNumber', 'listingId', 'productTitle', 'buyerName', 'supplierName', 'quantity', 'unitPrice', 'totalAmount', 'currency', 'paymentStatus', 'orderStatus', 'orderDate', 'createdAt', 'updatedAt'])
         && incoming().id == orderId && isValidId(orderId)
         && isNum(incoming().quantity) && incoming().quantity > 0 && isNum(incoming().unitPrice) && isNum(incoming().totalAmount)
@@ -1011,7 +987,6 @@ service cloud.firestore {
     match /ai_reports/{reportId} {
       allow read: if canBizRead('ai');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'createdBy', 'reportType', 'prompt', 'summary', 'model', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'createdBy', 'reportType', 'prompt', 'summary', 'model', 'createdAt'])
         && incoming().id == reportId && isValidId(reportId)
         && incoming().reportType in ['daily_brief', 'financial_analysis', 'sales_predictions', 'stock_predictions', 'expense_audit', 'custom_query']
@@ -1026,7 +1001,6 @@ service cloud.firestore {
     match /ai_conversations/{conversationId} {
       allow read: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'ownerId', 'title', 'language', 'messageCount', 'lastMessagePreview', 'lastMessageAtIso', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'ownerId', 'businessId', 'title', 'language', 'messageCount', 'lastMessagePreview', 'lastMessageAtIso', 'createdAt', 'updatedAt'])
         && incoming().id == conversationId && isValidId(conversationId)
         && incoming().ownerId == request.auth.uid
@@ -1052,7 +1026,6 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow read: if isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdminCore());
         allow create: if isVerifiedUser()
-          && incoming().keys().hasAll(['id', 'conversationId', 'ownerId', 'role', 'text', 'createdAtIso', 'createdAt'])
           && incoming().keys().hasOnly(['id', 'conversationId', 'ownerId', 'role', 'text', 'note', 'createdAtIso', 'createdAt'])
           && incoming().id == messageId && isValidId(messageId)
           && incoming().conversationId == conversationId
@@ -1081,7 +1054,6 @@ service cloud.firestore {
     match /aiChats/{userId} {
       allow read: if isVerifiedUser() && (isOwner(userId) || isAdminCore());
       allow create: if isVerifiedUser() && isOwner(userId) && isValidId(userId)
-        && incoming().keys().hasAll(['userId', 'ownerId', 'messages', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['userId', 'ownerId', 'businessId', 'messages', 'createdAt', 'updatedAt'])
         && incoming().userId == userId && incoming().ownerId == userId
         && (!('businessId' in incoming()) || isValidId(incoming().businessId))
@@ -1100,7 +1072,6 @@ service cloud.firestore {
     match /audit_logs/{logId} {
       allow read: if canBizRead2('settings', 'reports');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'actorUid', 'action', 'entityType', 'entityId', 'details', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'actorUid', 'action', 'entityType', 'entityId', 'details', 'createdAt'])
         && incoming().id == logId && isValidId(logId)
         && incoming().entityType in ['business', 'product', 'sale', 'debt', 'debt_payment', 'purchase', 'income', 'expense', 'customer', 'supplier', 'employee', 'farm', 'crop', 'harvest', 'vehicle', 'driver', 'shipment', 'shipment_event', 'delivery_assignment', 'carrier_integration', 'tracking_settings', 'tracking_plan', 'vehicle_trip', 'fleet_fuel_expense', 'maintenance_reminder', 'company_branch', 'listing', 'order', 'ai_report', 'user']
@@ -1204,7 +1175,6 @@ service cloud.firestore {
     match /community_reports/{reportId} {
       allow read: if isSignedIn() && (resource.data.reporterUid == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'reporterUid', 'reporterName', 'targetType', 'targetId', 'targetPreview', 'reason', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'reporterUid', 'reporterName', 'targetType', 'targetId', 'targetAuthorUid', 'targetPreview', 'reason', 'details', 'status', 'moderatorNotes', 'createdAt', 'updatedAt'])
         && incoming().id == reportId && isValidId(reportId) && incoming().reporterUid == request.auth.uid && incoming().status == 'open'
         && incoming().targetType in ['post', 'comment', 'user'] && incoming().reason in ['spam', 'harassment', 'fraud', 'inappropriate', 'misinformation']
@@ -1220,7 +1190,6 @@ service cloud.firestore {
     match /notification_preferences/{prefId} {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || hasMemberPerm(resource.data.businessId, 'reports') || isAdminCore());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'ownerId', 'businessId', 'businessName', 'timezone', 'language', 'currency', 'enabled', 'preferredTime', 'pushEnabled', 'categories', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(notifPrefMutableKeys().concat(['id', 'ownerId', 'businessId', 'createdAt']))
         && incoming().id == prefId && prefId == (incoming().ownerId + '_' + incoming().businessId) && isValidCompositeId(prefId)
         && isSupportedCurrency(incoming().currency) && incoming().enabled is bool && incoming().pushEnabled is bool
@@ -1286,7 +1255,6 @@ service cloud.firestore {
     match /business_notifications/{notificationId} {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || hasOpsMemberPerm(resource.data.businessId) || isAdminCore());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'ownerId', 'businessId', 'reportId', 'reportDate', 'category', 'severity', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'ownerId', 'businessId', 'shipmentId', 'reportId', 'reportDate', 'reportPeriod', 'category', 'severity', 'priority', 'status', 'resolvedAtIso', 'resolvedBy', 'relatedEntityType', 'relatedEntityId', 'businessName', 'recommendedAction', 'aiExplanation', 'fingerprint', 'metricValue', 'currency', 'dueDate', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
         && incoming().id == notificationId && isValidCompositeId(notificationId)
         && incoming().category in ['daily_summary', 'sales_report', 'low_stock', 'stock_forecast', 'expense_alert', 'payment_alert', 'debt_alert', 'shipment_update', 'customer_debt', 'payable_debt', 'expiring_stock', 'sales_performance', 'expense_budget', 'upcoming_payment', 'business_report', 'key_activity', 'ai_insight', 'system_announcement']
@@ -1326,7 +1294,6 @@ service cloud.firestore {
         || matchesDriverIdentity(resource.data)
       );
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'ownerId', 'businessId', 'shipmentId', 'trackingCode', 'category', 'title', 'message', 'route', 'isRead', 'pushDelivered', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'ownerId', 'businessId', 'shipmentId', 'trackingCode', 'assignedDriverUid', 'assignedDriverEmail', 'driverName', 'ownerBusinessName', 'category', 'title', 'message', 'route', 'reason', 'expectedDuration', 'expiresAtIso', 'isRead', 'respondedStatus', 'respondedAtIso', 'pushDelivered', 'createdAt', 'updatedAt'])
         && incoming().id == notificationId && isValidCompositeId(notificationId)
         && incoming().category in ['driver_gps_consent_request', 'driver_shipment_assigned']
@@ -1349,7 +1316,6 @@ service cloud.firestore {
     match /fcm_tokens/{tokenId} {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'ownerId', 'businessId', 'token', 'platform', 'enabled', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'ownerId', 'businessId', 'token', 'platform', 'userAgent', 'enabled', 'createdAt', 'updatedAt'])
         && incoming().id == tokenId && isValidCompositeId(tokenId) && incoming().ownerId == request.auth.uid
         && incoming().token is string && incoming().token.size() >= 10 && incoming().token.size() <= 1024
@@ -1380,7 +1346,6 @@ service cloud.firestore {
     match /stock_movements/{movementId} {
       allow read: if canBizRead2('inventory', 'reports');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'productId', 'productName', 'sku', 'movementType', 'previousQuantity', 'quantityChange', 'newQuantity', 'reason', 'actorUid', 'actorName', 'requiresApproval', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'productId', 'productName', 'sku', 'movementType', 'previousQuantity', 'quantityChange', 'newQuantity', 'reason', 'actorUid', 'actorName', 'requiresApproval', 'approvedBy', 'createdAt'])
         && incoming().id == movementId && isValidCompositeId(movementId)
         && incoming().movementType in ['add', 'edit', 'transfer', 'remove', 'adjustment', 'sale', 'purchase']
@@ -1394,7 +1359,6 @@ service cloud.firestore {
     match /financial_transactions/{txId} {
       allow read: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || hasAnyMemberPerm3(resource.data.businessId, 'finance', 'sales', 'reports') || isAdminCore());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'transactionCode', 'businessId', 'ownerId', 'txType', 'amount', 'currency', 'counterparty', 'actorUid', 'actorName', 'status', 'txDate', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'transactionCode', 'businessId', 'ownerId', 'txType', 'amount', 'currency', 'counterparty', 'referenceId', 'actorUid', 'actorName', 'status', 'txDate', 'notes', 'createdAt'])
         && incoming().id == txId && isValidCompositeId(txId)
         && incoming().txType in ['sale', 'expense', 'payment', 'refund', 'cancellation', 'failed_attempt']
@@ -1409,7 +1373,6 @@ service cloud.firestore {
     match /security_alerts/{alertId} {
       allow read: if canBizRead2('reports', 'settings');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'fingerprint', 'category', 'severity', 'title', 'explanation', 'evidence', 'relatedEntityType', 'relatedEntityId', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'fingerprint', 'category', 'severity', 'title', 'explanation', 'evidence', 'relatedEntityType', 'relatedEntityId', 'actorUid', 'actorName', 'status', 'resolutionNotes', 'resolvedBy', 'resolvedAt', 'createdAt', 'updatedAt'])
         && incoming().id == alertId && isValidCompositeId(alertId)
         && incoming().category in ['stock_discrepancy', 'duplicate_transaction', 'unusual_cancellation', 'price_change', 'failed_transactions', 'unauthorized_attempt']
@@ -1432,7 +1395,6 @@ service cloud.firestore {
     match /employee_access_controls/{accessId} {
       allow read: if canBizRead('settings');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'employeeName', 'employeeEmail', 'role', 'permissions', 'requireApprovalForHighRisk', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'employeeName', 'employeeEmail', 'role', 'permissions', 'requireApprovalForHighRisk', 'status', 'lastActivityAt', 'createdAt', 'updatedAt'])
         && incoming().id == accessId && isValidCompositeId(accessId)
         && incoming().role in ['owner', 'manager', 'cashier', 'inventory_clerk', 'driver', 'auditor']
@@ -1518,7 +1480,6 @@ service cloud.firestore {
     match /delivery_assignments/{assignmentId} {
       allow read: if canBizRead('logistics') || isAssignedDriverData(resource.data);
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'shipmentId', 'trackingCode', 'driverName', 'scheduledWindowStart', 'attemptCount', 'status', 'podCompleted', 'createdBy', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'shipmentId', 'trackingCode', 'driverId', 'driverName', 'assignedDriverUid', 'assignedDriverEmail', 'vehicleId', 'vehicleReg', 'scheduledWindowStart', 'scheduledWindowEnd', 'attemptCount', 'status', 'lastAttemptNotes', 'podCompleted', 'createdBy', 'createdAt', 'updatedAt'])
         && incoming().id == assignmentId && isValidCompositeId(assignmentId)
         && incoming().attemptCount is int && incoming().attemptCount >= 0 && incoming().attemptCount <= 100
@@ -1542,7 +1503,6 @@ service cloud.firestore {
     match /carrier_integrations/{carrierId} {
       allow read: if canBizRead('logistics');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'carrierCode', 'carrierName', 'mode', 'supportedRegions', 'status', 'createdBy', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'carrierCode', 'carrierName', 'mode', 'supportedRegions', 'trackingUrlTemplate', 'apiEndpoint', 'status', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
         && incoming().id == carrierId && isValidCompositeId(carrierId)
         && incoming().mode in ['manual_verified', 'api_ready'] && incoming().status in ['active', 'inactive']
@@ -1554,7 +1514,6 @@ service cloud.firestore {
     match /tracking_settings/{businessId} {
       allow read: if canBizRead('logistics');
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'selectedPlan', 'defaultGpsIntervalSec', 'gpsStaleThresholdSec', 'notifyOnMilestones', 'autoPublishPublicTracking', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'selectedPlan', 'defaultGpsIntervalSec', 'gpsStaleThresholdSec', 'notifyOnMilestones', 'autoPublishPublicTracking', 'defaultOriginHub', 'activeBranchId', 'additionalVehiclesPaid', 'enforceVehicleQuota', 'createdAt', 'updatedAt'])
         && incoming().id == businessId && incoming().businessId == businessId && isValidId(businessId)
         && incoming().selectedPlan in ['FREE', 'PRO', 'BUSINESS', 'ENTERPRISE']
@@ -1576,7 +1535,6 @@ service cloud.firestore {
     match /tracking_plan_configs/{tierId} {
       allow get, list: if isSignedIn();
       allow create, update: if isAdmin()
-        && incoming().keys().hasAll(['id', 'tier', 'name', 'monthlyUsd', 'maxMonthlyShipments', 'liveGpsAllowed', 'carrierIntegrationAllowed', 'qrScannerAllowed', 'podAllowed', 'paymentCollectionEnabled', 'description'])
         && incoming().keys().hasOnly(['id', 'tier', 'name', 'monthlyUsd', 'perVehicleMonthlyUsd', 'includedVehicles', 'maxVehicles', 'maxMonthlyShipments', 'liveGpsAllowed', 'carrierIntegrationAllowed', 'qrScannerAllowed', 'podAllowed', 'paymentCollectionEnabled', 'description', 'updatedBy', 'updatedAt'])
         && incoming().id == tierId && incoming().tier == tierId && incoming().tier in ['FREE', 'PRO', 'BUSINESS', 'ENTERPRISE']
         && isNum(incoming().monthlyUsd) && incoming().maxMonthlyShipments is int && incoming().maxMonthlyShipments >= 1;
@@ -1590,7 +1548,6 @@ service cloud.firestore {
       allow get: if true;
       allow list: if isSignedIn();
       allow create: if isVerifiedUser() && isNotSuspended()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'businessName', 'bio', 'category', 'location', 'country', 'currency', 'followerCount', 'postCount', 'videoCount', 'verified', 'inquiryEnabled', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'businessName', 'logoUrl', 'coverUrl', 'bio', 'category', 'location', 'country', 'currency', 'contactPhone', 'contactWhatsApp', 'contactEmail', 'showContactPublicly', 'followerCount', 'postCount', 'videoCount', 'verified', 'inquiryEnabled', 'createdAt', 'updatedAt'])
         && isOptStr('coverUrl', 1500) && isOptStr('contactPhone', 40) && isOptStr('contactWhatsApp', 40) && isOptStr('contactEmail', 160)
         && (!('showContactPublicly' in incoming()) || incoming().showContactPublicly is bool)
@@ -1620,7 +1577,6 @@ service cloud.firestore {
       allow get: if (existing().visibility == 'public' && existing().moderationStatus == 'active') || (isSignedIn() && (existing().ownerId == request.auth.uid || isAdminCore() || (existing().moderationStatus == 'active' && exists(/databases/$(database)/documents/social_follows/$(existing().businessId + '_' + request.auth.uid)))));
       allow list: if isSignedIn() && ((resource.data.moderationStatus == 'active' && (resource.data.visibility == 'public' || resource.data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/social_follows/$(resource.data.businessId + '_' + request.auth.uid)))) || resource.data.ownerId == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser() && isNotSuspended()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'authorUid', 'businessName', 'businessVerified', 'type', 'category', 'location', 'country', 'caption', 'products', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'viewsCount', 'shareCode', 'visibility', 'moderationStatus', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'authorUid', 'businessName', 'businessLogoUrl', 'businessVerified', 'type', 'category', 'location', 'country', 'caption', 'description', 'mediaUrl', 'mediaUrls', 'posterUrl', 'mediaMimeType', 'mediaSizeBytes', 'videoDurationSec', 'products', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'viewsCount', 'shareCode', 'visibility', 'moderationStatus', 'createdAt', 'updatedAt'])
         && incoming().id == postId && isValidId(postId)
         && incoming().type in ['video', 'photo', 'product_list', 'update']
@@ -1656,7 +1612,6 @@ service cloud.firestore {
     match /social_statuses/{statusId} {
       allow read: if isSignedIn() && ((resource.data.moderationStatus == 'active' && (resource.data.privacy == 'public' || exists(/databases/$(database)/documents/social_follows/$(resource.data.businessId + '_' + request.auth.uid)))) || resource.data.ownerId == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser() && isNotSuspended()
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'authorUid', 'businessName', 'statusType', 'caption', 'privacy', 'viewsCount', 'moderationStatus', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'authorUid', 'businessName', 'businessLogoUrl', 'statusType', 'mediaUrl', 'posterUrl', 'caption', 'textBgColor', 'privacy', 'expiresAtIso', 'viewsCount', 'moderationStatus', 'createdAt', 'updatedAt'])
         && incoming().id == statusId && isValidId(statusId) && incoming().statusType in ['photo', 'video', 'text']
         && incoming().privacy in ['public', 'followers']
@@ -1697,7 +1652,6 @@ service cloud.firestore {
     match /social_follows/{followId} {
       allow read: if isSignedIn() && (resource.data.followerUid == request.auth.uid || resource.data.businessOwnerId == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser() && isNotSuspended()
-        && incoming().keys().hasAll(['id', 'businessId', 'businessName', 'businessOwnerId', 'followerUid', 'followerName', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'businessOwnerId', 'followerUid', 'followerName', 'targetType', 'targetId', 'createdAt'])
         && (!('targetType' in incoming()) || incoming().targetType in ['business', 'user'])
         && incoming().id == followId && incoming().followerUid == request.auth.uid
@@ -1719,7 +1673,6 @@ service cloud.firestore {
     match /social_comments/{commentId} {
       allow read: if isSignedIn() && (resource.data.moderationStatus == 'active' || resource.data.authorUid == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser() && isNotSuspended() && isValidId(commentId)
-        && incoming().keys().hasAll(['id', 'postId', 'authorUid', 'authorName', 'content', 'moderationStatus', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'postId', 'parentCommentId', 'authorUid', 'authorName', 'authorBusinessName', 'content', 'moderationStatus', 'createdAt', 'updatedAt'])
         && incoming().id == commentId && incoming().authorUid == request.auth.uid && incoming().moderationStatus == 'active'
         && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 1500
@@ -1734,7 +1687,6 @@ service cloud.firestore {
     match /social_inquiries/{inquiryId} {
       allow read: if isSignedIn() && (resource.data.senderUid == request.auth.uid || resource.data.recipientOwnerId == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser() && isNotSuspended() && isValidId(inquiryId)
-        && incoming().keys().hasAll(['id', 'productName', 'requestedQty', 'currency', 'businessId', 'recipientOwnerId', 'businessName', 'senderUid', 'senderName', 'message', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'postId', 'productId', 'productName', 'requestedQty', 'unitPrice', 'currency', 'businessId', 'recipientOwnerId', 'businessName', 'senderUid', 'senderName', 'senderLocation', 'message', 'status', 'createdAt', 'updatedAt'])
         && incoming().id == inquiryId && incoming().senderUid == request.auth.uid && incoming().status == 'pending'
         && incoming().requestedQty is int && incoming().requestedQty >= 1
@@ -1751,7 +1703,6 @@ service cloud.firestore {
     match /social_reports/{reportId} {
       allow read: if isSignedIn() && (resource.data.reporterUid == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser() && isValidId(reportId)
-        && incoming().keys().hasAll(['id', 'reporterUid', 'reporterName', 'targetType', 'targetId', 'targetPreview', 'reason', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'reporterUid', 'reporterName', 'targetType', 'targetId', 'targetOwnerId', 'targetPreview', 'reason', 'details', 'status', 'moderatorNotes', 'createdAt', 'updatedAt'])
         && incoming().id == reportId && incoming().reporterUid == request.auth.uid && incoming().status == 'open'
         && tsNow();
@@ -1762,7 +1713,6 @@ service cloud.firestore {
     match /social_blocks/{blockId} {
       allow read: if isSignedIn() && (resource.data.blockerUid == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser()
-        && incoming().keys().hasAll(['id', 'blockerUid', 'blockedOwnerUid', 'blockedBusinessName', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'blockerUid', 'blockedOwnerUid', 'blockedBusinessName', 'createdAt'])
         && incoming().id == blockId && incoming().blockerUid == request.auth.uid && incoming().blockerUid != incoming().blockedOwnerUid
         && blockId == (request.auth.uid + '_' + incoming().blockedOwnerUid) && incoming().createdAt == request.time;
@@ -1773,7 +1723,6 @@ service cloud.firestore {
     match /social_notifications/{notificationId} {
       allow read: if isSignedIn() && (resource.data.recipientUid == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser() && isNotSuspended()
-        && incoming().keys().hasAll(['id', 'recipientUid', 'actorUid', 'actorName', 'type', 'preview', 'isRead', 'createdAtIso', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'recipientUid', 'actorUid', 'actorName', 'type', 'postId', 'businessId', 'preview', 'isRead', 'createdAtIso', 'createdAt'])
         && incoming().id == notificationId && notificationId.size() <= 128
         && incoming().actorUid == request.auth.uid
@@ -1815,7 +1764,6 @@ service cloud.firestore {
     match /messaging_profiles/{userId} {
       allow read: if isSignedIn();
       allow create: if isVerifiedUser() && isOwner(userId) && isValidId(userId)
-        && incoming().keys().hasAll(['uid', 'displayName', 'displayNameLower', 'role', 'isOnline', 'lastSeenAtIso', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['uid', 'displayName', 'displayNameLower', 'photoUrl', 'role', 'businessName', 'tagline', 'followerCount', 'country', 'city', 'industry', 'services', 'accountType', 'isOnline', 'lastSeenAtIso', 'createdAt', 'updatedAt'])
         && incoming().uid == userId
         && incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 120
@@ -1998,7 +1946,6 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && incoming().id == participantId && participantId == (incoming().shipmentId + '_' + incoming().uid)
         && isValidCompositeId(participantId)
-        && incoming().keys().hasAll(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'uid', 'displayName', 'role', 'status', 'canViewLiveGps', 'canConfirmDelivery', 'invitedByUid', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'uid', 'email', 'phone', 'displayName', 'role', 'status', 'canViewLiveGps', 'canConfirmDelivery', 'invitedByUid', 'acceptedAtIso', 'revokedAtIso', 'createdAt', 'updatedAt'])
         && incoming().role in ['sender', 'recipient', 'driver', 'dispatcher']
         && incoming().status in ['invited', 'accepted', 'declined', 'revoked']
@@ -2035,7 +1982,6 @@ service cloud.firestore {
       );
       allow create: if isVerifiedUser()
         && incoming().id == inviteId && isValidCompositeId(inviteId)
-        && incoming().keys().hasAll(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'inviterUid', 'inviterName', 'origin', 'destination', 'recipientName', 'tokenHash', 'expiresAtIso', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'inviterUid', 'inviterName', 'origin', 'destination', 'recipientName', 'recipientEmail', 'recipientPhone', 'recipientUid', 'tokenHash', 'expiresAtIso', 'status', 'respondedAtIso', 'respondedByUid', 'createdAt', 'updatedAt'])
         && incoming().inviterUid == request.auth.uid && incoming().status == 'pending'
         && incoming().tokenHash is string && incoming().tokenHash.size() >= 32
@@ -2061,7 +2007,6 @@ service cloud.firestore {
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || ('subjectUid' in resource.data && resource.data.subjectUid == request.auth.uid) || isAdminCore());
       allow create: if isVerifiedUser()
         && incoming().id == permId && isValidCompositeId(permId)
-        && incoming().keys().hasAll(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'subjectType', 'consentGranted', 'active', 'updatedByUid', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'shipmentId', 'trackingCode', 'businessId', 'ownerId', 'subjectType', 'subjectUid', 'tokenHash', 'consentGranted', 'active', 'expiresAtIso', 'revokedAtIso', 'revokedByUid', 'reason', 'updatedByUid', 'createdAt', 'updatedAt'])
         && incoming().subjectType in ['driver', 'vehicle', 'recipient', 'share_link']
         && incoming().consentGranted is bool && incoming().active is bool
@@ -2081,7 +2026,6 @@ service cloud.firestore {
       allow read: if canBizRead('logistics');
       allow create: if isVerifiedUser()
         && incoming().id == providerId && isValidCompositeId(providerId)
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'name', 'adapter', 'webhookPath', 'authMode', 'secretHash', 'secretPreview', 'status', 'createdBy', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'name', 'adapter', 'webhookPath', 'apiEndpoint', 'authMode', 'secretHash', 'secretPreview', 'status', 'lastCommunicationAtIso', 'createdBy', 'createdAt', 'updatedAt'])
         && incoming().adapter in ['teltonika_json', 'traccar_osmand', 'queclink_json', 'concox_json', 'custom_fleet_webhook', 'satellite_iot_iridium', 'satellite_iot_orbcomm', 'satellite_iot_swarm']
         && incoming().authMode in ['bearer_token', 'hmac_sha256']
@@ -2108,7 +2052,6 @@ service cloud.firestore {
       allow read: if canBizRead('logistics');
       allow create: if isVerifiedUser()
         && incoming().id == deviceId && isValidCompositeId(deviceId)
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'adapter', 'deviceName', 'hardwareImeiOrSerial', 'ingestTokenHash', 'tokenPreview', 'connectionStatus', 'createdBy', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(gpsMutableKeys().concat(['id', 'businessId', 'ownerId', 'adapter', 'hardwareImeiOrSerial', 'createdBy', 'createdAt']))
         && isGpsAdapter(incoming().adapter) && isGpsConnStatus(incoming().connectionStatus) && isValidGpsCoords(incoming())
         && canLogisticsCreate(incoming());
@@ -2122,7 +2065,6 @@ service cloud.firestore {
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || ('driverUid' in resource.data && resource.data.driverUid == request.auth.uid) || isAdminCore());
       allow create: if isVerifiedUser()
         && incoming().id == sessionId && isValidCompositeId(sessionId)
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'sourceType', 'consentGranted', 'status', 'startedAtIso', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'shipmentId', 'trackingCode', 'vehicleId', 'tripId', 'driverUid', 'deviceId', 'sourceType', 'consentGranted', 'status', 'tokenHash', 'expiresAtIso', 'startedAtIso', 'endedAtIso', 'lastHeartbeatAtIso', 'createdAt', 'updatedAt'])
         && incoming().sourceType in ['smartphone', 'gps_hardware', 'fleet_webhook']
         && incoming().status in ['active', 'paused', 'ended', 'revoked']
@@ -2145,7 +2087,6 @@ service cloud.firestore {
       allow list: if canBizRead('logistics') || isAssignedDriverData(resource.data);
       allow create, update: if isVerifiedUser()
         && incoming().id == locationId && isValidCompositeId(locationId)
-        && incoming().keys().hasAll(['id', 'entityType', 'businessId', 'ownerId', 'lat', 'lng', 'sourceType', 'signalHealth', 'operationalStatus', 'consentGranted', 'timestampUtc', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'entityType', 'shipmentId', 'vehicleId', 'deviceId', 'businessId', 'ownerId', 'assignedDriverUid', 'lat', 'lng', 'speedKmh', 'headingDeg', 'accuracyMeters', 'batteryPct', 'gnssConstellation', 'satellitesCount', 'hdop', 'altitudeMeters', 'sourceType', 'signalHealth', 'operationalStatus', 'consentGranted', 'timestampUtc', 'retentionExpiresAtIso', 'updatedAt'])
         && incoming().entityType in ['shipment', 'vehicle']
         && incoming().signalHealth in ['live', 'gps_signal_lost', 'offline']
@@ -2160,7 +2101,6 @@ service cloud.firestore {
       allow read: if canBizRead('logistics') || isAssignedDriverData(resource.data);
       allow create: if isVerifiedUser()
         && incoming().id == chunkId && isValidCompositeId(chunkId)
-        && incoming().keys().hasAll(['id', 'entityId', 'entityType', 'businessId', 'ownerId', 'lat', 'lng', 'sourceType', 'timestampUtc', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'entityId', 'entityType', 'businessId', 'ownerId', 'lat', 'lng', 'speedKmh', 'headingDeg', 'accuracyMeters', 'batteryPct', 'gnssConstellation', 'satellitesCount', 'hdop', 'altitudeMeters', 'sourceType', 'timestampUtc', 'createdAt'])
         && isLat(incoming().lat) && isLng(incoming().lng)
         && incoming().createdAt == request.time
@@ -2173,7 +2113,6 @@ service cloud.firestore {
       allow read: if canBizRead('logistics');
       allow create: if isVerifiedUser()
         && incoming().id == geofenceId && isValidCompositeId(geofenceId)
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'name', 'centerLat', 'centerLng', 'radiusMeters', 'alertOnEntry', 'alertOnExit', 'active', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'name', 'centerLat', 'centerLng', 'radiusMeters', 'alertOnEntry', 'alertOnExit', 'active', 'corridorOriginLat', 'corridorOriginLng', 'corridorDestLat', 'corridorDestLng', 'maxRouteDeviationMeters', 'createdAt', 'updatedAt'])
         && isLat(incoming().centerLat) && isLng(incoming().centerLng)
         && isNum(incoming().radiusMeters) && incoming().radiusMeters >= 50 && incoming().radiusMeters <= 100000
@@ -2192,7 +2131,6 @@ service cloud.firestore {
       allow read: if canBizRead('logistics') || canBizRead2('settings', 'reports');
       allow create: if isVerifiedUser()
         && incoming().id == logId && isValidCompositeId(logId)
-        && incoming().keys().hasAll(['id', 'businessId', 'ownerId', 'eventType', 'severity', 'details', 'timestampUtc', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'businessId', 'ownerId', 'actorUid', 'eventType', 'severity', 'targetId', 'details', 'timestampUtc', 'createdAt'])
         && incoming().eventType in ['invalid_device_auth', 'replay_blocked', 'gps_spoofing_flagged', 'unauthorized_tracking_attempt', 'expired_token_rejected', 'revoked_access_rejected', 'gps_consent_requested', 'gps_consent_accepted', 'gps_consent_declined', 'gps_consent_revoked', 'device_registered', 'device_disconnected', 'geofence_breach', 'route_deviation', 'unusual_movement']
         && incoming().severity in ['low', 'medium', 'high', 'critical']
@@ -2206,7 +2144,6 @@ service cloud.firestore {
       allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser() && isNotSuspended()
         && incoming().id == feedbackId && isValidId(feedbackId)
-        && incoming().keys().hasAll(['id', 'userId', 'category', 'rating', 'message', 'language', 'status', 'createdAt'])
         && incoming().keys().hasOnly(['id', 'userId', 'businessId', 'category', 'rating', 'mostHelpfulFeatures', 'message', 'language', 'appRoute', 'status', 'createdAt'])
         && incoming().userId == request.auth.uid
         && (!('businessId' in incoming()) || isValidId(incoming().businessId))
@@ -2272,7 +2209,6 @@ service cloud.firestore {
       allow get: if isSignedIn() && (resource == null || existing().ownerId == request.auth.uid || isAdminCore());
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdminCore());
       allow create: if isVerifiedUser() && isNotSuspended() && assetId.size() >= 1 && assetId.size() <= 128
-        && incoming().keys().hasAll(['id', 'publicId', 'url', 'resourceType', 'scope', 'ownerId', 'sizeBytes', 'refCount', 'references', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'publicId', 'url', 'resourceType', 'scope', 'ownerId', 'businessId', 'mimeType', 'sizeBytes', 'refCount', 'references', 'createdAt', 'updatedAt'])
         && incoming().id == assetId && incoming().ownerId == request.auth.uid
         && incoming().resourceType in ['image', 'video', 'raw']
@@ -2296,7 +2232,6 @@ service cloud.firestore {
       allow get: if isSignedIn() && (resource == null || request.auth.uid in existing().participantUids || isAdminCore());
       allow list: if isSignedIn() && (request.auth.uid in resource.data.participantUids || isAdminCore());
       allow create: if isVerifiedUser() && isNotSuspended() && reqId.size() >= 3 && reqId.size() <= 260
-        && incoming().keys().hasAll(['id', 'participantUids', 'requesterUid', 'requesterName', 'recipientUid', 'recipientName', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['id', 'participantUids', 'requesterUid', 'requesterName', 'requesterPhotoUrl', 'requesterBusinessName', 'recipientUid', 'recipientName', 'recipientPhotoUrl', 'recipientBusinessName', 'status', 'note', 'createdAt', 'updatedAt'])
         && incoming().id == reqId && incoming().requesterUid == request.auth.uid
         && incoming().recipientUid is string && incoming().recipientUid != request.auth.uid
@@ -2320,6 +2255,166 @@ service cloud.firestore {
         )
       );
       allow delete: if isVerifiedUser() && (request.auth.uid in existing().participantUids || isAdminCore());
+    }
+
+    // -------------------------------------------------------------------------
+    // NEXORA MARKET — Buyer & Seller Trust & Verification System
+    // -------------------------------------------------------------------------
+    function isValidCompletedOrder(ordId, lid) {
+      let ord = get(/databases/$(database)/documents/marketplace_orders/$(ordId)).data;
+      return ord.ownerId == request.auth.uid && ord.listingId == lid && ord.orderStatus == 'completed';
+    }
+
+    function isTrustListingOwner(lid, sellerUid) {
+      return exists(/databases/$(database)/documents/marketplace_listings/$(lid))
+        && get(/databases/$(database)/documents/marketplace_listings/$(lid)).data.ownerId == sellerUid;
+    }
+
+    match /seller_verification_requests/{requestId} {
+      allow get: if isSignedIn() && (resource == null || resource.data.ownerId == request.auth.uid || isAdminCore());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdminCore());
+      allow create: if isVerifiedUser() && isNotSuspended() && isValidId(requestId)
+        && incoming().id == requestId
+        && incoming().ownerId == request.auth.uid
+        && isBusinessOwner(incoming().businessId)
+        && incoming().entityType in ['individual', 'business']
+        && isStr(incoming().legalName, 2, 160)
+        && isStr(incoming().country, 2, 80)
+        && isStr(incoming().phone, 7, 30)
+        && isOptStr('city', 80) && isOptStr('registrationNumber', 80) && isOptStr('taxId', 80)
+        && incoming().documents is list && incoming().documents.size() >= 1 && incoming().documents.size() <= 5
+        && incoming().status == 'pending'
+        && incoming().keys().hasOnly(['id', 'businessId', 'businessName', 'ownerId', 'entityType', 'legalName', 'country', 'city', 'phone', 'registrationNumber', 'taxId', 'documents', 'status', 'submittedAtIso', 'createdAt', 'updatedAt'])
+        && tsNow();
+      allow update: if isVerifiedUser() && incoming().updatedAt == request.time
+        && incoming().ownerId == existing().ownerId && incoming().businessId == existing().businessId
+        && (
+          (isAdmin() && incoming().status in ['pending', 'verified', 'rejected', 'expired']
+            && incoming().reviewedBy == request.auth.uid
+            && isOptStr('reviewNotes', 1000) && isOptStr('expiresAtIso', 40) && isOptStr('reviewedAtIso', 40)
+            && diffOnly(['status', 'reviewedBy', 'reviewedAtIso', 'reviewNotes', 'expiresAtIso', 'updatedAt']))
+          || (existing().ownerId == request.auth.uid && existing().status in ['rejected', 'expired']
+            && incoming().status == 'pending'
+            && incoming().documents is list && incoming().documents.size() >= 1 && incoming().documents.size() <= 5
+            && diffOnly(['entityType', 'legalName', 'country', 'city', 'phone', 'registrationNumber', 'taxId', 'documents', 'status', 'submittedAtIso', 'updatedAt']))
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /verified_seller_badges/{businessId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin() && isValidId(businessId)
+        && incoming().businessId == businessId
+        && incoming().entityType in ['individual', 'business']
+        && incoming().status in ['verified', 'rejected', 'expired']
+        && incoming().verifiedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().keys().hasOnly(['businessId', 'ownerId', 'businessName', 'entityType', 'country', 'status', 'verifiedAtIso', 'expiresAtIso', 'verifiedBy', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /marketplace_wishlists/{wishlistId} {
+      allow get: if isSignedIn() && (
+        (resource != null && resource.data.userId == request.auth.uid)
+        || (resource == null && wishlistId.matches('^' + request.auth.uid + '__[a-zA-Z0-9_\\-]+$'))
+      );
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && incoming().id == wishlistId
+        && wishlistId == (request.auth.uid + '__' + incoming().listingId)
+        && incoming().userId == request.auth.uid
+        && isValidId(incoming().listingId)
+        && isStr(incoming().titleSnapshot, 1, 160)
+        && incoming().createdAt == request.time
+        && incoming().keys().hasOnly(['id', 'userId', 'listingId', 'businessId', 'titleSnapshot', 'currencySnapshot', 'unitPriceSnapshot', 'thumbnailSnapshot', 'createdAt']);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && resource.data.userId == request.auth.uid;
+    }
+
+    match /product_reviews/{reviewId} {
+      allow read: if isSignedIn();
+      allow create: if isVerifiedUser() && isNotSuspended()
+        && incoming().id == reviewId
+        && reviewId == (incoming().listingId + '_' + request.auth.uid)
+        && incoming().reviewerUid == request.auth.uid
+        && incoming().sellerOwnerId != request.auth.uid
+        && isTrustListingOwner(incoming().listingId, incoming().sellerOwnerId)
+        && isStr(incoming().reviewerName, 1, 120)
+        && incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5
+        && incoming().comment is string && incoming().comment.size() <= 1000
+        && incoming().moderationStatus == 'active'
+        && incoming().verifiedPurchase is bool
+        && (!incoming().verifiedPurchase || ('orderId' in incoming() && incoming().orderId is string && isValidCompletedOrder(incoming().orderId, incoming().listingId)))
+        && incoming().keys().hasOnly(['id', 'listingId', 'businessId', 'sellerOwnerId', 'reviewerUid', 'reviewerName', 'rating', 'comment', 'orderId', 'verifiedPurchase', 'moderationStatus', 'createdAt', 'updatedAt'])
+        && tsNow();
+      allow update: if isVerifiedUser() && incoming().updatedAt == request.time && (
+        (isNotSuspended() && existing().reviewerUid == request.auth.uid
+          && incoming().rating is int && incoming().rating >= 1 && incoming().rating <= 5
+          && incoming().comment is string && incoming().comment.size() <= 1000
+          && diffOnly(['rating', 'comment', 'updatedAt']))
+        || (isNotSuspended() && existing().sellerOwnerId == request.auth.uid
+          && incoming().sellerResponse is string && incoming().sellerResponse.size() <= 1000
+          && isOptStr('sellerRespondedAtIso', 40)
+          && diffOnly(['sellerResponse', 'sellerRespondedAtIso', 'updatedAt']))
+        || (isAdmin() && incoming().moderationStatus in ['active', 'hidden']
+          && isOptStr('moderationNotes', 600)
+          && diffOnly(['moderationStatus', 'moderationNotes', 'updatedAt']))
+      );
+      allow delete: if isVerifiedUser() && (existing().reviewerUid == request.auth.uid || isAdminCore());
+    }
+
+    match /trust_reports/{reportId} {
+      allow get: if isSignedIn() && (resource == null || resource.data.reporterUid == request.auth.uid || isAdminCore());
+      allow list: if isSignedIn() && (resource.data.reporterUid == request.auth.uid || isAdminCore());
+      allow create: if isVerifiedUser() && isNotSuspended() && isValidId(reportId)
+        && incoming().id == reportId
+        && incoming().reporterUid == request.auth.uid
+        && incoming().targetType in ['seller', 'product', 'account', 'review']
+        && incoming().category in ['suspected_fraud', 'counterfeit_goods', 'misleading_description', 'suspicious_behavior', 'harassment', 'fake_review', 'other']
+        && isStr(incoming().description, 10, 1500)
+        && (!('evidenceUrls' in incoming()) || (incoming().evidenceUrls is list && incoming().evidenceUrls.size() <= 5))
+        && incoming().status == 'open'
+        && incoming().keys().hasOnly(['id', 'reporterUid', 'reporterName', 'targetType', 'targetId', 'targetOwnerId', 'targetPreview', 'category', 'description', 'evidenceUrls', 'status', 'createdAt', 'updatedAt'])
+        && tsNow();
+      allow update: if isAdmin()
+        && incoming().status in ['open', 'investigating', 'resolved', 'dismissed', 'appealed']
+        && (!('actionTaken' in incoming()) || incoming().actionTaken in ['none', 'warning', 'listing_hidden', 'review_hidden', 'verification_revoked', 'temporary_suspension'])
+        && isOptStr('moderatorNotes', 1200) && isOptStr('reviewedAtIso', 40)
+        && incoming().reviewedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && diffOnly(['status', 'actionTaken', 'moderatorNotes', 'reviewedBy', 'reviewedAtIso', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /trust_appeals/{appealId} {
+      allow get: if isSignedIn() && (resource == null || resource.data.appellantUid == request.auth.uid || isAdminCore());
+      allow list: if isSignedIn() && (resource.data.appellantUid == request.auth.uid || isAdminCore());
+      allow create: if isVerifiedUser() && isValidId(appealId)
+        && incoming().id == appealId
+        && incoming().appellantUid == request.auth.uid
+        && isStr(incoming().reason, 10, 1500)
+        && incoming().status == 'submitted'
+        && incoming().keys().hasOnly(['id', 'reportId', 'verificationRequestId', 'appellantUid', 'appellantName', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && tsNow();
+      allow update: if isAdmin()
+        && incoming().status in ['submitted', 'under_review', 'upheld', 'overturned']
+        && isOptStr('moderatorNotes', 1200) && isOptStr('reviewedAtIso', 40)
+        && incoming().reviewedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && diffOnly(['status', 'moderatorNotes', 'reviewedBy', 'reviewedAtIso', 'updatedAt']);
+      allow delete: if isAdmin();
+    }
+
+    match /trust_audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(logId)
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().entityType in ['verification', 'badge', 'review', 'report', 'appeal', 'wishlist']
+        && incoming().details is string && incoming().details.size() <= 1000
+        && incoming().createdAt == request.time
+        && incoming().keys().hasOnly(['id', 'actorUid', 'action', 'entityType', 'entityId', 'details', 'createdAt']);
+      allow update, delete: if false;
     }
 
   }

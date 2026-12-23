@@ -616,6 +616,16 @@ function AppRoutes() {
         }
       />
       <Route
+        path="/growth-radar"
+        element={
+          <AppShell>
+            <GrowthEngineRouteGuard>
+              <GrowthEnginePage />
+            </GrowthEngineRouteGuard>
+          </AppShell>
+        }
+      />
+      <Route
         path="/notifications/settings"
         element={
           <AppShell>

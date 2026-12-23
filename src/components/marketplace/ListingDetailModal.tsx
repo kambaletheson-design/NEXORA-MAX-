@@ -23,8 +23,11 @@ import {
 } from '../../../shared/marketplaceEngine';
 import { getCountryFlagEmoji } from '../../../shared/messagingEngine';
 import { formatCurrency } from '../../lib/format';
-import type { MarketplaceListing, SupportedCurrency } from '../../types/domain';
+import type { MarketplaceListing, SupportedCurrency, VerifiedSellerBadge } from '../../types/domain';
 import { SocialVideoPlayer } from '../social/SocialVideoPlayer';
+import { ProductReviewsPanel } from './ProductReviewsPanel';
+import { TrustBadge } from './TrustBadge';
+import type { TrustReportTarget } from './TrustReportModal';
 
 interface ListingDetailModalProps {
   listing: MarketplaceListing | null;
@@ -32,6 +35,10 @@ interface ListingDetailModalProps {
   isSaved: boolean;
   isOwn: boolean;
   fallbackCurrency: SupportedCurrency;
+  sellerBadge?: VerifiedSellerBadge | null;
+  currentUid?: string;
+  currentUserName?: string;
+  isAdmin?: boolean;
   onClose: () => void;
   onSelectListing: (listing: MarketplaceListing) => void;
   onToggleSave: (listing: MarketplaceListing) => void;
@@ -40,6 +47,7 @@ interface ListingDetailModalProps {
   onContactSeller?: (listing: MarketplaceListing) => void;
   onOpenSeller: (businessId: string) => void;
   onReport: (listing: MarketplaceListing) => void;
+  onReportTarget?: (target: TrustReportTarget) => void;
 }
 
 export function ListingDetailModal({
@@ -48,6 +56,10 @@ export function ListingDetailModal({
   isSaved,
   isOwn,
   fallbackCurrency,
+  sellerBadge,
+  currentUid,
+  currentUserName,
+  isAdmin = false,
   onClose,
   onSelectListing,
   onToggleSave,
@@ -56,6 +68,7 @@ export function ListingDetailModal({
   onContactSeller,
   onOpenSeller,
   onReport,
+  onReportTarget,
 }: ListingDetailModalProps) {
   const { t } = useTranslation();
   const [selectedMediaIdx, setSelectedMediaIdx] = useState(0);
@@ -195,17 +208,41 @@ export function ListingDetailModal({
               )}
 
               <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenSeller(listing.businessId);
-                  }}
-                  className="flex items-center gap-2 text-sm font-bold text-[#101B35] dark:text-white hover:text-[#079B87]"
-                >
-                  <Store className="w-4 h-4 text-[#079B87]" />
-                  <span>{listing.sellerName}</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSeller(listing.businessId);
+                    }}
+                    className="flex items-center gap-2 text-sm font-bold text-[#101B35] dark:text-white hover:text-[#079B87]"
+                  >
+                    <Store className="w-4 h-4 text-[#079B87]" />
+                    <span>{listing.sellerName}</span>
+                  </button>
+                  {!isOwn && onReportTarget && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onReportTarget({
+                          targetType: 'seller',
+                          targetId: listing.businessId,
+                          targetOwnerId: listing.ownerId,
+                          targetPreview: listing.sellerName,
+                          defaultCategory: 'suspected_fraud',
+                        })
+                      }
+                      className="text-[11px] font-semibold text-rose-600 hover:underline inline-flex items-center gap-1"
+                    >
+                      <Flag className="w-3 h-3" />
+                      {t('trust.reportSellerShort', { defaultValue: 'Report seller' })}
+                    </button>
+                  )}
+                </div>
+                <TrustBadge
+                  badge={sellerBadge}
+                  showUnverified
+                />
                 <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                   <MapPin className="w-3.5 h-3.5 shrink-0" />
                   <span>
@@ -305,6 +342,17 @@ export function ListingDetailModal({
               </div>
             </div>
           </div>
+
+          <ProductReviewsPanel
+            listing={listing}
+            currentUid={currentUid}
+            currentUserName={currentUserName}
+            isAdmin={isAdmin}
+            onReportReview={(target) => {
+              if (onReportTarget) onReportTarget(target);
+              else onReport(listing);
+            }}
+          />
 
           {recommended.length > 0 && (
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">

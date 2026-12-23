@@ -43,7 +43,20 @@ import {
   WhatsAppDispatchModal,
   type WhatsAppDispatchModalConfig,
 } from '../components/whatsapp/WhatsAppDispatchModal';
-import type { SocialBusinessProfile, SocialPost } from '../types/domain';
+import type {
+  MarketplaceWishlistItem,
+  SocialBusinessProfile,
+  SocialPost,
+  SupportedCurrency,
+  VerifiedSellerBadge,
+} from '../types/domain';
+import { TrustReportModal, type TrustReportTarget } from '../components/marketplace/TrustReportModal';
+import {
+  addToWishlist,
+  fetchUserWishlist,
+  fetchVerifiedSellerBadgesMap,
+  removeFromWishlist,
+} from '../services/marketplaceTrustService';
 import {
   computeRecommendedListings,
   DEFAULT_MARKETPLACE_CATEGORIES,
@@ -60,13 +73,11 @@ import {
   fetchSocialBusinessProfile,
   fetchSocialPostsFeed,
   fetchUserSocialEngagement,
-  submitSocialReport,
   toggleSocialFollow,
 } from '../services/nexoraSocialService';
 
 const MARKETPLACE_PAGE_SIZE = 20;
 const LISTINGS_BATCH_SIZE = 12;
-const SAVED_LISTINGS_STORAGE_KEY = 'nexora_saved_listing_ids_v1';
 
 const orderSchema = z.object({
   listingId: z.string().min(1),
@@ -92,6 +103,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
     pendingRecordIds,
     language,
     changeLanguage,
+    isAdmin,
   } = useAuth();
 
   type MarketplaceTab = 'feed' | 'videos' | 'listings' | 'orders' | 'seller' | 'sellers' | 'buyers' | 'saved';
@@ -138,15 +150,9 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
   const [nearbyNotice, setNearbyNotice] = useState('');
   const [listingsVisibleCount, setListingsVisibleCount] = useState(LISTINGS_BATCH_SIZE);
   const [categories, setCategories] = useState<CategoryLike[]>(DEFAULT_MARKETPLACE_CATEGORIES);
-  const [savedListingIds, setSavedListingIds] = useState<Set<string>>(() => {
-    try {
-      const raw = localStorage.getItem(SAVED_LISTINGS_STORAGE_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : []);
-    } catch {
-      return new Set();
-    }
-  });
+  const [savedListingIds, setSavedListingIds] = useState<Set<string>>(new Set());
+  const [wishlistItems, setWishlistItems] = useState<MarketplaceWishlistItem[]>([]);
+  const [verifiedBadges, setVerifiedBadges] = useState<Map<string, VerifiedSellerBadge>>(new Map());
   const [ordersPage, setOrdersPage] = useState(1);
   const [buyersPage, setBuyersPage] = useState(1);
   const [listingModalOpen, setListingModalOpen] = useState(false);
@@ -160,9 +166,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
   const [viewingSellerProfile, setViewingSellerProfile] = useState<SocialBusinessProfile | null>(null);
   const [sellerModalPosts, setSellerModalPosts] = useState<SocialPost[]>([]);
   const [followedSellerIds, setFollowedSellerIds] = useState<Set<string>>(new Set());
-  const [reportListingTarget, setReportListingTarget] = useState<MarketplaceListing | null>(null);
-  const [reportReason, setReportReason] = useState<'fraud' | 'spam' | 'inappropriate' | 'misinformation'>('fraud');
-  const [reportDetails, setReportDetails] = useState('');
+  const [trustReportTarget, setTrustReportTarget] = useState<TrustReportTarget | null>(null);
   const [toastMsg, setToastMsg] = useState('');
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -180,12 +184,34 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
 
   useEffect(() => {
     if (!user?.uid) {
+      // Clear private user state immediately on logout so shared devices never leak data.
       setFollowedSellerIds(new Set());
+      setSavedListingIds(new Set());
+      setWishlistItems([]);
+      setVerifiedBadges(new Map());
       return;
     }
+    let active = true;
     void fetchUserSocialEngagement(user.uid)
-      .then((res) => setFollowedSellerIds(res.followedBusinessIds))
+      .then((res) => {
+        if (active) setFollowedSellerIds(res.followedBusinessIds);
+      })
       .catch(() => undefined);
+    void fetchUserWishlist(user.uid)
+      .then((items) => {
+        if (!active) return;
+        setWishlistItems(items);
+        setSavedListingIds(new Set(items.map((i) => i.listingId)));
+      })
+      .catch(() => undefined);
+    void fetchVerifiedSellerBadgesMap()
+      .then((map) => {
+        if (active) setVerifiedBadges(map);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
   }, [user?.uid]);
 
   const openSellerProfileModal = async (
@@ -298,22 +324,40 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
   };
 
   const toggleSaveListing = (item: MarketplaceListing) => {
+    if (!user?.uid) {
+      showToast(t('trust.signInToSaveWishlist', { defaultValue: 'Sign in to save items to your private wishlist.' }));
+      return;
+    }
+    const wasSaved = savedListingIds.has(item.id);
     setSavedListingIds((prev) => {
       const next = new Set(prev);
-      if (next.has(item.id)) {
-        next.delete(item.id);
-        showToast('Removed from saved listings.');
-      } else {
-        next.add(item.id);
-        showToast('Saved to your bookmarks.');
-      }
-      try {
-        localStorage.setItem(SAVED_LISTINGS_STORAGE_KEY, JSON.stringify(Array.from(next)));
-      } catch {
-        // Ignore storage quota errors
-      }
+      if (wasSaved) next.delete(item.id);
+      else next.add(item.id);
       return next;
     });
+    if (wasSaved) {
+      setWishlistItems((prev) => prev.filter((w) => w.listingId !== item.id));
+      void removeFromWishlist(user.uid, item.id)
+        .then(() => showToast(t('trust.wishlistRemoved', { defaultValue: 'Removed from your private wishlist.' })))
+        .catch((err) => {
+          setSavedListingIds((prev) => new Set(prev).add(item.id));
+          setPageError(getFriendlyErrorMessage(err));
+        });
+    } else {
+      void addToWishlist(user.uid, item)
+        .then((saved) => {
+          setWishlistItems((prev) => [saved, ...prev.filter((w) => w.listingId !== item.id)]);
+          showToast(t('trust.wishlistSaved', { defaultValue: 'Saved to your private wishlist.' }));
+        })
+        .catch((err) => {
+          setSavedListingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(item.id);
+            return next;
+          });
+          setPageError(getFriendlyErrorMessage(err));
+        });
+    }
   };
 
   const handleShareListing = async (item: MarketplaceListing) => {
@@ -331,30 +375,6 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
       }
     } catch {
       // User dismissed native share sheet
-    }
-  };
-
-  const handleSubmitListingReport = async () => {
-    if (!reportListingTarget || !user) return;
-    setBusy(true);
-    try {
-      await submitSocialReport({
-        reporterUid: user.uid,
-        reporterName: activeBusiness?.name || user.displayName || 'Buyer',
-        targetType: 'listing',
-        targetId: reportListingTarget.id,
-        targetOwnerId: reportListingTarget.ownerId,
-        targetPreview: reportListingTarget.title,
-        reason: reportReason,
-        details: reportDetails.trim() || undefined,
-      });
-      setReportListingTarget(null);
-      setReportDetails('');
-      showToast('Report submitted for moderation review.');
-    } catch (err) {
-      setPageError(getFriendlyErrorMessage(err));
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -904,7 +924,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
             }`}
           >
             <Bookmark className="w-3.5 h-3.5" />
-            Saved{socialCounts.saved > 0 ? ` (${fmtNum(socialCounts.saved)})` : ''}
+            Saved{(socialCounts.saved + savedListingIds.size) > 0 ? ` (${fmtNum(socialCounts.saved + savedListingIds.size)})` : ''}
           </button>
           <button
             type="button"
@@ -949,6 +969,72 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
           </div>
         )}
       </div>
+
+      {/* Private Firestore Wishlist Products (shown above saved feed posts) */}
+      {tab === 'saved' && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[#101B35] dark:text-white">
+              {t('trust.wishlistTitle', { defaultValue: 'My Private Product Wishlist' })} ({fmtNum(savedListingIds.size)})
+            </h3>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              {t('trust.wishlistPrivateNote', { defaultValue: 'Only visible to your account' })}
+            </span>
+          </div>
+          {savedListingIds.size === 0 ? (
+            <div className="p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+              {t('trust.wishlistEmpty', { defaultValue: 'Save products from the Listings tab to keep them synced across your devices.' })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {marketplaceListings
+                .filter((l) => savedListingIds.has(l.id))
+                .map((l) => (
+                  <ListingCard
+                    key={`wish_${l.id}`}
+                    listing={l}
+                    isOwn={l.ownerId === user?.uid}
+                    isSaved
+                    fallbackCurrency={activeBusiness?.currency || 'USD'}
+                    sellerBadge={verifiedBadges.get(l.businessId) || null}
+                    onView={setDetailListing}
+                    onToggleSave={toggleSaveListing}
+                    onShare={(item) => void handleShareListing(item)}
+                    onOrder={openOrderForListing}
+                    onOpenSeller={(bizId) => void openSellerProfileModal(bizId, l.sellerName)}
+                  />
+                ))}
+              {wishlistItems
+                .filter((w) => !marketplaceListings.some((l) => l.id === w.listingId))
+                .map((w) => (
+                  <div
+                    key={w.id}
+                    className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2"
+                  >
+                    <div className="text-xs font-bold text-[#101B35] dark:text-white truncate">
+                      {w.titleSnapshot}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono-tabular">
+                      {w.unitPriceSnapshot !== undefined
+                        ? fmtMoney(w.unitPriceSnapshot, (w.currencySnapshot as SupportedCurrency) || 'USD')
+                        : 'Saved product'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => user?.uid && void removeFromWishlist(user.uid, w.listingId).then(() => {
+                        setWishlistItems((p) => p.filter((x) => x.id !== w.id));
+                        setSavedListingIds((p) => { const n = new Set(p); n.delete(w.listingId); return n; });
+                      })}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-rose-600"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Business Social Marketplace Feed (always mounted cleanly when social tab is active) */}
       <div className={isSocialTab ? '' : 'hidden'}>
@@ -1089,6 +1175,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                     isOwn={l.ownerId === user?.uid}
                     isSaved={savedListingIds.has(l.id)}
                     fallbackCurrency={activeBusiness?.currency || 'USD'}
+                    sellerBadge={verifiedBadges.get(l.businessId) || null}
                     onView={setDetailListing}
                     onToggleSave={toggleSaveListing}
                     onShare={(item) => void handleShareListing(item)}
@@ -1097,11 +1184,15 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                     onEdit={openEditListing}
                     onToggleStatus={(item) => void handleToggleListing(item)}
                     onDelete={(item) => setDeleteTarget({ kind: 'listing', item })}
-                    onReport={(item) => {
-                      setReportListingTarget(item);
-                      setReportReason('fraud');
-                      setReportDetails('');
-                    }}
+                    onReport={(item) =>
+                      setTrustReportTarget({
+                        targetType: 'product',
+                        targetId: item.id,
+                        targetOwnerId: item.ownerId,
+                        targetPreview: item.title,
+                        defaultCategory: 'suspected_fraud',
+                      })
+                    }
                   />
                 ))}
               </div>
@@ -1131,6 +1222,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
                         isOwn={rec.ownerId === user?.uid}
                         isSaved={savedListingIds.has(rec.id)}
                         fallbackCurrency={activeBusiness?.currency || 'USD'}
+                        sellerBadge={verifiedBadges.get(rec.businessId) || null}
                         onView={setDetailListing}
                         onToggleSave={toggleSaveListing}
                         onShare={(item) => void handleShareListing(item)}
@@ -1418,6 +1510,10 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
         isSaved={detailListing ? savedListingIds.has(detailListing.id) : false}
         isOwn={Boolean(detailListing && detailListing.ownerId === user?.uid)}
         fallbackCurrency={activeBusiness?.currency || 'USD'}
+        sellerBadge={detailListing ? verifiedBadges.get(detailListing.businessId) || null : null}
+        currentUid={user?.uid}
+        currentUserName={activeBusiness?.name || user?.displayName || user?.email || 'Buyer'}
+        isAdmin={isAdmin}
         onClose={() => setDetailListing(null)}
         onSelectListing={setDetailListing}
         onToggleSave={toggleSaveListing}
@@ -1443,9 +1539,16 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
         }}
         onReport={(item) => {
           setDetailListing(null);
-          setReportListingTarget(item);
-          setReportReason('fraud');
-          setReportDetails('');
+          setTrustReportTarget({
+            targetType: 'product',
+            targetId: item.id,
+            targetOwnerId: item.ownerId,
+            targetPreview: item.title,
+            defaultCategory: 'suspected_fraud',
+          });
+        }}
+        onReportTarget={(target) => {
+          setTrustReportTarget(target);
         }}
       />
 
@@ -1481,56 +1584,13 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
         />
       )}
 
-      {reportListingTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-[#101B35] dark:text-white">Report Listing</h3>
-              <button type="button" onClick={() => setReportListingTarget(null)} className="p-1 text-slate-400">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              {reportListingTarget.title}
-            </p>
-            <select
-              value={reportReason}
-              onChange={(e) => setReportReason(e.target.value as typeof reportReason)}
-              className="w-full min-h-[42px] px-3 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-            >
-              <option value="fraud">{t('uiLabels.reportFraud')}</option>
-              <option value="spam">{t('uiLabels.reportSpam')}</option>
-              <option value="inappropriate">{t('uiLabels.reportInappropriate')}</option>
-              <option value="misinformation">{t('uiLabels.reportMisinformation')}</option>
-            </select>
-            <textarea
-              value={reportDetails}
-              onChange={(e) => setReportDetails(e.target.value)}
-              rows={3}
-              maxLength={500}
-              placeholder="Optional details for our moderation team..."
-              className="w-full p-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setReportListingTarget(null)}
-                className="min-h-[40px] px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleSubmitListingReport()}
-                className="min-h-[40px] px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-50"
-              >
-                Submit Report
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <TrustReportModal
+        target={trustReportTarget}
+        reporterUid={user?.uid}
+        reporterName={activeBusiness?.name || user?.displayName || 'Marketplace Member'}
+        onClose={() => setTrustReportTarget(null)}
+        onSubmitted={(msg) => showToast(msg)}
+      />
 
       {/* New Order Modal */}
       {orderModalOpen && (

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { z } from 'zod';
 import {
   buildAiTimeGreetingInstruction,
   isPureGreetingMessage,
@@ -7900,6 +7901,217 @@ export function createApiApp(options?: CreateApiAppOptions): Express {
         ok: false,
         errorCode: 'INTERNAL_ERROR',
         error: 'Unable to load My Business Brain right now.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // NEXORA GROWTH RADAR — Grounded AI Business Advisor
+  // ---------------------------------------------------------------------------
+  const growthRadarRequestSchema = z.object({
+    businessId: z.string().trim().min(1).max(160),
+    question: z.string().trim().min(1).max(1400),
+    language: z.string().trim().max(16).optional(),
+    mode: z.enum(['advisor', 'morning_briefing', 'evening_briefing']).optional(),
+    history: z
+      .array(
+        z.object({
+          role: z.enum(['user', 'assistant']),
+          text: z.string().max(4000),
+        }),
+      )
+      .max(10)
+      .optional(),
+    radarContext: z.record(z.string(), z.unknown()).optional(),
+  });
+
+  app.post('/api/ai/growth-radar', async (req: Request, res: Response) => {
+    const reqStart = Date.now();
+    try {
+      const verifyAiToken = options?.aiDeps?.verifyToken ?? verifyFirebaseIdToken;
+      const verifyAiBusiness = options?.aiDeps?.verifyBusinessAccess ?? verifyBusinessMemberPermission;
+      const generateAiContent = options?.aiDeps?.generateContent ?? runGeminiGenerateContent;
+
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        res.status(401).json({
+          ok: false,
+          errorCode: 'AUTH_REQUIRED',
+          error: 'Authentication required to access NEXORA GROWTH RADAR AI.',
+        });
+        return;
+      }
+
+      const idToken = authHeader.slice(7).trim();
+      const decoded = await verifyAiToken(idToken);
+      if (!decoded) {
+        res.status(401).json({
+          ok: false,
+          errorCode: 'AUTH_INVALID',
+          error: 'Invalid or expired authentication token.',
+        });
+        return;
+      }
+      if (decoded.disabled) {
+        res.status(403).json({
+          ok: false,
+          errorCode: 'ACCOUNT_DISABLED',
+          error: 'Account has been disabled.',
+        });
+        return;
+      }
+      if (!decoded.emailVerified) {
+        res.status(403).json({
+          ok: false,
+          errorCode: 'EMAIL_NOT_VERIFIED',
+          error: 'Verified email address required to use NEXORA GROWTH RADAR AI.',
+        });
+        return;
+      }
+
+      const parsed = growthRadarRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          ok: false,
+          errorCode: 'AI_INVALID_REQUEST',
+          error: 'Valid businessId and question are required.',
+        });
+        return;
+      }
+
+      const { businessId, question, mode = 'advisor', history = [], radarContext } = parsed.data;
+      const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
+      const firestoreBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        firebaseConfig.projectId,
+      )}/databases/${dbId}`;
+
+      const access = await verifyAiBusiness(
+        firestoreBase,
+        idToken,
+        decoded.uid,
+        businessId,
+        'ai',
+      );
+      if (access.ok === false) {
+        res.status(access.status).json({
+          ok: false,
+          errorCode: 'BUSINESS_ACCESS_DENIED',
+          error: access.error,
+        });
+        return;
+      }
+
+      const rawLang = String(parsed.data.language || '').trim().toLowerCase().slice(0, 2);
+      const langCode = rawLang && rawLang in LANGUAGE_NAMES ? rawLang : 'en';
+      const targetLanguage = LANGUAGE_NAMES[langCode] || 'English';
+
+      const hasCustomGenerator = Boolean(options?.aiDeps?.generateContent);
+      const configuredKey = getResolvedGeminiApiKey();
+      if (!configuredKey && !hasCustomGenerator) {
+        res.status(503).json({
+          ok: false,
+          errorCode: 'AI_NOT_CONFIGURED',
+          error: 'Gemini AI is not configured on this server right now.',
+        });
+        return;
+      }
+
+      const sanitizedContext = radarContext
+        ? JSON.stringify(radarContext).slice(0, 14_000)
+        : '{}';
+
+      const historyBlock = history
+        .slice(-6)
+        .map((m: { role: 'user' | 'assistant'; text: string }) => `${m.role === 'user' ? 'User' : 'Advisor'}: ${m.text.slice(0, 1000)}`)
+        .join('\n');
+
+      const modeInstructions =
+        mode === 'morning_briefing'
+          ? 'Deliver a crisp, structured morning business briefing covering yesterday’s verified performance, stock alerts, overdue/upcoming debts, and today’s top 3 priorities.'
+          : mode === 'evening_briefing'
+            ? 'Deliver a crisp, structured evening wrap-up covering today’s verified sales, expenses, profit status (only if reliable), notable changes, and tomorrow’s checklist.'
+            : 'Answer the business owner’s question thoroughly, clearly, and practically based strictly on their verified Growth Radar data.';
+
+      const systemInstruction = [
+        'You are NEXORA GROWTH RADAR, the AI Business Advisor inside NEXORAMAX.',
+        `Respond naturally in ${targetLanguage}. Support clear Markdown (headings, bullet lists, compact tables when helpful).`,
+        'Use relevant Unicode emojis naturally in greetings, insights, and recommendations — keep financial figures and formal tables clean without excessive emojis.',
+        modeInstructions,
+        'GROUNDING & HONESTY RULES (MANDATORY):',
+        '1. Use ONLY the verified business snapshot JSON provided. NEVER invent sales, expenses, profits, scores, product names, customer names, or growth forecasts.',
+        '2. If costReliability is "missing" or currentNetProfit is null, DO NOT invent or estimate a net profit number — state plainly that buying cost prices are missing.',
+        '3. Clearly distinguish **Verified Data** (actual recorded numbers) from **AI Estimate / Recommendation** (strategic ideas, velocity-based stock cover, or hypotheses).',
+        '4. Explain WHY each recommendation matters and give concrete, practical next steps inside NEXORAMAX (e.g., Inventory, Sales, Expenses, Debts, CRM).',
+        '5. SECURITY & SAFETY: You are an advisor only. NEVER execute or claim to have executed any financial transaction, payment, refund, debt settlement, or stock edit. Always remind the user to confirm actions directly inside the relevant module.',
+        '6. If data is sparse or missing, state honestly what records are needed instead of calling the business healthy.',
+      ].join('\n');
+
+      const userPrompt = [
+        'VERIFIED GROWTH RADAR SNAPSHOT (JSON):',
+        sanitizedContext,
+        historyBlock ? `\nRECENT CONVERSATION:\n${historyBlock}` : '',
+        `\nUSER REQUEST:\n${question}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      try {
+        const aiResult = await generateAiContent(
+          {
+            model: 'gemini-4-hydrogen',
+            contents: userPrompt,
+            config: {
+              systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          },
+          { totalBudgetMs: computeRemainingAiBudget(reqStart) },
+        );
+
+        const reply = String(aiResult.text || '').trim();
+        if (!reply) {
+          res.status(502).json({
+            ok: false,
+            errorCode: 'AI_UNAVAILABLE',
+            error: 'Gemini returned an empty response. Please try again.',
+          });
+          return;
+        }
+
+        const modelVersion =
+          'modelVersion' in aiResult && aiResult.modelVersion
+            ? String(aiResult.modelVersion)
+            : 'gemini-4-hydrogen';
+
+        res.json({
+          ok: true,
+          reply,
+          model: modelVersion,
+          mode,
+          advisoryOnly: true,
+        });
+      } catch (aiErr) {
+        const formatted = formatGeminiErrorResponse(aiErr, langCode);
+        const status =
+          formatted.errorCode === 'AI_RATE_LIMIT'
+            ? 429
+            : formatted.errorCode === 'AI_NOT_CONFIGURED'
+              ? 503
+              : formatted.errorCode === 'AI_TIMEOUT'
+                ? 504
+                : 502;
+        res.status(status).json({
+          ok: false,
+          errorCode: formatted.errorCode,
+          error: formatted.message,
+        });
+      }
+    } catch (err) {
+      console.error('Growth Radar AI Error:', err);
+      res.status(500).json({
+        ok: false,
+        errorCode: 'INTERNAL_ERROR',
+        error: 'Unable to process Growth Radar AI request right now.',
       });
     }
   });

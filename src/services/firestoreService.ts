@@ -3976,3 +3976,40 @@ export function subscribeMyReferrals(
     },
   );
 }
+
+/**
+ * Records significant NEXORA GROWTH RADAR actions (recommendation opened,
+ * briefing schedule changed, AI advisory generated) in the business-isolated
+ * immutable `audit_logs` collection using the existing allowed `ai_report` entityType.
+ */
+export async function logGrowthRadarAction(params: {
+  businessId: string;
+  ownerId: string;
+  actorUid: string;
+  action:
+    | 'GROWTH_RADAR_RECOMMENDATION_OPENED'
+    | 'GROWTH_RADAR_BRIEFING_PREFS_UPDATED'
+    | 'GROWTH_RADAR_AI_ADVISOR_QUERIED'
+    | 'GROWTH_RADAR_BRIEFING_NOTIFIED';
+  entityId?: string;
+  details: string;
+}): Promise<void> {
+  if (!params.businessId || !params.ownerId || !params.actorUid) return;
+  const logId = generateEntityId('log');
+  try {
+    await setDoc(doc(db, 'audit_logs', logId), {
+      id: logId,
+      businessId: params.businessId,
+      ownerId: params.ownerId,
+      actorUid: params.actorUid,
+      action: params.action,
+      entityType: 'ai_report',
+      entityId: clampStr(params.entityId || 'growth_radar', 120),
+      details: clampStr(params.details, 500),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking audit write — never break user workflow
+  }
+}
+

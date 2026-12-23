@@ -35,6 +35,7 @@ import type {
   SocialPost,
 } from '../../types/domain';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { SellerVerificationPanel } from './SellerVerificationPanel';
 
 interface SellerDashboardPanelProps {
   listings: MarketplaceListing[];
@@ -253,6 +254,8 @@ export function SellerDashboardPanel({
           )}
         </button>
       </div>
+
+      <SellerVerificationPanel />
 
       {/* My Products & Availability */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">

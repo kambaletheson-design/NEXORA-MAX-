@@ -171,6 +171,24 @@ service firebase.storage {
       allow delete: if isVerifiedOwner(uid);
     }
 
+    // Private seller verification documents (owner + authorized reviewer only — never public)
+    match /verification_documents/{uid}/{requestId}/{fileName} {
+      allow read: if isVerifiedOwner(uid)
+        || (isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email == 'nexora.apphp@gmail.com');
+      allow create, update: if isVerifiedOwner(uid)
+        && requestId.size() >= 3
+        && requestId.size() <= 128
+        && fileName.size() >= 3
+        && fileName.size() <= 120
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType in ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+      allow delete: if isVerifiedOwner(uid)
+        || (isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email == 'nexora.apphp@gmail.com');
+    }
+
     // Deny all other Storage paths by default
     match /{allPaths=**} {
       allow read, write: if false;

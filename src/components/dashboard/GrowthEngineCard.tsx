@@ -96,7 +96,7 @@ export function GrowthEngineCard() {
 
   return (
     <section
-      aria-label={t('growthEngine.title')}
+      aria-label={t('growthRadar.title')}
       className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-[0_2px_10px_rgba(16,27,53,0.04)]"
     >
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -107,10 +107,10 @@ export function GrowthEngineCard() {
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-display font-bold tracking-tight text-[#101B35] dark:text-white leading-tight">
-                {t('growthEngine.title')}
+                {t('growthRadar.title')}
               </h2>
               <span className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                {t('growthEngine.subtitle')}
+                {t('growthRadar.subtitle')}
               </span>
             </div>
           </div>
@@ -144,10 +144,10 @@ export function GrowthEngineCard() {
 
           <button
             type="button"
-            onClick={() => navigate('/growth-engine')}
+            onClick={() => navigate('/growth-radar')}
             className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#079B87] hover:bg-[#068271] text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 shadow-xs active:scale-[0.98] transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#079B87]/40"
           >
-            <span>{t('growthEngine.ctaButton')}</span>
+            <span>{t('growthRadar.ctaButton')}</span>
             <ArrowRight className="w-4 h-4 shrink-0" />
           </button>
         </div>

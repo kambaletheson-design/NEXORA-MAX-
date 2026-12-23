@@ -1228,6 +1228,155 @@ export interface SellerReview {
   updatedAt?: unknown;
 }
 
+export type VerificationEntityType = 'individual' | 'business';
+export type VerificationStatus = 'pending' | 'verified' | 'rejected' | 'expired';
+export type VerificationDocumentType =
+  | 'national_id'
+  | 'passport'
+  | 'business_registration'
+  | 'tax_certificate'
+  | 'trade_license'
+  | 'address_proof';
+
+export interface SellerVerificationDocument {
+  type: VerificationDocumentType;
+  fileName: string;
+  storagePath: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAtIso: string;
+}
+
+export interface SellerVerificationRequest {
+  id: string;
+  businessId: string;
+  businessName: string;
+  ownerId: string;
+  entityType: VerificationEntityType;
+  legalName: string;
+  country: string;
+  city?: string;
+  phone: string;
+  registrationNumber?: string;
+  taxId?: string;
+  documents: SellerVerificationDocument[];
+  status: VerificationStatus;
+  submittedAtIso: string;
+  reviewedBy?: string;
+  reviewedAtIso?: string;
+  reviewNotes?: string;
+  expiresAtIso?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface VerifiedSellerBadge {
+  businessId: string;
+  ownerId: string;
+  businessName: string;
+  entityType: VerificationEntityType;
+  country: string;
+  status: VerificationStatus;
+  verifiedAtIso?: string;
+  expiresAtIso?: string;
+  verifiedBy?: string;
+  updatedAt?: unknown;
+}
+
+export interface ProductReview {
+  id: string;
+  listingId: string;
+  businessId: string;
+  sellerOwnerId: string;
+  reviewerUid: string;
+  reviewerName: string;
+  rating: number;
+  comment: string;
+  orderId?: string;
+  verifiedPurchase: boolean;
+  sellerResponse?: string;
+  sellerRespondedAtIso?: string;
+  moderationStatus: 'active' | 'hidden';
+  moderationNotes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MarketplaceWishlistItem {
+  id: string;
+  userId: string;
+  listingId: string;
+  businessId: string;
+  titleSnapshot: string;
+  currencySnapshot?: string;
+  unitPriceSnapshot?: number;
+  thumbnailSnapshot?: string;
+  createdAt?: unknown;
+}
+
+export type TrustReportTargetType = 'seller' | 'product' | 'account' | 'review';
+export type TrustReportCategory =
+  | 'suspected_fraud'
+  | 'counterfeit_goods'
+  | 'misleading_description'
+  | 'suspicious_behavior'
+  | 'harassment'
+  | 'fake_review'
+  | 'other';
+export type TrustReportStatus = 'open' | 'investigating' | 'resolved' | 'dismissed' | 'appealed';
+export type TrustModerationAction =
+  | 'none'
+  | 'warning'
+  | 'listing_hidden'
+  | 'review_hidden'
+  | 'verification_revoked'
+  | 'temporary_suspension';
+
+export interface TrustReport {
+  id: string;
+  reporterUid: string;
+  reporterName: string;
+  targetType: TrustReportTargetType;
+  targetId: string;
+  targetOwnerId?: string;
+  targetPreview: string;
+  category: TrustReportCategory;
+  description: string;
+  evidenceUrls?: string[];
+  status: TrustReportStatus;
+  actionTaken?: TrustModerationAction;
+  moderatorNotes?: string;
+  reviewedBy?: string;
+  reviewedAtIso?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TrustAppeal {
+  id: string;
+  reportId?: string;
+  verificationRequestId?: string;
+  appellantUid: string;
+  appellantName: string;
+  reason: string;
+  status: 'submitted' | 'under_review' | 'upheld' | 'overturned';
+  moderatorNotes?: string;
+  reviewedBy?: string;
+  reviewedAtIso?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TrustAuditLog {
+  id: string;
+  actorUid: string;
+  action: string;
+  entityType: 'verification' | 'badge' | 'review' | 'report' | 'appeal' | 'wishlist';
+  entityId: string;
+  details: string;
+  createdAt?: unknown;
+}
+
 export interface MarketplaceOrder {
   id: string;
   businessId: string;

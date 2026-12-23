@@ -20,13 +20,15 @@ import {
 } from '../../../shared/marketplaceEngine';
 import { getCountryFlagEmoji } from '../../../shared/messagingEngine';
 import { formatCurrency } from '../../lib/format';
-import type { MarketplaceListing, SupportedCurrency } from '../../types/domain';
+import type { MarketplaceListing, SupportedCurrency, VerifiedSellerBadge } from '../../types/domain';
+import { TrustBadge } from './TrustBadge';
 
 interface ListingCardProps {
   listing: MarketplaceListing;
   isOwn: boolean;
   isSaved: boolean;
   fallbackCurrency: SupportedCurrency;
+  sellerBadge?: VerifiedSellerBadge | null;
   onView: (listing: MarketplaceListing) => void;
   onToggleSave: (listing: MarketplaceListing) => void;
   onShare: (listing: MarketplaceListing) => void;
@@ -50,6 +52,7 @@ export function ListingCard({
   isOwn,
   isSaved,
   fallbackCurrency,
+  sellerBadge,
   onView,
   onToggleSave,
   onShare,
@@ -151,6 +154,7 @@ export function ListingCard({
               </span>
             )}
           </button>
+          {sellerBadge && <TrustBadge badge={sellerBadge} compact />}
           <div className="flex items-center justify-between gap-2 min-w-0">
             <span className="flex items-center gap-1 min-w-0 truncate">
               <MapPin className="w-3 h-3 shrink-0" />
