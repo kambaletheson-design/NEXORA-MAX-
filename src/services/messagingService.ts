@@ -140,6 +140,10 @@ export async function syncMessagingProfilePresence(params: {
   role: UserRole;
   businessName?: string;
   country?: string;
+  city?: string;
+  industry?: string;
+  services?: string;
+  accountType?: 'business' | 'individual';
   isOnline: boolean;
 }): Promise<void> {
   if (!params.uid || !auth.currentUser || auth.currentUser.uid !== params.uid) return;
@@ -161,6 +165,12 @@ export async function syncMessagingProfilePresence(params: {
     if (params.photoUrl?.trim()) coreFields.photoUrl = clampStr(params.photoUrl, 1200);
     if (params.businessName?.trim()) coreFields.businessName = clampStr(params.businessName, 140);
     if (params.country?.trim()) coreFields.country = clampStr(params.country, 80);
+    if (params.city?.trim()) coreFields.city = clampStr(params.city, 80);
+    if (params.industry?.trim()) coreFields.industry = clampStr(params.industry, 80);
+    if (params.services?.trim()) coreFields.services = clampStr(params.services, 200);
+    if (params.accountType === 'business' || params.accountType === 'individual') {
+      coreFields.accountType = params.accountType;
+    }
 
     if (!existing.exists()) {
       await setDoc(profileRef, {
@@ -178,6 +188,7 @@ export async function syncMessagingProfilePresence(params: {
 
 export function subscribeMessagingProfiles(
   onData: (profiles: MessagingProfile[]) => void,
+  onError?: (error: unknown) => void,
 ): Unsubscribe {
   return onSnapshot(
     query(collection(db, 'messaging_profiles'), limit(250)),
@@ -190,6 +201,7 @@ export function subscribeMessagingProfiles(
     },
     (error) => {
       logDevWarn('Firestore read fallback for messaging_profiles', error);
+      onError?.(error);
     },
   );
 }
@@ -197,6 +209,7 @@ export function subscribeMessagingProfiles(
 export function subscribeDirectConversations(
   uid: string,
   onData: (conversations: DirectConversation[]) => void,
+  onError?: (error: unknown) => void,
 ): Unsubscribe {
   return onSnapshot(
     query(
@@ -211,6 +224,7 @@ export function subscribeDirectConversations(
     },
     (error) => {
       logDevWarn('Firestore read fallback for direct_conversations', error);
+      onError?.(error);
     },
   );
 }
@@ -235,6 +249,7 @@ export function subscribeGroupMemberships(
 export function subscribeBusinessGroup(
   groupId: string,
   onData: (group: BusinessGroup | null) => void,
+  onError?: (error: unknown) => void,
 ): Unsubscribe {
   return onSnapshot(
     doc(db, 'business_groups', groupId),
@@ -243,6 +258,7 @@ export function subscribeBusinessGroup(
     },
     (error) => {
       logDevWarn(`Firestore read fallback for business_groups/${groupId}`, error);
+      onError?.(error);
     },
   );
 }
@@ -269,38 +285,56 @@ export function subscribeBusinessGroupMembers(
 
 export function subscribeConversationMessages(
   conversationId: string,
-  onData: (messages: ChatMessage[]) => void,
+  onData: (messages: ChatMessage[], meta?: { hasMore: boolean }) => void,
+  options?: {
+    limitCount?: number;
+    onError?: (error: unknown) => void;
+  },
 ): Unsubscribe {
+  const pageLimit = Math.max(20, Math.min(options?.limitCount ?? 100, 500));
   return onSnapshot(
     query(
       collection(db, 'direct_conversations', conversationId, 'messages'),
-      orderBy('createdAtIso', 'asc'),
-      limit(300),
+      orderBy('createdAtIso', 'desc'),
+      limit(pageLimit),
     ),
     (snap) => {
-      onData(snap.docs.map((d) => d.data() as ChatMessage));
+      const list = snap.docs
+        .map((d) => d.data() as ChatMessage)
+        .reverse();
+      onData(list, { hasMore: snap.docs.length >= pageLimit });
     },
     (error) => {
       logDevWarn(`Firestore read fallback for direct messages ${conversationId}`, error);
+      options?.onError?.(error);
     },
   );
 }
 
 export function subscribeGroupMessages(
   groupId: string,
-  onData: (messages: ChatMessage[]) => void,
+  onData: (messages: ChatMessage[], meta?: { hasMore: boolean }) => void,
+  options?: {
+    limitCount?: number;
+    onError?: (error: unknown) => void;
+  },
 ): Unsubscribe {
+  const pageLimit = Math.max(20, Math.min(options?.limitCount ?? 100, 500));
   return onSnapshot(
     query(
       collection(db, 'business_groups', groupId, 'messages'),
-      orderBy('createdAtIso', 'asc'),
-      limit(300),
+      orderBy('createdAtIso', 'desc'),
+      limit(pageLimit),
     ),
     (snap) => {
-      onData(snap.docs.map((d) => d.data() as ChatMessage));
+      const list = snap.docs
+        .map((d) => d.data() as ChatMessage)
+        .reverse();
+      onData(list, { hasMore: snap.docs.length >= pageLimit });
     },
     (error) => {
       logDevWarn(`Firestore read fallback for group messages ${groupId}`, error);
+      options?.onError?.(error);
     },
   );
 }

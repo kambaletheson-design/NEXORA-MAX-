@@ -3091,6 +3091,10 @@ export interface MessagingProfile {
   businessName?: string;
   tagline?: string;
   country?: string;
+  city?: string;
+  industry?: string;
+  services?: string;
+  accountType?: 'business' | 'individual';
   followerCount?: number;
   isOnline: boolean;
   lastSeenAtIso: string;

@@ -18,6 +18,7 @@ import {
   deriveListingAvailability,
   isSafeHttpUrl,
 } from '../../../shared/marketplaceEngine';
+import { getCountryFlagEmoji } from '../../../shared/messagingEngine';
 import { formatCurrency } from '../../lib/format';
 import type { MarketplaceListing, SupportedCurrency } from '../../types/domain';
 
@@ -153,7 +154,10 @@ export function ListingCard({
           <div className="flex items-center justify-between gap-2 min-w-0">
             <span className="flex items-center gap-1 min-w-0 truncate">
               <MapPin className="w-3 h-3 shrink-0" />
-              <span className="truncate">{locationText || 'Global'}</span>
+              <span className="truncate">
+                {listing.originCountry ? `${getCountryFlagEmoji(listing.originCountry)} ` : ''}
+                {locationText || 'Global'}
+              </span>
             </span>
             <span className="shrink-0 font-mono-tabular">
               Qty {listing.availableQty}

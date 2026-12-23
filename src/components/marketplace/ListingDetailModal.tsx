@@ -21,6 +21,7 @@ import {
   deriveListingAvailability,
   isSafeHttpUrl,
 } from '../../../shared/marketplaceEngine';
+import { getCountryFlagEmoji } from '../../../shared/messagingEngine';
 import { formatCurrency } from '../../lib/format';
 import type { MarketplaceListing, SupportedCurrency } from '../../types/domain';
 import { SocialVideoPlayer } from '../social/SocialVideoPlayer';
@@ -36,6 +37,7 @@ interface ListingDetailModalProps {
   onToggleSave: (listing: MarketplaceListing) => void;
   onShare: (listing: MarketplaceListing) => void;
   onOrder: (listing: MarketplaceListing) => void;
+  onContactSeller?: (listing: MarketplaceListing) => void;
   onOpenSeller: (businessId: string) => void;
   onReport: (listing: MarketplaceListing) => void;
 }
@@ -51,6 +53,7 @@ export function ListingDetailModal({
   onToggleSave,
   onShare,
   onOrder,
+  onContactSeller,
   onOpenSeller,
   onReport,
 }: ListingDetailModalProps) {
@@ -204,12 +207,25 @@ export function ListingDetailModal({
                   <span>{listing.sellerName}</span>
                 </button>
                 <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  <MapPin className="w-3.5 h-3.5" />
-                  <span>{locationText || 'Global'}</span>
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {listing.originCountry ? `${getCountryFlagEmoji(listing.originCountry)} ` : ''}
+                    {locationText || 'Global'}
+                  </span>
                 </div>
 
-                {(waUrl || telUrl || mailUrl) && (
+                {(!isOwn && onContactSeller && listing.ownerId) || waUrl || telUrl || mailUrl ? (
                   <div className="flex flex-wrap gap-2 pt-1">
+                    {!isOwn && onContactSeller && listing.ownerId && (
+                      <button
+                        type="button"
+                        onClick={() => onContactSeller(listing)}
+                        className="min-h-[40px] px-3.5 rounded-lg bg-[#101B35] hover:bg-[#19294d] dark:bg-[#079B87] dark:hover:bg-[#068271] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>{t('marketplace.contactViaConnectBtn', { defaultValue: 'Message on NEXORA CONNECT' })}</span>
+                      </button>
+                    )}
                     {waUrl && (
                       <a
                         href={waUrl}
@@ -237,7 +253,14 @@ export function ListingDetailModal({
                       </a>
                     )}
                   </div>
-                )}
+                ) : null}
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+                  {t('marketplace.tradeDisclaimer', {
+                    defaultValue:
+                      'Prices and stock are provided directly by the seller. Payment settlement and cross-border shipping are coordinated between buyer and seller unless an external provider is configured.',
+                  })}
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">

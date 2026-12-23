@@ -51,6 +51,10 @@ import {
   type CategoryLike,
   type MarketplaceSortOption,
 } from '../../shared/marketplaceEngine';
+import {
+  buildNexoraConnectUrl,
+  getCountryFlagEmoji,
+} from '../../shared/messagingEngine';
 import { fetchActiveMarketplaceCategories } from '../services/marketplaceService';
 import {
   fetchSocialBusinessProfile,
@@ -124,6 +128,8 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
   const [sectorFilter, setSectorFilter] = useState<'all' | 'agricultural' | 'wholesale' | 'industrial'>('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [countryFilter, setCountryFilter] = useState('all');
+  const [cityFilter, setCityFilter] = useState('');
+  const [currencyFilter, setCurrencyFilter] = useState('all');
   const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'in_stock' | 'low_stock' | 'out_of_stock' | 'made_to_order'>('all');
   const [minPriceFilter, setMinPriceFilter] = useState('');
   const [maxPriceFilter, setMaxPriceFilter] = useState('');
@@ -370,6 +376,14 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [marketplaceListings]);
 
+  const availableCurrencies = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of marketplaceListings) {
+      if (l.currency?.trim()) set.add(l.currency.trim().toUpperCase());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [marketplaceListings]);
+
   const filteredListings = useMemo(() => {
     const minP = minPriceFilter.trim() !== '' ? Number(minPriceFilter) : null;
     const maxP = maxPriceFilter.trim() !== '' ? Number(maxPriceFilter) : null;
@@ -377,6 +391,8 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
       search,
       category: categoryFilter,
       country: countryFilter,
+      city: cityFilter,
+      currency: currencyFilter,
       listingType: sectorFilter,
       availability: availabilityFilter,
       minPrice: minP !== null && Number.isFinite(minP) ? minP : null,
@@ -389,6 +405,8 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
     search,
     categoryFilter,
     countryFilter,
+    cityFilter,
+    currencyFilter,
     sectorFilter,
     availabilityFilter,
     minPriceFilter,
@@ -414,7 +432,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
 
   useEffect(() => {
     setListingsVisibleCount(LISTINGS_BATCH_SIZE);
-  }, [search, categoryFilter, countryFilter, sectorFilter, availabilityFilter, minPriceFilter, maxPriceFilter, sortOption]);
+  }, [search, categoryFilter, countryFilter, cityFilter, currencyFilter, sectorFilter, availabilityFilter, minPriceFilter, maxPriceFilter, sortOption]);
 
   const activeListings = useMemo(
     () => marketplaceListings.filter((l) => l.status === 'active' && l.moderationStatus !== 'removed'),
@@ -949,7 +967,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
       ) : tab === 'listings' ? (
         <div className="space-y-5">
           {/* Global Discovery Filters */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-2.5">
             <select
               aria-label="Filter by category"
               value={categoryFilter}
@@ -969,10 +987,31 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
               onChange={(e) => setCountryFilter(e.target.value)}
               className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
             >
-              <option value="all">All Countries</option>
+              <option value="all">🌍 All Countries</option>
               {availableCountries.map((c) => (
                 <option key={c} value={c}>
-                  {c}
+                  {getCountryFlagEmoji(c)} {c}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              aria-label="Filter by city"
+              value={cityFilter}
+              onChange={(e) => setCityFilter(e.target.value)}
+              placeholder={t('marketplace.cityFilterPlaceholder', { defaultValue: 'City / Location' })}
+              className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
+            />
+            <select
+              aria-label="Filter by currency"
+              value={currencyFilter}
+              onChange={(e) => setCurrencyFilter(e.target.value)}
+              className="min-h-[42px] px-3 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950"
+            >
+              <option value="all">All Currencies</option>
+              {availableCurrencies.map((cur) => (
+                <option key={cur} value={cur}>
+                  {cur}
                 </option>
               ))}
             </select>
@@ -1019,7 +1058,7 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
             <button
               type="button"
               onClick={handleToggleNearby}
-              className={`min-h-[42px] px-3 text-xs font-semibold rounded-lg border inline-flex items-center justify-center gap-1.5 transition-colors sm:col-span-2 lg:col-span-6 ${
+              className={`min-h-[42px] px-3 text-xs font-semibold rounded-lg border inline-flex items-center justify-center gap-1.5 transition-colors sm:col-span-2 lg:col-span-8 ${
                 nearbyActive
                   ? 'border-[#079B87] bg-[#079B87]/10 text-[#079B87]'
                   : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:border-[#079B87]/60'
@@ -1386,6 +1425,16 @@ export function MarketplacePage({ standalone = false }: { standalone?: boolean }
         onOrder={(item) => {
           setDetailListing(null);
           openOrderForListing(item);
+        }}
+        onContactSeller={(item) => {
+          setDetailListing(null);
+          navigate(
+            buildNexoraConnectUrl({
+              from: 'marketplace',
+              dm: item.ownerId,
+              product: item.title,
+            }),
+          );
         }}
         onOpenSeller={(sellerBizId) => {
           const fallbackName = detailListing?.sellerName || 'Seller';

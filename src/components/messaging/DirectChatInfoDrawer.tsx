@@ -11,7 +11,11 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { formatLastSeenLabel } from '../../../shared/messagingEngine';
+import {
+  formatLastSeenLabel,
+  getCountryDialCodeLabel,
+  getCountryFlagEmoji,
+} from '../../../shared/messagingEngine';
 import type {
   ChatMessage,
   DirectConversationParticipantSnapshot,
@@ -91,6 +95,11 @@ export function DirectChatInfoDrawer({
   const roleKey = liveProfile?.role || peer.role;
   const businessName = liveProfile?.businessName || peer.businessName;
   const country = liveProfile?.country;
+  const city = liveProfile?.city;
+  const industry = liveProfile?.industry;
+  const services = liveProfile?.services;
+  const countryFlag = country ? getCountryFlagEmoji(country) : '';
+  const dialCode = country ? getCountryDialCodeLabel(country) : '';
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/55 flex justify-end" onClick={onClose}>
@@ -150,14 +159,21 @@ export function DirectChatInfoDrawer({
           </div>
 
           {/* Profile Details */}
-          {(businessName || roleKey || country) && (
+          {(businessName || roleKey || country || city || industry || services) && (
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 divide-y divide-slate-200/70 dark:divide-slate-800">
               {businessName && (
                 <div className="px-4 py-3 flex items-center gap-3 text-sm">
                   <Building2 className="w-4 h-4 text-[#079B87] shrink-0" />
-                  <span className="text-slate-800 dark:text-slate-100 font-medium truncate">
-                    {businessName}
-                  </span>
+                  <div className="min-w-0">
+                    <div className="text-slate-800 dark:text-slate-100 font-medium truncate">
+                      {businessName}
+                    </div>
+                    {industry && (
+                      <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {industry}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
               {roleKey && (
@@ -168,10 +184,19 @@ export function DirectChatInfoDrawer({
                   </span>
                 </div>
               )}
-              {country && (
+              {(country || city) && (
                 <div className="px-4 py-3 flex items-center gap-3 text-sm">
                   <Globe className="w-4 h-4 text-[#079B87] shrink-0" />
-                  <span className="text-slate-600 dark:text-slate-300">{country}</span>
+                  <span className="text-slate-600 dark:text-slate-300">
+                    {[city, country ? `${countryFlag} ${country}${dialCode ? ` (${dialCode})` : ''}` : '']
+                      .filter(Boolean)
+                      .join(', ')}
+                  </span>
+                </div>
+              )}
+              {services && (
+                <div className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {services}
                 </div>
               )}
             </div>

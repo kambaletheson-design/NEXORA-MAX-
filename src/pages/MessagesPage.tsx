@@ -63,6 +63,8 @@ import {
   formatChatDateKey,
   formatLastSeenLabel,
   formatMessagePreviewText,
+  getCountryDialCodeLabel,
+  getCountryFlagEmoji,
   isBlockPairActive,
   isUserEffectivelyOnline,
   mergeChatMessagesWithPending,
@@ -72,6 +74,7 @@ import {
   parseShipmentRefFromSearchParams,
   resolveMessageDeliveryStatus,
   resolveNexoraConnectBackRoute,
+  resolveProfileAccountType,
   validateChatAttachmentFile,
 } from '../../shared/messagingEngine';
 import { isLikelyNetworkFailure } from '../../shared/offlineSyncEngine';
@@ -253,11 +256,18 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   });
   const [activeThread, setActiveThread] = useState<ActiveThread>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [directoryCountryFilter, setDirectoryCountryFilter] = useState('all');
+  const [directoryAccountFilter, setDirectoryAccountFilter] = useState<'all' | 'business' | 'individual'>('all');
   const [showBlockedList, setShowBlockedList] = useState(false);
 
   // Thread real-time data
   const [serverMessages, setServerMessages] = useState<ChatMessage[]>([]);
   const [pendingMessages, setPendingMessages] = useState<ChatMessage[]>([]);
+  const [threadStatus, setThreadStatus] = useState<'idle' | 'loading' | 'ready' | 'access_denied' | 'error'>('idle');
+  const [threadErrorMsg, setThreadErrorMsg] = useState('');
+  const [threadRetryTick, setThreadRetryTick] = useState(0);
+  const [messageLimit, setMessageLimit] = useState(100);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [activeGroupDoc, setActiveGroupDoc] = useState<BusinessGroup | null>(null);
   const [activeGroupMembers, setActiveGroupMembers] = useState<BusinessGroupMember[]>([]);
   const [activeGroupInvites, setActiveGroupInvites] = useState<GroupInvite[]>([]);
@@ -339,6 +349,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     }
     if (fromSource === 'track') return t('nexoraConnect.backToTrackingBtn');
     if (fromSource === 'hub') return t('serviceHub.backToHubBtn');
+    if (fromSource === 'marketplace') return t('nav.marketplace', { defaultValue: 'Marketplace' });
     return activeBusiness ? t('nav.dashboard') : t('serviceHub.backToHubBtn');
   }, [fromSource, activeBusiness, t]);
 
@@ -399,7 +410,7 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     }
   }, [myUid, searchParams, directConversations]);
 
-  // Subscribe to active thread messages
+  // Subscribe to active thread messages (await parent conversation existence before reading subcollection)
   useEffect(() => {
     setServerMessages([]);
     setPendingMessages([]);
@@ -411,26 +422,130 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     setDirectInfoOpen(false);
     setShowScrollToBottom(false);
     setNewMessagesBelowCount(0);
+    setHasMoreMessages(false);
+    setThreadErrorMsg('');
     isNearBottomRef.current = true;
 
-    if (!activeThread || !myUid) return;
-
-    if (activeThread.kind === 'direct') {
-      const unsubMsgs = subscribeConversationMessages(activeThread.conversationId, setServerMessages);
-      return () => unsubMsgs();
+    if (!activeThread || !myUid) {
+      setThreadStatus('idle');
+      return;
     }
 
-    const unsubGroup = subscribeBusinessGroup(activeThread.groupId, setActiveGroupDoc);
-    const unsubMembers = subscribeBusinessGroupMembers(activeThread.groupId, setActiveGroupMembers);
-    const unsubMsgs = subscribeGroupMessages(activeThread.groupId, setServerMessages);
-    const unsubInvites = subscribeGroupPendingInvites(activeThread.groupId, setActiveGroupInvites);
-    return () => {
-      unsubGroup();
-      unsubMembers();
-      unsubMsgs();
-      unsubInvites();
+    let cancelled = false;
+    let unsubMsgs: (() => void) | null = null;
+    let unsubGroup: (() => void) | null = null;
+    let unsubMembers: (() => void) | null = null;
+    let unsubInvites: (() => void) | null = null;
+
+    const handleSubError = (err: unknown) => {
+      if (cancelled) return;
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'permission-denied') {
+        setThreadStatus('access_denied');
+        setThreadErrorMsg(
+          t('messages.accessDeniedBody', {
+            defaultValue: 'You do not have permission to view this conversation. Only authorized participants can access these messages.',
+          }),
+        );
+      } else {
+        setThreadStatus('error');
+        setThreadErrorMsg(getFriendlyErrorMessage(err));
+      }
     };
-  }, [activeThread, myUid]);
+
+    if (activeThread.kind === 'direct') {
+      const convId = activeThread.conversationId;
+      const parts = convId.split('__');
+      const isParticipantInConvId = parts.length === 2 && parts.includes(myUid) && parts[0] !== parts[1];
+      if (!isParticipantInConvId) {
+        setThreadStatus('access_denied');
+        setThreadErrorMsg(
+          t('messages.accessDeniedBody', {
+            defaultValue: 'You do not have permission to view this conversation. Only authorized participants can access these messages.',
+          }),
+        );
+        return;
+      }
+
+      const startDirectSub = () => {
+        if (cancelled) return;
+        unsubMsgs = subscribeConversationMessages(
+          convId,
+          (msgs, meta) => {
+            if (cancelled) return;
+            setServerMessages(msgs);
+            setHasMoreMessages(Boolean(meta?.hasMore));
+            setThreadStatus('ready');
+          },
+          {
+            limitCount: messageLimit,
+            onError: handleSubError,
+          },
+        );
+      };
+
+      const alreadyKnown = directConversations.some((c) => c.id === convId);
+      if (alreadyKnown || !isOnline) {
+        setThreadStatus('loading');
+        startDirectSub();
+      } else {
+        setThreadStatus('loading');
+        const peerProfileLive = profileMap.get(activeThread.peerUid);
+        void ensureDirectConversation({
+          myProfile: mySnapshot,
+          peerProfile: {
+            uid: activeThread.peerUid,
+            displayName: peerProfileLive?.displayName || 'NEXORA User',
+            photoUrl: peerProfileLive?.photoUrl,
+            businessName: peerProfileLive?.businessName,
+            role: peerProfileLive?.role,
+          },
+        })
+          .then(() => {
+            startDirectSub();
+          })
+          .catch((err) => {
+            if (cancelled) return;
+            if (isLikelyNetworkFailure(err)) {
+              startDirectSub();
+              return;
+            }
+            handleSubError(err);
+          });
+      }
+
+      return () => {
+        cancelled = true;
+        unsubMsgs?.();
+      };
+    }
+
+    setThreadStatus('loading');
+    unsubGroup = subscribeBusinessGroup(activeThread.groupId, setActiveGroupDoc, handleSubError);
+    unsubMembers = subscribeBusinessGroupMembers(activeThread.groupId, setActiveGroupMembers);
+    unsubMsgs = subscribeGroupMessages(
+      activeThread.groupId,
+      (msgs, meta) => {
+        if (cancelled) return;
+        setServerMessages(msgs);
+        setHasMoreMessages(Boolean(meta?.hasMore));
+        setThreadStatus('ready');
+      },
+      {
+        limitCount: messageLimit,
+        onError: handleSubError,
+      },
+    );
+    unsubInvites = subscribeGroupPendingInvites(activeThread.groupId, setActiveGroupInvites);
+    return () => {
+      cancelled = true;
+      unsubGroup?.();
+      unsubMembers?.();
+      unsubMsgs?.();
+      unsubInvites?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeThread?.kind, activeThread?.kind === 'direct' ? activeThread.conversationId : activeThread?.groupId, myUid, messageLimit, threadRetryTick]);
 
   // Load IndexedDB outbox items across all conversations & pending messages for active thread
   const revokePendingObjectUrls = useCallback((urls: string[]) => {
@@ -674,14 +789,24 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
     });
   }, [groupsWithOutbox, searchQuery]);
 
+  const availableDirectoryCountries = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of messagingProfiles) {
+      if (p.uid !== myUid && p.country?.trim()) set.add(p.country.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [messagingProfiles, myUid]);
+
   const filteredContacts = useMemo(
     () =>
       filterDirectoryProfilesForSearch(messagingProfiles, {
         currentUid: myUid,
         queryText: searchQuery,
         blocks: messagingBlocks,
+        countryFilter: directoryCountryFilter,
+        accountTypeFilter: directoryAccountFilter,
       }),
-    [messagingProfiles, myUid, searchQuery, messagingBlocks],
+    [messagingProfiles, myUid, searchQuery, messagingBlocks, directoryCountryFilter, directoryAccountFilter],
   );
 
   const myBlockedList = useMemo(
@@ -705,24 +830,9 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   const openDirectChatWithUser = async (target: MessagingProfile | DirectConversationParticipantSnapshot) => {
     if (!myUid || target.uid === myUid) return;
     const convId = buildDirectConversationId(myUid, target.uid);
+    setMessageLimit(100);
     setActiveThread({ kind: 'direct', conversationId: convId, peerUid: target.uid });
     syncThreadParams({ chat: convId });
-    try {
-      await ensureDirectConversation({
-        myProfile: mySnapshot,
-        peerProfile: {
-          uid: target.uid,
-          displayName: target.displayName,
-          photoUrl: target.photoUrl,
-          businessName: target.businessName,
-          role: target.role,
-        },
-      });
-    } catch (err) {
-      if (isOnline && !isLikelyNetworkFailure(err)) {
-        showToast(getFriendlyErrorMessage(err), 'error');
-      }
-    }
   };
 
   useEffect(() => {
@@ -747,16 +857,32 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
   );
 
   const dmParamUid = searchParams.get('dm')?.trim() || '';
+  const productParamTitle = searchParams.get('product')?.trim() || '';
   const handledDmRef = useRef<string>('');
   useEffect(() => {
     if (!myUid || !dmParamUid || dmParamUid === myUid) return;
     if (handledDmRef.current === dmParamUid) return;
+    handledDmRef.current = dmParamUid;
+    if (productParamTitle) {
+      setDraftText((cur) =>
+        cur.trim()
+          ? cur
+          : t('messages.marketplaceInquiryPrefill', {
+              product: productParamTitle,
+              defaultValue: `Hello, I am interested in "${productParamTitle}" on NEXORA MARKET. Is it currently available?`,
+            }),
+      );
+    }
     const peer = profileMap.get(dmParamUid);
     if (peer) {
-      handledDmRef.current = dmParamUid;
       void openDirectChatWithUser(peer);
+    } else {
+      const convId = buildDirectConversationId(myUid, dmParamUid);
+      setMessageLimit(100);
+      setActiveThread({ kind: 'direct', conversationId: convId, peerUid: dmParamUid });
+      syncThreadParams({ chat: convId });
     }
-  }, [myUid, dmParamUid, profileMap]);
+  }, [myUid, dmParamUid, productParamTitle, profileMap]);
 
   const handleConnectToggle = async (target: MessagingProfile) => {
     if (!myUid || target.uid === myUid) return;
@@ -1685,6 +1811,48 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                   </div>
                 )}
 
+                {/* Global Discovery Filters */}
+                <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2 bg-slate-50/60 dark:bg-slate-950/50">
+                  <div className="flex items-center gap-1.5">
+                    {(['all', 'business', 'individual'] as const).map((kind) => {
+                      const active = directoryAccountFilter === kind;
+                      return (
+                        <button
+                          key={kind}
+                          type="button"
+                          onClick={() => setDirectoryAccountFilter(kind)}
+                          className={`flex-1 min-h-[32px] px-2 rounded-lg text-[11px] font-semibold transition-colors ${
+                            active
+                              ? 'bg-[#101B35] text-white dark:bg-[#079B87]'
+                              : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {kind === 'all'
+                            ? t('common.all', { defaultValue: 'All' })
+                            : kind === 'business'
+                              ? t('connect.businessesFilter', { defaultValue: 'Businesses' })
+                              : t('connect.individualsFilter', { defaultValue: 'Individuals' })}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {availableDirectoryCountries.length > 0 && (
+                    <select
+                      aria-label={t('connect.filterByCountry', { defaultValue: 'Filter by country' })}
+                      value={directoryCountryFilter}
+                      onChange={(e) => setDirectoryCountryFilter(e.target.value)}
+                      className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    >
+                      <option value="all">{t('connect.allCountries', { defaultValue: '🌍 All countries' })}</option>
+                      {availableDirectoryCountries.map((country) => (
+                        <option key={country} value={country}>
+                          {getCountryFlagEmoji(country)} {country}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
                 {filteredContacts.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-500">
                     {t('messages.noUsersFound')}
@@ -1694,6 +1862,9 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                     const online = isUserEffectivelyOnline(prof.isOnline, prof.lastSeenAtIso);
                     const rel = resolveConnectionRelationship(connectRequests, myUid, prof.uid);
                     const isFollowingPeer = followedTargetIds.has(prof.uid);
+                    const accountKind = resolveProfileAccountType(prof);
+                    const countryFlag = prof.country ? getCountryFlagEmoji(prof.country) : '';
+                    const dialCode = prof.country ? getCountryDialCodeLabel(prof.country) : '';
                     const connectBusy =
                       connectActionId === (rel.request?.id || prof.uid);
                     return (
@@ -1709,13 +1880,32 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                           >
                             <AvatarBox name={prof.displayName} photoUrl={prof.photoUrl} online={online} />
                             <div className="min-w-0">
-                              <div className="text-sm font-semibold text-[#101B35] dark:text-white truncate">
-                                {prof.displayName}
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-sm font-semibold text-[#101B35] dark:text-white truncate">
+                                  {prof.displayName}
+                                </span>
+                                <span
+                                  className={`shrink-0 px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide ${
+                                    accountKind === 'business'
+                                      ? 'bg-teal-50 text-[#079B87] dark:bg-teal-950/50 dark:text-teal-300'
+                                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {accountKind === 'business'
+                                    ? t('connect.businessBadge', { defaultValue: 'Biz' })
+                                    : t('connect.individualBadge', { defaultValue: 'User' })}
+                                </span>
                               </div>
                               <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                                {prof.businessName || t(`roles.${prof.role}`)}
-                                {prof.country ? ` · ${prof.country}` : ''}
+                                {prof.businessName || prof.industry || t(`roles.${prof.role}`)}
+                                {prof.city ? ` · ${prof.city}` : ''}
+                                {prof.country ? ` · ${countryFlag} ${prof.country}${dialCode ? ` (${dialCode})` : ''}` : ''}
                               </div>
+                              {prof.services && (
+                                <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate mt-0.5">
+                                  {prof.services}
+                                </div>
+                              )}
                             </div>
                           </button>
                           <button
@@ -1985,12 +2175,76 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                   onScroll={handleMessagesScroll}
                   className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-4 py-3.5 space-y-2.5 bg-[#EDF2F7]/75 dark:bg-slate-950/80"
                 >
-                  {mergedMessages.length === 0 ? (
+                  {threadStatus === 'access_denied' ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center max-w-sm mx-auto px-4 space-y-3">
+                      <div className="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 flex items-center justify-center text-rose-600 dark:text-rose-400">
+                        <AlertCircle className="w-6 h-6" />
+                      </div>
+                      <h3 className="text-sm font-bold text-[#101B35] dark:text-white">
+                        {t('messages.accessDeniedTitle', { defaultValue: 'Access Restricted' })}
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {threadErrorMsg || t('messages.accessDeniedBody', { defaultValue: 'You do not have permission to view this conversation.' })}
+                      </p>
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setThreadRetryTick((n) => n + 1)}
+                          className="min-h-[38px] px-4 rounded-lg bg-[#079B87] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>{t('common.retry', { defaultValue: 'Retry' })}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveThread(null);
+                            syncThreadParams({});
+                          }}
+                          className="min-h-[38px] px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+                        >
+                          {t('messages.backToList')}
+                        </button>
+                      </div>
+                    </div>
+                  ) : threadStatus === 'error' ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center max-w-sm mx-auto px-4 space-y-3">
+                      <AlertCircle className="w-7 h-7 text-amber-500" />
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {threadErrorMsg || t('common.errorOccurred')}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setThreadRetryTick((n) => n + 1)}
+                        className="min-h-[38px] px-4 rounded-lg bg-[#079B87] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{t('common.retry', { defaultValue: 'Retry' })}</span>
+                      </button>
+                    </div>
+                  ) : threadStatus === 'loading' && mergedMessages.length === 0 ? (
+                    <div className="h-full flex items-center justify-center gap-2 text-xs text-slate-500">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#079B87]" />
+                      <span>{t('common.loading')}</span>
+                    </div>
+                  ) : mergedMessages.length === 0 ? (
                     <div className="h-full flex items-center justify-center text-center text-xs text-slate-500 dark:text-slate-400 px-4">
                       {t('messages.noMessagesInThread')}
                     </div>
                   ) : (
-                    mergedMessages.map((msg, idx) => {
+                    <>
+                      {hasMoreMessages && (
+                        <div className="flex justify-center pb-2">
+                          <button
+                            type="button"
+                            onClick={() => setMessageLimit((n) => Math.min(n + 100, 500))}
+                            className="min-h-[34px] px-4 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-[#079B87] hover:bg-slate-50 dark:hover:bg-slate-800"
+                          >
+                            {t('messages.loadEarlierMessages', { defaultValue: 'Load earlier messages' })}
+                          </button>
+                        </div>
+                      )}
+                      {mergedMessages.map((msg, idx) => {
                       const isMine = msg.senderUid === myUid;
                       const mediaSrc = msg.mediaUrl || msg.localObjectUrl;
                       const canDelete =
@@ -2337,7 +2591,8 @@ export function MessagesPage({ standalone = false }: { standalone?: boolean }) {
                           </div>
                         </div>
                       );
-                    })
+                    })}
+                    </>
                   )}
                   <div ref={messagesEndRef} />
                 </div>

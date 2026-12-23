@@ -386,17 +386,40 @@ export interface SearchableMessagingProfile {
   businessName?: string;
   role?: string;
   country?: string;
+  city?: string;
+  industry?: string;
+  services?: string;
+  accountType?: 'business' | 'individual';
+}
+
+export interface DirectorySearchOptions {
+  currentUid: string;
+  queryText: string;
+  blocks?: Array<{ blockerUid: string; blockedUid: string }>;
+  countryFilter?: string;
+  roleFilter?: string;
+  accountTypeFilter?: 'all' | 'business' | 'individual';
+}
+
+export function resolveProfileAccountType(profile: Pick<SearchableMessagingProfile, 'accountType' | 'businessName' | 'role'>): 'business' | 'individual' {
+  if (profile.accountType === 'business' || profile.accountType === 'individual') {
+    return profile.accountType;
+  }
+  if (profile.businessName && profile.businessName.trim().length > 0) return 'business';
+  if (profile.role === 'business_owner' || profile.role === 'supplier' || profile.role === 'logistics_manager') {
+    return 'business';
+  }
+  return 'individual';
 }
 
 export function filterDirectoryProfilesForSearch<T extends SearchableMessagingProfile>(
   profiles: T[],
-  options: {
-    currentUid: string;
-    queryText: string;
-    blocks?: Array<{ blockerUid: string; blockedUid: string }>;
-  },
+  options: DirectorySearchOptions,
 ): T[] {
   const q = (options.queryText || '').trim().toLowerCase();
+  const countryFilter = (options.countryFilter || '').trim().toLowerCase();
+  const roleFilter = (options.roleFilter || '').trim().toLowerCase();
+  const accountTypeFilter = options.accountTypeFilter || 'all';
   const blockedSet = new Set<string>();
   for (const blk of options.blocks || []) {
     if (blk.blockerUid === options.currentUid) blockedSet.add(blk.blockedUid);
@@ -406,10 +429,67 @@ export function filterDirectoryProfilesForSearch<T extends SearchableMessagingPr
   return profiles.filter((p) => {
     if (!p.uid || p.uid === options.currentUid) return false;
     if (blockedSet.has(p.uid)) return false;
+    if (countryFilter && countryFilter !== 'all' && (p.country || '').trim().toLowerCase() !== countryFilter) {
+      return false;
+    }
+    if (roleFilter && roleFilter !== 'all' && (p.role || '').trim().toLowerCase() !== roleFilter) {
+      return false;
+    }
+    if (accountTypeFilter !== 'all' && resolveProfileAccountType(p) !== accountTypeFilter) {
+      return false;
+    }
     if (!q) return true;
-    const hay = `${p.displayName || ''} ${p.businessName || ''} ${p.role || ''} ${p.country || ''}`.toLowerCase();
+    const hay = `${p.displayName || ''} ${p.businessName || ''} ${p.role || ''} ${p.country || ''} ${p.city || ''} ${p.industry || ''} ${p.services || ''}`.toLowerCase();
     return hay.includes(q);
   });
+}
+
+const COUNTRY_META_MAP: Record<string, { flag: string; dialCode: string }> = {
+  tanzania: { flag: '🇹🇿', dialCode: '+255' },
+  kenya: { flag: '🇰🇪', dialCode: '+254' },
+  uganda: { flag: '🇺🇬', dialCode: '+256' },
+  rwanda: { flag: '🇷🇼', dialCode: '+250' },
+  burundi: { flag: '🇧🇮', dialCode: '+257' },
+  'dr congo': { flag: '🇨🇩', dialCode: '+243' },
+  'democratic republic of the congo': { flag: '🇨🇩', dialCode: '+243' },
+  zambia: { flag: '🇿🇲', dialCode: '+260' },
+  malawi: { flag: '🇲🇼', dialCode: '+265' },
+  ethiopia: { flag: '🇪🇹', dialCode: '+251' },
+  nigeria: { flag: '🇳🇬', dialCode: '+234' },
+  ghana: { flag: '🇬🇭', dialCode: '+233' },
+  'south africa': { flag: '🇿🇦', dialCode: '+27' },
+  egypt: { flag: '🇪🇬', dialCode: '+20' },
+  morocco: { flag: '🇲🇦', dialCode: '+212' },
+  'united arab emirates': { flag: '🇦🇪', dialCode: '+971' },
+  uae: { flag: '🇦🇪', dialCode: '+971' },
+  'saudi arabia': { flag: '🇸🇦', dialCode: '+966' },
+  'united states': { flag: '🇺🇸', dialCode: '+1' },
+  usa: { flag: '🇺🇸', dialCode: '+1' },
+  canada: { flag: '🇨🇦', dialCode: '+1' },
+  'united kingdom': { flag: '🇬🇧', dialCode: '+44' },
+  uk: { flag: '🇬🇧', dialCode: '+44' },
+  france: { flag: '🇫🇷', dialCode: '+33' },
+  germany: { flag: '🇩🇪', dialCode: '+49' },
+  spain: { flag: '🇪🇸', dialCode: '+34' },
+  italy: { flag: '🇮🇹', dialCode: '+39' },
+  portugal: { flag: '🇵🇹', dialCode: '+351' },
+  switzerland: { flag: '🇨🇭', dialCode: '+41' },
+  brazil: { flag: '🇧🇷', dialCode: '+55' },
+  mexico: { flag: '🇲🇽', dialCode: '+52' },
+  india: { flag: '🇮🇳', dialCode: '+91' },
+  china: { flag: '🇨🇳', dialCode: '+86' },
+  japan: { flag: '🇯🇵', dialCode: '+81' },
+  australia: { flag: '🇦🇺', dialCode: '+61' },
+};
+
+export function getCountryFlagEmoji(country?: string): string {
+  const key = (country || '').trim().toLowerCase();
+  return COUNTRY_META_MAP[key]?.flag || '🌍';
+}
+
+export function getCountryDialCodeLabel(country?: string): string {
+  const key = (country || '').trim().toLowerCase();
+  return COUNTRY_META_MAP[key]?.dialCode || '';
 }
 
 export type ChatMessageContentType = 'text' | 'image' | 'document' | 'voice' | 'video';
@@ -769,10 +849,11 @@ export function buildMessagingFcmNotification(params: {
   };
 }
 
-export type NexoraConnectSource = 'biashara' | 'hub' | 'track' | 'driver' | 'logistics';
+export type NexoraConnectSource = 'biashara' | 'hub' | 'track' | 'driver' | 'logistics' | 'marketplace';
 
 export interface BuildNexoraConnectUrlOptions {
   from?: NexoraConnectSource;
+  dm?: string;
   chat?: string;
   group?: string;
   tab?: 'chats' | 'groups' | 'invites' | 'contacts';
@@ -783,6 +864,7 @@ export interface BuildNexoraConnectUrlOptions {
   businessId?: string;
   businessName?: string;
   status?: string;
+  product?: string;
 }
 
 export function buildNexoraConnectUrl(options?: BuildNexoraConnectUrlOptions): string {
@@ -790,6 +872,7 @@ export function buildNexoraConnectUrl(options?: BuildNexoraConnectUrlOptions): s
   const params = new URLSearchParams();
   if (options.from) params.set('from', options.from);
   if (options.tab) params.set('tab', options.tab);
+  if (options.dm?.trim()) params.set('dm', options.dm.trim());
   if (options.group?.trim()) params.set('group', options.group.trim());
   if (options.chat?.trim()) params.set('chat', options.chat.trim());
   if (options.shipment?.trim()) params.set('shipment', options.shipment.trim().toUpperCase());
@@ -799,6 +882,7 @@ export function buildNexoraConnectUrl(options?: BuildNexoraConnectUrlOptions): s
   if (options.businessId?.trim()) params.set('businessId', options.businessId.trim());
   if (options.businessName?.trim()) params.set('businessName', options.businessName.trim().slice(0, 100));
   if (options.status?.trim()) params.set('status', options.status.trim().slice(0, 60));
+  if (options.product?.trim()) params.set('product', options.product.trim().slice(0, 120));
 
   const qs = params.toString();
   return qs ? `/messages?${qs}` : '/messages';
@@ -806,7 +890,7 @@ export function buildNexoraConnectUrl(options?: BuildNexoraConnectUrlOptions): s
 
 export function normalizeNexoraConnectSource(raw?: string | null): NexoraConnectSource | null {
   const val = (raw || '').trim().toLowerCase();
-  if (val === 'biashara' || val === 'hub' || val === 'track' || val === 'driver' || val === 'logistics') {
+  if (val === 'biashara' || val === 'hub' || val === 'track' || val === 'driver' || val === 'logistics' || val === 'marketplace') {
     return val;
   }
   return null;

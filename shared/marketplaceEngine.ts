@@ -120,6 +120,7 @@ export interface MarketplaceFilterParams {
   category?: string;
   country?: string;
   city?: string;
+  currency?: string;
   listingType?: 'all' | 'agricultural' | 'wholesale' | 'industrial';
   availability?: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock' | 'made_to_order';
   minPrice?: number | null;
@@ -158,6 +159,7 @@ export function filterAndSortListings<T extends ListingFilterable>(
   const cat = (params.category || '').trim().toLowerCase();
   const country = (params.country || '').trim().toLowerCase();
   const city = (params.city || '').trim().toLowerCase();
+  const currency = (params.currency || '').trim().toUpperCase();
   const minP = typeof params.minPrice === 'number' && Number.isFinite(params.minPrice) ? params.minPrice : null;
   const maxP = typeof params.maxPrice === 'number' && Number.isFinite(params.maxPrice) ? params.maxPrice : null;
 
@@ -179,6 +181,10 @@ export function filterAndSortListings<T extends ListingFilterable>(
     }
 
     if (city && !((item.city || '').toLowerCase().includes(city))) {
+      return false;
+    }
+
+    if (currency && currency !== 'ALL' && (item.currency || '').trim().toUpperCase() !== currency) {
       return false;
     }
 

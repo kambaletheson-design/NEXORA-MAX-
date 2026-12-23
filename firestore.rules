@@ -1816,16 +1816,24 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow create: if isVerifiedUser() && isOwner(userId) && isValidId(userId)
         && incoming().keys().hasAll(['uid', 'displayName', 'displayNameLower', 'role', 'isOnline', 'lastSeenAtIso', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['uid', 'displayName', 'displayNameLower', 'photoUrl', 'role', 'businessName', 'tagline', 'followerCount', 'country', 'isOnline', 'lastSeenAtIso', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'displayName', 'displayNameLower', 'photoUrl', 'role', 'businessName', 'tagline', 'followerCount', 'country', 'city', 'industry', 'services', 'accountType', 'isOnline', 'lastSeenAtIso', 'createdAt', 'updatedAt'])
         && incoming().uid == userId
         && incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 120
+        && (!('city' in incoming()) || (incoming().city is string && incoming().city.size() <= 80))
+        && (!('industry' in incoming()) || (incoming().industry is string && incoming().industry.size() <= 80))
+        && (!('services' in incoming()) || (incoming().services is string && incoming().services.size() <= 200))
+        && (!('accountType' in incoming()) || incoming().accountType in ['business', 'individual'])
         && (!('followerCount' in incoming()) || (incoming().followerCount is int && incoming().followerCount == 0))
         && tsNow();
       allow update: if isVerifiedUser() && (
         (
           isOwner(userId) && incoming().uid == existing().uid && incoming().updatedAt == request.time
           && (!('tagline' in incoming()) || (incoming().tagline is string && incoming().tagline.size() <= 160))
-          && diffOnly(['displayName', 'displayNameLower', 'photoUrl', 'role', 'businessName', 'tagline', 'country', 'isOnline', 'lastSeenAtIso', 'updatedAt'])
+          && (!('city' in incoming()) || (incoming().city is string && incoming().city.size() <= 80))
+          && (!('industry' in incoming()) || (incoming().industry is string && incoming().industry.size() <= 80))
+          && (!('services' in incoming()) || (incoming().services is string && incoming().services.size() <= 200))
+          && (!('accountType' in incoming()) || incoming().accountType in ['business', 'individual'])
+          && diffOnly(['displayName', 'displayNameLower', 'photoUrl', 'role', 'businessName', 'tagline', 'country', 'city', 'industry', 'services', 'accountType', 'isOnline', 'lastSeenAtIso', 'updatedAt'])
         ) || (
           isNotSuspended() && diffOnly(['followerCount'])
           && incoming().followerCount is int && incoming().followerCount >= 0
@@ -1859,10 +1867,24 @@ service cloud.firestore {
     }
 
     match /direct_conversations/{convId} {
-      allow read: if request.auth != null && request.auth.uid in resource.data.participantUids;
+      allow get: if isSignedIn() && (
+        (resource != null && request.auth.uid in resource.data.participantUids)
+        || (
+          resource == null
+          && (
+            convId.matches('^' + request.auth.uid + '__[a-zA-Z0-9_\\-]+$')
+            || convId.matches('^[a-zA-Z0-9_\\-]+__' + request.auth.uid + '$')
+          )
+        )
+      );
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
       allow create: if isVerifiedUser()
         && request.resource.data.id == convId && request.resource.data.participantUids.size() == 2
         && request.auth.uid in request.resource.data.participantUids && request.resource.data.participantUids[0] != request.resource.data.participantUids[1]
+        && (
+          convId == (request.resource.data.participantUids[0] + '__' + request.resource.data.participantUids[1])
+          || convId == (request.resource.data.participantUids[1] + '__' + request.resource.data.participantUids[0])
+        )
         && !isMessagingBlockedPair(request.resource.data.participantUids[0], request.resource.data.participantUids[1])
         && request.resource.data.keys().size() <= 11 && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
       allow update: if isVerifiedUser() && request.auth.uid in resource.data.participantUids
@@ -1872,8 +1894,11 @@ service cloud.firestore {
       allow delete: if false;
 
       match /messages/{messageId} {
-        allow read: if request.auth != null && request.auth.uid in get(/databases/$(database)/documents/direct_conversations/$(convId)).data.participantUids;
+        allow read: if isSignedIn()
+          && exists(/databases/$(database)/documents/direct_conversations/$(convId))
+          && request.auth.uid in get(/databases/$(database)/documents/direct_conversations/$(convId)).data.participantUids;
         allow create: if isVerifiedUser() && isNotSuspended()
+          && exists(/databases/$(database)/documents/direct_conversations/$(convId))
           && request.resource.data.id == messageId && request.resource.data.conversationId == convId
           && request.resource.data.scope == 'direct' && request.resource.data.senderUid == request.auth.uid
           && request.resource.data.messageType in ['text', 'image', 'document', 'voice', 'video']
